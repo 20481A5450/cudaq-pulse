@@ -150,9 +150,22 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
     llvm::append_range(periods, pulse::calls::periodCycles(op));
     pulse::calls::setPeriodCycles(op, periods);
   };
+  // A kernel's call of a definition numbers the readouts it writes out
+  // among the kernel's (pulse.readout_numbers), in the callee's order.
+  auto numbers =
+      call->getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.readout_numbers");
+  size_t numbered = 0;
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *copy = builder.clone(op, mapping);
     copy->walk(shift);
+    if (numbers) [[unlikely]]
+      copy->walk([&](pulse::ReadoutOp readout) {
+        if (numbered < static_cast<size_t>(numbers.size()))
+          readout->setAttr(pulse::kReadoutNumberAttr,
+                           mlir::IntegerAttr::get(
+                               mlir::IntegerType::get(call.getContext(), 64),
+                               numbers[numbered++]));
+      });
     if (callSites)
       copy->walk([&](mlir::Operation *inner) {
         inner->setLoc(mlir::CallSiteLoc::get(inner->getLoc(), call.getLoc()));

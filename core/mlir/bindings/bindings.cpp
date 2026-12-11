@@ -4147,6 +4147,20 @@ public:
   /// pulse-fold-phases, pulse-fuse-pulses) run as one rewrite with all their
   /// patterns: one walk of the module, to where none of them applies.
   void run_passes(const std::vector<std::string> &pipeline) {
+    if (kernelCalls_) [[unlikely]] {
+      // pulse-verify refuses a call that is not placed: schedule() verifies
+      // the module once it has placed the kernel's calls and written them
+      // out.
+      std::vector<std::string> kept;
+      for (const std::string &entry : pipeline)
+        if (entry != "pulse-verify")
+          kept.push_back(entry);
+      if (kept.size() != pipeline.size()) {
+        if (!kept.empty())
+          run_passes(kept);
+        return;
+      }
+    }
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     changed();
     std::unique_ptr<mlir::PassManager> passes =
@@ -4192,7 +4206,9 @@ public:
     if (build)
       cudaq_pulse::requireLoadedDialects(pm, ctx_.get(), "run_passes");
     programs_.clear();
-    bool verify = verifyEverything();
+    // A kernel's calls of definitions name their callees only once
+    // schedule() has made them: the module verifies after that.
+    bool verify = verifyEverything() && !kernelCalls_;
     runPipelineVerifyingOnce(pm, *module_, "MLIR pass pipeline failed", verify);
     if (verify)
       verified();
@@ -4203,19 +4219,31 @@ public:
   }
 
   /// For a module a kernel built with calls of definitions by name
-  /// (kOpCallDefinition): the callee of each definition, made as load()
-  /// makes it (resolveDefinitionsIn), and its calls run it. Scheduled, the
-  /// calls are placed and written out, as a loaded entry's are.
+  /// (kOpCallDefinition): the definitions and, per qudit (by its number),
+  /// whether the control system has its drive line and its readout line
+  /// (empty: both). schedule() makes the callee of each definition the
+  /// module calls, as load() makes it, once the passes before it have run
+  /// on the module without them; it places the calls and writes them out.
   void
   resolve_definitions(const std::map<std::string, std::string> &definitions,
                       const std::vector<std::pair<bool, bool>> &lines) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    changed();
-    programs_.clear();
-    if (cudaq_pulse::resolveDefinitionsIn(*module_, definitions, "main", lines))
+    pendingDefinitions_ =
+        std::make_shared<std::pair<std::map<std::string, std::string>,
+                                   std::vector<std::pair<bool, bool>>>>(
+            definitions, lines);
+  }
+
+  /// The callees of the definitions resolve_definitions gave: made as
+  /// load() makes them, each call that passes another length running a copy
+  /// timed for it, and main marked as a loaded entry, whose calls schedule()
+  /// writes out once they are placed.
+  void resolvePending() {
+    auto pending = std::move(pendingDefinitions_);
+    if (cudaq_pulse::resolveDefinitionsIn(*module_, pending->first, "main",
+                                          pending->second))
       cudaq_pulse::loader::retimeCalls(*module_);
     noteCalls();
-    (*module_)->setAttr("pulse.kernel_calls", mlir::UnitAttr::get(ctx_.get()));
     if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main"))
       main->setAttr("pulse.loaded_entry",
                     mlir::StringAttr::get(ctx_.get(), "main"));
@@ -4400,6 +4428,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     changed();
     programs_.clear();
+    if (pendingDefinitions_) [[unlikely]]
+      resolvePending();
     keepSource();
     std::optional<PulseModule> placed;
     if (shape_.calls) [[unlikely]] {
@@ -4432,11 +4462,16 @@ public:
       }
       // A kernel's calls of definitions (resolve_definitions), written out:
       // the schedule stands, and values are put into a copy of it.
-      if ((*module_)->hasAttr("pulse.kernel_calls")) {
-        (*module_)->removeAttr("pulse.kernel_calls");
+      if (kernelCalls_) {
+        kernelCalls_ = false;
         // Which tone changes no drive or readout takes, decided on the
-        // calls written out, as load() decides it.
+        // calls written out, as load() decides it; then verified as load()
+        // verifies a schedule.
         pulse::markFrameUpdates(*module_);
+        mlir::PassManager verify(ctx_.get());
+        verify.addPass(pulse::createPulseVerifyPass());
+        runPipelineVerifyingOnce(verify, *module_, "pulse verification failed",
+                                 false);
         noteScheduledAs(policy, maxDrives, maxReadouts, readoutLatency,
                         switchPenalty);
       }
@@ -4846,6 +4881,7 @@ public:
     out.runTime = runTime_;
     out.loops = shape_.loops;
     out.hasLength = !length_.repeats.empty();
+    out.kernelCalls = kernelCalls_;
     out.cycles = length_.cycles;
     out.most = length_.most;
     out.controller = length_.controller;
@@ -9541,6 +9577,14 @@ private:
   // in a branch: false only where the builder saw neither, so that
   // controller_program() looks for them only where there can be any.
   bool runTime_ = true;
+  // For a module a kernel built with calls of definitions by name
+  // (kOpCallDefinition): the definitions and the lines of each qudit that
+  // resolve_definitions gave, until schedule() makes their callees; and
+  // whether the module holds such calls, until schedule() writes them out.
+  std::shared_ptr<std::pair<std::map<std::string, std::string>,
+                            std::vector<std::pair<bool, bool>>>>
+      pendingDefinitions_;
+  bool kernelCalls_ = false;
   // What the readers ask of the module before they walk it, copied with
   // it. `loops`: false only for a module built from a program with no
   // loop, whose event_tree() is its events(). `calls`: whether it holds
@@ -10244,6 +10288,7 @@ public:
     PulseModule result(context, std::move(decoded.module));
     result.runTime_ = decoded.runTime;
     result.shape_.loops = decoded.loops;
+    result.kernelCalls_ = decoded.kernelCalls;
     if (decoded.hasLength)
       result.length_ = {decoded.cycles, decoded.most, decoded.controller,
                         std::move(decoded.repeats), std::move(decoded.excess)};
@@ -10375,6 +10420,11 @@ public:
     // or unrolled) or after an if or a select begins (run in both arms of
     // an if on a selected value). Only then are the readouts numbered.
     llvm::SmallVector<mlir::Operation *> kernelReadouts;
+    // Each call of a definition that reads out: the call, the number of its
+    // first readout among the kernel's, and how many it makes.
+    llvm::SmallVector<std::tuple<mlir::Operation *, int64_t, int64_t>>
+        calledReadouts;
+    bool calledDefinitions = false;
     bool branched = false;
     bool copyable = false;
     bool tookExpectation = false;
@@ -12086,14 +12136,17 @@ public:
       }
 
       case kOpCallDefinition: {
-        // [name bytes, values, lines, measurements, value ids..., (id in,
-        //  id out) per line and tone, measurement ids..., name words]: a
-        // pulse.call of the definition's name, which resolve_definitions
-        // makes the callee of.
-        if (plen < 4 || p[0] <= 0 || p[1] < 0 || p[2] < 0 || p[3] < 0)
+        // [name bytes, values, lines, measurements, readouts, value ids...,
+        //  (id in, id out) per line and tone, measurement ids..., name
+        //  words]: a pulse.call of the definition's name, which
+        //  resolve_definitions makes the callee of. `readouts` counts the
+        //  readouts the definition makes: they take the kernel's next
+        //  readout numbers.
+        if (plen < 5 || p[0] <= 0 || p[1] < 0 || p[2] < 0 || p[3] < 0 ||
+            p[4] < 0)
           throw std::invalid_argument("packed: malformed definition call");
         const int64_t nameWords = (p[0] + 7) / 8;
-        const int64_t named = 4 + p[1] + 2 * p[2] + p[3];
+        const int64_t named = 5 + p[1] + 2 * p[2] + p[3];
         if (plen != named + nameWords)
           throw std::invalid_argument("packed: malformed definition call");
         std::string callee(reinterpret_cast<const char *>(p + named),
@@ -12101,8 +12154,8 @@ public:
         llvm::SmallVector<mlir::Value> args;
         llvm::SmallVector<mlir::Type> types;
         for (int64_t i = 0; i < p[1]; ++i)
-          args.push_back(look(p[4 + i]));
-        const int64_t *lines = p + 4 + p[1];
+          args.push_back(look(p[5 + i]));
+        const int64_t *lines = p + 5 + p[1];
         for (int64_t j = 0; j < p[2]; ++j) {
           mlir::Value in = look(lines[2 * j]);
           args.push_back(in);
@@ -12119,6 +12172,19 @@ public:
         const int64_t *measured = lines + 2 * p[2];
         for (int64_t k = 0; k < p[3]; ++k)
           bind(measured[k], call->getResult(p[2] + k));
+        if (p[4] > 0) {
+          // Its readouts are numbered among the kernel's where those are.
+          calledReadouts.emplace_back(
+              call, static_cast<int64_t>(kernelReadouts.size()), p[4]);
+          kernelReadouts.append(static_cast<size_t>(p[4]), nullptr);
+          copyable =
+              copyable || branched ||
+              llvm::any_of(regions, [](const Region &r) { return r.isLoop; });
+        }
+        // Its callee is made when the module is scheduled
+        // (resolve_definitions): until then the call names a function the
+        // module does not hold.
+        calledDefinitions = true;
         break;
       }
 
@@ -12160,11 +12226,22 @@ public:
     if (copyable) {
       auto name = builder_->getStringAttr(pulse::kReadoutNumberAttr);
       for (auto [number, op] : llvm::enumerate(kernelReadouts))
-        op->setAttr(name, builder_->getI64IntegerAttr(number));
+        if (op)
+          op->setAttr(name, builder_->getI64IntegerAttr(number));
+      // A call's readouts take theirs when it is written out
+      // (pulse.readout_numbers, PulseExpandCalls.cpp).
+      for (auto [call, first, count] : calledReadouts) {
+        llvm::SmallVector<int64_t> numbers;
+        for (int64_t k = 0; k < count; ++k)
+          numbers.push_back(first + k);
+        call->setAttr("pulse.readout_numbers",
+                      builder_->getDenseI64ArrayAttr(numbers));
+      }
     }
     PulseModule result(ctx_, std::move(owningModule));
     result.runTime_ = runTime;
     result.shape_.loops = loops;
+    result.kernelCalls_ = calledDefinitions;
 #if !PULSE_BINDINGS_COUPLED
     // Built by the decoder of programs without a coupling line: the module
     // does not say it holds one, so its first walk need not ask it.

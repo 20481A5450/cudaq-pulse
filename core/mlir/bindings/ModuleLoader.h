@@ -80,6 +80,11 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
          double clockGHz, int64_t qudits, PyObject *latencies, PyObject *keys,
          PyObject *devices);
 
+/// Whether the number `value` (a function's argument) sets a length in
+/// `module`: a wait's, a waveform's, or one in a function a call passes it
+/// to, as load() puts such a number in.
+bool setsLength(mlir::Value value, mlir::ModuleOp module);
+
 /// Each call of `module`'s main that passes a function numbers that set a
 /// length in it runs that function's copy timed for them, as load() makes
 /// it (a kernel's calls of definitions by name).

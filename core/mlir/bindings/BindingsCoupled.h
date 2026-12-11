@@ -60,6 +60,8 @@ struct DecodedModule {
   bool runTime = true, loops = true;
   /// Of a module with waits whose length floats set (PulseModule::Length).
   bool hasLength = false;
+  /// Whether the program calls a definition by name (kOpCallDefinition).
+  bool kernelCalls = false;
   int64_t cycles = 0, most = 0, controller = 0;
   std::vector<int64_t> repeats, excess;
 };

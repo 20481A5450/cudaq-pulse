@@ -7,12 +7,15 @@
 
 #include "CalibrationDefinitions.h"
 #include "ContextDialects.h"
+#include "ModuleLoader.h"
 
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include "mlir/AsmParser/AsmParser.h"
+#include "mlir/AsmParser/AsmParserState.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -29,6 +32,8 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MemoryBuffer.h"
+#include "llvm/Support/SourceMgr.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <cstdio>
@@ -341,6 +346,20 @@ public:
     for (mlir::BlockArgument argument : block->getArguments())
       if (mlir::isa<pulse::QuditType>(argument.getType()))
         places[argument] = place++;
+    // A kernel's module takes no qudits: its qudits are allocated, and each
+    // is found by its number (pulse.qudit_alloc).
+    allocated = places.empty();
+  }
+
+  /// The place of `qudit`: that of the entry's argument, or a kernel's
+  /// allocated qudit's number; -1 for any other.
+  int64_t placeOf(mlir::Value qudit) {
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(qudit))
+      return argument.getOwner() == block ? places.lookup_or(argument, -1) : -1;
+    if (allocated)
+      if (auto alloc = qudit.getDefiningOp<pulse::QuditAllocOp>())
+        return static_cast<int64_t>(alloc.getQudit());
+    return -1;
   }
 
   /// The places of the entry's qudit arguments whose coupling line `line`
@@ -352,10 +371,10 @@ public:
         continue;
       std::vector<int64_t> found;
       for (mlir::Value qudit : fetch.getQudits()) {
-        auto argument = mlir::dyn_cast<mlir::BlockArgument>(qudit);
-        if (!argument || argument.getOwner() != block)
+        int64_t place = placeOf(qudit);
+        if (place < 0)
           return {};
-        found.push_back(places.lookup_or(argument, -1));
+        found.push_back(place);
       }
       llvm::sort(found);
       return found;
@@ -376,9 +395,7 @@ public:
       path.push_back(value);
       mlir::Operation *op = value.getDefiningOp();
       if (op && mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op)) {
-        auto argument = mlir::dyn_cast<mlir::BlockArgument>(op->getOperand(0));
-        if (argument && argument.getOwner() == block)
-          found = places.lookup_or(argument, -1);
+        found = placeOf(op->getOperand(0));
         break;
       }
     }
@@ -389,6 +406,7 @@ public:
 
 private:
   mlir::Block *block = nullptr;
+  bool allocated = false;
   llvm::DenseMap<mlir::Value, int64_t> places;
   llvm::DenseMap<mlir::Value, int64_t> seen;
 };
@@ -805,30 +823,69 @@ resolveDefinitions(const std::string &text, const Definitions &given,
   return out;
 }
 
-/// What a call of the definition `text` passes and takes, for a kernel
-/// that calls it by name: the types of its values in order ("f64" or
-/// "i64"), per qudit in order whether it gets the qudit's drive line and
-/// whether it reads the qudit out, per coupling line it gets (in that
-/// order) the places among its qudits of the qudits the line reaches, and
-/// how many measurements it returns. Throws with the reason a definition
-/// is not one.
-nb::tuple definitionSignature(const std::string &name,
-                              const std::string &text) {
+/// What a kernel's call of the definition `name` (its text `text`) passes
+/// and takes, with `lines` giving for each of its qudits whether the
+/// control system has a drive line and a readout line for it (empty: both),
+/// as makeCallee makes the function the call runs:
+///   - per value argument, in order: (its name, "f64" or "i64", whether it
+///     sets a length in the function);
+///   - per qudit, in order: whether the call passes its drive line and
+///     tone, and whether it passes its readout line and tone;
+///   - per coupling line, in order: the places among the qudits of the
+///     qudits it reaches;
+///   - how many readouts the function makes, and for each measurement it
+///     returns, the place of its readout among them.
+/// A value's name is the one the module's pulse.param_names gives it, else
+/// the one its text writes (`%amplitude`). Throws with the reason where the
+/// definition is not one, or does not run on qudits with those lines.
+nb::tuple definitionSignature(const std::string &name, const std::string &text,
+                              const std::vector<std::pair<bool, bool>> &lines) {
   bool coupled = llvm::StringRef(text).contains("coupling_line");
   Scratch scratch({}, coupled);
   mlir::ParserConfig config(&scratch.context);
-  auto module =
-      mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
-  if (!module)
+  llvm::SourceMgr sources;
+  sources.AddNewSourceBuffer(
+      llvm::MemoryBuffer::getMemBufferCopy(text, sourceOf(name)),
+      llvm::SMLoc());
+  mlir::AsmParserState state;
+  mlir::Block top;
+  if (mlir::failed(mlir::parseAsmSourceFile(sources, &top, config, &state)) ||
+      top.empty() || !mlir::isa<mlir::ModuleOp>(top.front()))
     throw std::invalid_argument(
         "the definition " + name +
         " is not a module of the Pulse dialect:" + scratch.taken());
+  auto module = mlir::cast<mlir::ModuleOp>(top.front());
   std::string why;
-  mlir::func::FuncOp definition = definitionOf(*module, why);
+  mlir::func::FuncOp definition = definitionOf(module, why);
   if (!definition)
     throw std::invalid_argument("the definition " + name + " " + why);
-  nb::list values, qudits, coupling;
-  llvm::DenseMap<mlir::Value, int64_t> places;
+  // The names the module gives its values, where it gives them.
+  llvm::SmallVector<std::string> stated;
+  if (auto names = module->getAttrOfType<mlir::ArrayAttr>("pulse.param_names"))
+    for (mlir::Attribute item : names)
+      if (auto given = mlir::dyn_cast<mlir::StringAttr>(item))
+        stated.push_back(given.str());
+  const mlir::AsmParserState::BlockDefinition *written =
+      state.getBlockDef(&definition.getBody().front());
+  size_t quditCount = 0;
+  for (mlir::Type type : definition.getArgumentTypes())
+    quditCount += mlir::isa<pulse::QuditType>(type);
+  llvm::SmallVector<pulse::QuditLines> has;
+  if (lines.size() == quditCount)
+    for (const auto &[drive, readout] : lines)
+      has.push_back({drive, readout});
+  mlir::OwningOpRef<mlir::ModuleOp> into =
+      mlir::ModuleOp::create(mlir::UnknownLoc::get(&scratch.context));
+  if (mlir::Attribute says = module->getAttr("pulse.coupling_lines"))
+    (*into)->setAttr("pulse.coupling_lines", says);
+  mlir::FailureOr<mlir::func::FuncOp> callee =
+      pulse::makeCallee(definition, name, has, *into);
+  if (mlir::failed(callee))
+    throw std::invalid_argument(
+        "the definition " + name +
+        " does not run on these qudits:" + scratch.taken());
+  nb::list values, qudits, coupling, returned;
+  unsigned valueIndex = 0, quditIndex = 0;
   for (mlir::BlockArgument argument : definition.getArguments()) {
     mlir::Type type = argument.getType();
     if (mlir::isa<pulse::QuditType>(type)) {
@@ -837,24 +894,59 @@ nb::tuple definitionSignature(const std::string &name,
         drives |= mlir::isa<pulse::GetDriveLineOp>(user);
         readsOut |= mlir::isa<pulse::GetReadoutLineOp>(user);
       }
-      places[argument] = static_cast<int64_t>(places.size());
-      qudits.append(nb::make_tuple(drives, readsOut));
-    } else if (type.isF64()) {
-      values.append(nb::str("f64"));
-    } else if (type.isInteger(64)) {
-      values.append(nb::str("i64"));
-    } else {
+      bool hasDrive = has.empty() || has[quditIndex].drive;
+      qudits.append(nb::make_tuple(hasDrive && (drives || readsOut), readsOut));
+      ++quditIndex;
+      continue;
+    }
+    if (!type.isF64() && !type.isInteger(64))
       throw std::invalid_argument("the definition " + name +
                                   " takes a value that is neither f64 nor i64");
+    std::string valueName;
+    if (stated.size() > valueIndex) {
+      valueName = stated[valueIndex];
+    } else if (written && argument.getArgNumber() < written->arguments.size()) {
+      llvm::SMRange range = written->arguments[argument.getArgNumber()].loc;
+      if (range.isValid())
+        valueName =
+            llvm::StringRef(range.Start.getPointer(),
+                            range.End.getPointer() - range.Start.getPointer())
+                .ltrim('%')
+                .str();
     }
+    if (valueName.empty())
+      throw std::invalid_argument("the definition " + name +
+                                  " does not name its value " +
+                                  std::to_string(valueIndex + 1));
+    bool length = loader::setsLength(callee->getArgument(valueIndex), *into);
+    values.append(
+        nb::make_tuple(valueName, type.isF64() ? "f64" : "i64", length));
+    ++valueIndex;
   }
-  definition.walk([&](pulse::GetCouplingLineOp fetch) {
-    nb::list reached;
-    for (mlir::Value qudit : fetch.getQudits())
-      reached.append(places.lookup_or(qudit, -1));
-    coupling.append(reached);
+  if (auto reached =
+          (*callee)->getAttrOfType<mlir::ArrayAttr>(pulse::kCouplingQuditsAttr))
+    for (mlir::Attribute places : reached) {
+      nb::list listed;
+      for (int64_t place :
+           mlir::cast<mlir::DenseI64ArrayAttr>(places).asArrayRef())
+        listed.append(place);
+      coupling.append(listed);
+    }
+  // The readouts in the order the function makes them, and the readout of
+  // each measurement it returns.
+  llvm::DenseMap<mlir::Operation *, int64_t> readouts;
+  definition.walk([&](pulse::ReadoutOp readout) {
+    readouts.try_emplace(readout, static_cast<int64_t>(readouts.size()));
   });
-  return nb::make_tuple(values, qudits, coupling, definition.getNumResults());
+  definition.walk([&](mlir::func::ReturnOp done) {
+    for (mlir::Value measured : done.getOperands()) {
+      mlir::Operation *made = measured.getDefiningOp();
+      auto found = made ? readouts.find(made) : readouts.end();
+      returned.append(found == readouts.end() ? int64_t{-1} : found->second);
+    }
+  });
+  return nb::make_tuple(values, qudits, coupling,
+                        static_cast<int64_t>(readouts.size()), returned);
 }
 
 } // namespace
@@ -975,12 +1067,15 @@ void registerCalibrationDefinitions(nb::module_ &m) {
       "`returned`");
   m.def(
       "definition_signature",
-      [](const std::string &name, const std::string &text) {
-        return definitionSignature(name, text);
+      [](const std::string &name, const std::string &text,
+         const std::vector<std::pair<bool, bool>> &lines) {
+        return definitionSignature(name, text, lines);
       },
-      nb::arg("name"), nb::arg("text"),
-      "The values, qudits, coupling lines and measurements of a call of "
-      "the definition `name`, for a kernel that calls it by name");
+      nb::arg("name"), nb::arg("text"), nb::arg("lines"),
+      "What a kernel's call of the definition `name` passes and takes: its "
+      "values (name, type, whether it sets a length), per qudit whether it "
+      "passes its drive and its readout line, its coupling lines, its "
+      "readouts and the readout of each measurement it returns");
   m.def(
       "resolve_definitions",
       [](nb::bytes module, const Definitions &given, const std::string &entry,

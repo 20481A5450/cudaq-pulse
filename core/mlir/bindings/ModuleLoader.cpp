@@ -1375,6 +1375,11 @@ public:
   /// branch is refused. Once the calls are placed, the numbers go back to
   /// being the copy's arguments (restoreArguments), so a call written out
   /// reads what it passes, as the function as written would.
+  /// setsLength, for a kernel's call of a definition (loader::setsLength).
+  static bool setsLengthOf(mlir::Value value, mlir::ModuleOp module) {
+    return setsLength(value, module);
+  }
+
   [[gnu::cold, gnu::noinline]] static void
   retimeCalled(mlir::ModuleOp module, mlir::func::FuncOp main, bool always) {
     Copies copies;
@@ -2483,6 +2488,10 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
   return Loader(ctx).load_function(std::move(module), name, clockGHz, qudits,
                                    stated, dispatch, links, schedule, given,
                                    copies);
+}
+
+bool setsLength(mlir::Value value, mlir::ModuleOp module) {
+  return Loader::setsLengthOf(value, module);
 }
 
 void retimeCalls(mlir::ModuleOp module) {
