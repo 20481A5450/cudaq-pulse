@@ -2780,6 +2780,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`Pass.MERGE_WAITS` keeps two waits apart when a tone change is made
+  between them.** It merged them, so the merged wait started from the line
+  before both and the change was made before it: a frequency shift meant
+  for the second wait acted during the first too, and every later pulse on
+  the tone had the wrong phase. The waits now stay as they are, and the
+  change is made after the first.
 - **`emulate()` binds each answer in a window of the program, as
   `simulate()` does.** It bound every answer in the whole program and
   scheduled that again, so an adaptive loop of calls cost more per call the
