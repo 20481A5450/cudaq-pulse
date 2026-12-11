@@ -168,7 +168,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``neutral_atom/control_electronics.py``
 
-      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, and the schedule they execute
+      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, the schedule they execute and what a backend reads
 
       Source: :example:`neutral_atom/control_electronics.py <neutral_atom/control_electronics.py>`
 
@@ -277,6 +277,12 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       Source: :example:`transmon/transmon_surface17_surface_code_cycle.py <transmon/transmon_surface17_surface_code_cycle.py>`
 
+   .. grid-item-card:: ``transmon/transmon_surface17_memory_gadgets.py``
+
+      A distance-3 surface-code memory experiment as three pulse gadgets; the number of rounds is a parameter
+
+      Source: :example:`transmon/transmon_surface17_memory_gadgets.py <transmon/transmon_surface17_memory_gadgets.py>`
+
    .. grid-item-card:: ``27_realtime_decoding.py``
 
       Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a decoder configured in CUDA-Q QEC, called with CUDA-Q QEC's own functions
@@ -348,6 +354,12 @@ For people who run programs without control electronics. Run first:
 
       Source: :example:`transmon/transmon_surface17_full_pipeline.py <transmon/transmon_surface17_full_pipeline.py>`
 
+   .. grid-item-card:: ``33_driven_oscillator_with_loss.py``
+
+      A linear mode of many levels (``OscillatorModel``) driven on resonance while it loses photons: its photon number and level populations against the closed form, and how many levels it needs
+
+      Source: :example:`33_driven_oscillator_with_loss.py <33_driven_oscillator_with_loss.py>`
+
    .. grid-item-card:: ``cat/storage_mode_displacement.py``
 
       A storage mode of 30 levels driven into a coherent state, and its photon number read out
@@ -371,6 +383,12 @@ For people who run programs without control electronics. Run first:
       The photon-number parity of even and odd cats read through an ancilla, and ``X`` as a phase change of the storage tone
 
       Source: :example:`cat/photon_number_parity.py <cat/photon_number_parity.py>`
+
+   .. grid-item-card:: ``cat/stabilized_cat.py``
+
+      A cat held by the pump and the buffer drive on the shipped ``cat_chain:1``, its code states, and the same hold with the buffer left out
+
+      Source: :example:`cat/stabilized_cat.py <cat/stabilized_cat.py>`
 
    .. grid-item-card:: ``neutral_atom/transition_carriers.py``
 
