@@ -1747,6 +1747,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`register_quantum_system` refuses a factory that cannot take the text
+  after the colon, with `pulse.InvalidTypeError`.** A factory of no arguments
+  was accepted and failed only when the system was first asked for, with
+  Python's own `TypeError` naming neither the system nor the rule. A factory
+  whose signature cannot be read is still accepted, and a `TypeError` that a
+  factory raises itself is not rewrapped. Its docstring now says that
+  registering a taken name, a shipped one included, replaces it, and has an
+  Example (#872).
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
