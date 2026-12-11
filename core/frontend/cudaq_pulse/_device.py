@@ -1361,6 +1361,13 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
                 ),
                 control,
             )
+        if problems:
+            # What a file declares to be read after the rest (its controls,
+            # coupling lines, tunings) is read only once there is a system:
+            # without one it is no problem of its own.
+            from ._coupling_lines import Declares
+
+            problems[:] = [p for p in problems if p.__class__ is not Declares]
         return None
     try:
         return _calibrated(
