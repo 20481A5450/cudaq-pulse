@@ -139,5 +139,7 @@ def test_a_loop_of_no_rounds_holds_no_line(system):
         drive(d, square(16, 0.1))
 
     program = pulse.compile(none, quantum_system=system, schedule="asap").lower(system.qudits[0])
-    (loop,) = program.timing.loops
-    assert (loop.trips, loop.period_cycles, loop.held_cycles) == (0, 72, 0)
+    # A loop of no rounds is no loop, also where every loop is kept: nothing
+    # of it is in the program, so no loop holds the line.
+    assert not program.timing.loops
+    assert "scf.for" not in program.mlir()

@@ -721,7 +721,10 @@ _FIRST_COMPILE = {
     # (loaded there) where a name is neither in the table nor range, and
     # their keywords handed over as one argument. None of it runs in a
     # program that takes neither a coupling line nor a move line.
-    "cudaq_pulse.kernel._emitter": 31_647,
+    # Less 159 nodes (31,647 -> 31,488): the body of a loop of no rounds is
+    # not traced, so the code that traced it as one loop's body and bound
+    # its names after it is gone.
+    "cudaq_pulse.kernel._emitter": 31_488,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
