@@ -2944,6 +2944,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
   on. A function without a handler is served by its body, as `emulate`
   does, and one with neither is refused when the server starts.
+- **`controller.sample_waveform` raises `InvalidValueError`** (a `ValueError`
+  and a `PulseError`) for a waveform whose parameters are not numbers, as for
+  its other value errors; it raised a bare `ValueError`, which
+  `except pulse.PulseError` did not catch. Its docstring has an example that
+  exports a kernel and samples its drive.
 - **`Pass.MERGE_WAITS` keeps two waits apart when a tone change is made
   between them.** It merged them, so the merged wait started from the line
   before both and the change was made before it: a frequency shift meant

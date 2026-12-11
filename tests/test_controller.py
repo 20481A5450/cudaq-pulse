@@ -330,6 +330,20 @@ def test_a_waveform_a_python_function_plays_cannot_be_sampled():
         sample_waveform(node, 32)
 
 
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"shape": "square", "params": {"amplitude": "x"}},
+        {"shape": "gaussian", "params": {"duration": 40.0, "amplitude": "x", "sigma": 10.0}},
+        {"shape": "custom", "name": "ramp_envelope", "params": {"duration": 32.0}},
+    ],
+    ids=["square", "gaussian", "custom"],
+)
+def test_a_waveform_that_cannot_be_sampled_is_an_invalid_value_error(node):
+    with pytest.raises(pulse.InvalidValueError, match="^cannot sample a "):
+        sample_waveform(node, 4)
+
+
 def _square(real, imag, duration=40):
     params = {"duration": duration, "amplitude": real, "amplitude_imag": imag}
     return {"shape": "square", "params": params}

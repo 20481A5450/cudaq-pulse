@@ -763,9 +763,24 @@ def sample_waveform(
     at its middle, where the held sample best matches the envelope. A
     backend passes what its hardware does. ``samples_per_cycle`` may be fractional, but
     the waveform must then last a whole number of samples. Raises
-    ``ValueError`` when it does not, or for a waveform the export cannot
-    evaluate: a ``pulse.custom`` op of hand-written IR, whose samples the
-    runtime computes, or one whose parameters are not numbers.
+    ``InvalidValueError`` when it does not, or for a waveform the export
+    cannot evaluate: a ``pulse.custom`` op of hand-written IR, whose samples
+    the runtime computes, or one whose parameters are not numbers.
+
+    Example::
+
+        from cudaq_pulse.controller import sample_waveform
+
+        @pulse.kernel
+        def one_drive(qudit):
+            drive(get_drive_line(qudit), gaussian(40, 0.2, 10))
+
+        system = pulse.quantum_system("transmon_surface17")
+        lowered = pulse.compile(one_drive, quantum_system=system).lower(system.qudits[0])
+        events = lowered.export_to_controller()["events"]
+        event = next(event for event in events if event["kind"] == "drive")
+        samples = sample_waveform(event["waveform"], event["duration_cycles"])
+        len(samples)                # 40, one per cycle
     """
     from fractions import Fraction
     from numbers import Real
@@ -985,7 +1000,9 @@ def _sample(
                 if len(of) != 1:
                     raise IndexError(shape)  # _malformed_fields says why
                 return _derivative(of[0], evaluate, count, rate, at)
-            raise ValueError(f"cannot sample a {shape!r} waveform without numeric parameters")
+            raise InvalidValueError(
+                f"cannot sample a {shape!r} waveform without numeric parameters"
+            )
         if shape == "square":
             return [float(params["amplitude"])] * count, [float(params["amplitude_imag"])] * count
         get = params.get
@@ -1011,7 +1028,7 @@ def _sample(
             evaluate(child)
         params = node.get("params", {})
         if any(not isinstance(v, (int, float)) for v in params.values()):
-            raise ValueError("cannot sample a 'square' waveform without numeric parameters")
+            raise InvalidValueError("cannot sample a 'square' waveform without numeric parameters")
         real, imag = float(params["amplitude"]), float(params["amplitude_imag"])
         samples = new(count, complex)
     else:
