@@ -6,11 +6,13 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 
 #include <algorithm>
@@ -42,6 +44,7 @@
 #include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Analysis/Variant.h"
 #include "cudaq-pulse/Transforms/Passes.h"
 
 namespace {
@@ -106,9 +109,11 @@ static llvm::DenseMap<unsigned, int64_t> lineEnds(mlir::func::FuncOp callee) {
 /// start and periods, as a placed schedule block is inlined. A call that lasts
 /// longer than its callee holds each line the callee plays on until its end: a
 /// wait after the line's last op. With `callSites`, each copied op's location
-/// names the call.
-static mlir::LogicalResult
-expandCall(pulse::CallOp call, mlir::func::FuncOp callee, bool callSites) {
+/// names the call. With a `mark`, each pulse.drive_baseband copied (also one
+/// a call in the callee wrote there) holds it as pulse.from_call.
+static mlir::LogicalResult expandCall(pulse::CallOp call,
+                                      mlir::func::FuncOp callee, bool callSites,
+                                      mlir::ArrayAttr mark = {}) {
   std::optional<int64_t> start = call.getStartCycles();
   if (!start)
     return call.emitOpError("is not placed; schedule it before writing it "
@@ -155,6 +160,10 @@ expandCall(pulse::CallOp call, mlir::func::FuncOp callee, bool callSites) {
     if (callSites)
       copy->walk([&](mlir::Operation *inner) {
         inner->setLoc(mlir::CallSiteLoc::get(inner->getLoc(), call.getLoc()));
+      });
+    if (mark) [[unlikely]]
+      copy->walk([&](pulse::DriveBasebandOp baseband) {
+        baseband->setAttr(pulse::kFromCallAttr, mark);
       });
   }
   llvm::SmallVector<mlir::Value> results;
@@ -205,8 +214,9 @@ expandCall(pulse::CallOp call, mlir::func::FuncOp callee, bool callSites) {
 }
 
 /// Write out every pulse.call of `module` (pulse::expandCalls).
-static mlir::LogicalResult expandAllCalls(mlir::ModuleOp module,
-                                          bool callSites) {
+static mlir::LogicalResult expandAllCalls(
+    mlir::ModuleOp module, bool callSites,
+    const llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> *marks = nullptr) {
   mlir::SymbolTable symbols(module);
   llvm::DenseSet<mlir::Operation *> done, active, called;
   bool failed = false;
@@ -231,7 +241,10 @@ static mlir::LogicalResult expandAllCalls(mlir::ModuleOp module,
           }
           called.insert(callee);
           expandIn(callee);
-          if (failed || mlir::failed(expandCall(call, callee, callSites))) {
+          mlir::ArrayAttr mark =
+              marks ? marks->lookup(call.getOperation()) : mlir::ArrayAttr();
+          if (failed ||
+              mlir::failed(expandCall(call, callee, callSites, mark))) {
             failed = true;
             return;
           }
@@ -316,5 +329,32 @@ std::unique_ptr<mlir::Pass> createPulseExpandCallsPass() {
 
 mlir::LogicalResult expandCalls(mlir::ModuleOp module, bool callSites) {
   return expandAllCalls(module, callSites);
+}
+
+mlir::LogicalResult expandCallsMarked(mlir::ModuleOp module,
+                                      mlir::Operation *entry) {
+  // Only a pulse on a coupling line is marked: a module without one is
+  // written out as expandCalls writes it.
+  if (!pulse::saysCouplingLines(module)) [[likely]]
+    return expandAllCalls(module, false);
+  // Each call of the entry, by the definition it runs (a copy the schedule
+  // passes made names the one it was made of) and its rank among the
+  // entry's calls of that definition, in program order.
+  llvm::DenseMap<mlir::Operation *, mlir::ArrayAttr> marks;
+  llvm::StringMap<int64_t> counts;
+  llvm::StringMap<llvm::StringRef> names;
+  mlir::MLIRContext *context = module.getContext();
+  mlir::IntegerType i64 = mlir::IntegerType::get(context, 64);
+  entry->walk([&](pulse::CallOp call) {
+    auto [known, fresh] = names.try_emplace(call.getCallee());
+    if (fresh)
+      known->second = pulse::definitionName(module, call.getCallee());
+    llvm::StringRef name = known->second;
+    int64_t index = counts[name]++;
+    marks[call.getOperation()] =
+        mlir::ArrayAttr::get(context, {mlir::StringAttr::get(context, name),
+                                       mlir::IntegerAttr::get(i64, index)});
+  });
+  return expandAllCalls(module, false, &marks);
 }
 } // namespace pulse

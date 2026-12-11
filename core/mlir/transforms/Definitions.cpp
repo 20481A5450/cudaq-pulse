@@ -561,6 +561,10 @@ mlir::FailureOr<mlir::func::FuncOp> makeCallee(mlir::func::FuncOp definition,
                      mlir::ArrayAttr::get(context, reached));
 
   std::string symbol = (name + "." + digestOf(printed(*made))).str();
+  // The definition it is made of, for pulse.from_call on its pulses on
+  // coupling lines: not in the digest.
+  if (!reached.empty())
+    (*made)->setAttr(kMadeFromAttr, mlir::StringAttr::get(context, name));
   made->setSymName(symbol);
   if (mlir::Operation *existing = symbols.lookup(symbol)) {
     auto same = mlir::dyn_cast<mlir::func::FuncOp>(existing);
