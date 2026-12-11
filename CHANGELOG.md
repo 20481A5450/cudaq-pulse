@@ -148,6 +148,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **The launcher's `--help` lists the registered quantum systems.**
+  `python -m cudaq_pulse --help` ends with the names
+  `available_quantum_systems()` returns, so a quantum system a plugin
+  registers is there too, and with one example of a name that takes an
+  argument (`transmon_lattice:4`, `atom_array:16`). A name no longer has to
+  be found by giving a wrong one first (#893).
 - **Idle fills that read out, and fills over several qudits.** A fill of
   `compiled.replace_idle(rule)` may now read its qudit out, `sync` its lines,
   wait on its readout line and branch on what it read (an active reset is a
