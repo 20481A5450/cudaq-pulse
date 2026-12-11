@@ -1973,6 +1973,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
+  transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
+  number of qudits, in place of Python's default `object at` text.
 - **A small job's first run in a process does less work.** An idle
   replacement with no control system no longer imports the control
   systems' module. Each operation an idle replacement's trace records reads
