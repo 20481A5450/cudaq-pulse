@@ -5438,13 +5438,26 @@ public:
   }
 
   /// The drives whose tone is not their own line's, read where the module
-  /// is (DriveTones.h); None for a module that holds a coupling line or
-  /// takes a move line, which is read through Program.tree() instead.
+  /// is (DriveTones.h), a module that holds a coupling line by the variant
+  /// that knows its ops; None for a module that takes a move line, which
+  /// is read through Program.tree() instead.
   nb::object drive_tones() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    if (saysCouplingLines() || takesMoveLine()) [[unlikely]]
+    if (takesMoveLine()) [[unlikely]]
       return nb::none();
+    if (saysCouplingLines()) [[unlikely]]
+      return cudaq_pulse::coupledDriveTones(*module_, shape_.calls);
     return cudaq_pulse::driveTones(*module_, shape_.calls);
+  }
+
+  /// The pulses on a coupling line with no tone, read where the module is
+  /// (DriveTones.h, couplingPulses); None for a module that holds no
+  /// coupling line or takes a move line.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object coupling_pulses() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!saysCouplingLines() || takesMoveLine())
+      return nb::none();
+    return cudaq_pulse::couplingPulses(*module_, shape_.calls);
   }
 
   nb::tuple site_tree() {
@@ -13586,7 +13599,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("drive_tones", &PulseModule::drive_tones,
            "(lines, drives): the drives whose tone is not their own line's, "
            "as Program.tree() nodes with the rounds and branch arms around "
-           "them; None for a module with a coupling line or a move line")
+           "them; None for a module with a move line")
+      .def("coupling_pulses", &PulseModule::coupling_pulses,
+           "(lines, pulses): each pulse on a coupling line with no tone, as "
+           "(line, start, duration, waveform nodes, trips, arms, call); None "
+           "for a module with no coupling line or with a move line")
       .def("site_tree", &PulseModule::site_tree,
            "The lines and the scheduled ops with their numbers, times and "
            "the loops and branches they lie in")

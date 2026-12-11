@@ -717,6 +717,10 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
           mlir::OwningOpRef<mlir::func::FuncOp> copy = held.clone();
           copy->setSymName(expected->getSymName());
           copy->setPrivate();
+          // The definition a callee was made of is no part of what it
+          // runs (pulse.made_from, for pulse.from_call).
+          (*expected)->removeAttr(pulse::kMadeFromAttr);
+          (*copy)->removeAttr(pulse::kMadeFromAttr);
           same = printed(*copy) == printed(*expected);
         }
         scratch.taken();
