@@ -380,6 +380,11 @@ class _Handles:
     def __reduce__(self) -> tuple[Any, ...]:
         return (_Handles, (self._all._qudits,))
 
+    # One line for any size; a system with no qudits has no handle to name it.
+    def __repr__(self) -> str:
+        n = _count(len(self), "qudit")
+        return f"<{n} of {self._all._qudits[0].quantum_system.name}>" if len(self) else f"<{n}>"
+
 
 class _DeviceRegister(Register):
     """All the qudits of a quantum system, which its errors name."""

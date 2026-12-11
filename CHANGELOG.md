@@ -13,6 +13,56 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.probe` and `pulse.acquire`: acquisition windows anchored to a
+  probe, with weights and a linear discriminator.** `pulse.probe` plays a
+  probe pulse on a readout line and gives a `!pulse.probe`;
+  `pulse.acquire %probe, %offset, %weights, levels(...)` makes a
+  measurement over a window `offset` cycles from the probe's start (a
+  negative offset starts it before the probe) as long as its weights,
+  discriminated by one row `(a, b, c)` of numbers per level (the level is
+  the row with the largest `a I + b Q + c`; a threshold `t` on `I` is
+  `(0, 0, t)` and `(1, 0, 0)`). A window sits on no line, so windows may
+  overlap one another, the probe and what the line plays next. The
+  measurement completes at the window's end: scheduling holds a
+  conditioned op past it and the feedback latency, keeps a probe late
+  enough that its windows start at or after cycle 0, and `pulse-verify`
+  refuses a window before it. A window's start and length are when the
+  acquisition records, not instructions of the line: they need not fall
+  on the line's timesteps. Every pass that knew `pulse.readout` makes a
+  measurement knows both, through the `MeasurementProducer` op interface.
+  The simulator measures at the window's end, ideally. A shot lasts past
+  the last window by the new `Controller.acquisition_stop_dead_cycles`
+  (default 0). `export_to_controller` refuses a program that acquires; a
+  backend reads it with the new `ScheduledKernel.detail()`, typed records
+  of every pulse, wait and tone change, with each window's weights and
+  levels. A controller that states `detectors` refuses such a program for
+  now: the checks do not count a window's detector lease yet.
+- **Waveform values: `load(values=)` and `rebind` take a list of floats for
+  a `!pulse.waveform` value argument.** One sample per cycle, put in as
+  `pulse.custom_samples`; a definition and a call take waveforms beside
+  f64 and i64. A rebind with a list of the same length is a rebind, not a
+  load; another length sets a length.
+- **`pulse.derivative`: the exact time derivative of a waveform, and
+  complex factors in Pulse MLIR.** `pulse.derivative %w` is d/dt, per
+  cycle, of a square, Gaussian, flat-topped Gaussian, raised cosine or tanh
+  ramp, or of sums, differences, multiples and negations of those; the
+  verifier refuses samples, products, `pulse.drag` and a second
+  derivative. The `complex` dialect is registered (loaded only by a module
+  that uses it), so `complex.create %re, %im` makes `pulse.scale`'s complex
+  factor from named values, and a definition writes a DRAG pulse of any
+  shape, `w + i beta dw/dt`, as three ops. The simulator plays both
+  exactly (a complex factor is two linear terms, a derivative its shape's
+  own derivative); the controller export writes a `derivative` node over
+  its waveform, and a complex factor as the `mul` of the waveform and a
+  `square` of the factor (no new key).
+- **`sample_waveform(node, n, samples_per_cycle, at=...)`: where in its
+  period each sample is taken.** `at` is a fraction of the sample period,
+  0 (the period's start, as before and the default) to below 1; a backend
+  whose instrument samples at the middle of each period passes 0.5. A
+  `pulse.cosine` sampled at `at=0.5` is IQM's CosineRiseFall pulse (rise =
+  width / 2) to 3e-16, and its `pulse.derivative`, times n / pi, IQM's
+  CosineRiseFallDerivative.
+
 - **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
   `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
   makes each coupling between a storage and its buffer the two-photon
@@ -88,6 +138,47 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **Idle fills that read out, and fills over several qudits.** A fill of
+  `compiled.replace_idle(rule)` may now read its qudit out, `sync` its lines,
+  wait on its readout line and branch on what it read (an active reset is a
+  fill), where the kernel holds the qudit's readout line, and may send
+  requests to classical functions. It may also drive, read out and wait on
+  the lines other qudits have in the kernel, between a `sync` of its own
+  drive line with them and a last one, so that one qudit's window holds a
+  round over a patch (a syndrome extraction while a decoder answer is
+  pending). A fill's readout is a readout of the program: results list it
+  with the kernel's in the order readouts end, so a kernel readout after a
+  filled window is one column later; `result.returned` is unchanged.
+  Compiling reads such a fill's length from the schedule and checks that
+  every operation of the kernel keeps its time, that the fill lies in its
+  window, that its requests are sent there on their links, and that the
+  kernel's calls are sent, due and answered as before; a window where that
+  does not hold is left alone and says why, as is one where the schedule
+  makes the fill longer than its window. Above 64 pairs, the check that no
+  written pulse plays while its qudit is busy asks only the pairs that can
+  meet, for every fill. A fill that only drives and waits, whatever names its
+  code uses, compiles to the same program as before: a window next to an
+  arm of a branch is left alone for it, as it was. Whether a fill reads out
+  there is found by tracing it alone into such a window it could fill; the
+  answer is kept by the fill, the qudit, the window's length (where the
+  fill's code reads it), the colour, the alignment and the quantum system,
+  and is asked again once what that trace read changes, as a compiled
+  kernel's guard sees it (a global, a closure, an item or attribute it
+  read; a trace that called a function whose result can change is never
+  kept).
+- **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
+  rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
+  qudit in two) fill one program: the windows are found once, each qudit's
+  are filled as its own rule says (threshold, fill, alignment, leading and
+  trailing), and the filled program is checked once. A rule without a fill
+  and a staggered rule are given alone.
+- **Example: a surface-code memory experiment as three pulse gadgets.**
+  `examples/transmon/transmon_surface17_memory_gadgets.py` writes
+  `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as
+  pulse kernels on `transmon_surface17`, each gate kind described once and
+  given each qudit's pulses by a calibration argument, and chains them into
+  a distance-3 memory experiment whose number of rounds (two or more) is an
+  argument of the kernel.
 - **A device's gates written as kernels.** `QuantumSystem.replace(
   mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
   definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
@@ -1882,13 +1973,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
-- **`backends.get()` and `backends.register()` error messages include actionable
-  hints.** `BackendNotFoundError` suggests a close registered or installed
-  backend name (`did you mean ...?`) and mentions calling
-  `backends.register(name, factory)` in-process alongside entry-point
-  installation. Passing a non-callable instance to `backends.register()`
-  advises passing the backend's class or a factory function such as
-  `lambda: backend`.
+- **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
+  transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
+  number of qudits, in place of Python's default `object at` text.
 - **A small job's first run in a process does less work.** An idle
   replacement with no control system no longer imports the control
   systems' module. Each operation an idle replacement's trace records reads
@@ -1937,6 +2024,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
+- **`backends.get()` and `backends.register()` error messages include actionable
+  hints.** `BackendNotFoundError` suggests a close registered or installed
+  backend name (`did you mean ...?`) and mentions calling
+  `backends.register(name, factory)` in-process alongside entry-point
+  installation. Passing a non-callable instance to `backends.register()`
+  advises passing the backend's class or a factory function such as
+  `lambda: backend`.
 - **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
   `error_0to1`.** The two assignment errors of a qubit are the matrix
   `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
@@ -2786,6 +2880,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   return is unchanged (#786).
 
 ### Fixed
+
+- **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
+  the error for a `drive` or `readout` with the wrong number of positional
+  arguments, use the API's words.** They said "play" for the drive and
+  "frame phase" for the tone's phase; the error said the call "plays on the
+  line's own tone" and counted one argument as "1 positional arguments". It
+  now says the call "runs on the line's own tone" and "1 positional
+  argument" (#776).
 
 - **A waveform called with the wrong arguments in a kernel names its
   parameters.** A wrong count gave only the counts (`gaussian: expected 3

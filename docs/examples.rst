@@ -277,6 +277,12 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       Source: :example:`transmon/transmon_surface17_surface_code_cycle.py <transmon/transmon_surface17_surface_code_cycle.py>`
 
+   .. grid-item-card:: ``transmon/transmon_surface17_memory_gadgets.py``
+
+      A distance-3 surface-code memory experiment as three pulse gadgets; the number of rounds is a parameter
+
+      Source: :example:`transmon/transmon_surface17_memory_gadgets.py <transmon/transmon_surface17_memory_gadgets.py>`
+
    .. grid-item-card:: ``27_realtime_decoding.py``
 
       Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a decoder configured in CUDA-Q QEC, called with CUDA-Q QEC's own functions
