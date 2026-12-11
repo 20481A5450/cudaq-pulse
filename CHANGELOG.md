@@ -2681,6 +2681,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`drive()` and `readout()` with the waveform first say that the line comes
+  first.** `drive(waveform, line)` named the wrong argument but gave no fix;
+  it now ends with `the line comes first: drive(line, waveform)`, and the
+  same for `readout` (#779).
+
 - **`get_calibration` derives an unpublished amplitude at the Rabi rate the
   simulator drives with.** It left out the transition's matrix element, so
   a 1-2 `X` published without an amplitude on a transmon turned by sqrt(2)
