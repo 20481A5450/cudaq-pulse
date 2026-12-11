@@ -66,7 +66,6 @@
 "tests/runtime/test_full_pipeline_gpu.py::test_full_pipeline_gpu" = "GPU smoke: a kernel to the GPU's state"
 # Representative rows of the transmon model's golden vectors; the sweep is at level 2.
 "tests/test_transmon_model.py::test_golden[X2@0.5 f01]" = "a qubit frequency at the lower sweet spot"
-"tests/test_transmon_model.py::test_golden[flux_for_f01 X2]" = "the flux that gives a frequency"
 "tests/test_transmon_model.py::test_golden[D4-X2@(0.5000,0.0000) zz]" = "the ZZ of a coupled pair"
 "tests/test_transmon_model.py::test_golden[gate X2_f01_at_half_vs_hellings_hz]" = "the model against a published value of the device"
 # The right export.
@@ -144,6 +143,7 @@
 "tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir" = "the rest of the corpus; test_ir_golden traces all of it at level 0"
 "tests/test_transmon_model.py::test_golden[X2@0.0 f01]" = "a qubit frequency at the upper sweet spot"
 "tests/test_transmon_model.py::test_golden[X2@0.0 alpha]" = "an anharmonicity"
+"tests/test_transmon_model.py::test_golden[flux_for_f01 X2]" = "the flux that gives a frequency"
 "tests/test_transmon_model.py::test_golden[D4-X2@(0.5000,0.0000) j_qq]" = "the exchange of a coupled pair"
 "tests/test_transmon_model.py::test_golden[gate *]" = "the model against the other published values of the device"
 "tests/test_workloads.py::test_workload_compiles_on_the_packed_path" = "the packed path of each workload; the corpus's is at level 0 in test_packed_parity"

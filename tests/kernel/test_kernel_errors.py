@@ -697,45 +697,22 @@ def test_a_pulse_value_in_a_message_is_named_by_what_it_is(body, message, code):
 
 
 @pytest.mark.parametrize(
-    ("body", "call"),
+    ("body", "expression"),
     [
-        (
-            "x = 0.5 * square(8, 0.1)",
-            "(0.5 * waveform): operators do not take waveforms; call wf_scale(",
-        ),
-        (
-            "x = square(8, 0.1) * 0.5",
-            "(waveform * 0.5): operators do not take waveforms; call wf_scale(",
-        ),
-        (
-            "x = square(8, 0.1) + square(8, 0.1)",
-            "(waveform + waveform): operators do not take waveforms; call wf_add(",
-        ),
-        (
-            "x = square(8, 0.1) - square(8, 0.2)",
-            "(waveform - waveform): operators do not take waveforms; call wf_sub(",
-        ),
-        (
-            "x = square(8, 0.1) * square(8, 0.1)",
-            "(waveform * waveform): operators do not take waveforms; call wf_mul(",
-        ),
-        (
-            "x = square(8, 0.1) / 2",
-            "(waveform / 2): operators do not take waveforms; the waveform functions are wf_scale",
-        ),
-        (
-            "x = square(8, 0.1) * d",
-            "(waveform * drive line): operators do not take waveforms; call wf_scale(",
-        ),
+        ("x = square(8, 0.1) + 0.5", "(waveform + 0.5)"),
+        ("x = 0.5 - square(8, 0.1)", "(0.5 - waveform)"),
+        ("x = 2 / square(8, 0.1)", "(2 / waveform)"),
+        ("x = square(8, 0.1) / square(8, 0.1)", "(waveform / waveform)"),
+        ("x = square(8, 0.1) ** 2", "(waveform ** 2)"),
+        ("x = square(8, 0.1) * d", "(waveform * drive line)"),
     ],
 )
-def test_an_operator_on_a_waveform_names_the_function_to_call(body, call):
+def test_an_operator_a_waveform_has_no_function_for_is_refused(body, expression):
     with pytest.raises(CompilationError) as e:
         _named(body).lower(Q[0])
-    assert str(e.value).startswith("cannot trace " + call)
-    # The functions it names exist.
-    for name in re.findall(r"wf_\w+", str(e.value)):
-        assert callable(getattr(pulse.ops, name))
+    assert str(e.value).startswith(f"cannot trace {expression}: a waveform takes no `")
+    takes = "a waveform takes + and - with a waveform, * with a waveform or a number"
+    assert takes in str(e.value)
 
 
 class _Fails:

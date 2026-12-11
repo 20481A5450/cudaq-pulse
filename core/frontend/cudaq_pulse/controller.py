@@ -1097,6 +1097,14 @@ def _digest(text: str) -> str:
     return _blake2b(text.encode(), digest_size=8).hexdigest()
 
 
+def _infinite_waveform(refused: ValueError) -> None:
+    """Raise *refused*, the native walk's refusal of a waveform whose number
+    a value makes infinite (``w / x`` with *x* bound to 0), as the
+    ``InvalidValueError`` it is; return for any other."""
+    if str(refused).startswith("a waveform's "):
+        raise InvalidValueError(str(refused)) from None
+
+
 def _walk(
     lowered: ScheduledKernel,
     values: bool = True,
@@ -1148,49 +1156,53 @@ def _walk(
     module = lowered._concrete()
     off_grid: Sequence[tuple[int, int, int]] = ()
     problems: list[str] = []
-    if summary is not None:
-        repeats, periods = summary
-        with lowered._lock:
-            if own is None:
-                lines, events = module.controller_events(
-                    _PARAMETERS, _AMPLITUDES, slots, repeats, periods, segments, phases
-                )
-            else:
-                ratio = own.ratio
-                lines, events, off_grid, ends = module.controller_events_on(
-                    _PARAMETERS,
-                    _AMPLITUDES,
-                    ratio.numerator,
-                    ratio.denominator,
-                    own.grid,
-                    slots,
-                    repeats,
-                    periods,
-                )
-                for index, end in ends:
-                    events[index]["end_cycles"] = end
-        frames: dict[str, Any] = {}
-    else:
-        # A check (without *values*) needs no value the export cannot name.
-        with lowered._lock:
-            if own is None:
-                lines, events, frames = module.controller_program(
-                    _PARAMETERS,
-                    _AMPLITUDES,
-                    lowered.classical != (),
-                    slots=slots,
-                    exportable=values,
-                )
-            else:
-                ratio = own.ratio
-                lines, events, frames, off_grid = module.controller_program(
-                    _PARAMETERS,
-                    _AMPLITUDES,
-                    lowered.classical != (),
-                    own=(ratio.numerator, ratio.denominator, own.grid),
-                    slots=slots,
-                    exportable=values,
-                )
+    try:
+        if summary is not None:
+            repeats, periods = summary
+            with lowered._lock:
+                if own is None:
+                    lines, events = module.controller_events(
+                        _PARAMETERS, _AMPLITUDES, slots, repeats, periods, segments, phases
+                    )
+                else:
+                    ratio = own.ratio
+                    lines, events, off_grid, ends = module.controller_events_on(
+                        _PARAMETERS,
+                        _AMPLITUDES,
+                        ratio.numerator,
+                        ratio.denominator,
+                        own.grid,
+                        slots,
+                        repeats,
+                        periods,
+                    )
+                    for index, end in ends:
+                        events[index]["end_cycles"] = end
+            frames: dict[str, Any] = {}
+        else:
+            # A check (without *values*) needs no value the export cannot name.
+            with lowered._lock:
+                if own is None:
+                    lines, events, frames = module.controller_program(
+                        _PARAMETERS,
+                        _AMPLITUDES,
+                        lowered.classical != (),
+                        slots=slots,
+                        exportable=values,
+                    )
+                else:
+                    ratio = own.ratio
+                    lines, events, frames, off_grid = module.controller_program(
+                        _PARAMETERS,
+                        _AMPLITUDES,
+                        lowered.classical != (),
+                        own=(ratio.numerator, ratio.denominator, own.grid),
+                        slots=slots,
+                        exportable=values,
+                    )
+    except ValueError as refused:
+        _infinite_waveform(refused)
+        raise
     if own is not None:
         _clocks = _CLOCKS or _load_clocks()
 

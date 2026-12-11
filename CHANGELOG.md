@@ -13,6 +13,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Kernel ops for the derivative, complex factors and acquisitions, and
+  operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
+  `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,
+  `pulse.probe` and `pulse.acquire`; `wf_scale` takes a complex factor (a
+  complex number, a float argument or arithmetic of both), lowered to
+  `complex.create` and `pulse.scale`. `+`, `-`, `*`, `/` and unary `-` on
+  waveforms are the waveform functions, so a DRAG pulse of any shape is
+  `amp * w + 1j * beta * derivative(w)`. `acquire` takes its weights as one
+  complex waveform or a pair `(weights_i, weights_q)`, and returns the
+  measurement result. A kernel and the same program written as an MLIR
+  definition compile to the same bytes. A derivative of a waveform without
+  an exact one, or an acquisition of a probe an `if` chose, is a
+  `CompilationError`. Example: `examples/33_drag_and_custom_readout.py`.
 - **`pulse.probe` and `pulse.acquire`: acquisition windows anchored to a
   probe, with weights and a linear discriminator.** `pulse.probe` plays a
   probe pulse on a readout line and gives a `!pulse.probe`;
