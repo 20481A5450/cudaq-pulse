@@ -297,6 +297,8 @@ How each step is read, on a line several qudits share and across branches
 and loops, is in "How fast a line's output may change" of
 :doc:`../../user_guide/control_systems`.
 
+.. _neutral-atoms-control-electronics:
+
 The control electronics
 -----------------------
 
@@ -396,6 +398,42 @@ names the line:
      drive line 'rydberg' of qudit 0 (line 0): the drive at 0 changes by 1 per ns from idle at its start; the line drives at most 0.01 per ns (DriveLine.max_slew_per_ns)
      drive line 'rydberg' of qudit 0 (line 0): the drive at 0 changes by 1 per ns into idle at its end; the line drives at most 0.01 per ns (DriveLine.max_slew_per_ns)
 
+A backend of these electronics reads the scheduled program: each line,
+the atoms it reaches and the drives and readouts on it. Here from a program
+without a move, which spots one atom, then lights all four and images
+them:
+
+.. literalinclude:: ../../../examples/neutral_atom/control_electronics.py
+   :language: python
+   :start-after: # [start export]
+   :end-before: # [end export]
+
+.. code-block:: text
+   :class: output
+
+   line 0: drive   reaches [2]
+   line 1: drive   reaches [0, 1, 2, 3], broadcast
+   line 2: readout reaches [0, 1, 2, 3], the tone of atom 0
+   line 3: readout reaches [0, 1, 2, 3], the tone of atom 1
+   line 4: readout reaches [0, 1, 2, 3], the tone of atom 2
+   line 5: readout reaches [0, 1, 2, 3], the tone of atom 3
+   kind     line  start length
+   drive       0      0    800
+   drive       1    800    800
+   readout     2   1600  10000
+   readout     3   1600  10000
+   readout     4   1600  10000
+   readout     5   1600  10000
+
+The global laser's pulse is one event on one line, the modulator's one
+radio-frequency channel, whatever the number of atoms. The camera is one
+line with a tone per atom: a backend reads each atom's region from its
+tone and takes one exposure for the four readouts that start together. The
+spot is a line of the one atom it reaches; the export numbers lines and
+does not carry their names, so a backend tells a spot from another line of
+the same atom by the line it is on. Lowering such a program to the
+instructions of a sequencer is :doc:`../../tutorials/control_electronics`.
+
 What the library does not state yet:
 
 - a deflector line that several atoms share and that also shares atoms
@@ -405,7 +443,9 @@ What the library does not state yet:
   deflector makes at once;
 - one name for the spots of every atom: each line has a name of its own;
 - an export of a move: ``/1`` and ``/2`` have no event for one, so a backend
-  of an atom array reads its moves from the scheduled program itself.
+  of an atom array reads its moves from the scheduled program itself;
+- a line's name in the export: a backend sees line numbers, the atoms
+  each line reaches and whether it is broadcast.
 
 How it maps onto the library
 ----------------------------
