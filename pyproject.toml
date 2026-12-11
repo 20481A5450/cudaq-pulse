@@ -237,6 +237,7 @@ test-sources = [
     "benchmarks/perf_gate/cases.py",
     "benchmarks/classical/classical_calls.py",
     "examples/transmon/transmon_surface17_surface_code_cycle.py",
+    "examples/transmon/transmon_surface17_memory_gadgets.py",
 ]
 test-command = [
     # In a second, before the long run: the copy holds every file listed.
