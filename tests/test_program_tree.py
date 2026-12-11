@@ -892,6 +892,10 @@ class Recorder:
         compiler.ScheduledKernel.__init__ = recording
 
     def check(self, module: Any) -> None:
+        # A pulse on a coupling line is a node of its qudits in the site
+        # tree, which tests/test_coupling_* compare: not here.
+        if any(line[0] == "coupling" for line in read(module).tree()[0]):
+            return
         self.modules += 1
         try:
             lines, nodes, _ = agree(module)
