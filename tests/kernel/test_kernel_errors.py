@@ -41,6 +41,16 @@ def test_swapped_line_and_tone_from_the_friction_log():
         ("drive(r, square(8, 0.1))", r"argument 1 must be a drive line, got a readout line"),
         ("readout(d, square(8, 0.1))", r"argument 1 must be a readout line, got a drive line"),
         (
+            "drive(square(8, 0.1), d)",
+            r"drive\(\): argument 1 must be a drive line, got a waveform; "
+            r"the line comes first: drive\(line, waveform\)(\n|$)",
+        ),
+        (
+            "readout(square(8, 0.1), r)",
+            r"readout\(\): argument 1 must be a readout line, got a waveform; "
+            r"the line comes first: readout\(line, waveform\)(\n|$)",
+        ),
+        (
             "wait(d.tone, 8)",
             r"wait\(\): argument 1 must be a drive line or readout line, got a tone",
         ),
