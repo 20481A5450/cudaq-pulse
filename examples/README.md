@@ -54,7 +54,7 @@ it.
 | [`32_qutrit_second_line.py`](32_qutrit_second_line.py) | A qutrit with two named drive lines, the second on its 1-2 transition with its own Rabi rate: the two lines in the export and the 1-2 Rabi oscillation | CPU, simulates |
 | [`29_waveform_envelopes.py`](29_waveform_envelopes.py) | The samples each built-in envelope plays, from `sample_waveform`, printed and plotted | CPU |
 | [`neutral_atom/drive_line_slew.py`](neutral_atom/drive_line_slew.py) | A drive line that limits how fast its output may change: a square pulse refused at compile time, a Gaussian of the same area kept | CPU |
-| [`neutral_atom/control_electronics.py`](neutral_atom/control_electronics.py) | An atom array's electronics as lines of one controller: the global Rydberg laser, a deflector's spots, moving tweezers and the camera, and the schedule they execute | CPU |
+| [`neutral_atom/control_electronics.py`](neutral_atom/control_electronics.py) | An atom array's electronics as lines of one controller: the global Rydberg laser, a deflector's spots, moving tweezers and the camera, the schedule they execute and what a backend reads | CPU |
 | [`transmon/transmon_surface17_multiplexed_readout.py`](transmon/transmon_surface17_multiplexed_readout.py) | One readout feedline shared by four qudits: the tones it plays at once, and its tone slots in the controller export | CPU |
 
 ## Calibrate a device
@@ -109,6 +109,7 @@ say "simulates".
 | [`transmon/transmon_surface17_rabi.py`](transmon/transmon_surface17_rabi.py) | Rabi drive on the 17-qubit transmon quantum system | CPU |
 | [`transmon/transmon_surface17_evolve_gpu.py`](transmon/transmon_surface17_evolve_gpu.py) | `pulse.simulate(..., backend="gpu")` | GPU: Linux, an NVIDIA GPU and the `[cu12]` or `[cu13]` extra |
 | [`transmon/transmon_surface17_full_pipeline.py`](transmon/transmon_surface17_full_pipeline.py) | Each stage of the lowering: Pulse, QOp and LLVM IR | CPU |
+| [`33_driven_oscillator_with_loss.py`](33_driven_oscillator_with_loss.py) | A driven linear mode that loses photons, its photon number against the closed form, and how many levels it needs | CPU, simulates |
 | [`cat/storage_mode_displacement.py`](cat/storage_mode_displacement.py) | A storage mode of 30 levels driven into a coherent state, and its photon number read out | CPU, simulates |
 | [`cat/storage_mode_loss.py`](cat/storage_mode_loss.py) | Single-photon loss keeps a coherent state pure and coherent | CPU, simulates |
 | [`cat/dispersive_shift.py`](cat/dispersive_shift.py) | The dispersive shift of a mode by a transmon, against an exact diagonalization | CPU, simulates |
