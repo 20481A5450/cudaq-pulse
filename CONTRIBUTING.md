@@ -505,15 +505,18 @@ plus the first compile in a process, binding and specializing new values,
 `submit()`, the controller and emulator exports, the setup of a
 simulation, `pulse.load` of Pulse MLIR (a calibration database's shot of
 calls under `asap` and under `rcp` with one drive at a time, and a kept
-loop with a measured `if`) and a `rebind` of a loaded program's
-amplitude. It compares each case with
+loop with a measured `if`), a `rebind` of a loaded program's
+amplitude, and a small job's first idle replacement in a process (the
+modules and classes it loads, its first traces of a fill). It compares each
+case with
 `benchmarks/baselines/perf_gate.json` on two measures:
 
 - **Instructions** executed per repetition, counted by Valgrind's Callgrind
   on Linux x86-64: the median of 11 runs, each from a starting state of its
   own (the type version tag counters moved on and memory allocated before
   the package is imported, `starting_state` in `cases.py`). Every case but
-  `first_compile` runs at least 60 times first and starts from settled
+  `first_compile` and `first_idle_replacement`, which count a first time,
+  runs at least 60 times first and starts from settled
   allocator state, so that a change elsewhere in the package does not move
   a case it does not touch. A case fails at more than 0.4% above its baseline. It
   also fails at more than 1% below, so that a speedup is recorded in the

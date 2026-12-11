@@ -1783,6 +1783,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A small job's first run in a process does less work.** An idle
+  replacement with no control system no longer imports the control
+  systems' module. Each operation an idle replacement's trace records reads
+  where the innermost kernel is, not every frame being traced, so traces
+  that fill idle windows (and the compiles that run them) take less time.
+  What every program, schedule, export and error says is unchanged. The perf
+  gate counts a new case, `first_idle_replacement`: a small job's first
+  idle replacement in a process, never warmed.
+- **An idle replacement traces each fill once per qudit and window length.**
+  A fill not aligned at its window's start was traced twice in each window,
+  once to learn its length and once to write it, and a window of a length
+  the same qudit had already been filled at was traced again. The calls a
+  fill's trace gives the program are now recorded, and written again for
+  the next window of that qudit and length (and, for a staggered rule, its
+  colour) in the same trace. A fill that drives or waits on another
+  qudit's line, calls something that may give another result each time
+  (`next()`, a list's methods, a function of its own), reads a global or
+  captured value that can change (a list, a dict), sets one, or does
+  anything but give the program those calls is traced each time, as
+  before; and after the program calls a function of its own (which may
+  rebind what a fill reads), every fill is traced again. Every program is
+  the one tracing the fill each time gives.
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
