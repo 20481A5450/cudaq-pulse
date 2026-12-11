@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import sys
 import threading
 import types
 from bisect import bisect_left, bisect_right
@@ -200,9 +201,15 @@ class FillSites:
         """Record what *builder* is given from here on; returns the tracer
         to trace with, which is *tracer* (or the one *builder*'s sample
         rates take) and notes the points between statements."""
-        from .kernel._emitter import tracing_frames
+        from .kernel._emitter import PulseIREmitter
         from .kernel.ir_builder import is_symbolic
         from .kernel.packed_ir_builder import _SITE
+
+        # The tracer's main function: its innermost frame is tracing the
+        # instruction an op is written for (a Site's ``at``), the only one
+        # read, as in ``Sites``.
+        loop = PulseIREmitter._loop.__code__
+        getframe = sys._getframe
 
         # A kernel is traced again when a float parameter turns out to set
         # a length: the record starts over with each trace.
@@ -288,7 +295,14 @@ class FillSites:
                     for result in results:
                         if result.vtype == "measurement":
                             self.reads.append((mark, self.inserting, operands[0].chan, result.vid))
-            site = Site(kind, mark, scope, tracing_frames(), cycles, enter, number)
+            frame: types.FrameType | None = getframe(1)
+            while frame is not None and frame.f_code is not loop:
+                frame = frame.f_back
+            at = None
+            if frame is not None:
+                local = frame.f_locals
+                at = (local["prog"], local["pc"] - 1)
+            site = Site(kind, mark, scope, at, cycles, enter, number)
             log.append(site)
             # The op's number travels with it in the packed buffer, so the
             # module is built with it, before any pass runs.
