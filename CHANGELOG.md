@@ -2047,6 +2047,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contexts' threads; a load now runs that work in order on the thread that
   calls it, so that it does the same work in every run. What `load` accepts,
   refuses and returns is unchanged.
+- **`register_quantum_system` refuses a factory that cannot take the text
+  after the colon, with `pulse.InvalidTypeError`.** A factory of no arguments
+  was accepted and failed only when the system was first asked for, with
+  Python's own `TypeError` naming neither the system nor the rule. A factory
+  whose signature cannot be read is still accepted, and a `TypeError` that a
+  factory raises itself is not rewrapped. Its docstring now says that
+  registering a taken name, a shipped one included, replaces it, and has an
+  Example (#872).
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
