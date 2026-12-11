@@ -371,6 +371,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `"line_delays"`. Still refused: calls in a program with a longest
   duration.
 
+- **`ScheduledKernel.rebind_definitions(definitions)`: a recalibrated gate in
+  a loaded program.** A program loaded with `schedule=` takes new
+  definitions by the names its calls run as definitions (`{"x": text}`; a
+  function the module holds itself is refused, as `load` refuses one that
+  is not the function its definition makes) and gives a new program, with
+  its values as they are and its policy, equal to a fresh `pulse.load` with
+  the new definitions (the same events, export and text) under every
+  policy. The module is not read again: the first swap reads it once, the
+  program and the programs its swaps and rebinds keep that read, and a swap
+  makes the functions of the changed definitions alone. A definition with
+  the timing of the one it replaces (a new shape, amplitude, phase or
+  frequency) keeps every call where it is: nothing is scheduled again, the
+  calls are written out again in the schedule a swap of the program kept.
+  One that changes a length schedules the program again. A loop that
+  states its period keeps it, a shorter round padded and a longer one
+  refused naming the loop ("states a period of 72 cycles, and one round of
+  it needs 88 with the new 'x' (16 more)"); every other loop's rounds, and
+  what follows them, take the time the new definitions need, and a swap
+  back gives the program again. A loop of 1e8 rounds swaps a definition
+  with the work of one of 100. A program loaded without `schedule=`, and a
+  compiled kernel, are refused. Two perf gate cases measure it on the
+  gate's loaded shot: `rebind_definitions_same_timing` and
+  `rebind_definitions_length`.
+
 - **`ScheduledKernel.timing.loops`: what each kept loop takes.** One
   `cudaq_pulse.compiler.LoopTiming` per loop a program keeps as a loop, outer
   loops first in program order: its `trips`, the most cycles one round
@@ -967,6 +991,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the stills of its decoder animation and its two memory gauges. A test
   fails when a figure has no card in its group, or a card links a section
   without its figure or shows another figure's still.
+- **Reference for an oscillator of many levels.** The API reference's
+  "An oscillator of many levels" lists, for `OscillatorModel`, every field of
+  a qudit and coupling the simulator reads, its unit and what the simulator
+  does with it, and shows how to choose the levels and check them, with the
+  real output of the new example `examples/33_driven_oscillator_with_loss.py`:
+  a linear mode driven on resonance while it loses photons, whose photon
+  number and level populations follow the closed form. The simulation page
+  has a subsection "An Oscillator of Many Levels" (choosing the levels, the
+  closed forms the physics tests check, the entries of the density matrix as
+  the levels grow), and the glossary the words the oscillator and cat-qubit
+  pages use (storage mode, buffer, two-photon exchange, photon-number
+  parity, truncation and others).
 - **An `if` tests a number that several measurement results chose.** A number the arms of measurement-conditioned ifs or conditional expressions set (`lo = 1 if s0 else 0`, `hi = 2 if s1 else 0`) already took part in arithmetic and in pulse ops, and an `if` on it compiled where one result alone decided it; a test that depends on two or more results, such as `if lo + hi == 2:`, raised `CompilationError` ("would depend on more than one measurement"). It now compiles: the test is evaluated while the kernel traces for each combination of outcomes, and the `if` is traced as the nested ifs on the results that the same condition written on them gives (`if not s0 and s1:`), with the same IR, schedule and export for a single test. A result is not tested where the test comes out the same whichever way it went, given the results tested before it (`lo + hi >= 2` tests `s1` alone). An `if` / `elif` chain or a `match` on such a number tests each result once on the way to an arm: eight arms on a register of three results are eight conditional arms of three tests each. The controller export gains no term: every condition is `is_set` of one readout, as before. What such a number takes is what Python computes on each of its values: `+`, `-`, `*`, `/`, `//`, `%`, `**`, unary minus, `abs`, `min`, `max`, `int`, `float`, `round`, `divmod`, `str`, `isinstance`, pure functions such as `math.sqrt`, methods of the values, the six comparisons and `is`, on ints and floats; `&`, `|`, `^`, `~`, `<<` and `>>` on ints and bools (`if (lo + hi) & 2:`), which raised `CompilationError` or a `TypeError`; `in` and `not in` against a tuple, list, set, frozenset, dict or range of numbers known when the kernel traces (`if lo + hi in (1, 2):`), which raised a `CompilationError` that printed internal names; `and`, `or` and conditional expressions of such numbers; and a test kept in a name, negated, or combined with `and`, `or` and `not`. What Python raises for, for any combination of outcomes, is a `CompilationError` that names the kernel line and the combination by the readouts' numbers, where a bare `ZeroDivisionError`, `OverflowError` or `ValueError` escaped: a division by zero, an overflow, `int()` of a NaN; so are a float in a bitwise operation, a negative shift count, `~` of a bool, and an integer of more than 4,194,304 bits from `**`, `pow()` or `<<`. Such a number has no hash and no text while the kernel traces: as a member of a set or a key of a dict, in a lookup in one, in an f-string or under `%s`, and under `type()`, it gave a constant answer about the tracer's own value (`1 in {lo, hi}` and `str(n) == "2"` were always false) and is now a `CompilationError`, except `str(n)` and `format(n)`, which are the text of each value. The limit of 64 combinations of outcomes per number is unchanged (six results where every combination counts), one operation on three or more such numbers is evaluated for at most 4,096 combinations of their values, and a test that also depends on the answer of a classical call is refused as before. Numbers chosen in two loops that are not one inside the other do not combine, also where a tuple, a list or a conditional expression holds them: that is a `CompilationError`, where an amplitude made from both failed in lowering with a `RuntimeError`.
 - **`summary(program)` and `summary(compiled, *args)`: what a schedule
   takes of each resource, as plain data.** `from cudaq_pulse.summary import
@@ -2629,6 +2665,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for the second wait acted during the first too, and every later pulse on
   the tone had the wrong phase. The waits now stay as they are, and the
   change is made after the first.
+- **`get_calibration` derives an unpublished amplitude at the Rabi rate the
+  simulator drives with.** It left out the transition's matrix element, so
+  a 1-2 `X` published without an amplitude on a transmon turned by sqrt(2)
+  pi, and it read the drive scale only from the drive, so next to a
+  published `X` amplitude an `X90` without one turned by about 0.66 pi / 2.
+  It now divides by sqrt(upper) on a ladder's transition (a qudit with a
+  carrier per transition keeps 1) and takes the drive scale that
+  `drive_amplitude_scale` gives.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
@@ -2763,6 +2807,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   template name, now raises `NotFoundError` naming the key and the functions
   called, with the closest one as a hint, before anything is simulated. A
   program with no classical call still accepts any mapping.
+- **First compiles of one kernel from several threads no longer fail with
+  `AttributeError` on free-threaded CPython.** When the trace of a kernel
+  first asked for the line of a runtime qudit, it added an attribute to the
+  kernel while other threads could be compiling it. On free-threaded
+  CPython 3.14 adding an attribute moves an object's attributes out of its
+  inline values, and a `compile` running meanwhile could, rarely, find none
+  of them: `'Kernel' object has no attribute '_dispatcher_type'`. A kernel
+  and its dispatchers now have from the start every attribute set on them
+  later (lines asked, `loop_exit=` twins, pickling, line tables), so those
+  writes only replace values. Calls are unchanged.
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already
@@ -3457,6 +3511,35 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   quantum system that lacks a carrier below them. A process forked while
   another thread makes tables makes its own lock and tables and does not
   wait for that thread.
+- **A loop of no rounds leaves nothing in a program that keeps its loops.**
+  With `unroll_threshold=0` or `loop_exit="run_out"`, `for i in range(0):`
+  (or any range that comes to no rounds, such as `range(n)` with `n` given
+  as 0 at the call) stayed in the program as a loop of no rounds with its
+  body. The program then listed the lines only that body uses, in the
+  schedule and in both controller exports, and numbered the other lines
+  after them: a readout on line 1 beside a drive line that nothing runs on,
+  where the same kernel at the default options has the readout on line 0
+  and lists one line. A line the body acquired was acquired ahead of the
+  loop, so a simulation held that line's qudit. A body that made a
+  measurement result again under a name had the result leave the loop, or
+  the `if` around it, as a value of its own: such a program was refused by
+  the controller export, and inside an arm of an `if` on a measurement its
+  simulation failed with `cannot evaluate this branch condition from
+  measurement outcomes`. Nothing of such a loop is in the program now: it
+  compiles to the module the loop written out gives, byte for byte, under
+  every schedule, and every name the body binds holds after it what it
+  held before it (an `else:` block of the loop runs, as in Python). The
+  pulses a program drives, and their times, are as before; the events it
+  lists can differ where such a loop stood between two equal drives on one
+  line: two drives of 16 cycles on either side of it, listed as two events
+  before, are listed as one drive of 32 cycles, as without the loop. A loop
+  with rounds is compiled as before. The body of such a loop is no longer
+  traced under these options, as it is not at the default ones: what a
+  trace of it did while the kernel compiled no longer happens (a `print`, a
+  second read of a property), and a kernel that was refused for what the
+  trace of that body met (a subscript of an empty list, a name bound
+  nowhere, an `if m: break` on a measurement without `loop_exit=`) now
+  compiles.
 - **A loop kept rolled leaves a second holder of a result the value it had
   before the loop.** After `m0 = readout(...)` and `a = m0`, a loop whose
   body tests `a` and ends with `m0 = readout(...)` tested, from its second
