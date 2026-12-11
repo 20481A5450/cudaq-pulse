@@ -131,18 +131,18 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
     wanted = " or ".join(_TYPE_WORDS[t] for t in want)
     message = f"{fname}(): argument {index + 1} must be a {wanted}, got {_describe(value)}"
     vtype = value.vtype if value.__class__ is IRValue else None
-    play = fname in ("drive", "readout")
+    line_op = fname in ("drive", "readout")
     fix = ""
-    if play and index == 0 and vtype == "tone":
+    if line_op and index == 0 and vtype == "tone":
         fix = (
             f"the line comes first and the tone by keyword: {fname}(line, waveform) "
             f"or {fname}(line, waveform, tone=tone)"
         )
-    elif play and index == 0 and vtype == "waveform":
+    elif line_op and index == 0 and vtype == "waveform":
         fix = f"the line comes first: {fname}(line, waveform)"
-    elif play and index == 2 and vtype in _LINE_TYPES:
+    elif line_op and index == 2 and vtype in _LINE_TYPES:
         fix = f"pass a tone, such as line.tone, not a line: {fname}(line, waveform, tone=tone)"
-    elif play and vtype in _LINE_TYPES:
+    elif line_op and vtype in _LINE_TYPES:
         fix = "drive() takes a drive line and readout() a readout line"
     elif vtype == "qref" and want in (
         ("drive_line",),
@@ -238,12 +238,13 @@ def unexpected_keyword(
     return None
 
 
-def play_arity_error(fname: str, count: int) -> CompilationError:
+def line_op_arity_error(fname: str, count: int) -> CompilationError:
     """The error for *fname* (drive or readout) given *count* positional arguments."""
     message = (
         f"{fname}() takes a line and a waveform, and a tone only by keyword: "
-        f"{fname}(line, waveform) plays on the line's own tone, line.tone, and "
-        f"{fname}(line, waveform, tone=tone) on another; got {count} positional arguments"
+        f"{fname}(line, waveform) runs on the line's own tone, line.tone, and "
+        f"{fname}(line, waveform, tone=tone) on another; got {count} positional "
+        f"argument{'' if count == 1 else 's'}"
     )
     return CompilationError(message, code="wrong_argument")
 
