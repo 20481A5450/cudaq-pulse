@@ -162,8 +162,13 @@ takes one size is declared with it, as ``table`` is. Calling an external
 function in Python is an error that says to give it a handler.
 
 The latency has a minimum, a nominal value and a maximum. The scheduler
-budgets the maximum. Simulation and emulation use a triangular distribution
-over ``[min, max]`` with its mode at the nominal value. ``latency_mode``
+budgets the maximum.
+In simulation, the answer of a call taken with a timeout is in time
+with the probability that a triangular distribution over ``[min, max]``,
+with its mode at the nominal value, gives the timeout;
+without shots and without ``latency_branching=True``, it is in time when the nominal value is.
+Emulation does not read these values:
+an answer's latency there is the transport's and the service's, as below. ``latency_mode``
 chooses what happens when an answer could be late: ``"bounded"`` (the
 default) trusts the maximum, ``"timeout"`` gives up after ``timeout_ns``, and
 ``"blocking"`` stops the lines that wait for the answer until it arrives

@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse.backends import IncompatibleBackendError
 from cudaq_pulse.controller import FORMAT
 
 __all__ = ["ToyBackend", "ToyResult"]
@@ -50,13 +51,17 @@ class ToyBackend:
 
     def emit(self, program: Mapping[str, Any]) -> str:
         if program.get("format") != FORMAT:
-            raise ValueError(f"expected a {FORMAT} program, got {program.get('format')!r}")
+            raise IncompatibleBackendError(
+                f"expected a {FORMAT} program, got {program.get('format')!r}"
+            )
         lines = []
         for event in program["events"]:
             if event["kind"] in ("wait", "sync"):
                 continue
             if event["kind"] not in ("drive", "readout") or event["conditions"]:
-                raise ValueError(f"the toy controller cannot play {event['kind']} event {event}")
+                raise IncompatibleBackendError(
+                    f"the toy controller cannot play {event['kind']} event {event}"
+                )
             amplitude = event["amplitude"] or {"re": 0.0}
             lines.append(
                 f"{event['line']} {event['start_cycles']} {event['kind']} "
