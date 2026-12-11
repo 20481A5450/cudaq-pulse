@@ -97,6 +97,12 @@ std::unique_ptr<mlir::Pass> createPulseExpandCallsPass();
 /// runs any more are erased. With `callSites`, each copied op's
 /// location names the call (for pulse-verify's diagnostics).
 mlir::LogicalResult expandCalls(mlir::ModuleOp module, bool callSites);
+/// expandCalls(module, false) for the loader: in a module that holds a
+/// coupling line, each pulse.drive_baseband written out of a call of `entry`
+/// holds pulse.from_call (kFromCallAttr), the definition the call runs and
+/// the call's rank among the entry's calls of it.
+mlir::LogicalResult expandCallsMarked(mlir::ModuleOp module,
+                                      mlir::Operation *entry);
 
 /// pulse-verify's check of a module with placed pulse.call ops: each callee
 /// keeps the rules for one, no call runs back into itself, and the program
