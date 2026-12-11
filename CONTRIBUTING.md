@@ -30,7 +30,8 @@ its description) holds that issue too.
 Please open a pull request, a draft is fine, within 7 days of taking an
 issue. An issue held for 7 days without one is released so someone else can
 pick it up; you can `/take` it again if you are still on it. Maintainers are
-not limited.
+not limited. Pull requests opened before these limits started (10 December
+2026) are reviewed and merged as usual, whatever they hold.
 
 ## Prerequisites
 
