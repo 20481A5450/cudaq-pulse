@@ -769,6 +769,8 @@ def sample_waveform(
 
     Example::
 
+        from cudaq_pulse.controller import sample_waveform
+
         @pulse.kernel
         def one_drive(qudit):
             drive(get_drive_line(qudit), gaussian(40, 0.2, 10))
