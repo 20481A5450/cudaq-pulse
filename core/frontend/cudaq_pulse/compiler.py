@@ -401,7 +401,7 @@ class _MachineModel:
         for controller in held:
             if controller.max_program_duration is not None:
                 object.__setattr__(self, "_longest", True)
-            if controller.max_instructions is not None:
+            if controller.max_instructions is not None or controller._programs:
                 object.__setattr__(self, "_counts_instructions", True)
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -909,6 +909,14 @@ class ScheduledKernel:
         # What exporting each controller's part shares, until every part is
         # exported (``controller._Parts``); unset until the first export.
         "_export_parts",
+        # A program split into the programs its controller runs one after
+        # another (``programs``): them, and the cycle each starts at in this
+        # one; unset for a program that is not split.
+        "_programs",
+        # What a loaded module was loaded from (``load``'s arguments, or
+        # their ``_load._Read`` with the state its rebinds share); unset for
+        # a compiled one.
+        "_loaded_from",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -929,6 +937,8 @@ class ScheduledKernel:
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
     _export_parts: _Parts
+    _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
+    _loaded_from: Any
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
     _takes_kept: ClassVar[bool] = False
@@ -1212,6 +1222,31 @@ class ScheduledKernel:
         pipeline = MLIRPipeline()
         text = pipeline.run_pulse_to_qop(self.mlir())
         return text if level == "qop" else pipeline.run_qop_to_cudm(text)
+
+    @property
+    def programs(self) -> tuple[ScheduledKernel, ...]:
+        """The programs the controller runs, one after another in one shot:
+        this program alone, or, where it holds more instructions than a
+        line of its controller does (``Controller.max_line_instructions``)
+        and the controller runs a shot as several programs (``Shot``), the
+        programs it was split into, each a program of its own (exported,
+        simulated and printed as any) that starts at cycle 0. Program k
+        plays what this one plays from its cycle ``program_starts[k]``;
+        the controller waits ``Shot.program_gap`` between them."""
+        try:
+            pieces: tuple[ScheduledKernel, ...] = self._programs[0]
+        except AttributeError:
+            return (self,)
+        return pieces
+
+    @property
+    def program_starts(self) -> tuple[int, ...]:
+        """The cycle of this program each of ``programs`` starts at."""
+        try:
+            starts: tuple[int, ...] = self._programs[1]
+        except AttributeError:
+            return (0,)
+        return starts
 
     @property
     def duration(self) -> Time:
@@ -1548,6 +1583,55 @@ class ScheduledKernel:
         from ._named_values import rebind
 
         return rebind(self, values)
+
+    def rebind_definitions(self, definitions: Mapping[str, str]) -> ScheduledKernel:
+        """This program with the gates *definitions* names running their new
+        definitions: a new program, and the program itself when *definitions*
+        is empty or gives each name the definition it runs. The program it is
+        called on is unchanged.
+
+        *definitions* maps a name the program's module calls
+        (``pulse.call @x`` is ``"x"``) to a definition in the form of
+        ``QuantumSystem.mlir_definitions``: the text of a module of one
+        scheduled ``func.func`` of qudits and values. A program from
+        ``load(schedule=...)`` takes it for a name its calls run as a
+        definition; a function the module holds itself is not swapped, as
+        ``load`` runs a module function of a definition's name only where
+        it is the function the definition makes.
+
+        The result is the program a fresh ``load`` with the new definitions
+        gives, with the program's arguments, its values as they are now and
+        its policy (and, where that policy places past a controller's
+        limits, the policy that keeps to them): the same events, export and
+        text. A loop that states its period (``pulse.period_cycles`` on its
+        ``scf.for``) keeps it, a shorter round padded to it and a longer one
+        refused, naming the loop; every other loop's rounds, and what
+        follows them, take the time the new definitions need. A swap back
+        to the old definitions gives the program again.
+
+        The module is not read again: the first swap reads it once, and the
+        program and the programs its swaps and rebinds give keep that read;
+        each swap makes the functions of the changed definitions alone. A
+        new definition with the timing of the one it replaces (the same
+        operations on the same lines, at the same starts and lengths; what
+        a drive plays, a phase and a frequency may change) leaves every call
+        where it is: the program is not scheduled again where a swap of the
+        program, or of a program its swaps gave with the same lengths and
+        policy, kept the schedule. Any other swap schedules the program
+        again, as ``rebind`` does for a value that sets a length.
+
+        A mapping of something else than names to texts is an
+        ``InvalidTypeError``, a name the module does not call an
+        ``InvalidValueError``, and a definition that is not one, that
+        takes other values than its calls pass, or of a name the module
+        holds a function of, a ``CompilationError``. A
+        program whose module came scheduled (``load`` without *schedule*)
+        is a ``CompilationError``, a program that holds no call an
+        ``InvalidValueError``, and a compiled kernel, which writes the
+        kernels it calls in place, an ``UnsupportedError``."""
+        from ._rebind_definitions import rebind_definitions
+
+        return rebind_definitions(self, definitions)
 
     # Read-only: a copy is the module itself.
     def __copy__(self) -> ScheduledKernel:
@@ -1987,6 +2071,10 @@ def _build(
     # length, and again with each call's values; a module with a waveform
     # whose length one sets is scheduled only with each call's values.
     t0 = time.perf_counter()
+    if machine._line_delays and role is None:
+        # A compile for other line delays schedules this trace again
+        # (with_line_delays): from the module before scheduling.
+        module.keep_unscheduled()
     try:
         module.schedule(*schedule_args)
     except Exception as e:
@@ -2670,6 +2758,18 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
 
                 violations = joined(violations, over)
         exact = exact and known
+        if violations and machine._counts_instructions:
+            # Too long for its lines: as programs that each fit, where the
+            # controller runs several in one shot (_program_pieces).
+            from ._program_pieces import split
+
+            pieces, given = split(lowered, limits, system, violations)
+            if pieces is None:
+                violations = given
+            else:
+                # given: the cycle each starts at.
+                lowered._programs = (pieces, tuple(given))
+                violations = []
         if violations:
             raise _limit_error(lowered, violations)
     if exact:
@@ -2931,9 +3031,9 @@ def compile[**P](
         unrolled while tracing when n times the number of calls in its body
         is at most this, and emitted once as a rolled loop otherwise. By
         default the kernel's own ``unroll_threshold=``, else 8. A
-        non-negative ``int``; 0 never unrolls, so every such loop stays
-        rolled, even one of no or one iteration. Either way the
-        program, its schedule and its simulation are the same.
+        non-negative ``int``; 0 never unrolls, so every such loop of one
+        round or more stays rolled (one of no rounds is no loop). Either
+        way the program, its schedule and its simulation are the same.
     unit_warnings:
         Issue a ``UnitWarning`` at each kernel line that gives a time
         without units (a bare number as a duration, a wait, or a pulse's

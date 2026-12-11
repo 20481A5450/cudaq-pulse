@@ -272,7 +272,7 @@ def get_coupling_line(*qudits: Any) -> Line:
 
 
 def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
-    """Play a waveform on a drive line, or on a coupling line.
+    """Drive a waveform on a drive line, or on a coupling line.
 
     Example::
 
@@ -287,12 +287,12 @@ def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
     Args:
         line: Drive line from ``get_drive_line()``, or coupling line from
             ``get_coupling_line()``.
-        waveform: Waveform envelope to play (e.g. from ``gaussian()``); on
+        waveform: Waveform envelope to drive (e.g. from ``gaussian()``); on
             a coupling line, a real one.
-        tone: The tone to play it at; by default the line's own,
+        tone: The tone to drive it at; by default the line's own,
             ``line.tone``. Another transition's, ``line.tones[(1, 2)]``,
             or another line's tone retunes the drive. A coupling line
-            plays at baseband and takes none.
+            is driven at baseband and takes none.
     """
     _require_context("drive")
 
@@ -313,7 +313,7 @@ def readout(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Meas
     Args:
         line: Readout line from ``get_readout_line()``.
         waveform: Readout waveform envelope.
-        tone: The tone to play it at; by default the line's own,
+        tone: The tone to read out at; by default the line's own,
             ``line.tone``.
 
     Returns:
@@ -404,10 +404,10 @@ if TYPE_CHECKING:
 
 
 def shift_phase(tone: Tone, phase: Numeric) -> Tone:
-    """Advance a tone's frame phase: a virtual Z rotation by *phase*.
+    """Advance a tone's phase: a virtual Z rotation by *phase*.
 
-    Following McKay et al., PRA 96, 022330 (2017), a pulse played after it
-    turns about an axis rotated by ``-phase``.
+    Following McKay et al., PRA 96, 022330 (2017), a pulse on the tone after
+    it turns about an axis rotated by ``-phase``.
 
     Example::
 
@@ -425,7 +425,7 @@ def shift_phase(tone: Tone, phase: Numeric) -> Tone:
 
 
 def set_phase(tone: Tone, phase: Numeric) -> Tone:
-    """Set the frame phase of a tone, with the sign of ``shift_phase``.
+    """Set the phase of a tone, with the sign of ``shift_phase``.
 
     Example::
 
@@ -489,6 +489,13 @@ def gaussian(duration: Numeric, amplitude: Numeric, sigma: Numeric) -> Waveform:
     *duration*, with no offset subtracted: with ``duration = 4 * sigma`` it
     starts and ends at about 14% of *amplitude*.
 
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
             (``20 * pulse.ns``).
@@ -504,6 +511,13 @@ def gaussian(duration: Numeric, amplitude: Numeric, sigma: Numeric) -> Waveform:
 
 def square(duration: Numeric, amplitude: Numeric | complex | Sequence[float]) -> Waveform:
     """Create a flat-top (square) envelope waveform.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, square(40 * pulse.ns, 0.3))
 
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
@@ -526,6 +540,13 @@ def drag(duration: Numeric, amplitude: Numeric, sigma: Numeric, beta: Numeric) -
     a transmon with anharmonicity ``alpha`` is smallest near
     ``beta = -1 / alpha``, with ``alpha`` in radians per clock cycle.
 
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, drag(40 * pulse.ns, 0.3, 10 * pulse.ns, 0.1 * pulse.ns))
+
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
             (``20 * pulse.ns``).
@@ -546,6 +567,13 @@ def cosine(duration: Numeric, amplitude: Numeric) -> Waveform:
     The envelope is ``amplitude * (1 - cos(2 * pi * t / duration)) / 2``
     at time ``t`` from the start of the pulse. It starts at 0, peaks at
     *amplitude* in the middle, and returns to 0 at the end.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, cosine(40 * pulse.ns, 0.3))
 
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
@@ -568,6 +596,13 @@ def tanh_ramp(duration: Numeric, amplitude: Numeric, sigma: Numeric) -> Waveform
     ``amplitude * (1 - tanh(duration / (2 * sigma))) / 2`` at the start to
     ``amplitude * (1 + tanh(duration / (2 * sigma))) / 2`` at the end: with
     ``duration = 4 * sigma``, about 2% and 98% of *amplitude*.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, tanh_ramp(40 * pulse.ns, 0.3, 10 * pulse.ns))
 
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
@@ -599,6 +634,13 @@ def gaussian_square(
     ``amplitude * exp(-(t - (duration - edge))**2 / (2 * sigma**2))``
     after that. It starts and ends at
     ``amplitude * exp(-edge**2 / (2 * sigma**2))``.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, gaussian_square(40 * pulse.ns, 0.3, 5 * pulse.ns, 20 * pulse.ns))
 
     Args:
         duration: Total pulse duration: an int number of clock cycles, or
