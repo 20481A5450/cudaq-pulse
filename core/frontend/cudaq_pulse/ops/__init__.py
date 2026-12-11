@@ -207,6 +207,13 @@ def get_drive_line(qudit: Any = None, *others: Any, line: str | None = None) -> 
     that states a transition, ``DriveLine(0, name="ef", transition=(1,
     2))``, has its tone at that transition's frequency.
 
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+
     Args:
         qudit: The qudit whose drive line to use.
         others: The other qudits of a broadcast drive line, when the line
@@ -227,6 +234,13 @@ def get_readout_line(qudit: Any = None, *, line: str | None = None) -> Line:
     taken by it: ``get_readout_line(q, line="feed")``. Where two readout
     lines reach a qudit, ``get_readout_line(q)`` takes the one without a
     name, and ``line=`` is required where each is named.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            readout_line = get_readout_line(qudit)
+            return readout(readout_line, square(400 * pulse.ns, 0.05))
 
     Args:
         qudit: The qudit whose readout line to use.
@@ -260,6 +274,16 @@ def get_coupling_line(*qudits: Any) -> Line:
 def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
     """Play a waveform on a drive line, or on a coupling line.
 
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            readout_line = get_readout_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+            sync(drive_line, readout_line)
+            return readout(readout_line, square(400 * pulse.ns, 0.05))
+
     Args:
         line: Drive line from ``get_drive_line()``, or coupling line from
             ``get_coupling_line()``.
@@ -275,6 +299,16 @@ def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
 
 def readout(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> MeasurementResult:
     """Acquire a measurement through a readout line.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            readout_line = get_readout_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+            sync(drive_line, readout_line)
+            return readout(readout_line, square(400 * pulse.ns, 0.05))
 
     Args:
         line: Readout line from ``get_readout_line()``.
@@ -292,6 +326,15 @@ def wait(
     target: Line, duration: Numeric, bounds: tuple[int | Time, int | Time | None] | None = None
 ) -> None:
     """Insert an idle delay on a line.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+            wait(drive_line, 100 * pulse.ns)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
 
     Args:
         target: Drive, readout or coupling line.
@@ -323,6 +366,16 @@ def sync(*targets: Line) -> None:
     subsequent operations proceed. When their controllers start operations
     only every few program cycles, they meet at the next time that is a
     whole number of every line's timesteps.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            readout_line = get_readout_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+            sync(drive_line, readout_line)
+            return readout(readout_line, square(400 * pulse.ns, 0.05))
 
     Args:
         targets: Two or more drive, readout or coupling lines to synchronize.
@@ -436,6 +489,13 @@ def gaussian(duration: Numeric, amplitude: Numeric, sigma: Numeric) -> Waveform:
     *duration*, with no offset subtracted: with ``duration = 4 * sigma`` it
     starts and ends at about 14% of *amplitude*.
 
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
             (``20 * pulse.ns``).
@@ -451,6 +511,13 @@ def gaussian(duration: Numeric, amplitude: Numeric, sigma: Numeric) -> Waveform:
 
 def square(duration: Numeric, amplitude: Numeric | complex | Sequence[float]) -> Waveform:
     """Create a flat-top (square) envelope waveform.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, square(40 * pulse.ns, 0.3))
 
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
@@ -473,6 +540,13 @@ def drag(duration: Numeric, amplitude: Numeric, sigma: Numeric, beta: Numeric) -
     a transmon with anharmonicity ``alpha`` is smallest near
     ``beta = -1 / alpha``, with ``alpha`` in radians per clock cycle.
 
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, drag(40 * pulse.ns, 0.3, 10 * pulse.ns, 0.1 * pulse.ns))
+
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
             (``20 * pulse.ns``).
@@ -493,6 +567,13 @@ def cosine(duration: Numeric, amplitude: Numeric) -> Waveform:
     The envelope is ``amplitude * (1 - cos(2 * pi * t / duration)) / 2``
     at time ``t`` from the start of the pulse. It starts at 0, peaks at
     *amplitude* in the middle, and returns to 0 at the end.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, cosine(40 * pulse.ns, 0.3))
 
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
@@ -515,6 +596,13 @@ def tanh_ramp(duration: Numeric, amplitude: Numeric, sigma: Numeric) -> Waveform
     ``amplitude * (1 - tanh(duration / (2 * sigma))) / 2`` at the start to
     ``amplitude * (1 + tanh(duration / (2 * sigma))) / 2`` at the end: with
     ``duration = 4 * sigma``, about 2% and 98% of *amplitude*.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, tanh_ramp(40 * pulse.ns, 0.3, 10 * pulse.ns))
 
     Args:
         duration: Pulse duration: an int number of clock cycles, or a time
@@ -546,6 +634,13 @@ def gaussian_square(
     ``amplitude * exp(-(t - (duration - edge))**2 / (2 * sigma**2))``
     after that. It starts and ends at
     ``amplitude * exp(-edge**2 / (2 * sigma**2))``.
+
+    Example::
+
+        @pulse.kernel
+        def k(qudit):
+            drive_line = get_drive_line(qudit)
+            drive(drive_line, gaussian_square(40 * pulse.ns, 0.3, 5 * pulse.ns, 20 * pulse.ns))
 
     Args:
         duration: Total pulse duration: an int number of clock cycles, or
