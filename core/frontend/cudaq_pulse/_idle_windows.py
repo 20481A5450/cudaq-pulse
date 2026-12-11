@@ -1301,7 +1301,7 @@ def numbered(items: list[Any]) -> list[Any]:
 
 # ---------------------------------------------------------------- gaps and their idle parts
 
-_PLAYS = ("drive", "readout")
+_PLAYS = ("drive", "readout", "probe")
 # What the program orders with whatever is written on the qudit's line in
 # a gap: what uses the qudit's tone, and a sync of its line.
 _CHAINED = ("tone", "frame", "frequency", "sync")

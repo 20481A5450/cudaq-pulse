@@ -13,6 +13,56 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.probe` and `pulse.acquire`: acquisition windows anchored to a
+  probe, with weights and a linear discriminator.** `pulse.probe` plays a
+  probe pulse on a readout line and gives a `!pulse.probe`;
+  `pulse.acquire %probe, %offset, %weights, levels(...)` makes a
+  measurement over a window `offset` cycles from the probe's start (a
+  negative offset starts it before the probe) as long as its weights,
+  discriminated by one row `(a, b, c)` of numbers per level (the level is
+  the row with the largest `a I + b Q + c`; a threshold `t` on `I` is
+  `(0, 0, t)` and `(1, 0, 0)`). A window sits on no line, so windows may
+  overlap one another, the probe and what the line plays next. The
+  measurement completes at the window's end: scheduling holds a
+  conditioned op past it and the feedback latency, keeps a probe late
+  enough that its windows start at or after cycle 0, and `pulse-verify`
+  refuses a window before it. A window's start and length are when the
+  acquisition records, not instructions of the line: they need not fall
+  on the line's timesteps. Every pass that knew `pulse.readout` makes a
+  measurement knows both, through the `MeasurementProducer` op interface.
+  The simulator measures at the window's end, ideally. A shot lasts past
+  the last window by the new `Controller.acquisition_stop_dead_cycles`
+  (default 0). `export_to_controller` refuses a program that acquires; a
+  backend reads it with the new `ScheduledKernel.detail()`, typed records
+  of every pulse, wait and tone change, with each window's weights and
+  levels. A controller that states `detectors` refuses such a program for
+  now: the checks do not count a window's detector lease yet.
+- **Waveform values: `load(values=)` and `rebind` take a list of floats for
+  a `!pulse.waveform` value argument.** One sample per cycle, put in as
+  `pulse.custom_samples`; a definition and a call take waveforms beside
+  f64 and i64. A rebind with a list of the same length is a rebind, not a
+  load; another length sets a length.
+- **`pulse.derivative`: the exact time derivative of a waveform, and
+  complex factors in Pulse MLIR.** `pulse.derivative %w` is d/dt, per
+  cycle, of a square, Gaussian, flat-topped Gaussian, raised cosine or tanh
+  ramp, or of sums, differences, multiples and negations of those; the
+  verifier refuses samples, products, `pulse.drag` and a second
+  derivative. The `complex` dialect is registered (loaded only by a module
+  that uses it), so `complex.create %re, %im` makes `pulse.scale`'s complex
+  factor from named values, and a definition writes a DRAG pulse of any
+  shape, `w + i beta dw/dt`, as three ops. The simulator plays both
+  exactly (a complex factor is two linear terms, a derivative its shape's
+  own derivative); the controller export writes a `derivative` node over
+  its waveform, and a complex factor as the `mul` of the waveform and a
+  `square` of the factor (no new key).
+- **`sample_waveform(node, n, samples_per_cycle, at=...)`: where in its
+  period each sample is taken.** `at` is a fraction of the sample period,
+  0 (the period's start, as before and the default) to below 1; a backend
+  whose instrument samples at the middle of each period passes 0.5. A
+  `pulse.cosine` sampled at `at=0.5` is IQM's CosineRiseFall pulse (rise =
+  width / 2) to 3e-16, and its `pulse.derivative`, times n / pi, IQM's
+  CosineRiseFallDerivative.
+
 - **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
   `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
   makes each coupling between a storage and its buffer the two-photon
