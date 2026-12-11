@@ -44,6 +44,7 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
+from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
@@ -174,6 +175,9 @@ assert_type(lowered.generic.bind([0.7]), pulse.ScheduledKernel)
 # A program's values are rebound by name, the schedule kept.
 assert_type(lowered.rebind({"amp": 0.7}), pulse.ScheduledKernel)
 lowered.rebind([0.7])  # type: ignore[arg-type]
+# A loaded program's gates are given new definitions by name, as a new program.
+assert_type(lowered.rebind_definitions({"x": "module {}"}), pulse.ScheduledKernel)
+lowered.rebind_definitions(["x"])  # type: ignore[arg-type]
 # Whether a call's values or new line delays scheduled the program again, read-only.
 assert_type(lowered.rescheduled, bool)
 lowered.rescheduled = False  # type: ignore[misc]
@@ -357,6 +361,14 @@ assert_type(atoms_model.c6_hz_um6, float)
 assert_type(atoms_model.interaction_hz(5.0), float)
 assert_type(atoms_model.blockade_radius_um(1.0e6), float)
 atoms_model.c6_hz_um6 = 1.0  # type: ignore[misc]
+cats_model = CatModel(cats={0: 1}, photons=4.0, levels={0: 20}, buffer="eliminated")
+assert_type(cats_model.cats, Mapping[int, int])
+assert_type(cats_model.photons, float | Mapping[int, float])
+assert_type(cats_model.dense_up_to, int)
+assert_type(cats_model.buffer, str)
+assert_type(cats_model.alpha(0), float)
+assert_type(cat_chain(2), pulse.QuantumSystem)
+cats_model.photons = 1.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)
 assert_type(MicrowaveDrive().replace(amplitude_scale_rad_per_ns=0.2), MicrowaveDrive)

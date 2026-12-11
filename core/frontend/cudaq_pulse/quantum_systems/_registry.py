@@ -89,6 +89,20 @@ def _atom_array(arg: str | None) -> Any:
     return _described_atom_array(int(count), topology=topology or "linear")
 
 
+def _cat_chain(arg: str | None) -> Any:
+    """``"cat_chain:N"``: the cat-qubit module is loaded only when the name
+    is looked up."""
+    count = arg or ""
+    if not (count.isascii() and count.isdigit() and count == str(int(count)) and int(count) >= 1):
+        raise InvalidValueError(
+            "quantum system 'cat_chain' needs a cat count of 1 or more, e.g. cat_chain:3"
+            + ("" if arg is None else f"; got {arg!r}")
+        )
+    from .cat import _described_cat_chain
+
+    return _described_cat_chain(int(count))
+
+
 def _builtin_factories() -> dict[str, QuantumSystemFactory]:
     from .transmon import _described_lattice, _described_surface17
 
@@ -96,6 +110,7 @@ def _builtin_factories() -> dict[str, QuantumSystemFactory]:
         "transmon_surface17": _no_argument("transmon_surface17", _described_surface17),
         "transmon_lattice": _lattice("transmon_lattice", _described_lattice),
         "atom_array": _atom_array,
+        "cat_chain": _cat_chain,
     }
 
 
