@@ -1132,6 +1132,10 @@ class Controller:
     the start of any operation that depends on its outcome (in a branch on
     it, on a tone whose frame a branch on it changed, computed from it, or a
     request that sends it); every schedule waits it.
+    ``acquisition_stop_dead_cycles``: how long the controller's acquisition
+    stays busy after each ``pulse.acquire`` window ends; a shot of a program
+    that acquires lasts to its last window's end and then this
+    (``ScheduledKernel.shot_duration``).
     ``supports_timeouts``: whether the controller can stop waiting for an
     answer after a timeout (``result(timeout=...)``, ``latency_mode=
     "timeout"``); without, only waits that block or are budgeted are
@@ -1148,18 +1152,19 @@ class Controller:
     with more is a ``ControllerLimitError``. Exports list it among the
     limits only when it is set.
     ``max_program_duration``: the longest program the controller runs, a
-    time or a number of ns (``None``: no limit). The scheduled program,
-    to the end of its last operation on the controller's lines (line delays
-    and the waits for feedback, lines and links included), is checked
-    against it, on one controller or several, so operations that play
-    together on different lines count once; a longer one is a compile error
-    giving its length (with a wait whose length floats set, an error at the
-    call). A wait whose length is known only when the program runs counts at
-    its highest length for the lines it holds back, and is a compile error
-    where it has no highest, as is a blocking classical call that an
-    operation on those lines follows. A call whose float wait lengths take
-    the program past it is an ``InvalidValueError`` at the call, in the
-    same words.
+    time or a number of ns (``None``: no limit). The scheduled program, to
+    the end of its last operation on the controller's lines (line delays and
+    the waits for feedback, lines and links included; not an acquisition
+    window, which sits on no line, nor the stop dead time after it, which
+    ``shot_duration`` counts), is checked against it, on one controller or
+    several, so operations that play together on different lines count once;
+    a longer one is a compile error giving its length (with a wait whose
+    length floats set, an error at the call). A wait whose length is known
+    only when the program runs counts at its highest length for the lines it
+    holds back, and is a compile error where it has no highest, as is a
+    blocking classical call that an operation on those lines follows. A call
+    whose float wait lengths take the program past it is an
+    ``InvalidValueError`` at the call, in the same words.
     Without the limit, a program may last up to 2**60 cycles.
     Exports list it only when it is set.
     ``max_fine_delay_ns``: the longest delay, below one grid step, each line
@@ -1279,6 +1284,7 @@ class Controller:
     detectors: Mapping[int, int] = field(default_factory=dict)
     detector_recovery_cycles: int = 0
     feedback_latency_cycles: int = 0
+    acquisition_stop_dead_cycles: int = 0
     max_pulses: int | None = None
     max_fine_delay_ns: float | Time = 0.0
     alignment_tolerance_cycles: float = 0
@@ -1468,6 +1474,7 @@ class Controller:
             "min_idle_cycles",
             "detector_recovery_cycles",
             "feedback_latency_cycles",
+            "acquisition_stop_dead_cycles",
         ):
             object.__setattr__(self, name, _cycles(getattr(self, name), name, whole_floats=True))
         if self.instruction_cycles < 1:
