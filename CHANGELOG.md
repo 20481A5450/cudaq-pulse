@@ -2780,6 +2780,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`CompiledKernel.mlir()` and `.schedule` raise `InvalidTypeError` when
+  the compiled kernel has no single program.** They raised a bare
+  `TypeError`, so `except pulse.PulseError` missed it. The message is the
+  same, and `except TypeError` still catches it (#782).
 - **`serve_udp` keeps serving after a request it cannot answer.** A handler
   that raised, a function with no handler, or a request at no served
   dispatch key ended the server thread, and every later request timed out.

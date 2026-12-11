@@ -1073,7 +1073,7 @@ class CompiledKernel[**P]:
                     "has no quantum system until it is called; pin one with compile(k, "
                     "quantum_system=qs)"
                 )
-            raise TypeError(
+            raise InvalidTypeError(
                 f"{self.kernel.__name__}() {why}; inspect one specialization with .lower(...)"
             )
         return general
