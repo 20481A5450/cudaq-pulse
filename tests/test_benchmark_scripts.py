@@ -6,10 +6,13 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.level1
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 _UNROLL = "benchmarks/compiler/unroll_threshold.py"
 _SURFACE = "benchmarks/compiler/surface_round_stages.py"
@@ -24,7 +27,7 @@ _SURFACE = "benchmarks/compiler/surface_round_stages.py"
 )
 def test_help_exits_zero_and_names_the_options(script, expected):
     result = subprocess.run(
-        [sys.executable, script, "--help"],
+        [sys.executable, str(_REPO_ROOT / script), "--help"],
         capture_output=True,
         text=True,
     )
@@ -36,7 +39,7 @@ def test_help_exits_zero_and_names_the_options(script, expected):
 @pytest.mark.parametrize("script", [_UNROLL, _SURFACE])
 def test_unknown_option_exits_two(script):
     result = subprocess.run(
-        [sys.executable, script, "--bogus"],
+        [sys.executable, str(_REPO_ROOT / script), "--bogus"],
         capture_output=True,
         text=True,
     )

@@ -92,9 +92,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Rolled against unrolled loops: the measurement behind the unroll threshold.",
     )
-    parser.add_argument(
-        "--no-sim", action="store_true", help="skip the simulation step"
-    )
+    parser.add_argument("--no-sim", action="store_true", help="skip the simulation step")
     args = parser.parse_args()
     simulate = not args.no_sim
     print(

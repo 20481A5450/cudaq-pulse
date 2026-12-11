@@ -193,7 +193,13 @@ def main() -> None:
         print(
             "RESULT "
             + json.dumps(
-                child(int(child_argv[0]), int(child_argv[1]), child_argv[2], child_argv[3] == "1", child_argv[4] == "1")
+                child(
+                    int(child_argv[0]),
+                    int(child_argv[1]),
+                    child_argv[2],
+                    child_argv[3] == "1",
+                    child_argv[4] == "1",
+                )
             ),
             flush=True,
         )
@@ -202,23 +208,30 @@ def main() -> None:
         description="The stage split of compiling a surface-code round at each distance.",
     )
     parser.add_argument(
-        "--repeat-to", type=int, default=41,
+        "--repeat-to",
+        type=int,
+        default=41,
         help="distances up to this value get three timed runs; above, one (default: 41)",
     )
     parser.add_argument(
-        "--policy", default="rcp",
+        "--policy",
+        default="rcp",
         help="the schedule policy to pass to pulse.compile (default: rcp)",
     )
     parser.add_argument(
-        "--no-control", action="store_true",
+        "--no-control",
+        action="store_true",
         help="omit the ControlSystem from the quantum system",
     )
     parser.add_argument(
-        "--inloop", action="store_true",
+        "--inloop",
+        action="store_true",
         help="fetch each drive line where it is used instead of holding them in a list",
     )
     parser.add_argument(
-        "distances", nargs="*", type=int,
+        "distances",
+        nargs="*",
+        type=int,
         help="surface-code distances to benchmark",
     )
     args = parser.parse_args(argv)
