@@ -137,6 +137,8 @@ def operand_error(fname: str, call_args: list[Any]) -> CompilationError:
             f"the line comes first and the tone by keyword: {fname}(line, waveform) "
             f"or {fname}(line, waveform, tone=tone)"
         )
+    elif line_op and index == 0 and vtype == "waveform":
+        fix = f"the line comes first: {fname}(line, waveform)"
     elif line_op and index == 2 and vtype in _LINE_TYPES:
         fix = f"pass a tone, such as line.tone, not a line: {fname}(line, waveform, tone=tone)"
     elif line_op and vtype in _LINE_TYPES:

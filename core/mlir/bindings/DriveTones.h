@@ -37,6 +37,27 @@ namespace cudaq_pulse {
 /// operations. The GIL is held.
 nanobind::tuple driveTones(mlir::ModuleOp module, bool calls);
 
+/// driveTones() of a `module` that holds a coupling line and takes no move
+/// line (DriveTonesCoupled.cpp): `lines` as Program.tree() gives them,
+/// coupling lines `("coupling", qudits)` included, and each pulse on a
+/// coupling line with no tone listed too, as a drive of tone -1.
+nanobind::tuple coupledDriveTones(mlir::ModuleOp module, bool calls);
+
+/// `(lines, pulses)` of such a module: `lines` as coupledDriveTones gives
+/// them; `pulses` lists, in program order, each pulse on a coupling line
+/// with no tone (pulse.drive_baseband) as `(line, start, duration, nodes,
+/// trips, arms, call)`. `start` and `duration` are in program cycles (None
+/// where known only at run time), `start` at the first round of the loops
+/// around it; `nodes` its waveform as the controller walk's nodes
+/// `(name, numbers, children)`, children before their parent, None where a
+/// number of it is not known when the program is emitted; `trips` and
+/// `arms` as driveTones gives them; `call` `(name, index)`, the call of
+/// the program the pulse came from (pulse.from_call, or the kept call that
+/// runs its function), None for a pulse the program wrote. A pulse in a
+/// function a kept call runs is given in the caller's numbers. The GIL is
+/// held.
+nanobind::tuple couplingPulses(mlir::ModuleOp module, bool calls);
+
 } // namespace cudaq_pulse
 
 #endif // CUDAQ_PULSE_BINDINGS_DRIVETONES_H

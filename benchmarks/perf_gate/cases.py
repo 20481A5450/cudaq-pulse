@@ -22,7 +22,9 @@ run ``reps`` times. ``tools/perf-gate.py`` runs this file in three modes:
 
 Caches are handled the same way in every run: ``first_compile`` is the first
 compile in the process (the MLIR context, lazy imports and the interpreter's
-specializations are created in it); every other case runs its operation at
+specializations are created in it), and ``first_idle_replacement``, measured
+last, a small job's first idle replacement (the modules and classes it loads
+and makes, its first traces of a fill); every other case runs its operation at
 least ``STEADY_WARMUP`` times (and at least its ``warmup``) before it is
 measured, so it measures the steady state: CPython 3.12 specializes an
 instruction again only after 52 misses. So that a case's count does not
@@ -660,6 +662,28 @@ def _rebind_amplitude() -> Op:
     return lambda i: program.rebind({"x_amplitude": 0.001 * (i + 1)})
 
 
+def _cx(shape: float, cycles: int = 96) -> str:
+    """cx of the database with the square pulse's third number *shape*,
+    which changes what it plays and not when, and of *cycles*."""
+    return _CAL_CX.replace("arith.constant 0.0 : f64", f"arith.constant {shape!r} : f64").replace(
+        "96 : i64", f"{cycles} : i64"
+    )
+
+
+def _rebind_definitions_same_timing() -> Op:
+    program = _load_calls_asap()(0)
+    # A new cx in every repetition, of cx's timing: every call stays where
+    # it is, and the calls are written out again.
+    return lambda i: program.rebind_definitions({"cx": _cx(0.001 * (i + 1))})
+
+
+def _rebind_definitions_length() -> Op:
+    program = _load_calls_asap()(0)
+    # A new cx in every repetition, 8 or 16 cycles longer: the shot is
+    # scheduled again from the read of its module.
+    return lambda i: program.rebind_definitions({"cx": _cx(0.001 * (i + 1), 104 + 8 * (i % 2))})
+
+
 def _workload(name: str) -> Callable[[], Op]:
     kernel, n = _WORKLOADS[name]
     return _compile(kernel, tuple(Q[i] for i in range(n)))
@@ -670,7 +694,60 @@ def _surface_d5() -> Op:
     return _compile(kernel, (Q[0:n],))()
 
 
-# The order is the order of measurement: first_compile must stay first.
+def _first_idle_replacement() -> Op:
+    # A small job as a script runs it once, in the process's first idle
+    # replacement: a two-qudit system with a calibrated X, a kernel that
+    # holds both qudits idle, compiled with a fill of X gates, lowered and
+    # exported. Everything is made in the operation, which is never warmed:
+    # it counts what the first such job loads and makes (the idle
+    # replacement's and the gates' modules, its options and windows) and
+    # its first traces of a fill. Measured last, so that it changes nothing
+    # the other cases see; what they loaded before it (the controller
+    # export's modules) it finds loaded.
+    from cudaq_pulse.quantum_systems import DragPulse
+
+    def job(i: int) -> object:
+        x = DragPulse(duration_ns=32.0, sigma_ns=8.0, beta_ns=0.0)
+        system = pulse.quantum_system(
+            name="perf-gate-idle",
+            qudits={
+                k: PhysicalQudit(k, 5.0e9 + 1.0e8 * k, 50.0, 30.0, calibrations={"x": x})
+                for k in range(2)
+            },
+        )
+
+        @pulse.kernel
+        def held(a, b, cycles: int):
+            da = get_drive_line(a)
+            db = get_drive_line(b)
+            r = get_readout_line(a)
+            sync(da, db, r)
+            wait(r, cycles)
+            sync(da, db, r)
+
+        length = round(x.duration_ns * system.clock_ghz)
+
+        @pulse.kernel
+        def flips(qudit, window: int):
+            line = get_drive_line(qudit)
+            flip = line.get_calibration(pulse.gates.X)
+            gap = (window - 4 * length) // 4
+            wait(line, gap // 2)
+            for _ in range(3):
+                drive(line, flip)
+                wait(line, gap)
+            drive(line, flip)
+            wait(line, window - 4 * length - 3 * gap - gap // 2)
+
+        rule = pulse.IdleReplacement(flips, threshold=8 * length, leading=True, trailing=True)
+        compiled = pulse.compile(held, quantum_system=system).replace_idle(rule)
+        return compiled.lower(system.qudits[0], system.qudits[1], 4000).export_to_controller()
+
+    return job
+
+
+# The order is the order of measurement: first_compile must stay first, and
+# first_idle_replacement last.
 CASES: tuple[Case, ...] = (
     Case(
         "first_compile",
@@ -832,6 +909,29 @@ CASES: tuple[Case, ...] = (
         200,
         sizes=_op_count,
     ),
+    Case(
+        "first_idle_replacement",
+        "the first idle replacement in the process: a small job's system, kernels, "
+        "compile with a fill of calibrated X gates, lower and export",
+        _first_idle_replacement,
+        1,
+        0,
+        sizes=_event_count,
+    ),
+    Case(
+        "rebind_definitions_same_timing",
+        "rebind_definitions() of cx with another shape on the loaded shot (no schedule)",
+        _rebind_definitions_same_timing,
+        10,
+        sizes=_op_count,
+    ),
+    Case(
+        "rebind_definitions_length",
+        "rebind_definitions() of a longer cx on the loaded shot (scheduled again)",
+        _rebind_definitions_length,
+        5,
+        sizes=_op_count,
+    ),
 )
 
 
@@ -936,7 +1036,8 @@ def _ready(case: Case, warmup: int) -> Op:
     """*case*'s operation, set up and warmed as both measuring modes run it:
     run at least *warmup* times (and at least its own warmup), with indices
     past the measured ones, so that a case of new values sees new ones.
-    first_compile, which measures the first compile, is never warmed."""
+    A case of warmup 0 (first_compile, first_idle_replacement), which
+    measures a first time, is never warmed."""
     op = case.setup()
     for i in range(max(case.warmup, warmup) if case.warmup else 0):
         op(case.reps + i)
