@@ -401,7 +401,7 @@ class _MachineModel:
         for controller in held:
             if controller.max_program_duration is not None:
                 object.__setattr__(self, "_longest", True)
-            if controller.max_instructions is not None:
+            if controller.max_instructions is not None or controller._programs:
                 object.__setattr__(self, "_counts_instructions", True)
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
@@ -909,6 +909,10 @@ class ScheduledKernel:
         # What exporting each controller's part shares, until every part is
         # exported (``controller._Parts``); unset until the first export.
         "_export_parts",
+        # A program split into the programs its controller runs one after
+        # another (``programs``): them, and the cycle each starts at in this
+        # one; unset for a program that is not split.
+        "_programs",
         # What a loaded module was loaded from (``load``'s arguments, or
         # their ``_load._Read`` with the state its rebinds share); unset for
         # a compiled one.
@@ -933,6 +937,7 @@ class ScheduledKernel:
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
     _export_parts: _Parts
+    _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
     _loaded_from: Any
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
@@ -1217,6 +1222,31 @@ class ScheduledKernel:
         pipeline = MLIRPipeline()
         text = pipeline.run_pulse_to_qop(self.mlir())
         return text if level == "qop" else pipeline.run_qop_to_cudm(text)
+
+    @property
+    def programs(self) -> tuple[ScheduledKernel, ...]:
+        """The programs the controller runs, one after another in one shot:
+        this program alone, or, where it holds more instructions than a
+        line of its controller does (``Controller.max_line_instructions``)
+        and the controller runs a shot as several programs (``Shot``), the
+        programs it was split into, each a program of its own (exported,
+        simulated and printed as any) that starts at cycle 0. Program k
+        plays what this one plays from its cycle ``program_starts[k]``;
+        the controller waits ``Shot.program_gap`` between them."""
+        try:
+            pieces: tuple[ScheduledKernel, ...] = self._programs[0]
+        except AttributeError:
+            return (self,)
+        return pieces
+
+    @property
+    def program_starts(self) -> tuple[int, ...]:
+        """The cycle of this program each of ``programs`` starts at."""
+        try:
+            starts: tuple[int, ...] = self._programs[1]
+        except AttributeError:
+            return (0,)
+        return starts
 
     @property
     def duration(self) -> Time:
@@ -2728,6 +2758,18 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
 
                 violations = joined(violations, over)
         exact = exact and known
+        if violations and machine._counts_instructions:
+            # Too long for its lines: as programs that each fit, where the
+            # controller runs several in one shot (_program_pieces).
+            from ._program_pieces import split
+
+            pieces, given = split(lowered, limits, system, violations)
+            if pieces is None:
+                violations = given
+            else:
+                # given: the cycle each starts at.
+                lowered._programs = (pieces, tuple(given))
+                violations = []
         if violations:
             raise _limit_error(lowered, violations)
     if exact:

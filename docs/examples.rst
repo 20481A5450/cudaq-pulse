@@ -277,6 +277,12 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
 
       Source: :example:`transmon/transmon_surface17_surface_code_cycle.py <transmon/transmon_surface17_surface_code_cycle.py>`
 
+   .. grid-item-card:: ``transmon/transmon_surface17_memory_gadgets.py``
+
+      A distance-3 surface-code memory experiment as three pulse gadgets; the number of rounds is a parameter
+
+      Source: :example:`transmon/transmon_surface17_memory_gadgets.py <transmon/transmon_surface17_memory_gadgets.py>`
+
    .. grid-item-card:: ``27_realtime_decoding.py``
 
       Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a decoder configured in CUDA-Q QEC, called with CUDA-Q QEC's own functions
@@ -377,6 +383,12 @@ For people who run programs without control electronics. Run first:
       The photon-number parity of even and odd cats read through an ancilla, and ``X`` as a phase change of the storage tone
 
       Source: :example:`cat/photon_number_parity.py <cat/photon_number_parity.py>`
+
+   .. grid-item-card:: ``cat/stabilized_cat.py``
+
+      A cat held by the pump and the buffer drive on the shipped ``cat_chain:1``, its code states, and the same hold with the buffer left out
+
+      Source: :example:`cat/stabilized_cat.py <cat/stabilized_cat.py>`
 
    .. grid-item-card:: ``neutral_atom/transition_carriers.py``
 
