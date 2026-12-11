@@ -234,6 +234,8 @@ The examples of ``examples/transmon/``, each run on ``transmon_surface17``:
   the lowering, Pulse, QOp and LLVM IR.
 - :example:`transmon/transmon_surface17_evolve_gpu.py`: the same
   simulation on a GPU.
+- :example:`transmon/transmon_surface17_flux_cz_call.py`: a flux CZ kept
+  as a calibration definition, run from a kernel with ``call``.
 
 The numbered examples of :doc:`../../examples` use ``transmon_surface17``
 too, where they need a device.

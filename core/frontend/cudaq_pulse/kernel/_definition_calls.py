@@ -152,6 +152,66 @@ def _number(value: Any, value_name: str, definition: str, kind: str) -> int | fl
     return number
 
 
+def traced(emitter: Any, call_args: list[Any]) -> tuple[Any, ...]:
+    """``call(name, *qudits, **values)`` as the tracer hands it over: its
+    values, if any, last (``_moves.Keywords``); the definition's
+    measurements."""
+    from ._moves import Keywords
+
+    kwargs: dict[str, Any] = {}
+    if call_args and call_args[-1].__class__ is Keywords:
+        kwargs = dict(call_args[-1])
+        call_args = call_args[:-1]
+    return tuple(traced_call(emitter, call_args, kwargs, results=True))
+
+
+def _record_call(
+    b: Any,
+    name: str,
+    values: list[int],
+    lines: tuple[IRValue, ...],
+    measurements: int,
+    readouts: int,
+) -> tuple[IRValue, ...]:
+    """The builder's record of a ``pulse.call`` of the definition *name*:
+    the value ids, then the lines and tones it takes; its results are a new
+    version of each line and tone, then *measurements* measurements. The
+    definition makes *readouts* readouts, numbered among the kernel's."""
+    import struct
+
+    from .packed_ir_builder import _CALL_DEFINITION
+
+    vid = b._next_id
+    count = len(lines)
+    results = tuple(IRValue(vid + i, line.vtype) for i, line in enumerate(lines)) + tuple(
+        IRValue(vid + count + k, "measurement") for k in range(measurements)
+    )
+    b._next_id = vid + len(results)
+    b._op_count += 1
+    raw = name.encode("utf-8")
+    padded = raw + b"\0" * ((8 - len(raw) % 8) % 8)
+    words = [struct.unpack("=q", padded[i : i + 8])[0] for i in range(0, len(padded), 8)]
+    pairs: list[int] = []
+    for line, result in zip(lines, results, strict=False):
+        pairs += (line.vid, result.vid)
+    b._record(
+        _CALL_DEFINITION,
+        [
+            len(raw),
+            len(values),
+            count,
+            measurements,
+            readouts,
+            *values,
+            *pairs,
+            *(r.vid for r in results[count:]),
+            *words,
+        ],
+    )
+    b.definition_calls = True
+    return results
+
+
 def traced_call(
     emitter: Any, call_args: list[Any], kwargs: dict[str, Any], results: bool = False
 ) -> Any:
@@ -170,7 +230,7 @@ def traced_call(
     name = call_args[0]
     qudits = list(call_args[1:])
     b = emitter.b
-    if not hasattr(b, "call_definition"):
+    if not hasattr(b, "_record"):
         raise CompilationError(
             f"{_WHERE} of {name}: this program is traced apart (lines of several sample "
             "rates, or a broadcast line), which does not run definitions yet",
@@ -245,7 +305,7 @@ def traced_call(
         for places in coupling:
             (line,) = get_coupling_line(emitter, [qudits[p] for p in places])
             passed.append(_current(line))
-    made = b.call_definition(name, values, tuple(passed), len(returned), readouts)
+    made = _record_call(b, name, values, tuple(passed), len(returned), readouts)
     emitter._lines.rebind_linear(emitter, "call", passed, made[: len(passed)])
     measured = made[len(passed) :]
     if not b._regions:

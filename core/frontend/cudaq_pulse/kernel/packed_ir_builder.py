@@ -1169,49 +1169,6 @@ class PackedIRBuilder:
         self._classical_index[id(function)] = index
         return index
 
-    def call_definition(
-        self,
-        name: str,
-        values: list[int],
-        lines: tuple[IRValue, ...],
-        measurements: int,
-        readouts: int,
-    ) -> tuple[IRValue, ...]:
-        """A ``pulse.call`` of the definition *name*
-        (``kernel/_definition_calls.py``): the value ids, then the lines and
-        tones it takes; its results are a new version of each line and
-        tone, then *measurements* measurements. The definition makes
-        *readouts* readouts, numbered among the kernel's."""
-        vid = self._next_id
-        count = len(lines)
-        results = tuple(IRValue(vid + i, line.vtype) for i, line in enumerate(lines)) + tuple(
-            IRValue(vid + count + k, "measurement") for k in range(measurements)
-        )
-        self._next_id = vid + len(results)
-        self._op_count += 1
-        raw = name.encode("utf-8")
-        padded = raw + b"\0" * ((8 - len(raw) % 8) % 8)
-        words = [_unpack_q.unpack(padded[i : i + 8])[0] for i in range(0, len(padded), 8)]
-        pairs: list[int] = []
-        for line, result in zip(lines, results, strict=False):
-            pairs += (line.vid, result.vid)
-        self._record(
-            _CALL_DEFINITION,
-            [
-                len(raw),
-                len(values),
-                count,
-                measurements,
-                readouts,
-                *values,
-                *pairs,
-                *(r.vid for r in results[count:]),
-                *words,
-            ],
-        )
-        self.definition_calls = True
-        return results
-
     # Drop the classical functions declared after the first
     # *classical_count*, with their keys and versions.
     def _forget_classical(self, classical_count: int) -> None:

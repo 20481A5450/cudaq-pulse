@@ -368,6 +368,12 @@ def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...
         from ._qudit_handles import subscripted
 
         return subscripted(emitter, *call_args)
+    if fname == "call":
+        # call(name, *qudits, **values): its values come last
+        # (``_emitter._bind_positional``).
+        from ._definition_calls import traced
+
+        return traced(emitter, call_args)
     raise CompilationError(f"unknown pulse op: {fname}", code="unknown_name")
 
 

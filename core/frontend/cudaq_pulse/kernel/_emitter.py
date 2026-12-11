@@ -3656,11 +3656,6 @@ class PulseIREmitter:
                 ):
                     call_args = [*call_args, kwargs["tone"]]
                 elif kwargs:
-                    if name == "call":
-                        from ._definition_calls import traced_call
-
-                        self.stack.append(traced_call(self, call_args, kwargs))
-                        return
                     from .. import ops
 
                     op_fn = getattr(ops, name, None) if name in _PULSE_OP_NAMES else None
@@ -3700,11 +3695,6 @@ class PulseIREmitter:
             ):
                 call_args = [*call_args, kwargs["tone"]]
             elif kwargs:
-                if op_name == "call":
-                    from ._definition_calls import traced_call
-
-                    self.stack.append(traced_call(self, call_args, kwargs))
-                    return
                 call_args = _bind_positional(callable_val, call_args, kwargs)
             elif op_name in _PLAYS and call_args[2:]:
                 from ._emit_errors import play_arity_error
@@ -4326,10 +4316,6 @@ class PulseIREmitter:
                 from ._coupling import get_coupling_line
 
                 return get_coupling_line(self, call_args)
-            if fname == "call":
-                from ._definition_calls import traced_call
-
-                return tuple(traced_call(self, call_args, {}, results=True))
             if fname == "round_period":
                 from ._round_period import traced_round_period
 
@@ -4819,7 +4805,7 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
         keywords = dict(bound.kwargs)
         tone = keywords.pop("tone", None)
         if keywords:
-            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
+            if getattr(fn, "__name__", None) in ("move", "get_move_line", "call"):
                 from ._moves import Keywords
 
                 return [*bound.args, Keywords(keywords)]

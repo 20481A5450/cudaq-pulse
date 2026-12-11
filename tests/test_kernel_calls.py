@@ -191,7 +191,6 @@ def wide_then_x(q, amp: float):
     call("x", q, amp=amp)
 
 
-@pytest.mark.level0
 def test_a_length_a_call_gives_is_put_in_and_rebound_by_compiling_again(wide):
     q = wide.qudits[0]
     program = pulse.compile(wide_then_x, schedule="asap").lower(q, 0.2)
