@@ -383,6 +383,13 @@ def sync(*targets: Line) -> None:
     _require_context("sync")
 
 
+def _call_definition(name: str, *qudits: Any, **values: Any) -> Any:
+    """Run the quantum system's calibration definition *name* on *qudits*,
+    its values given by keyword: a ``pulse.call`` of the definition, placed
+    as one unit. Not public yet (kernel/_definition_calls.py)."""
+    _require_context("_call_definition")
+
+
 # ── What a simulation reads ─────────────────────────────────────────────
 #
 # Not in __all__ (nor a builtin of the editors' stub) until the statement is

@@ -267,6 +267,7 @@ def _load_pulse_functions() -> None:
     # hands the other to kernel/_coupling.py.
     loaded[ops.round_duration] = "round_duration"
     loaded[ops.get_coupling_line] = "get_coupling_line"
+    loaded[ops._call_definition] = "call_definition"
     # One update, so another thread never sees part of the map.
     _PULSE_FUNCTIONS.update(loaded)
 
@@ -3709,6 +3710,11 @@ class PulseIREmitter:
             ):
                 call_args = [*call_args, kwargs["tone"]]
             elif kwargs:
+                if op_name == "call_definition":
+                    from ._definition_calls import traced_call
+
+                    self.stack.append(traced_call(self, call_args, kwargs))
+                    return
                 call_args = _bind_positional(callable_val, call_args, kwargs)
             elif op_name in _PLAYS and call_args[2:]:
                 from ._emit_errors import play_arity_error
@@ -4330,6 +4336,10 @@ class PulseIREmitter:
                 from ._coupling import get_coupling_line
 
                 return get_coupling_line(self, call_args)
+            if fname == "call_definition":
+                from ._definition_calls import traced_call
+
+                return traced_call(self, call_args, {}, results=True)
             if fname == "round_period":
                 from ._round_period import traced_round_period
 

@@ -2470,6 +2470,11 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
                                    copies);
 }
 
+void retimeCalls(mlir::ModuleOp module) {
+  if (auto main = module.lookupSymbol<mlir::func::FuncOp>("main"))
+    Loader::retimeCalled(module, main, /*always=*/false);
+}
+
 bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {
   auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
   if (!main)

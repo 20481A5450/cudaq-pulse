@@ -88,6 +88,9 @@ _SITE = 43
 # [0, a result, what stands for it] and [1, what stood for it, the same or
 # its twin]: written by kernel/_loop_entries.py.
 _STAND_IN = 46
+# A call of a definition of the quantum system by name
+# (kernel/_definition_calls.py).
+_CALL_DEFINITION = 59
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}
@@ -419,6 +422,9 @@ class PackedIRBuilder:
     # Whether the trace emitted a select: lowering then chooses per target
     # how each op that reads one runs.
     selects = False
+    # Whether the trace called a definition of the quantum system by name:
+    # compile() then makes the callees (kernel/_definition_calls.py).
+    definition_calls = False
 
     def __init__(
         self,
@@ -1162,6 +1168,45 @@ class PackedIRBuilder:
         dispatched[(link, key)] = index
         self._classical_index[id(function)] = index
         return index
+
+    def call_definition(
+        self,
+        name: str,
+        values: list[int],
+        lines: tuple[IRValue, ...],
+        measurements: int,
+    ) -> tuple[IRValue, ...]:
+        """A ``pulse.call`` of the definition *name*: the value ids, then
+        the lines and tones it takes; its results are a new version of each
+        line and tone, then *measurements* measurements."""
+        vid = self._next_id
+        count = len(lines)
+        results = tuple(IRValue(vid + i, line.vtype) for i, line in enumerate(lines)) + tuple(
+            IRValue(vid + count + k, "measurement") for k in range(measurements)
+        )
+        self._next_id = vid + len(results)
+        self._op_count += 1
+        raw = name.encode("utf-8")
+        padded = raw + b"\0" * ((8 - len(raw) % 8) % 8)
+        words = [_unpack_q.unpack(padded[i : i + 8])[0] for i in range(0, len(padded), 8)]
+        pairs: list[int] = []
+        for line, result in zip(lines, results, strict=False):
+            pairs += (line.vid, result.vid)
+        self._record(
+            _CALL_DEFINITION,
+            [
+                len(raw),
+                len(values),
+                count,
+                measurements,
+                *values,
+                *pairs,
+                *(r.vid for r in results[count:]),
+                *words,
+            ],
+        )
+        self.definition_calls = True
+        return results
 
     # Drop the classical functions declared after the first
     # *classical_count*, with their keys and versions.

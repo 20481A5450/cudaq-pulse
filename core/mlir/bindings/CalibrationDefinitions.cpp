@@ -791,6 +791,58 @@ resolveDefinitions(const std::string &text, const Definitions &given,
   return out;
 }
 
+/// What a call of the definition `text` passes and takes, for a kernel
+/// that calls it by name: the types of its values in order ("f64" or
+/// "i64"), per qudit in order whether it gets the qudit's drive line and
+/// whether it reads the qudit out, per coupling line it gets (in that
+/// order) the places among its qudits of the qudits the line reaches, and
+/// how many measurements it returns. Throws with the reason a definition
+/// is not one.
+nb::tuple definitionSignature(const std::string &name,
+                              const std::string &text) {
+  bool coupled = llvm::StringRef(text).contains("coupling_line");
+  Scratch scratch({}, coupled);
+  mlir::ParserConfig config(&scratch.context);
+  auto module =
+      mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
+  if (!module)
+    throw std::invalid_argument(
+        "the definition " + name +
+        " is not a module of the Pulse dialect:" + scratch.taken());
+  std::string why;
+  mlir::func::FuncOp definition = definitionOf(*module, why);
+  if (!definition)
+    throw std::invalid_argument("the definition " + name + " " + why);
+  nb::list values, qudits, coupling;
+  llvm::DenseMap<mlir::Value, int64_t> places;
+  for (mlir::BlockArgument argument : definition.getArguments()) {
+    mlir::Type type = argument.getType();
+    if (mlir::isa<pulse::QuditType>(type)) {
+      bool drives = false, readsOut = false;
+      for (mlir::Operation *user : argument.getUsers()) {
+        drives |= mlir::isa<pulse::GetDriveLineOp>(user);
+        readsOut |= mlir::isa<pulse::GetReadoutLineOp>(user);
+      }
+      places[argument] = static_cast<int64_t>(places.size());
+      qudits.append(nb::make_tuple(drives, readsOut));
+    } else if (type.isF64()) {
+      values.append(nb::str("f64"));
+    } else if (type.isInteger(64)) {
+      values.append(nb::str("i64"));
+    } else {
+      throw std::invalid_argument("the definition " + name +
+                                  " takes a value that is neither f64 nor i64");
+    }
+  }
+  definition.walk([&](pulse::GetCouplingLineOp fetch) {
+    nb::list reached;
+    for (mlir::Value qudit : fetch.getQudits())
+      reached.append(places.lookup_or(qudit, -1));
+    coupling.append(reached);
+  });
+  return nb::make_tuple(values, qudits, coupling, definition.getNumResults());
+}
+
 } // namespace
 
 bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
@@ -821,6 +873,14 @@ void registerCalibrationDefinitions(nb::module_ &m) {
       "The text of the definition `name` a kernel's module with runtime "
       "qudits makes, returning the measurements of the readouts numbered "
       "`returned`");
+  m.def(
+      "definition_signature",
+      [](const std::string &name, const std::string &text) {
+        return definitionSignature(name, text);
+      },
+      nb::arg("name"), nb::arg("text"),
+      "The values, qudits, coupling lines and measurements of a call of "
+      "the definition `name`, for a kernel that calls it by name");
   m.def(
       "resolve_definitions",
       [](nb::bytes module, const Definitions &given, const std::string &entry,

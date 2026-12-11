@@ -256,6 +256,9 @@ constexpr int kOpDriveCouplingToned = 51;
 constexpr int kOpAllocMove = 52;
 constexpr int kOpMove = 53;
 constexpr int kOpLoopPeriod = 54;
+// A kernel's call of a definition of the quantum system by name (a pulse.call
+// of the definition's name, resolved after the module is built).
+constexpr int kOpCallDefinition = 59;
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
@@ -4199,6 +4202,25 @@ public:
       noteCalls();
   }
 
+  /// For a module a kernel built with calls of definitions by name
+  /// (kOpCallDefinition): the callee of each definition, made as load()
+  /// makes it (resolveDefinitionsIn), and its calls run it. Scheduled, the
+  /// calls are placed and written out, as a loaded entry's are.
+  void
+  resolve_definitions(const std::map<std::string, std::string> &definitions,
+                      const std::vector<std::pair<bool, bool>> &lines) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    changed();
+    programs_.clear();
+    if (cudaq_pulse::resolveDefinitionsIn(*module_, definitions, "main", lines))
+      cudaq_pulse::loader::retimeCalls(*module_);
+    noteCalls();
+    (*module_)->setAttr("pulse.kernel_calls", mlir::UnitAttr::get(ctx_.get()));
+    if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main"))
+      main->setAttr("pulse.loaded_entry",
+                    mlir::StringAttr::get(ctx_.get(), "main"));
+  }
+
   /// Notes whether the module holds pulse.call ops, for a module that was
   /// parsed or loaded: the compiler builds none. schedule() and
   /// event_tree() treat a module with calls apart, and read only this.
@@ -4392,6 +4414,16 @@ public:
         changed();
         programs_.clear();
         noteCalls();
+      }
+      // A kernel's calls of definitions (resolve_definitions), written out:
+      // the schedule stands, and values are put into a copy of it.
+      if ((*module_)->hasAttr("pulse.kernel_calls")) {
+        (*module_)->removeAttr("pulse.kernel_calls");
+        // Which tone changes no drive or readout takes, decided on the
+        // calls written out, as load() decides it.
+        pulse::markFrameUpdates(*module_);
+        noteScheduledAs(policy, maxDrives, maxReadouts, readoutLatency,
+                        switchPenalty);
       }
       if (limits) {
         (*module_)->setAttr("pulse.program_limits", limits);
@@ -11887,6 +11919,43 @@ public:
         break;
       }
 
+      case kOpCallDefinition: {
+        // [name bytes, values, lines, measurements, value ids..., (id in,
+        //  id out) per line and tone, measurement ids..., name words]: a
+        // pulse.call of the definition's name, which resolve_definitions
+        // makes the callee of.
+        if (plen < 4 || p[0] <= 0 || p[1] < 0 || p[2] < 0 || p[3] < 0)
+          throw std::invalid_argument("packed: malformed definition call");
+        const int64_t nameWords = (p[0] + 7) / 8;
+        const int64_t named = 4 + p[1] + 2 * p[2] + p[3];
+        if (plen != named + nameWords)
+          throw std::invalid_argument("packed: malformed definition call");
+        std::string callee(reinterpret_cast<const char *>(p + named),
+                           static_cast<size_t>(p[0]));
+        llvm::SmallVector<mlir::Value> args;
+        llvm::SmallVector<mlir::Type> types;
+        for (int64_t i = 0; i < p[1]; ++i)
+          args.push_back(look(p[4 + i]));
+        const int64_t *lines = p + 4 + p[1];
+        for (int64_t j = 0; j < p[2]; ++j) {
+          mlir::Value in = look(lines[2 * j]);
+          args.push_back(in);
+          types.push_back(in.getType());
+        }
+        for (int64_t k = 0; k < p[3]; ++k)
+          types.push_back(measTy);
+        auto call = pulse::CallOp::create(
+            *builder_, loc, types,
+            mlir::FlatSymbolRefAttr::get(ctx_.get(), callee), args,
+            std::nullopt, std::nullopt, /*period_cycles=*/{});
+        for (int64_t j = 0; j < p[2]; ++j)
+          bind(lines[2 * j + 1], call->getResult(j));
+        const int64_t *measured = lines + 2 * p[2];
+        for (int64_t k = 0; k < p[3]; ++k)
+          bind(measured[k], call->getResult(p[2] + k));
+        break;
+      }
+
       case kOpLoopPeriod: {
         // The period the loop whose body holds the record states
         // (pulse.round_period); the loop gets it where it closes.
@@ -13340,6 +13409,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("run_full_lowering", &PulseModule::run_full_lowering,
            nb::call_guard<nb::gil_scoped_release>(),
            "Run full lowering: pulse -> qop -> cudm -> llvm")
+      .def("resolve_definitions", &PulseModule::resolve_definitions,
+           nb::call_guard<nb::gil_scoped_release>(), nb::arg("definitions"),
+           nb::arg("lines"),
+           "Make the callee of each definition the module calls by name, "
+           "as load() does")
       .def("schedule", &PulseModule::schedule,
            nb::call_guard<nb::gil_scoped_release>(),
            "Schedule pulse operations", nb::arg("policy"),

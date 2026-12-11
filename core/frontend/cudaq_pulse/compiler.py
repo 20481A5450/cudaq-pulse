@@ -1957,6 +1957,16 @@ def _build(
             [kind for kind in _RUNTIME_KINDS if _can_select_at_runtime(target, kind)]
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
+    if builder.definition_calls:
+        # Calls of the quantum system's definitions by name: each runs the
+        # callee load() makes of its definition (kernel/_definition_calls.py).
+        try:
+            module.resolve_definitions(dict(target.mlir_definitions), [])
+        except (RuntimeError, ValueError) as error:
+            raise CompilationError(str(error), code="wrong_argument") from None
+        # pulse-verify refuses a call that is not placed yet: the schedule
+        # verifies the module once it has placed the calls.
+        cpp_passes = [p for p in cpp_passes if p != "pulse-verify"]
     if clocks is None or clocks.readout_latency_cycles is None:
         schedule_args = options.schedule_args()
     else:
