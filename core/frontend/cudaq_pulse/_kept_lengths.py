@@ -21,6 +21,7 @@ from collections.abc import Sequence
 from operator import itemgetter
 from typing import Any
 
+from ._named_values import _COPIED, _copied
 from ._programs import _CheckedPerCall, _schedule_args
 from .compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _View
 
@@ -158,7 +159,8 @@ def keep(lowered: ScheduledKernel) -> ScheduledKernel:
     take the module kept for their lengths (a ``_KeptLowered``, which holds
     what they keep: a program of another kernel holds nothing for it)."""
     kept = _KeptLowered.__new__(_KeptLowered)
-    for name in ScheduledKernel.__slots__:
+    # The slots loaded() copies (_named_values._copied).
+    for name in _COPIED.get(ScheduledKernel) or _copied(ScheduledKernel):
         try:
             setattr(kept, name, getattr(lowered, name))
         except AttributeError:

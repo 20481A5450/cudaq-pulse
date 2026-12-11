@@ -168,7 +168,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``neutral_atom/control_electronics.py``
 
-      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, and the schedule they execute
+      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, the schedule they execute and what a backend reads
 
       Source: :example:`neutral_atom/control_electronics.py <neutral_atom/control_electronics.py>`
 
@@ -347,6 +347,12 @@ For people who run programs without control electronics. Run first:
       Each stage of the native lowering: Pulse MLIR, QOp, and LLVM IR
 
       Source: :example:`transmon/transmon_surface17_full_pipeline.py <transmon/transmon_surface17_full_pipeline.py>`
+
+   .. grid-item-card:: ``33_driven_oscillator_with_loss.py``
+
+      A linear mode of many levels (``OscillatorModel``) driven on resonance while it loses photons: its photon number and level populations against the closed form, and how many levels it needs
+
+      Source: :example:`33_driven_oscillator_with_loss.py <33_driven_oscillator_with_loss.py>`
 
    .. grid-item-card:: ``cat/storage_mode_displacement.py``
 

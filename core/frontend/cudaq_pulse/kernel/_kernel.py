@@ -488,6 +488,12 @@ class _Dispatcher:
         self.pin: QuantumSystem | None = None
         # The specialization a pinned all-float kernel is built with.
         self.general: ScheduledKernel | None = None
+        # Set here, not later, for the reason ``Kernel.__init__`` gives: the
+        # kernels with a ``loop_exit=`` made from this one's kernel, whose
+        # specializations clear() clears too (``_loop_exit._twin``), and the
+        # line tables of a dispatcher keyed by lines (``_ByLines._table``).
+        self._twins: dict[str, Any] | None = None
+        self._tables: dict[int, Any] | None = None
         _dispatchers.add(self)
 
     def _device(self, values: tuple[Any, ...], kernel: Kernel[...]) -> QuantumSystem:
@@ -575,6 +581,10 @@ class _Dispatcher:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+        twins = self._twins
+        if twins is not None:
+            for made in twins.values():
+                made._dispatch.clear()
 
 
 def _check_quantum_system(qs: Any) -> None:
@@ -695,6 +705,20 @@ class Kernel[**P]:
                 kinds[i] = kind
         self._classify(kinds, tuple(i for i in range(len(names)) if i not in kinds))
         self._promote_lock = threading.Lock()
+        # What the kernel gets after it is made, set here so that it is only
+        # replaced then: other threads may be loading the kernel's attributes,
+        # and an attribute added to an object that free-threaded CPython 3.14
+        # keeps in inline values moves them to a new dict, where a concurrent
+        # method-form load (``kernel._dispatcher_type(...)``) may find
+        # neither: an AttributeError. Replacing an attribute moves nothing.
+        # The dispatchers keyed by lines, from the kernel's first question
+        # for a line on (``_placed_lines._by_lines``).
+        self._keyed_by_lines: weakref.WeakSet[Any] | None = None
+        # Its twins by ``loop_exit=`` (``_loop_exit._twin``), and the token
+        # and function copy it pickles with (``_pickling``).
+        self._loop_exit_twins: dict[str, Any] | None = None
+        self._pickle_token: str | None = None
+        self._pickled_fn: types.FunctionType | None = None
         # The latest scheduled specializations with line delays of the
         # programs it traced, the last _TRACED_KEPT of them, which other line
         # delays schedule again without tracing.

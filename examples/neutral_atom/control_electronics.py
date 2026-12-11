@@ -13,6 +13,8 @@ Demonstrates:
   - The camera, one exposure that images every atom, as one readout line
   - The schedule each of those lines executes, and the limits the compiler
     holds a program to
+  - What a backend of those electronics reads: each line, the atoms it
+    reaches, and the drives and readouts on it
 
 The numbers are illustrative, of the order the public literature reports
 for atom arrays, not those of a device.
@@ -167,3 +169,47 @@ except ControllerLimitError as error:
 else:
     raise AssertionError("a square pulse on the global laser compiled")
 # [end limits]
+
+
+# [start export]
+# What a backend reads: each line of the controller, and the drives and
+# readouts on it, from a program without a move
+@pulse.kernel
+def spots_then_laser(a, b, c, d):
+    spot = get_drive_line(c, line="steered2")
+    drive(spot, gaussian(800 * pulse.ns, 1.0, 100 * pulse.ns))
+
+    laser = get_drive_line(a, b, c, d, line="rydberg")
+    sync(spot, laser)
+    drive(laser, gaussian(800 * pulse.ns, 1.0, 100 * pulse.ns))
+
+    camera = [get_readout_line(q) for q in (a, b, c, d)]
+    sync(laser, *camera)
+    return [readout(r, square(10 * pulse.us, 0.1)) for r in camera]
+
+
+exported = spots_then_laser.lower(*system.qudits[0:4]).export_to_controller()
+for line in exported["lines"]:
+    reach = line.get("qudits", [line["qudit"]])
+    if line.get("broadcast"):
+        reach = f"{reach}, broadcast"
+    elif line["role"] == "readout":
+        reach = f"{reach}, the tone of atom {line['qudit']}"
+    print(f"line {line['line']}: {line['role']:7} reaches {reach}")
+print(f"{'kind':8} {'line':>4} {'start':>6} {'length':>6}")
+for event in exported["events"]:
+    if event["kind"] in ("drive", "readout"):
+        print(
+            f"{event['kind']:8} {event['line']:>4}"
+            f" {event['start_cycles']:>6} {event['duration_cycles']:>6}"
+        )
+lines = {line["line"]: line for line in exported["lines"]}
+drives = [e for e in exported["events"] if e["kind"] == "drive"]
+# The spot is a line of one atom; the laser is one event of one line that
+# reaches all four.
+assert [lines[e["line"]].get("broadcast", False) for e in drives] == [
+    False,
+    True,
+]
+assert lines[drives[1]["line"]]["qudits"] == list(ATOMS)
+# [end export]

@@ -234,13 +234,20 @@ def test_an_empty_list_when_every_drive_plays_its_own_lines_tone(count):
     assert off_line(backends._program_tree(None, scheduled)[1]) == []
 
 
-# ── Coupling lines: through the tree ───────────────────────────────────────
+# ── Coupling lines: in place, as the tree gives them ────────────────────────
 
 
-def test_a_program_with_a_coupling_line_is_read_through_the_tree():
+def test_a_program_with_a_coupling_line_is_read_in_place_as_the_tree_gives_it():
+    """Its lines are the tree's, coupling lines included, and its drives the
+    tree's, each pulse on a coupling line with no tone a drive of tone -1
+    (without the waveform the tree appends to it)."""
     lowered = detune.lower(A, D, 0.31)
     tree = backends._program_tree(Sequencer(), lowered)
-    assert backends._drive_tones(Sequencer(), lowered) == (tree[0], off_line(tree[1]))
+    lines, drives = backends._drive_tones(Sequencer(), lowered)
+    assert list(lines) == list(tree[0])
+    assert [(tuple(n), t, a) for n, t, a in drives] == [
+        (tuple(n[:8]), t, a) for n, t, a in off_line(tree[1])
+    ]
     with pytest.raises(backends.IncompatibleBackendError, match="does not play coupling lines"):
         backends._drive_tones(Sequencer(coupling_lines=False), lowered)
     # Without one, any backend; read in place.

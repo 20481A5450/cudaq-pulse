@@ -510,6 +510,35 @@ def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_defi
         r"the definition",
     ):
         load(system, other, schedule="asap")
+    # A flux CZ, whose callee names the definition it was made of
+    # (pulse.made_from): the module's own @cz written as the callee is,
+    # without that mark, is the definition too.
+    from tests import test_load_coupling_definitions as cz
+
+    resolved = native.resolve_definitions(cz.calling().encode(), cz.DEFINITIONS).decode()
+    made = re.search(r"  func\.func private @cz\.\w+\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S)
+    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
+    own = re.sub(r"@cz\.\w+\(", "@cz(", made, count=1)
+    own = re.sub(r',? ?pulse\.made_from = "cz"', "", own)
+    assert "made_from" not in own
+    text = cz.calling().replace("  func.func @main", own + "  func.func @main", 1)
+    control = cz.control_system()
+    flux = cz.quantum_system(control)
+
+    def loaded(text):
+        return pulse.load(
+            text,
+            entry="main",
+            qudits=list(flux.qudits),
+            control_system=control,
+            schedule="asap",
+            values=cz.VALUES,
+        )
+
+    def rows(program):
+        return sorted((e.line, e.start_cycles, e.duration_cycles) for e in program.schedule)
+
+    assert rows(loaded(text)) == rows(loaded(cz.calling()))
 
 
 # A readout gate that gets only its qudit's readout line.

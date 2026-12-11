@@ -443,22 +443,14 @@ def _twin(kernel: Any, loop_exit: str) -> Any:
         twins = kernel._loop_exit_twins = {}
         # kernel.cache_clear() clears its twins' specializations too (the
         # traced programs are one dictionary).
-        own_calls = kernel._dispatch
-        clear = own_calls.clear
-
-        def cleared() -> None:
-            clear()
-            for made in twins.values():
-                made._dispatch.clear()
-
-        own_calls.clear = cleared
+        kernel._dispatch._twins = twins
     twin = twins.get(loop_exit)
     if twin is None:
         twin = object.__new__(_LoopExitKernel)
         held = vars(twin)
         held.update(vars(kernel))
         for own_only in ("_pickle_token", "_pickled_fn", "_loop_exit_twins"):
-            held.pop(own_only, None)
+            held[own_only] = None
         twin.loop_exit = loop_exit
         twin._twin_of = kernel
         own = kernel._dispatch
