@@ -660,9 +660,9 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     baseband, with no tone."""
     line = call_args[0]
     if len(call_args) < 2:
-        from ._emit_errors import play_arity_error
+        from ._emit_errors import line_op_arity_error
 
-        raise play_arity_error(fname, len(call_args))
+        raise line_op_arity_error(fname, len(call_args))
     if fname != "drive":
         raise CompilationError(
             f"{fname}() takes a readout line, got a coupling line; a coupling line plays "

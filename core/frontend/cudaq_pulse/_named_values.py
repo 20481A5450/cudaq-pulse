@@ -190,11 +190,14 @@ class _LoadedChecked(_CheckedPerCall):
         return self._accept(_viewed(ScheduledKernel.bind(self, values)))
 
 
-# By type of program: the slots ``loaded`` copies to the loaded function,
-# all but those often unset: what a program keeps for itself between calls
-# (``_pickling._KEPT``), and ``_arity``, which a generic module's first bind
-# sets.
+# By type of program: the slots ``loaded`` copies to the loaded function.
+# It leaves out what a program keeps for itself between calls
+# (``_pickling._KEPT``), what a program fresh from load never holds or keeps
+# elsewhere (``_arity``, set by a generic module's first bind;
+# ``_loaded_from``, which a program given values keeps in ``_reload``), and
+# the slots that are not attributes to copy (``__weakref__``, ``__dict__``).
 _COPIED: dict[type, tuple[str, ...]] = {}
+_NOT_COPIED = frozenset({"_arity", "_loaded_from", "__weakref__", "__dict__"})
 
 
 def _copied(cls: type) -> tuple[str, ...]:
@@ -202,12 +205,12 @@ def _copied(cls: type) -> tuple[str, ...]:
     if names is None:
         from ._pickling import _KEPT
 
+        skipped = _KEPT | _NOT_COPIED
         found: list[str] = []
         for klass in cls.__mro__:
             slots = getattr(klass, "__slots__", ())
-            found.extend(name for name in ((slots,) if isinstance(slots, str) else slots))
-        names = tuple(name for name in found if name not in _KEPT and name != "_arity")
-        _COPIED[cls] = names
+            found.extend((slots,) if isinstance(slots, str) else slots)
+        names = _COPIED[cls] = tuple(name for name in found if name not in skipped)
     return names
 
 
@@ -235,7 +238,7 @@ def loaded(
     else:
         cls = _Loaded
     generic: Any = cls.__new__(cls)
-    for name in _copied(type(program)):
+    for name in _COPIED.get(type(program)) or _copied(type(program)):
         try:
             setattr(generic, name, getattr(program, name))
         except AttributeError:

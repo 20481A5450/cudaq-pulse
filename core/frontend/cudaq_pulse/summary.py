@@ -66,8 +66,11 @@ def summary(program: Any, /, *args: Any, **kwargs: Any) -> dict[str, Any]:
     (``where``, ``limit``, ``line``, ``count``, ``value``, ``bound``,
     ``unit``, ``cycle``), as ``ControllerLimitError.exceeded``, each with
     how many violations it has (``count``), and ``violation_count`` the
-    number of violations. Loops stay rolled. Two schedules of a kernel compare with
-    ``==``.
+    number of violations. A program split into programs the controller
+    runs one after another (``ScheduledKernel.programs``) also has
+    ``programs``, one dict per program: where it starts in this schedule
+    (``start_cycles``) and how long it lasts (``duration_cycles``). Loops
+    stay rolled. Two schedules of a kernel compare with ``==``.
 
     *program* is a scheduled kernel (``kernel.lower(...)``), or a compiled
     kernel with the arguments of a call: ``summary(compiled, *args)`` is
@@ -415,7 +418,7 @@ def _summary(lowered: ScheduledKernel, error: ControllerLimitError | None = None
 
             exceeded = entries(violations)
 
-    return {
+    row: dict[str, Any] = {
         "duration_cycles": duration,
         "clock_ghz": clock,
         "exact": exact,
@@ -429,6 +432,14 @@ def _summary(lowered: ScheduledKernel, error: ControllerLimitError | None = None
         "exceeded": exceeded,
         "violation_count": count,
     }
+    if len(lowered.programs) > 1:
+        # The programs a split runs one after another: where each starts in
+        # this one, and how long it lasts.
+        row["programs"] = tuple(
+            {"start_cycles": start, "duration_cycles": _duration(piece)}
+            for piece, start in zip(lowered.programs, lowered.program_starts, strict=True)
+        )
+    return row
 
 
 def _compiled(lower: Any, args: Any, kwargs: Any) -> dict[str, Any]:

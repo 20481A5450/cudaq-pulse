@@ -740,7 +740,7 @@ def _simulate_lowered(
         # them refused it before anything was evolved.
         from ._expectations import simulated
 
-        return simulated(
+        held: SimulationResult = simulated(
             lowered,
             target,
             levels=levels,
@@ -758,6 +758,11 @@ def _simulate_lowered(
             readout=readout,
             branches=branches,
         )
+        if getattr(simulates, "code_states", None) is not None:
+            # A model whose qudits encode their qubit in states of its own
+            # (CatModel) keeps itself on its results, for code_state.
+            vars(held)["_model"] = simulates
+        return held
     except UnsupportedError as refused:
         # A program that holds a coupling line is refused by the lowering
         # every other program takes, and simulated by the module that maps
@@ -1322,6 +1327,13 @@ def _with_values(compiled: Any, arguments: Sequence[Any]) -> Any:
     # Each interval lowers the module: its arithmetic of values done once.
     made.fold_arithmetic()
     with _VALUES_PUT_IN_LOCK:
+        if not _VALUES_PUT_IN:
+            # The kept modules are native objects: given back before the
+            # interpreter shuts the native module down, which otherwise
+            # reports them as leaked.
+            import atexit
+
+            atexit.register(_VALUES_PUT_IN.clear)
         while len(_VALUES_PUT_IN) >= 4:
             del _VALUES_PUT_IN[next(iter(_VALUES_PUT_IN))]
         _VALUES_PUT_IN[key] = (module, made)

@@ -301,7 +301,7 @@ def get_coupling_line(*qudits: Any) -> Line:
 
 
 def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
-    """Play a waveform on a drive line, or on a coupling line.
+    """Drive a waveform on a drive line, or on a coupling line.
 
     Example::
 
@@ -316,12 +316,12 @@ def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
     Args:
         line: Drive line from ``get_drive_line()``, or coupling line from
             ``get_coupling_line()``.
-        waveform: Waveform envelope to play (e.g. from ``gaussian()``); on
+        waveform: Waveform envelope to drive (e.g. from ``gaussian()``); on
             a coupling line, a real one.
-        tone: The tone to play it at; by default the line's own,
+        tone: The tone to drive it at; by default the line's own,
             ``line.tone``. Another transition's, ``line.tones[(1, 2)]``,
             or another line's tone retunes the drive. A coupling line
-            plays at baseband and takes none.
+            is driven at baseband and takes none.
     """
     _require_context("drive")
 
@@ -342,7 +342,7 @@ def readout(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Meas
     Args:
         line: Readout line from ``get_readout_line()``.
         waveform: Readout waveform envelope.
-        tone: The tone to play it at; by default the line's own,
+        tone: The tone to read out at; by default the line's own,
             ``line.tone``.
 
     Returns:
@@ -502,10 +502,10 @@ if TYPE_CHECKING:
 
 
 def shift_phase(tone: Tone, phase: Numeric) -> Tone:
-    """Advance a tone's frame phase: a virtual Z rotation by *phase*.
+    """Advance a tone's phase: a virtual Z rotation by *phase*.
 
-    Following McKay et al., PRA 96, 022330 (2017), a pulse played after it
-    turns about an axis rotated by ``-phase``.
+    Following McKay et al., PRA 96, 022330 (2017), a pulse on the tone after
+    it turns about an axis rotated by ``-phase``.
 
     Example::
 
@@ -523,7 +523,7 @@ def shift_phase(tone: Tone, phase: Numeric) -> Tone:
 
 
 def set_phase(tone: Tone, phase: Numeric) -> Tone:
-    """Set the frame phase of a tone, with the sign of ``shift_phase``.
+    """Set the phase of a tone, with the sign of ``shift_phase``.
 
     Example::
 

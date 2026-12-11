@@ -30,7 +30,11 @@ controller's program; ``run(artifact, shots_count=...)`` runs it::
 A backend may also list the export formats it reads in ``formats``
 (``"cudaq-pulse.controller/1"``, ``cudaq_pulse.controller.FORMAT``, and the
 structured ``"cudaq-pulse.controller/2"`` of ``export_to_controller(version=2)``);
-``get`` refuses one that reads none of them.
+``get`` refuses one that reads none of them. A backend may also count the
+instructions each line holds, ``count_instructions(program)``, given what
+``emit`` takes and returning them by line index; a controller that states
+how many a line holds (``Controller.max_line_instructions``) and names the
+backend is checked with that count.
 ``register(name, factory)`` adds a backend in this process, without a
 distribution. Nothing here runs until it is called: importing cudaq-pulse
 neither imports this module nor looks for backends.
@@ -350,6 +354,22 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     """The scheduled program of *scheduled* (a ``ScheduledKernel``) as the
     walk's tree ``(lines, nodes, definitions)``, for *backend*.
 
+    A change of a tone's phase or frequency is ``(kind, op, -1, tone,
+    start_cycles, duration_cycles, shifts, variable, amount)``, *kind*
+    being ``"shift_phase"``, ``"set_phase"``, ``"shift_frequency"`` or
+    ``"set_frequency"`` and ``amount`` what it shifts the tone by or sets it
+    to, in rad for a phase and in Hz for a frequency, with the call's values
+    bound. ``amount`` is None where it is known only when the program runs:
+    computed from a readout or an answer, carried from one round of a loop
+    to the next, or changing with a loop's round; and, in the nodes of a
+    function a kept call runs, where it is an argument of that function.
+    With it a backend follows the frequency of a tone through the program:
+    a tone detuned by ``detuning_hz`` from its line's native frequency from
+    cycle ``a`` to cycle ``b`` gains a phase of
+    ``2*pi * detuning_hz * (b - a) / (clock_ghz * 1e9)``. A phase change
+    the compiler folds into the next drive's phase offset, and a change by
+    0, have no node.
+
     A program that holds a coupling line (a ``("coupling", qudits)`` entry
     in ``lines``) is given only to a backend that says it plays them, with
     ``coupling_lines = True``: a drive on such a line is the line's own
@@ -361,7 +381,10 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     them for a drive (``{"shape": ..., "params": ...}`` or
     ``{"shape": "custom_samples", "samples": [...]}``, and ``{"re": ...,
     "im": ...}``), with the program's values in; both are None in the
-    nodes of a function a kept call runs.
+    nodes of a function a kept call runs. The waveform already holds the
+    amplitude: ``sample_waveform(waveform, duration)`` is the pulse, and
+    ``amplitude`` is its peak, not a factor to multiply it by.
+    ``_coupling_pulses`` gives these pulses sampled, without the tree.
 
     A program that moves qudits is given only to a backend that says it
     plays move lines, with ``move_lines = True``; any other backend is
@@ -380,10 +403,28 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
     module = (
         scheduled._concrete() if scheduled.rescheduled or scheduled.carriers else scheduled._module
     )
+    # The call's values, which the walk binds to the arguments of a module
+    # the schedule did not specialise (a specialised one has none).
+    values: Any = () if module is not scheduled._module else scheduled.arguments
+    for v in values:
+        if v.__class__ is not float and v.__class__ is not int:
+            values = scheduled._checked_arguments()
+            break
     with scheduled._lock:
-        tree: Any = read(module).tree()
+        tree: Any = read(module).tree(values)
+    if _playable(backend, tree[0]):
+        tree = _with_coupling_waveforms(scheduled, tree)
+    if module.moves:
+        tree = _moved_tree(backend, scheduled, tree)
+    return tree
+
+
+def _playable(backend: Any, lines: Any) -> bool:
+    """Whether *lines* (the walk's) hold a coupling line, which only a
+    backend that says it plays them (``coupling_lines = True``) is given;
+    ``IncompatibleBackendError`` for any other."""
     coupled = False
-    for index, line in enumerate(tree[0]):
+    for index, line in enumerate(lines):
         if line[0] != "coupling":
             continue
         coupled = True
@@ -394,11 +435,7 @@ def _program_tree(backend: Any, scheduled: Any) -> Any:
                 f"one (line {index}, {line!r}); a backend that plays them on their own "
                 "outputs says so with coupling_lines = True"
             )
-    if coupled:
-        tree = _with_coupling_waveforms(scheduled, tree)
-    if module.moves:
-        tree = _moved_tree(backend, scheduled, tree)
-    return tree
+    return coupled
 
 
 def _drive_tones(backend: Any, scheduled: Any) -> Any:
@@ -420,9 +457,13 @@ def _drive_tones(backend: Any, scheduled: Any) -> Any:
     own, its shifts the call's then its own loops'.
 
     The module is read where it is, with no copy. A program that holds a
-    coupling line or moves qudits is read through ``_program_tree``, which
-    also refuses a backend that does not play such lines; there a drive in
-    a called function is listed with the tone None (unknown).
+    coupling line is given only to a backend that says it plays them
+    (``_program_tree`` refuses any other in the same words); its lines
+    include the coupling lines, ``("coupling", qudits)``, and each pulse on
+    one with no tone is listed as a drive of tone -1. A program that moves
+    qudits is read through ``_program_tree``, which also refuses a backend
+    that does not play move lines; there a drive in a called function is
+    listed with the tone None (unknown).
     """
     module = (
         scheduled._concrete() if scheduled.rescheduled or scheduled.carriers else scheduled._module
@@ -432,7 +473,204 @@ def _drive_tones(backend: Any, scheduled: Any) -> Any:
     if found is None:
         lines, nodes, definitions, *_ = _program_tree(backend, scheduled)
         found = (lines, _off_line(nodes, definitions, (), (), None))
+    else:
+        _playable(backend, found[0])
     return found
+
+
+def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
+    """``(lines, pulses)`` of *scheduled* (a ``ScheduledKernel``) for
+    *backend*: each pulse on a coupling line with no tone
+    (``drive_baseband``), sampled, read in one pass where the module is.
+
+    ``lines`` is ``scheduled.lines``: ``lines[line]`` gives the controller,
+    the delay and, for a coupling line, ``amplitude_per_volt`` and
+    ``max_volts``. ``pulses`` lists each pulse in the order of the program
+    as ``(line, start, samples, trips, arms, call)``:
+
+    - ``line``, the index of its line in ``lines``;
+    - ``start``, its start in program cycles at the first round of the
+      loops around it (None where it is known only when the program runs);
+    - ``samples``, a read-only float array of one sample per program cycle,
+      in the unit of the line's tuning or control (volts are ``samples /
+      lines[line].amplitude_per_volt``), the waveform's amplitude in it;
+      None where the waveform takes a value known only when the program
+      runs. Equal waveforms share one array;
+    - ``trips``, the rounds of the loops around it, outermost first (None
+      for rounds known only when the program runs): a loop stays rolled,
+      and its pulse is listed once;
+    - ``arms``, the arms of the branches around it, outermost first (True
+      for "then");
+    - ``call``, ``(name, index)``, the call of a calibration definition the
+      pulse came from: the definition (a copy the schedule made of it
+      gives its name) and the call's rank among the program's calls of it,
+      from 0 in program order; a pulse of a definition another one calls
+      names the program's call. None for a pulse the program wrote.
+
+    A program that holds a coupling line is given only to a backend that
+    says it plays them (``coupling_lines = True``), as ``_program_tree``
+    gives it; any other is refused with ``IncompatibleBackendError``. A
+    program with no coupling line has no such pulse. A program that moves
+    qudits is read through ``_program_tree``.
+    """
+    lines = scheduled.lines
+    if not any(line.role == "coupling" for line in lines):
+        return lines, []
+    module = scheduled._concrete()
+    with scheduled._lock:
+        found: Any = module.coupling_pulses()
+    if found is None:
+        return lines, _tree_pulses(backend, scheduled)
+    _playable(backend, found[0])
+    from ..controller import _tree, sample_waveform
+
+    sampled: dict[Any, Any] = {}
+    pulses: list[Any] = []
+    for line, start, duration, nodes, trips, arms, call in found[1]:
+        samples = None
+        if nodes is not None and duration is not None:
+            key = (nodes, duration)
+            samples = sampled.get(key)
+            waveform = _tree(nodes) if samples is None else None
+            if waveform is not None:
+                samples = _real(sample_waveform(waveform, duration))
+                sampled[key] = samples
+        pulses.append((line, start, samples, trips, arms, call))
+    return lines, pulses
+
+
+def _without_coupling_lines(scheduled: Any) -> Any:
+    """*scheduled* (a ``ScheduledKernel``) without its coupling lines: the
+    same scheduled program with every operation on a coupling line erased,
+    which ``export_to_controller()`` (format /1 or /2) and the walks read as
+    a program that holds none. A backend that plays coupling lines reads
+    them with ``_coupling_pulses`` and everything else from this program::
+
+        lines, pulses = backends._coupling_pulses(backend, program)
+        rest = backends._without_coupling_lines(program).export_to_controller(version=2)
+
+    It is a copy of the program's module with its values in, in which the
+    operations that fetch a coupling line, drive it, wait on it, or make or
+    change its tone are erased, and each sync, loop, branch and call loses
+    the coupling lines and tones it carries. Nothing is scheduled again:
+    every other operation keeps the start, phase, frequency and amplitude
+    the program's own walk (and ``_coupling_pulses``) reads, which a delay
+    of a coupling line does not move. A loop stays
+    rolled, with the trip count and the round period it has in the program,
+    so that the export's loops are the loops ``_coupling_pulses`` gives
+    each pulse's ``trips`` from; a measured ``if`` keeps both arms. A sync
+    keeps its other lines, and is listed where they meet; one left with a
+    single line, or none, is erased. A kept call and the function it runs
+    lose the coupling lines and tones they take and give back.
+
+    Its ``lines`` are those of ``scheduled.lines`` that are not coupling
+    lines, in the same order, numbered from 0: line ``k`` of the export is
+    the ``k``-th line of ``scheduled.lines`` whose role is not
+    ``"coupling"``. Its ``qudits`` are the qudits those lines reach. Its
+    export numbers its tones (``tone``) and their updates
+    (``frame_updates[].id``) among its own, as it numbers its lines.
+
+    It is a program of its own, with the program's values in its module:
+    it has no float parameters, and its ``generic`` is itself, so a pickle
+    gives it back as it is, and ``rebind`` finds no value to change. A
+    program with float parameters is taken with its values bound; one
+    without them is an ``UnsupportedError``.
+
+    The controller's limits, the coupling lines' own included, are checked
+    on *scheduled* where it is compiled or its values bound; the export
+    checks the other lines again, which keep to them there. The result is
+    a view to export: compiling, checking or simulating it alone leaves the
+    coupling lines out.
+
+    A program that holds no coupling line is returned as it is. A program
+    whose coupling line or tone reaches an operation this does not cut
+    raises ``UnsupportedError``, naming the operation.
+    """
+    if scheduled.parameters and not scheduled.arguments:
+        from .._errors import UnsupportedError
+
+        raise UnsupportedError(
+            "_without_coupling_lines() takes a program with its values: this one has float "
+            f"parameters {list(scheduled.parameters)} without them; bind them first "
+            "(program.bind(values), or lower() with them)"
+        )
+    module = scheduled._concrete()
+    with scheduled._lock:
+        found: Any = module.without_coupling_lines()
+    if found is None:
+        return scheduled
+    return _twin(scheduled, found)
+
+
+def _twin(scheduled: Any, module: Any) -> Any:
+    """A program of its own whose module is *module*, *scheduled*'s module
+    without its coupling lines, with the values in: no generic module, no
+    values, parameters or record of a load to go back to, so that a pickle,
+    ``generic``, ``bind`` and ``rebind`` see this program, never the one
+    with its coupling lines. Its clocks and fine delays are the program's."""
+    from ..compiler import _lowered
+
+    source = scheduled._generic or scheduled
+    twin: Any = _lowered(
+        module,
+        source.clocks,
+        source.fine_delays,
+        quantum_system=scheduled.quantum_system,
+        metrics=scheduled.metrics,
+        parameters=(),
+        qudits=scheduled.qudits,
+        options=scheduled.options,
+        scheduled=True,
+        waits=None,
+    )
+    twin.classical = scheduled.classical
+    twin.runtime_selects = scheduled.runtime_selects
+    # The qudits that a line of it still reaches.
+    reached = {q for line in twin.lines for q in (*line.qudits, *(line.output_qudits or ()))}
+    twin.qudits = tuple(q for q in scheduled.qudits if q in reached)
+    return twin
+
+
+def _real(values: Any) -> Any:
+    """The samples of a pulse on a coupling line: real, read-only."""
+    import numpy as np
+
+    if np.iscomplexobj(values):
+        if np.any(values.imag != 0.0):
+            raise InvalidValueError(
+                "a pulse on a coupling line with no tone has real samples; this one is complex"
+            )
+        values = values.real
+    samples = np.array(values, dtype=float)
+    samples.flags.writeable = False
+    return samples
+
+
+def _tree_pulses(backend: Any, scheduled: Any) -> list[Any]:
+    """``_coupling_pulses``' pulses read from ``_program_tree``, for a
+    program the one-pass read does not read (one that moves qudits)."""
+    from ..controller import sample_waveform
+
+    lines, nodes, _, *_ = _program_tree(backend, scheduled)
+    out: list[Any] = []
+
+    def walk(nodes: Any, trips: tuple[Any, ...], arms: tuple[bool, ...]) -> None:
+        for node in nodes:
+            kind = node[0]
+            if kind == "drive" and node[3] == -1 and lines[node[2]][0] == "coupling":
+                waveform = node[8] if len(node) > 8 else None
+                samples = None
+                if waveform is not None and node[5] is not None and not node[7]:
+                    samples = _real(sample_waveform(waveform, node[5]))
+                out.append((node[2], node[4], samples, trips, arms, None))
+            elif kind == "for":
+                walk(node[2], (*trips, node[1]), arms)
+            elif kind == "if":
+                walk(node[1], trips, (*arms, True))
+                walk(node[2], trips, (*arms, False))
+
+    walk(nodes, (), ())
+    return out
 
 
 def _off_line(
