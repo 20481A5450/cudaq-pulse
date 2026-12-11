@@ -219,7 +219,8 @@ compiled kernel (see "Loading a scheduled function" in the compilation
 guide). Idle replacement (``replace_idle``) counts a
 pulse on a coupling line as each qudit the line reaches being busy, as the
 qudit's own readout is: an idle window ends where the pulse starts, and the
-rest is filled. A fill plays on its qudit's drive line only. Beside none of those, a coupling line that is fetched and never
+rest is filled. A fill drives drive lines, and a coupling line only at
+its tone and only one that reaches the fill's own qudit. Beside none of those, a coupling line that is fetched and never
 used is dropped, as any unused line: the program exports and simulates. The calibrated two-qudit gate of a
 coupling, played as one call, comes with a later release.
 

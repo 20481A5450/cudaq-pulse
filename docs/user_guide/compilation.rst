@@ -366,8 +366,11 @@ phases by constants that add up to zero on each. Where the kernel holds the
 qudit's readout line (it fetched it before the window), the fill may also
 read the qudit out, ``sync`` its lines, wait on the readout line and branch
 on what it read, and it may send requests to classical functions (below). A
-change of frequency, a coupling line, a readout line the kernel does not
-hold or the answer of a classical call in a fill is a ``CompilationError``.
+fill that reads nothing out may also drive a coupling line that reaches
+its qudit, at the line's tone (below). A change of frequency, any other
+coupling line, a pulse on a coupling line at baseband, a coupling line in
+a fill that reads out, a readout line the kernel does not hold or the
+answer of a classical call in a fill is a ``CompilationError``.
 
 **A fill that reads out.** An active reset is a fill:
 
@@ -497,6 +500,12 @@ It is also left alone when the fills of two windows drive one line in one
 of its idle stretches (both are), when it is that line's own window (a window
 whose line another window's fill drives is not filled again), and when the
 filled program would move an operation of the kernel.
+
+**The coupling line of the qudit.** A fill may also drive a coupling line
+that reaches its own qudit, at the line's tone, on the same terms: the line,
+and with it each other qudit it reaches, must idle over the whole window. A
+cat qubit's storage keeps its pump on this way while it waits, with a drive
+of its buffer.
 
 **Staggered fills.** Two coupled qudits that idle together keep the ZZ
 between them when their flips line up: each flip toggles both states' signs

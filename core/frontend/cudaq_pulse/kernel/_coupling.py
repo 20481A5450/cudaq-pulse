@@ -122,7 +122,7 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
             "its qudits once",
             code="wrong_argument",
         )
-    _refuse_in_a_fill(emitter)
+    _refuse_in_a_fill(emitter, qudits, indices)
     lines = emitter._lines
     key = ("_".join(str(q.vid) for q in qudits), _FETCH)
     held = lines.held.get(key)
@@ -152,14 +152,32 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
     return results
 
 
-def _refuse_in_a_fill(emitter: Any) -> None:
-    """Refuses a coupling line fetched by the fill of an idle replacement:
-    a fill plays on its qudit's drive line only. The kernel's own coupling
+def _refuse_in_a_fill(emitter: Any, qudits: list[Any], indices: dict[int, int]) -> None:
+    """Refuses a coupling line fetched by the fill of an idle replacement
+    unless it reaches the fill's own qudit: a fill may drive that line at
+    its tone, as a cat's fill keeps its pump on. The kernel's own coupling
     lines are time on the qudits they reach, which idle replacement reads
     from the module. A trace that fills nothing has no record to ask."""
     sites = getattr(emitter.b, "_sites", None)
     if sites is not None and sites.filling is not None:
-        raise sites.filling.refuse("fetches a coupling line")
+        filling = sites.filling
+        # A fill that reads out (``_idle_fills``) plays on no coupling line;
+        # only a fill that drives and waits names its qudit.
+        if getattr(filling, "qudit", None) is None:
+            raise filling.refuse("fetches a coupling line")
+        if filling.qudit not in [indices.get(q.vid) for q in qudits]:
+            raise filling.refuse("fetches a coupling line that does not reach its qudit")
+        # The fill's tracer refuses a pulse on a coupling line at baseband:
+        # only a tracer that fetched a line in a fill checks, so a kernel's
+        # own drives pay nothing for it.
+        _watch_drives(emitter)
+        cls = emitter.__class__
+        checked = _FILLING.get(cls)
+        if checked is None:
+            checked = _FILLING[cls] = type(
+                f"Filling{cls.__name__}", (_FillDrivesCouplingLines, cls), {"__slots__": ()}
+            )
+        emitter.__class__ = checked
 
 
 class _DrivesCouplingLines:
@@ -185,6 +203,29 @@ class _DrivesCouplingLines:
                 return _LineTones(self, value)
             raise attribute_error(name)
         return super()._value_attribute(value, name)  # type: ignore[misc]
+
+
+class _FillDrivesCouplingLines(_DrivesCouplingLines):
+    """The tracer of a fill that has fetched a coupling line: a ``drive``
+    on a coupling line at baseband is refused (a fill drives one only at
+    its tone); every other call goes on as for any tracer of coupling
+    lines."""
+
+    __slots__ = ()
+
+    def _emit_pulse_call(self, fname: str, call_args: list[Any]) -> Any:
+        if fname == "drive" and call_args and (len(call_args) < 3 or call_args[2] is None):
+            line = call_args[0]
+            if line.__class__ is IRValue and line.vtype == _LINE:
+                sites = self.b._sites  # type: ignore[attr-defined]
+                if sites.filling is not None:
+                    raise sites.filling.refuse("drives a coupling line at baseband")
+        return super()._emit_pulse_call(fname, call_args)
+
+
+# The class of a fill's tracer that has fetched a coupling line, by the
+# class it had.
+_FILLING: dict[type, type] = {}
 
 
 class _LineTones(Mapping[tuple[int, int], IRValue]):
@@ -738,6 +779,11 @@ def _toned(
     complex, as at any tone."""
     b = emitter.b
     current = tone.chan.value if tone.chan is not None else tone
+    # In the fill of an idle replacement, the pulse is one the fill writes.
+    sites = getattr(b, "_sites", None)
+    filling = None if sites is None else sites.filling
+    if filling is not None:
+        mark = b._cur
     results: tuple[IRValue, ...]
     if isinstance(b, PackedIRBuilder):
         vid = b._next_id
@@ -758,6 +804,8 @@ def _toned(
         results = (IRValue(vid, _LINE), IRValue(vid + 1, _TONE))
     else:
         results = b.emit("pulse.drive", (line, waveform, current), (_LINE, _TONE), {})
+    if sites is not None and filling is not None:
+        sites.written_coupling(b, mark, line, waveform, isinstance(b, PackedIRBuilder))
     emitter._lines.rebind_linear(emitter, fname, [line, waveform, current], results)
     return results
 
