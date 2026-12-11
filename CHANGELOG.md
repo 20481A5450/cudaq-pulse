@@ -13,6 +13,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
+  Coupled qudits get different colours, and each window's fill is traced as
+  `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
+  different fills: orthogonal Walsh flip trains keep none of the ZZ between
+  two coupled qudits whose windows coincide, or one flip train offset by
+  colour keeps a part of it. `stagger=True` colours each qudit;
+  `stagger=[(a, b), (c, d)]` gives each group one colour (its qudits flip
+  alike). The colours come from the quantum system's couplings and
+  `residual_zz` entries, weighted by each pair's ZZ rate, E11 - E10 - E01 +
+  E00 of the pair's own Hamiltonian (three levels each under the exchange,
+  eleven and twelve under a coupling's own `operator=`, kept when the two
+  agree, read again when the matrix that operator gives at twelve levels
+  changes, and a compiled program recoloured at its next `lower`); a pair
+  under a millihertz is not coloured apart, one of unknown rate (a coupling
+  with `strength_hz=None`) weighs as the largest known, and with no rate
+  known every pair weighs alike. A ZZ mediated by a coupler or bus listed
+  as a qudit of its own belongs in `residual_zz`. Only the qudits whose
+  lines the program uses (those with idle windows) and the rule may fill
+  are coloured, ties going to the more coupled qudit, then the first. Each
+  window's `result` names its colour: `"filled by walsh(), colour 1 of
+  2"`, and a fill with fewer patterns than colours fails with an error
+  naming the colour and the count. A staggered fill takes three
+  parameters, is centred (`align` other than `"center"` is an
+  `InvalidValueError`), and the rule's equality, hash, repr and pickle
+  carry the stagger.
 - **A device's gates written as kernels.** `QuantumSystem.replace(
   mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
   definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
@@ -30,6 +55,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kernel that gets a coupling line and takes its qudits as `Qudit`
   parameters does not compile yet, and is a problem at its path. The file
   format and its keys are unchanged.
+- **A shipped neutral-atom system, `atom_array:N`.**
+  `pulse.quantum_system("atom_array:16")` (or `"atom_array:16:grid"`, and
+  `cudaq_pulse.quantum_systems.neutral_atom.atom_array(16)`) is an array of
+  atoms 5 um apart under `NeutralAtomModel`, each with a 2 MHz Rabi rate at
+  amplitude 1, a `FluorescenceReadout`, a Rydberg lifetime of 150 us and a
+  ground-Rydberg T2* of 4 us. The values are illustrative, of the order the
+  public literature reports, as its `attribution` says. It ships no control
+  system. Its page is `docs/targets/neutral_atoms/atom_array.rst`. The
+  neutral-atom module is loaded only when the name is looked up.
+- **A system file holds atoms.** `as_dict()` writes a `NeutralAtomModel`
+  as `{"kind": "neutral_atom", "c6_hz_um6": ...}` and a `FluorescenceReadout` as `{"kind": "fluorescence", "error_1to0":
+  ..., "error_0to1": ...}`, the keywords each is made with, and
+  `QuantumSystem.from_dict` and `load` read them back equal, with the same
+  fingerprint. The format stays `cudaq-pulse.system/1`: a cudaq-pulse
+  before this one refuses either kind by name. A file without atoms loads
+  none of the neutral-atom module.
 - **Coupling lines in calibration definitions.** A definition in a system
   file's `"calibrations"` block may get coupling lines
   (`pulse.get_coupling_line` of one or more of its qudits) and drive them at
@@ -557,9 +598,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   photons onto a camera. `readout="model"` reports through its two
   assignment errors as it does a `DispersiveReadout`'s, and
   `"model_with_decay"` adds relaxation during the readout window. It has no
-  resonator: IQ points and readout crosstalk from it are refused by name, as
-  is writing it to a system file. The module is loaded only by code that
-  imports it.
+  resonator: IQ points and readout crosstalk from it are refused by name.
+  The module is loaded only by code that imports it, or by a system file
+  that holds one of its types.
 - **A drive line states how fast its output may change and how far its tone
   may move.** `DriveLine(0, max_slew_per_ns=0.2)` lets a drive's envelope
   change by at most 0.2 of full scale per ns on that line, and
@@ -2582,6 +2623,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`OscillatorModel` and `TransmonModel` document their own energies.**
+  Their `energies_hz` showed `SimulationModel`'s docstring, which says the
+  levels are evenly spaced. Each now states its ladder,
+  `k f01 + k (k - 1) / 2 alpha`, and `TransmonModel`'s says which qudits
+  have every level at 0 Hz and which raise `InvalidValueError`; the API
+  reference lists both.
+- **`replace_idle` fills a rolled loop of one round.** A window bounded by
+  syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
+  trip, "the program has no statement to write it before or after", while
+  two or more trips filled every round: the sync's shift per round was read
+  only from a second copy of the loop, which a loop of one round has none
+  of. The one round is now filled as each round of more is. So a window
+  in such a loop's body that ends the program is now filled at one round,
+  also with `trailing=False`, as it always was at two or more: a window in
+  a loop body where the qudit has an operation of its own is neither
+  leading nor trailing.
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be
@@ -2610,6 +2667,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `drive q0`, `readout q0`, `coupling q1-q2` (the line's name for a named
   line), ordered by line number, links last as before. A plain list of events
   still draws `line N`.
+- **A class made a dataclass when first used behaves as one in every
+  thread.** `Problem`, `Controller`, `Processor`, `UpdateBus`, `ResidualZZ`,
+  `ReadoutCrosstalk` and the controller usage classes are made dataclasses
+  when first used. While one thread made such a class, another could
+  briefly find its instances compared by identity, hashed by address,
+  printed as plain objects, or a field set on a frozen instance. The
+  dataclass is now made from a copy of the class, and each of its methods
+  takes the place of the class's placeholder at once, so another thread
+  waits for it or gets it, `Controller`'s own `__init__` (the one that takes
+  `coupling_lines=`) included. Making the class does one `dataclass` pass,
+  not two.
+
 - **`pulse.load` of a function that calls many distinct functions takes
   time linear in their number.** Loading looked up the function each call
   runs by walking the module, to keep it, to place the call and to write it

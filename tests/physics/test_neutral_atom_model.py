@@ -439,12 +439,6 @@ def test_the_export_holds_no_pair_term_and_is_the_same_without_the_model():
     assert exported[0] == exported[1]
 
 
-def test_a_system_file_refuses_the_model_by_name():
-    system = _atoms([(0.0, 0.0), (5.0, 0.0)])
-    with pytest.raises(pulse.InvalidValueError, match="NeutralAtomModel is neither"):
-        system.as_dict()
-
-
 @pytest.mark.parametrize("c6", [0.0, -1.0, math.inf, math.nan])
 def test_c6_must_be_positive_and_finite(c6):
     with pytest.raises(pulse.InvalidValueError, match="positive finite"):
