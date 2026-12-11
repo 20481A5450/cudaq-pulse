@@ -163,8 +163,7 @@ the probability ``1 - exp(-t / T1)`` that an excited qudit relaxes, and
              print(f"{q.label}: T1 {q.t1_us:g} us, T2* {q.t2_star_us:g} us")
          quarter_ns, wait_ns = 20.0, 480.0
          # A quarter turn of the ancilla: amplitude times scale times time.
-         ancilla_drive = system.physical_qudits[ancilla.index].drive
-         scale = ancilla_drive.amplitude_scale_rad_per_ns
+         scale = system.drive_amplitude_scale(ancilla.index)
 
 
          @pulse.kernel

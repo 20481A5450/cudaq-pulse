@@ -153,17 +153,19 @@ numbers of 16 bytes.
          from cudaq_pulse.quantum_systems.cat import CatModel
 
          system = pulse.quantum_system("cat_chain:2")
+         model = system.model
+         assert isinstance(model, CatModel)
          names = {q.index: q.label for q in system.physical_qudits.values()}
          quarter_ns, wait_ns = 20.0, 480.0
          # A quarter turn of the ancilla: amplitude times scale times time.
-         ancilla_drive = system.physical_qudits[system.qudit("A01").index].drive
-         scale = ancilla_drive.amplitude_scale_rad_per_ns
+         scale = system.drive_amplitude_scale(system.qudit("A01").index)
          quarter_rate = (math.pi / 2) / quarter_ns / scale
 
 
          def with_storage_levels(levels, buffer="modeled"):
              """cat_chain:2 with the storage C0 cut off at *levels*."""
              model = system.model
+             assert isinstance(model, CatModel)
              kept = {q: model.levels_of(q) for q in system.physical_qudits}
              return system.replace(
                  model=CatModel(
@@ -192,7 +194,6 @@ numbers of 16 bytes.
 
 
          program = check.lower(system.qudit("C0"), system.qudit("A01"))
-         model = system.model
          dims = [model.levels_of(q) for q in program.qudits]
          dimension = math.prod(dims)
 
@@ -217,11 +218,12 @@ numbers of 16 bytes.
 
       .. code-block:: python
 
-         g2_hz = system.couplings[0].control(1.0)  # the pump at amplitude 1
-         buffer_drive = system.physical_qudits[1].drive
+         control, photons = system.couplings[0].control, model.photons
+         assert control is not None and isinstance(photons, float)  # one cat, one size
+         g2_hz = control(1.0)  # the pump at amplitude 1
          # eps / 2 pi at amplitude 1
-         drive_hz = buffer_drive.amplitude_scale_rad_per_ns / 2 / (2 * math.pi) * 1e9
-         buffer_amplitude = -model.photons * g2_hz / drive_hz
+         drive_hz = system.drive_amplitude_scale(system.qudit("B0").index) / 2 / (2 * math.pi) * 1e9
+         buffer_amplitude = -photons * g2_hz / drive_hz
 
 
          @pulse.kernel

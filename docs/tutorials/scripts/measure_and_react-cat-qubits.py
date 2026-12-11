@@ -19,9 +19,8 @@ system = pulse.quantum_system("cat_chain:2")
 storage, ancilla = system.qudit("C0"), system.qudit("A01")
 chi_hz = system.residual_zz[0].rate_hz
 # A drive of amplitude A for T ns turns by A * scale * T.
-qudits = system.physical_qudits
-storage_scale = qudits[storage.index].drive.amplitude_scale_rad_per_ns
-ancilla_scale = qudits[ancilla.index].drive.amplitude_scale_rad_per_ns
+storage_scale = system.drive_amplitude_scale(storage.index)
+ancilla_scale = system.drive_amplitude_scale(ancilla.index)
 push_ns, push_amplitude = 40.0, 0.6
 quarter_ns, wait_ns = 20.0, 480.0
 quarter_rate = (math.pi / 2) / quarter_ns / ancilla_scale

@@ -107,18 +107,11 @@ iterates like a list.
          from cudaq_pulse.quantum_systems.cat import CatModel
 
          chain = pulse.quantum_system("cat_chain:3")
-         levels = {
-             q: 8 if q in chain.model.cats else chain.model.levels_of(q)
-             for q in chain.physical_qudits
-         }
-         system = chain.replace(
-             model=CatModel(
-                 cats=chain.model.cats,
-                 photons=chain.model.photons,
-                 levels=levels,
-                 buffer="eliminated",
-             )
-         )
+         model = chain.model
+         assert isinstance(model, CatModel)
+         levels = {q: 8 if q in model.cats else model.levels_of(q) for q in chain.physical_qudits}
+         model = CatModel(cats=model.cats, photons=model.photons, levels=levels, buffer="eliminated")
+         system = chain.replace(model=model)
          storages = system.qudits[0:6:2]
          print([system.physical_qudits[q.index].label for q in storages])
 
@@ -132,7 +125,7 @@ iterates like a list.
 
       .. code-block:: python
 
-         scale = system.physical_qudits[0].drive.amplitude_scale_rad_per_ns
+         scale = system.drive_amplitude_scale(storages[0].index)
          amplitude = 2 * 1.0 / (scale * 20)
 
 
@@ -795,7 +788,7 @@ neighbour in its ground state and excited.
 
 
          mode, wait_ns = storages[0], 200.0
-         size = system.model.levels_of(mode.index)
+         size = model.levels_of(mode.index)
          phases = []
          for k in (0, 1):
              # The register is (C0, A01); the state's index counts C0 fastest.

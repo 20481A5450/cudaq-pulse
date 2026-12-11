@@ -157,10 +157,12 @@ machine. It holds:
          import numpy as np
 
          import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems.cat import CatModel
 
          system = pulse.quantum_system("cat_chain:1")
          storage = system.qudit("C0")
          model = system.model
+         assert isinstance(model, CatModel)
          LEVELS = model.levels_of(storage.index)
          print(model)
          print(model.energies_hz(system.physical_qudits[0], 4))
@@ -336,7 +338,7 @@ Each qudit has two lines:
 
       .. code-block:: python
 
-         scale = system.physical_qudits[0].drive.amplitude_scale_rad_per_ns
+         scale = system.drive_amplitude_scale(storage.index)
          amplitude = 2 * 2.0 / (scale * 40)
          print(f"scale {scale:.4f} rad/ns, amplitude {amplitude:.4f}")
 

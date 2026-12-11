@@ -328,7 +328,7 @@ for 2 us more while cat 0 waits:
        pump_fill(two), threshold=100 * pulse.ns, qudits=[cats[0]], leading=True, trailing=True
    )
    filled = compiled.replace_idle(rule).lower(*cats)
-   for window in filled.idle_windows:
+   for window in filled.idle_windows or ():
        print(window.start, window.end, window.result)
    for name, program in (("left alone", compiled.lower(*cats)), ("pump_fill", filled)):
        state = pulse.simulate(program).code_state(cats[0])
