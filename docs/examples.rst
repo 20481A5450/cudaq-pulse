@@ -386,7 +386,7 @@ For people who run programs without control electronics. Run first:
 
    .. grid-item-card:: ``cat/stabilized_cat.py``
 
-      A cat held by the pump and the buffer drive on the shipped ``cat_chain:1``, its code states, and the same hold with the buffer left out
+      A cat held by the pump and the buffer drive on the shipped ``cat_chain:1``, its code states, the same hold with the buffer left out, and ``pump_fill`` holding a waiting cat of ``cat_chain:2``
 
       Source: :example:`cat/stabilized_cat.py <cat/stabilized_cat.py>`
 

@@ -237,7 +237,7 @@ def test_a_coupling_line_with_no_pulse_leaves_the_gaps_as_they_are():
     assert with_line == without and len(with_line[0]) > 1
 
 
-def test_a_fill_does_not_fetch_a_coupling_line():
+def test_a_fill_does_not_drive_a_coupling_line_at_baseband():
     @pulse.kernel
     def tuning_fill(qudit, window):
         drive(get_coupling_line(qudit), square(window, 0.1))
@@ -254,7 +254,7 @@ def test_a_fill_does_not_fetch_a_coupling_line():
     with pytest.raises(pulse.CompilationError) as raised:
         compiled.replace_idle(_rule(tuning_fill)).lower(A, D)
     message = str(raised.value)
-    assert "fill tuning_fill() fetches a coupling line" in message
+    assert "fill tuning_fill() drives a coupling line at baseband" in message
     assert "a fill plays on drive lines and its own qudit's readout line" in message
 
 

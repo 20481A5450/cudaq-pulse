@@ -187,7 +187,12 @@ class IdleReplacement:
     holds the qudit's readout line, the fill may also read the qudit out,
     sync the lines it plays on, wait on the readout line and branch on what
     it read, and it may send requests to classical functions, whose answers
-    it does not take; its readouts are readouts of the program. *threshold* is the
+    it does not take; its readouts are readouts of the program. A fill
+    that reads nothing out may also drive and wait on a coupling line that
+    reaches its own qudit, at the line's tone (``tone=line.tone``), on the
+    terms of another qudit's drive line: the line, and so each other qudit
+    it reaches, idles over the whole window. A cat's fill keeps its pump on
+    this way, with a drive of its buffer. *threshold* is the
     shortest idle that is a window, an ``int`` of clock cycles or a time
     (``100 * pulse.ns``); an idle of exactly that length is one. *qudits*
     keeps the rule to those qudits. The idle before a qudit's first

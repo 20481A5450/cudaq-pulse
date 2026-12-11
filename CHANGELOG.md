@@ -95,7 +95,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module loads when a cat is first used: systems and files without cats
   are unchanged. A program with a coupling line, simulated, is checked once
   more for a model that keeps itself on its result, and the simulator gives
-  back its kept modules of such programs at exit.
+  back its kept modules of such programs at exit. A program that reaches
+  a storage but not its buffer simulates the storage alone: the exchange
+  has strength 0, and no line of the program reaches both its qudits, so
+  it is off.
+
+- **An idle fill may drive the coupling line of its qudit.** The fill of
+  `pulse.IdleReplacement` may drive a coupling line that reaches its own
+  qudit, at the line's tone (`tone=line.tone`), on the terms of a fill
+  that drives another qudit's drive line: the line, and so each qudit it
+  reaches, idles over the whole window, or the window is left alone and
+  says why. A cat's storage keeps its pump on this way while it waits,
+  with a drive of its buffer: `quantum_systems.cat.pump_fill(system,
+  pump=1.0)` is that fill, its buffer drive matched to the exchange the
+  pump adds (the coupling's control at `pump` less its value at 0) and to
+  the buffer's drive scale, from the system's values, so that the cat stays at the model's `photons`. A fill
+  that fetches another coupling line, or drives one at baseband, is a
+  `CompilationError` that says so, and so is a fill that reads out and
+  fetches any coupling line.
 
 - **Each tone change in the walk's tree carries its amount.** A change of a
   tone's phase or frequency (`shift_phase`, `set_phase`, `shift_frequency`,
