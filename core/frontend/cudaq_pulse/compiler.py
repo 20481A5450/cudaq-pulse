@@ -918,6 +918,9 @@ class ScheduledKernel:
         # What exporting each controller's part shares, until every part is
         # exported (``controller._Parts``); unset until the first export.
         "_export_parts",
+        # A program can be weakly referenced: a backend's cache of what it
+        # made from one goes when the program goes.
+        "__weakref__",
         # A program split into the programs its controller runs one after
         # another (``programs``): them, and the cycle each starts at in this
         # one; unset for a program that is not split.
@@ -1684,6 +1687,23 @@ class _View(ScheduledKernel):
 
     else:
         __init__ = object.__init__
+
+
+# The slots a copy of a program takes over, per class, made once: all but
+# the copy's own weak references (and instance dictionary).
+_COPIED_SLOTS: dict[type, tuple[str, ...]] = {}
+
+
+def _copied_slots(cls: type) -> tuple[str, ...]:
+    """The slots a copy of a *cls* program takes over (``_COPIED_SLOTS``)."""
+    found: list[str] = []
+    for klass in cls.__mro__:
+        slots = klass.__dict__.get("__slots__", ())
+        found.extend((slots,) if isinstance(slots, str) else slots)
+    names = _COPIED_SLOTS[cls] = tuple(
+        dict.fromkeys(name for name in found if name not in ("__weakref__", "__dict__"))
+    )
+    return names
 
 
 def _lowered(

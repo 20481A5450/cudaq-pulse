@@ -172,6 +172,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   are filled as its own rule says (threshold, fill, alignment, leading and
   trailing), and the filled program is checked once. A rule without a fill
   and a staggered rule are given alone.
+- **A scheduled program can be weakly referenced.** `ScheduledKernel`
+  and the programs that `lower`, `bind`, `rebind` and `load` give can be
+  weakly referenced (`weakref.ref`), so what a backend keeps of a program
+  (a cache of what it emitted) goes when the program goes. The copies the package makes of a
+  program (pickling, a drifting system's view, a loaded program's values)
+  have weak references of their own. A program is 16 bytes larger.
 - **Example: a surface-code memory experiment as three pulse gadgets.**
   `examples/transmon/transmon_surface17_memory_gadgets.py` writes
   `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as
