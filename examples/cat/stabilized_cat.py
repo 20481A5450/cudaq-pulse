@@ -27,7 +27,9 @@ system = pulse.quantum_system("cat_chain:1")
 storage, buffer = system.qudit("C0"), system.qudit("B0")
 print(system.model)
 
-G2_HZ = system.couplings[0].control(1.0)  # the pump's g2 at amplitude 1
+exchange = system.couplings[0].control
+assert exchange is not None
+G2_HZ = exchange(1.0)  # the pump's g2 at amplitude 1
 DRIVE_HZ = 10.0e6  # eps / 2 pi at amplitude 1 on the buffer's line
 PHOTONS = 2.0  # the cat to hold: |alpha|^2 = eps_d / g2
 BUFFER_AMPLITUDE = -PHOTONS * G2_HZ / DRIVE_HZ  # the sign puts alpha on the real axis

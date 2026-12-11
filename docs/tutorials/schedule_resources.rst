@@ -145,7 +145,10 @@ A round to size
          storage, ancilla = system.qudit("C0"), system.qudit("A01")
          quarter_ns, wait_ns = 20.0, 480.0
          # A quarter turn of the ancilla: amplitude times scale times time.
-         scale = system.physical_qudits[ancilla.index].drive.amplitude_scale_rad_per_ns
+         ancilla_drive = system.physical_qudits[ancilla.index].drive
+         assert ancilla_drive is not None
+         assert ancilla_drive.amplitude_scale_rad_per_ns is not None
+         scale: float = ancilla_drive.amplitude_scale_rad_per_ns
 
 
          @pulse.kernel

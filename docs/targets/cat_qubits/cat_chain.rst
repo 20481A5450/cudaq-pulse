@@ -83,6 +83,8 @@ kappa_b``, while its own single photons go at ``kappa_1``:
 
    coupling = system.couplings[0]
    storage, buffer = system.physical_qudits[0], system.physical_qudits[1]
+   assert coupling.control is not None and coupling.operator is not None
+   assert storage.anharmonicity_hz is not None
    g2_hz = coupling.control(1.0)
    kappa_b_hz = 1e6 / (2 * math.pi * buffer.t1_us)
    kappa_1_hz = 1e6 / (2 * math.pi * storage.t1_us)
@@ -134,9 +136,12 @@ storage and the buffer, with its values passed in:
 
    one = pulse.quantum_system("cat_chain:1")
    c0, b0 = one.qudit("C0"), one.qudit("B0")
-   scale = one.physical_qudits[1].drive.amplitude_scale_rad_per_ns
+   b0_drive = one.physical_qudits[1].drive
+   assert isinstance(one.model, CatModel) and b0_drive is not None
+   photons, scale = one.model.photons, b0_drive.amplitude_scale_rad_per_ns
+   assert isinstance(photons, (int, float)) and scale is not None  # one cat, one size
    drive_hz = scale / 2 / (2 * math.pi) * 1e9  # eps / 2 pi at amplitude 1
-   buffer_amplitude = -one.model.photons * g2_hz / drive_hz
+   buffer_amplitude = -photons * g2_hz / drive_hz
 
 
    @pulse.kernel
@@ -309,7 +314,9 @@ the repetition code's ``X_k X_(k+1)``, which single-photon loss flips:
        print(f"{a} shifts {b}: {entry.rate_hz / 1e6:g} MHz per photon")
    chi_hz = system.residual_zz[0].rate_hz
    print(f"parity wait pi / chi: {1e9 / (2 * chi_hz):g} ns")
-   print(system.physical_qudits[6].readout.frequency_hz / 1e9, "GHz readout of A01")
+   a01_readout = system.physical_qudits[6].readout
+   assert a01_readout is not None and a01_readout.frequency_hz is not None
+   print(a01_readout.frequency_hz / 1e9, "GHz readout of A01")
 
 .. code-block:: text
    :class: output
