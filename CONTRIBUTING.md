@@ -30,7 +30,8 @@ its description) holds that issue too.
 Please open a pull request, a draft is fine, within 7 days of taking an
 issue. An issue held for 7 days without one is released so someone else can
 pick it up; you can `/take` it again if you are still on it. Maintainers are
-not limited.
+not limited. Pull requests opened before these limits started (10 December
+2026) are reviewed and merged as usual, whatever they hold.
 
 ## Prerequisites
 
@@ -505,15 +506,18 @@ plus the first compile in a process, binding and specializing new values,
 `submit()`, the controller and emulator exports, the setup of a
 simulation, `pulse.load` of Pulse MLIR (a calibration database's shot of
 calls under `asap` and under `rcp` with one drive at a time, and a kept
-loop with a measured `if`) and a `rebind` of a loaded program's
-amplitude. It compares each case with
+loop with a measured `if`), a `rebind` of a loaded program's
+amplitude, and a small job's first idle replacement in a process (the
+modules and classes it loads, its first traces of a fill). It compares each
+case with
 `benchmarks/baselines/perf_gate.json` on two measures:
 
 - **Instructions** executed per repetition, counted by Valgrind's Callgrind
   on Linux x86-64: the median of 11 runs, each from a starting state of its
   own (the type version tag counters moved on and memory allocated before
   the package is imported, `starting_state` in `cases.py`). Every case but
-  `first_compile` runs at least 60 times first and starts from settled
+  `first_compile` and `first_idle_replacement`, which count a first time,
+  runs at least 60 times first and starts from settled
   allocator state, so that a change elsewhere in the package does not move
   a case it does not touch. A case fails at more than 0.4% above its baseline. It
   also fails at more than 1% below, so that a speedup is recorded in the
@@ -544,8 +548,8 @@ a strict run fails unless it measured instruction counts, with address
 randomization off, against a measured baseline (one with a count for every
 case, its environment and the CI run it came from, and no `bootstrap`
 field), so the job can't pass having gated nothing. The instruction counts depend
-on the toolchain, so they are taken in CI's environment, where the image,
-its packages, uv and Python are pinned. Once a change that moves them on
+on the toolchain, so they are taken in CI's environment, where the image
+with its packages (**The image**, below), uv and Python are pinned. Once a change that moves them on
 purpose is on its pull request's branch in this repository, a manual run of
 CI on that branch with `perf_baseline` runs only the perf gate, and its
 `perf-gate-baseline` artifact is the new baseline:
@@ -605,10 +609,40 @@ case whose own numbers move more than the default allows declares its own
 `tolerance` (a fraction, below 0.5%) in `benchmarks/perf_gate/cases.py`;
 the baseline records it, and fails if it doesn't match. The baseline also
 records the environment its counts were measured in and the run they came
-from. Changing a pin in the job (image digest, `UBUNTU_SNAPSHOT`, uv or
-Python version, MLIR toolchain) changes the counts, and counts from another
-environment fail the gate, so take a new baseline as above on the change's
-pull request branch.
+from. Changing a pin in the job (image digest, uv or Python version, MLIR
+toolchain) changes the counts, and counts from another environment fail the
+gate, so take a new baseline as above on the change's pull request branch.
+
+**The image.** The job runs in `ghcr.io/nvidia/cudaq-pulse/perf-gate`,
+pinned by digest in `ci.yml`, which holds the compiler, Valgrind and the
+tools the job needs, so no package server is reached when the gate runs.
+`.github/perf-gate/Dockerfile` builds it from the Ubuntu 24.04 base image
+(pinned by digest) and the packages of `.github/perf-gate/packages.lock`:
+each one's version, pool path, size and SHA-256 as an Ubuntu archive
+snapshot's signed index gives them (the snapshot's GCC 13.3.0 and Valgrind
+3.22.0, with what they need). `fetch-debs.py` beside it downloads them into
+`debs/` from the snapshot, or from Launchpad or the archive when the
+snapshot is slow or down, and keeps only files with the lock's hash; files
+already there with that hash are kept, so a run that stopped half way
+fetches only the rest. The build reads `debs/` and fetches nothing:
+
+```bash
+python3 .github/perf-gate/fetch-debs.py .github/perf-gate/debs
+docker build -t perf-gate .github/perf-gate
+docker run --rm --security-opt seccomp=unconfined --cpuset-cpus=0-3 \
+  -v "$PWD:/src" -w /src perf-gate bash    # the job's environment at a desk
+```
+
+The `perf-gate-image` workflow does the same, keeps `debs/` in its cache
+(so a slow mirror has to succeed once), and pushes the image tagged
+`sha-<commit>`; its summary gives the digest. It runs on every push to a
+branch of this repository that changes `.github/perf-gate/` or the
+workflow, and by hand (`gh workflow run perf-gate-image.yml --ref
+<branch>`). To change the toolchain, regenerate `packages.lock` (in the
+base image, `apt-get install --print-uris` of the packages its header names
+against the new snapshot, with each file's SHA-256 from the snapshot's
+`Packages` index), push the branch, pin the printed digest in `ci.yml`'s
+`perf-gate` job, and take a new baseline on that branch as above.
 
 **Regressions, gains and layout only.** The job also counts each case's
 Python-level work per repetition (bytecodes executed, Python calls and C
@@ -1033,7 +1067,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,
   `cudaq_pulse.classical.wire`, `cudaq_pulse.classical.emulation`,
   `cudaq_pulse.classical.calibration`, `cudaq_pulse.classical.loop`,
-  `cudaq_pulse.quantum_systems.drift`,
+  `cudaq_pulse.quantum_systems.drift`, `cudaq_pulse.quantum_systems.cat`,
   `cudaq_pulse.quantum_systems.neutral_atom` and `cudaq_pulse.summary`), their
   documented behavior, the `cudaq_pulse.backends` entry-point group, the
   controller export format (whose version is `cudaq_pulse.controller.FORMAT`),

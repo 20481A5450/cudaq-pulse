@@ -775,7 +775,7 @@ def _qudit_calibration(qudit: PhysicalQudit, gate: Any, transition: Any) -> Any:
             return found.replace(
                 amplitude=math.pi
                 / _PI_DIVISORS[name]
-                / (_drive_scale(qudit) * _area_ns(found, _qudit_name(qudit)))
+                / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit)))
             )
         return found
     if _CALIBRATION_TYPES[name] is VirtualZ:
@@ -808,6 +808,27 @@ def _drive_scale(qudit: PhysicalQudit) -> float:
         if explicit is not None:
             return float(explicit)
     return 1.0
+
+
+# The Rabi rate in rad/ns of amplitude 1 on transition *at* of *qudit*, as
+# simulation drives it: the drive scale (``drive_amplitude_scale``, which a
+# published X amplitude gives when the drive does not), times the transition's
+# matrix element, sqrt(upper) on a ladder's (upper - 1, upper) and 1 on a qudit
+# with a carrier per transition (one that gives neither a frequency nor an
+# anharmonicity).
+def _rabi_rate(qudit: PhysicalQudit, at: tuple[int, int]) -> float:
+    scale = _drive_scale(qudit)
+    drive = qudit.drive
+    if drive.__class__ in _SCALED_DRIVES and drive._values[0] is None:
+        x: Any = qudit._calibrations.get("x")
+        if x is not None and x.amplitude:
+            scale = math.pi / (float(x.amplitude) * _area_ns(x, _qudit_name(qudit)))
+    lower, upper = at
+    if upper == lower + 1 and (
+        qudit.frequency_hz is not None or qudit.anharmonicity_hz is not None
+    ):
+        scale *= math.sqrt(upper)
+    return scale
 
 
 class _QuditFields:
@@ -2152,7 +2173,7 @@ class _Description:
 
     # _sited: the positions of a description's sites and its zones, set only
     # on one of a class made in quantum_systems/_sited.py.
-    __slots__ = (*_DESCRIPTION_FIELDS, "_sited", "__weakref__")
+    __slots__ = (*_DESCRIPTION_FIELDS, "_sited", "_made_by_model", "__weakref__")
 
     # Where its qudits can be (index -> position in um) and its named sets of
     # those places: none here; a description with sites is of a subclass made
@@ -2198,14 +2219,30 @@ class _Description:
     ) -> None:
         if not clock_ghz > 0:
             raise InvalidValueError(f"clock_ghz must be positive, got {clock_ghz}")
-        if isinstance(model, type) and issubclass(model, SimulationModel):
-            model = model()
-        elif model is not None and not isinstance(model, SimulationModel):
+        set_ = object.__setattr__
+        if isinstance(model, SimulationModel):
+            couples = model._couples
+        elif isinstance(model, type) and issubclass(model, SimulationModel):
+            made = model
+            try:
+                model = made()
+            except TypeError as error:
+                raise InvalidTypeError(
+                    f"model={made.__name__} is a class that needs arguments ({error}); "
+                    f"give an instance, as model={made.__name__}(...)"
+                ) from None
+            couples = model._couples
+        elif model is not None:
             raise InvalidTypeError(
                 "model must be a SimulationModel class or instance, such as TransmonModel, "
                 f"or None; got {model!r}"
             )
-        set_ = object.__setattr__
+        else:
+            couples = None
+        if couples is not None:
+            # The couplings whose operator the model decided, by index.
+            couplings, made_by_model = couples(couplings, qudits)
+            set_(self, "_made_by_model", made_by_model)
         set_(self, "name", name)
         set_(self, "qudits", MappingProxyType(dict(qudits)))
         set_(self, "couplings", tuple(couplings))
@@ -2254,6 +2291,20 @@ class _Description:
                 'qudit of a system with couplings at its dressed frequency, "bare" at its '
                 "frequency_hz"
             )
+        made_by_model = None
+        if self.model is not None and self.model._uncouples is not None:
+            # The couplings the model made, by identity: a new model starts
+            # from them as given; otherwise they stay the model's, wherever
+            # they are in the couplings given.
+            made_by_model = {id(self.couplings[i]) for i in getattr(self, "_made_by_model", ())}
+            couplings = changes.get("couplings", self.couplings)
+            if "model" in changes:
+                values["couplings"] = self.model._uncouples(
+                    couplings,
+                    [i for i, c in enumerate(couplings) if id(c) in made_by_model],
+                )
+                changes = {k: v for k, v in changes.items() if k != "couplings"}
+                made_by_model = None
         if "readout_crosstalk" in changes:
             made = _crossed(values, changes, frames)
         else:
@@ -2263,6 +2314,11 @@ class _Description:
             # default description.
             if frames == "bare" and _exchange_pairs(made):
                 made = _BareDescription(**values)
+        if made_by_model:
+            carried = {i for i, c in enumerate(made.couplings) if id(c) in made_by_model} | set(
+                getattr(made, "_made_by_model", ())
+            )
+            object.__setattr__(made, "_made_by_model", tuple(sorted(carried)))
         if not self.sites and any(q.site is not None for q in made.qudits.values()):
             # A qudit with a site on a system without sites: refused as
             # pulse.quantum_system(...) refuses it. A description with sites
