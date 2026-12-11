@@ -13,6 +13,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
+  answers and wall time without expanding per-shot traces (#785).
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
@@ -1824,6 +1826,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A small job's first run in a process does less work.** An idle
+  replacement with no control system no longer imports the control
+  systems' module. Each operation an idle replacement's trace records reads
+  where the innermost kernel is, not every frame being traced, so traces
+  that fill idle windows (and the compiles that run them) take less time.
+  What every program, schedule, export and error says is unchanged. The perf
+  gate counts a new case, `first_idle_replacement`: a small job's first
+  idle replacement in a process, never warmed.
+- **An idle replacement traces each fill once per qudit and window length.**
+  A fill not aligned at its window's start was traced twice in each window,
+  once to learn its length and once to write it, and a window of a length
+  the same qudit had already been filled at was traced again. The calls a
+  fill's trace gives the program are now recorded, and written again for
+  the next window of that qudit and length (and, for a staggered rule, its
+  colour) in the same trace. A fill that drives or waits on another
+  qudit's line, calls something that may give another result each time
+  (`next()`, a list's methods, a function of its own), reads a global or
+  captured value that can change (a list, a dict), sets one, or does
+  anything but give the program those calls is traced each time, as
+  before; and after the program calls a function of its own (which may
+  rebind what a fill reads), every fill is traced again. Every program is
+  the one tracing the fill each time gives.
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
@@ -2700,6 +2724,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`drive()` and `readout()` with the waveform first say that the line comes
+  first.** `drive(waveform, line)` named the wrong argument but gave no fix;
+  it now ends with `the line comes first: drive(line, waveform)`, and the
+  same for `readout` (#779).
+
 - **`get_calibration` derives an unpublished amplitude at the Rabi rate the
   simulator drives with.** It left out the transition's matrix element, so
   a 1-2 `X` published without an amplitude on a transmon turned by sqrt(2)
@@ -2724,6 +2753,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   also with `trailing=False`, as it always was at two or more: a window in
   a loop body where the qudit has an operation of its own is neither
   leading nor trailing.
+- **A float parameter that reaches nothing moves no drive.** A call of a
+  kernel with such a parameter was scheduled again when its values were put
+  in, though it sets no length (`rescheduled` is False), and the copy
+  scheduled lost the results of its branches and loops that nothing reads.
+  Under `rcp` and `alap_rcp` that copy could be placed otherwise: on delayed
+  lines, `alap_rcp` gave it the forward schedule when the kernel ended in a
+  measured branch, so `export_to_controller()` and the simulation on a GPU
+  put drives where the module, `schedule` and the program tree did not. Such
+  a call now keeps the module's schedule, as a call whose values reach only
+  amplitudes, phases and frequencies does.
+- **A kernel compiled again for other line delays is what a fresh compile
+  is.** The compile scheduled the module it had scheduled for the earlier
+  delays a second time, and a tone change after a measured branch could
+  land at another cycle than a fresh compile puts it, so the export gave its
+  drives other phases, and a call of it that is scheduled again (a float
+  that sets a length) skipped the pattern passes the program ran, so its
+  adjacent drives were not fused. It now schedules the module from before
+  scheduling, its values' uses in their order, a call of it keeps that
+  schedule, and a call scheduled again is folded as a fresh compile's is.
 - **A tone played on lines of other delays keeps its pulses apart.** The
   schedule kept a tone's pulses apart before the lines' delays moved them,
   so a qudit's tone driven on another qudit's delayed line could still be

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import sys
 import weakref
 from typing import TYPE_CHECKING, Any
 
@@ -880,9 +881,10 @@ def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: 
     qudit two drive lines of the program reach idles on neither alone (its
     windows are those of one line), so it has none."""
     found = gaps(lines, items, _reaching(lines, options, module))
-    from ._system import _Line
-
-    if _Line._named:
+    # A line with a name is made by the control systems' module: until it
+    # is imported (a program with no control system), no line has one.
+    system_module = sys.modules.get(f"{__package__}._system")
+    if system_module is not None and system_module._Line._named:
         from ._named_lines import crowded
 
         for crowded_qudit in crowded(lines, module, options.machine):
