@@ -159,7 +159,7 @@ def reset(drive_line, readout_line, pulse_, flip):
 
 @pulse.kernel
 def barrier(drives, readouts):
-    sync([drives[i] for i in QUDITS], [readouts[i] for i in QUDITS])
+    sync(*[drives[i] for i in QUDITS], *[readouts[i] for i in QUDITS])
 
 
 @pulse.kernel

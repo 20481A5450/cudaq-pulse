@@ -567,6 +567,7 @@ rules that each name their own qudits, such as a dynamical-decoupling fill
 on the qudits of a state that waits and another fill on its neighbours:
 
 .. code-block:: python
+   :class: fragment
 
    filled = compiled.replace_idle(
        pulse.IdleReplacement(dd, threshold=256, qudits=held),
