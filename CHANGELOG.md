@@ -3078,6 +3078,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   put drives where the module, `schedule` and the program tree did not. Such
   a call now keeps the module's schedule, as a call whose values reach only
   amplitudes, phases and frequencies does.
+- **Benchmark scripts reject non-positive counts at argument parsing time.**
+  Count flags (`--repeats`, `--iterations`, `--max-calls`, `--trajectories`,
+  `--rounds`, `--lines`, and negative `--warmup`) now validate through
+  `argparse` and exit with status 2 before running setup, instead of failing
+  later with `StatisticsError` or `ZeroDivisionError`.
 - **A kernel compiled again for other line delays is what a fresh compile
   is.** The compile scheduled the module it had scheduled for the earlier
   delays a second time, and a tone change after a measured branch could
