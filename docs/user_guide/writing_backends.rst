@@ -45,6 +45,45 @@ with its ``kind`` (``cudaq_pulse.Event``, or the ``/1`` name), ``line``
 ``emulate(artifact, shots_count=...)`` runs it on the backend's emulator and
 gives each shot's measurement outcomes, in the order the measurements end.
 
+One more is optional, and compiling uses it. ``count_instructions(program)``
+takes what ``emit`` takes (``export_to_controller()``, of one controller's
+part on a control system of several) and returns the instructions each
+line holds, by the line's index in ``program["lines"]``; the entries of a
+shared line add up, so a backend gives its count under one of them. When a
+controller states how many instructions a line holds
+(``Controller.max_line_instructions``, a line's ``max_instructions``) and
+names the backend (``backend=``), compiling, loading and ``check()`` count
+with it, as only the code that writes the instructions knows how many it
+writes (a backend may merge readouts that start together into one trigger,
+write a wait into each gap, add a few of its own); a line past its limit is
+a ``ControllerLimitError`` that says the backend counted it. A station that
+counts a drive channel as its own instructions plus 7, and a readout
+channel as a trigger and its acquisition per readout and per gap plus 4::
+
+    def count_instructions(self, program):
+        counts = {}
+        for line in program["lines"]:
+            spans = sorted(
+                (e["start_cycles"], e["end_cycles"])
+                for e in program["events"]
+                if e.get("line") == line["line"] and e["kind"] != "sync"
+            )
+            if line["role"] == "readout":
+                gaps = sum(1 for (_, end), (start, _) in zip(spans, spans[1:]) if start > end)
+                counts[line["line"]] = 2 * (len(spans) + gaps) + 4
+            else:
+                counts[line["line"]] = len(spans) + 7
+        return counts
+
+A program its controller runs as several (``ScheduledKernel.programs``,
+see :ref:`control-systems-line-instructions`) is several programs to
+emit: each one's ``export_to_controller()``, run one after another in one
+shot, ``Shot.program_gap`` apart. Program k plays the readouts of the whole
+program that start from ``program_starts[k]`` to the next program's start,
+in the same order; its export numbers them as its own (its ``iteration``
+counts the rounds it holds), so a backend puts results together program by
+program, each in its readouts' order.
+
 This one emits one line of text per drive and readout:
 
 .. code-block:: python

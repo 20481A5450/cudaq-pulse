@@ -116,6 +116,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   it: every stated start is kept, and a call that runs into what follows it
   is refused. One gate definition now serves qudits whose gates differ only
   in their lengths.
+- **Instructions per line, feedback routes, and programs that run back to
+  back.** `Controller(max_line_instructions={"drive": 32760, "readout":
+  8184})` states the instructions one line holds of a program, by its role,
+  and `DriveLine(9, max_instructions=16380)` a line's own; a backend that
+  writes the instructions counts them (`count_instructions(program)`, given
+  what `emit` takes), else cudaq-pulse counts each line's events. A line
+  past its limit is a `ControllerLimitError` that names it and, on a
+  controller without loops, the instructions a round adds and the rounds
+  that fit. `DriveLine(8, feedback_from=["PL-3"])` limits which readout
+  lines a drive's measured branches read, and
+  `Controller(max_condition_readouts=1)` the readouts one decision reads
+  (nested measured `if` statements). A controller whose `Shot` states
+  `programs_per_shot`, `program_gap` and `tones_across_programs` has a
+  program too long for a line split into programs that each fit, run one
+  after another in one shot: `ScheduledKernel.programs` and
+  `program_starts`, and `summary()`'s `programs`. Each is a program of its
+  own, cut by the new `pulse-program-window` pass, its tones started where
+  the whole program leaves them, and cut inside a loop only where a round
+  starts (`Shot(cut_at="round")`, the default; `"idle"` cuts at any idle
+  cycle). With `tones_across_programs="continue"` each tone gains the phase
+  of the gaps; with `"restart"` (oscillators that restart at phase 0 with
+  each program) every drive moves on by the turns the frequency of its
+  tone's line makes until that program starts; readouts, whose
+  acquisition restarts with them, are not moved. No cut lies between two
+  operations of one tone that the schedule starts out of program order, nor
+  where a tone's phase depends on a measured `if`'s outcome. Without a
+  fact a split needs, the program is refused, naming it. No export key changes.
+
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
   calibration definitions, each Pulse MLIR text by its name, so adding,

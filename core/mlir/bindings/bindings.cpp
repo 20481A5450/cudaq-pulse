@@ -142,6 +142,7 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Runtime/WaveformCallback.h"
 #include "cudaq-pulse/Transforms/Passes.h"
+#include "cudaq-pulse/Transforms/ProgramWindow.h"
 
 #include "cudaq-pulse/Dialect/CuDensityMat/CuDensityMatDialect.h.inc"
 #include "cudaq-pulse/Dialect/QOp/QOpDialect.h.inc"
@@ -6694,6 +6695,40 @@ public:
     }
     result.verified();
     return result;
+  }
+
+  /// The window [start, end) of this scheduled program as a program of its
+  /// own (pulse::programWindow): its operations that start in it, moved to
+  /// start at cycle 0, each tone it plays starting in the state the whole
+  /// leaves it in at `start`, its phase `extraNs` further on. A ValueError
+  /// says why a window cannot be cut there.
+  PulseModule program_window(int64_t start, int64_t end,
+                             const std::map<int64_t, double> &gapPhases,
+                             double restartNs) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::string error;
+    auto window = pulse::programWindow(*module_, start, end, gapPhases,
+                                       restartNs, clock(), error);
+    if (!window)
+      throw std::invalid_argument(error);
+    PulseModule result(ctx_, std::move(window));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.runTime_ = runTime_;
+    result.verified();
+    return result;
+  }
+
+  /// Each tone's detuning where the program is cut at `start` and the last
+  /// cycle before it a set_phase sets it at (-1: none), by the tone's number
+  /// (pulse::toneStatesAt). A ValueError says why the state is not known.
+  std::map<int64_t, std::pair<double, int64_t>> window_tones(int64_t start) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::string error;
+    std::map<int64_t, std::pair<double, int64_t>> states;
+    if (!pulse::toneStatesAt(*module_, start, clock(), states, error))
+      throw std::invalid_argument(error);
+    return states;
   }
 
   /// One argument of a call: (kind, readout index, iteration, value), kind 0
@@ -13866,6 +13901,19 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("holds"), nb::arg("policy"), nb::arg("max_drives") = 4,
            nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
            nb::arg("switch_penalty") = 0)
+      .def("program_window", &PulseModule::program_window,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "The window [start, end) of this scheduled program as a program "
+           "of its own, its tones starting where the whole leaves them, each "
+           "in gap_phases that much further on; with restart_ns, on "
+           "oscillators that restart at phase 0 that long into the shot",
+           nb::arg("start"), nb::arg("end"), nb::arg("gap_phases"),
+           nb::arg("restart_ns"))
+      .def("window_tones", &PulseModule::window_tones,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "Each tone's detuning where the program is cut at start, and the "
+           "last cycle before it a set_phase sets it at (-1: none)",
+           nb::arg("start"))
       .def("simulation_module", &PulseModule::simulation_module,
            "This module with loops holding calls unrolled, for simulation")
       .def("next_call", &PulseModule::next_call, nb::arg("path"),
