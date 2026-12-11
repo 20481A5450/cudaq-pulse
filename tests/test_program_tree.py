@@ -885,6 +885,7 @@ class Recorder:
 
         self.out = out
         self.modules = 0
+        self.coupled = 0
         self.trees: set[str] = set()
         self.kinds: dict[str, int] = {}
         self.differ: list[str] = []
@@ -892,6 +893,12 @@ class Recorder:
 
         def recording(kernel, *args, **kwargs):
             made(kernel, *args, **kwargs)
+            # A program that holds a coupling line is read by the coupled
+            # walk, which names such a line by the lowest of its qudits;
+            # agree() compares the trees of programs without one.
+            if any(line.role == "coupling" for line in kernel.lines):
+                self.coupled += 1
+                return
             self.check(kernel._module)
 
         compiler.ScheduledKernel.__init__ = recording

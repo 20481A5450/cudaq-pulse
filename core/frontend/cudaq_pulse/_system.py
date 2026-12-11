@@ -3748,6 +3748,16 @@ def _atoms(load: bool) -> Any:
     return module
 
 
+_CATS = f"{__package__}.quantum_systems.cat"
+
+
+def _cats_module() -> Any:
+    """The cat-qubit module if a program has loaded it, or None."""
+    import sys
+
+    return sys.modules.get(_CATS)
+
+
 def _component_kinds(load: bool = False) -> dict[str, Mapping[str, Any]]:
     """The modality components of a qudit a system file holds, by the member
     they set and the kind it writes; with *load*, the neutral-atom ones are
@@ -3812,21 +3822,28 @@ def _qudit_data(q: Any) -> dict[str, Any]:
 def _model_kinds(load: bool = False) -> dict[str, Any]:
     """The simulation models a system file holds, by the kind it writes;
     with *load*, the neutral-atom one is loaded (else ``None`` until a
-    program loads it)."""
+    program loads it), and the cat one once a program loads it."""
     from .quantum_systems.models import SimulationModel, TransmonModel
 
     atoms = _atoms(load)
+    cats = _cats_module()
     return {
         "transmon": TransmonModel,
         "generic": SimulationModel,
         "neutral_atom": None if atoms is None else atoms.NeutralAtomModel,
+        "cat": None if cats is None else cats.CatModel,
     }
 
 
 # The keys a model of each kind holds besides its kind: the levels it gives
 # qudits, or the keywords it is made with.
 _MODEL_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
-    {"transmon": ("levels",), "generic": ("levels",), "neutral_atom": ("c6_hz_um6",)}
+    {
+        "transmon": ("levels",),
+        "generic": ("levels",),
+        "neutral_atom": ("c6_hz_um6",),
+        "cat": ("cats", "photons", "levels", "dense_up_to", "buffer"),
+    }
 )
 
 
@@ -3835,6 +3852,15 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     or the keywords it is made with."""
     if model is None:
         return None
+    from .quantum_systems.models import SimulationModel, TransmonModel
+
+    made = type(model)
+    if made is TransmonModel or made is SimulationModel:
+        # The models every installation has: no other kind is looked up.
+        plain: dict[str, Any] = {"kind": "transmon" if made is TransmonModel else "generic"}
+        if model._levels:
+            plain["levels"] = {str(q): n for q, n in model._levels.items()}
+        return plain
     kinds = _model_kinds()
     kind = next((k for k, cls in kinds.items() if type(model) is cls), None)
     if kind is None:
@@ -3846,9 +3872,19 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     data: dict[str, Any] = {"kind": kind}
     if kind == "neutral_atom":
         data["c6_hz_um6"] = model.c6_hz_um6
+    elif kind == "cat":
+        data.update(model._file_data())
     elif model._levels:
         data["levels"] = {str(q): n for q, n in model._levels.items()}
     return data
+
+
+def _model_operator(model: Any, coupling: Any) -> bool:
+    """Whether *coupling*'s operator is the one *model* gives it (a
+    ``CatModel`` storage-buffer pair): written as a plain coupling, which
+    the model makes that operator again when the file is read."""
+    made = getattr(model, "_made_operator", None)
+    return made is not None and made(coupling)
 
 
 def _quantum_data(target: _Description) -> dict[str, Any]:
@@ -3859,7 +3895,7 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "couplings": [
             {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
-            if c.operator is None
+            if c.operator is None or _model_operator(target.model, c)
             # A coupling that states its own operator holds a function,
             # which a system file cannot: refused, naming each.
             else c._refused_in_file(target)  # type: ignore[attr-defined]
@@ -4251,8 +4287,19 @@ class _Reader:
             self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
             return None
         kind = data.get("kind")
-        kinds = _model_kinds(load=kind == "neutral_atom")
-        cls = kinds.get(kind) if isinstance(kind, str) else None
+        cls: Any
+        if kind == "transmon" or kind == "generic":
+            # The models every installation has: no other kind is looked up.
+            from .quantum_systems.models import SimulationModel, TransmonModel
+
+            cls = TransmonModel if kind == "transmon" else SimulationModel
+        else:
+            kinds = _model_kinds(load=kind == "neutral_atom")
+            cls = kinds.get(kind) if isinstance(kind, str) else None
+            if cls is None and kind == "cat":
+                from .quantum_systems.cat import CatModel
+
+                cls = CatModel
         if cls is None:
             self.problem(f"{path}.kind", f"must be one of {', '.join(kinds)}", kind)
             return None
@@ -4268,6 +4315,8 @@ class _Reader:
                 )
                 return None
             return self.build(f"{path}.c6_hz_um6", cls, c6_hz_um6=entry["c6_hz_um6"])
+        if kind == "cat":
+            return cls._from_file(self, entry, path)
         levels = entry.get("levels")
         if isinstance(levels, Mapping):
             try:

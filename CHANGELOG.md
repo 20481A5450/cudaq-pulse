@@ -13,6 +13,40 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
+  `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
+  makes each coupling between a storage and its buffer the two-photon
+  exchange `g2 (a^2 b^dagger + h.c.)` (`two_photon_exchange`), its
+  `control` the pump on the pair's coupling line, and builds the code
+  states: `result.code_state(storage)` gives the cat in `|+alpha>` and
+  `|-alpha>`, `alpha = sqrt(photons)`. A register of at most `dense_up_to`
+  levels in all (512 by default) is simulated as a density matrix, a larger
+  one by trajectories. `buffer="eliminated"` leaves each buffer out of the
+  simulation and gives its storage the one jump operator `sqrt(2 Gamma) B`
+  and the Hamiltonian `(F^dagger B + B^dagger F) / 2` the buffer makes,
+  `B = -i sum_w F_w / (Gamma + i w)`, `F_w` the pump's and the drive's
+  parts that raise the buffer as it sees them turning (following the
+  storage's and the buffer's tones) and Gamma its coherence decay rate,
+  read from the same program at every step. It refuses a pump past
+  `4 g2^2 / kappa_b^2 = 0.25`, a cat held at a storage tone moved by more
+  than 0.05 Gamma, and a dephasing buffer off its resonance, and simulates a density matrix of at most
+  `dense_up_to` levels without the buffers, on the CPU, stretches of
+  constant pulses exactly and the rest by RK4 (at most a `dt_ns` given);
+  no measurements, shots, classical calls or other integrators. A system file holds
+  the model as `{"kind": "cat", "cats", "photons", "levels",
+  "dense_up_to", "buffer"}` and a storage-buffer coupling as a plain
+  coupling, its pump under `"controls"`, in format `cudaq-pulse.system/1`;
+  a reader before this release refuses the kind by name. `cat_chain:N` is
+  N cats and N - 1 transmon ancillas, each shifted by its two neighbours'
+  storages to read their joint parity, with illustrative values of the
+  order the public literature reports; its page,
+  `docs/targets/cat_qubits/cat_chain.rst`, prints every number from the
+  system, and `examples/cat/stabilized_cat.py` holds a cat on it. The
+  module loads when a cat is first used: systems and files without cats
+  are unchanged. A program with a coupling line, simulated, is checked once
+  more for a model that keeps itself on its result, and the simulator gives
+  back its kept modules of such programs at exit.
+
 - **Each tone change in the walk's tree carries its amount.** A change of a
   tone's phase or frequency (`shift_phase`, `set_phase`, `shift_frequency`,
   `set_frequency`) in the tree a backend walks
