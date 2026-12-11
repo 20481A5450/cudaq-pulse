@@ -2014,6 +2014,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before; and after the program calls a function of its own (which may
   rebind what a fill reads), every fill is traced again. Every program is
   the one tracing the fill each time gives.
+- **`examples/04_hahn_echo.py` asserts that each echo is scheduled for the
+  duration it works out.** It printed the expected and the scheduled length of
+  the Hahn and CPMG-4 echoes side by side and checked neither, so a scheduler
+  change that added a gap still passed `tests/test_examples.py` (#901).
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
