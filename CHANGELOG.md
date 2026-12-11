@@ -13,6 +13,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
+  answers and wall time without expanding per-shot traces (#785).
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
