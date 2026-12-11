@@ -726,6 +726,75 @@ def _rebind_definitions_length() -> Op:
     return lambda i: program.rebind_definitions({"cx": _cx(0.001 * (i + 1), 104 + 8 * (i % 2))})
 
 
+def _without_coupling_lines(unroll_threshold: int = 10**6) -> Op:
+    # A shot of 32 flux CZs, as cz of tests/test_load_coupling_definitions
+    # plays one: a pulse on the coupler of qudits 0 and 1 and one on qudit
+    # 0's own tuning line, each qudit's phase correction, and an x on each
+    # side. The case reads it as a backend that plays coupling lines does:
+    # the program without them, for its export. Built here, after every
+    # other case has run: the first coupling line of the process registers
+    # their ops in every context.
+    from cudaq_pulse import backends
+    from cudaq_pulse.controller import CouplingLine
+    from cudaq_pulse.quantum_systems import Coupling
+    from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+    control = ControlSystem(
+        controllers=[
+            Controller(drive_lines=[0, 1], readout_lines=[0, 1]).with_coupling_lines(
+                [CouplingLine((0, 1), delay_ns=1.5), CouplingLine(0), CouplingLine(1)]
+            )
+        ]
+    )
+    tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+    exchange = ExchangeControl(
+        unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
+    )
+    system = pulse.quantum_system(
+        name="perf-gate-flux",
+        qudits={
+            i: PhysicalQudit(i, f, 40.0, 20.0, anharmonicity_hz=-2e8, tuning=tuning)
+            for i, f in ((0, 4.6e9), (1, 4.4e9))
+        },
+        couplings=[Coupling((0, 1), 4.0e6, control=exchange)],
+        control_system=control,
+    )
+
+    @pulse.kernel
+    def flux_czs(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        cab, ca = get_coupling_line(a, b), get_coupling_line(a)
+        for _ in range(32):
+            drive(da, square(16, 0.1))
+            sync(da, db, cab, ca)
+            drive(cab, square(24, 0.3))
+            drive(ca, square(24, -0.2))
+            shift_phase(da.tone, -0.1)
+            shift_phase(db.tone, -0.2)
+            wait(da, 24)
+            wait(db, 24)
+            drive(db, square(16, 0.1))
+
+    program = pulse.compile(
+        flux_czs, quantum_system=system, control_system=control, unroll_threshold=unroll_threshold
+    ).lower(*system.qudits)
+    return lambda i: backends._without_coupling_lines(program)
+
+
+def _without_coupling_lines_rolled() -> Op:
+    # The same 32 rounds kept as a loop: the erase rebuilds its scf.for.
+    return _without_coupling_lines(0)
+
+
+def _twin_size(program: Any) -> dict[str, int]:
+    events = program.schedule
+    return {
+        "schedule_events": len(events),
+        "schedule_cycles": max(e.start_cycles + e.duration_cycles for e in events),
+        "lines": len(program.lines),
+    }
+
+
 def _workload(name: str) -> Callable[[], Op]:
     kernel, n = _WORKLOADS[name]
     return _compile(kernel, tuple(Q[i] for i in range(n)))
@@ -980,6 +1049,21 @@ CASES: tuple[Case, ...] = (
         _rebind_definitions_length,
         5,
         sizes=_op_count,
+    ),
+    # Last: the first cases with a coupling line (_without_coupling_lines).
+    Case(
+        "without_coupling_lines",
+        "backends._without_coupling_lines() of 32 flux CZs (a copy without their coupling lines)",
+        _without_coupling_lines,
+        20,
+        sizes=_twin_size,
+    ),
+    Case(
+        "without_coupling_lines_rolled",
+        "backends._without_coupling_lines() of 32 flux CZs kept as a loop of 32 rounds",
+        _without_coupling_lines_rolled,
+        20,
+        sizes=_twin_size,
     ),
 )
 

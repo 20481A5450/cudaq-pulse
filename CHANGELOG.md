@@ -787,6 +787,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   states for its tone, a broadcast line's or a transition's, found by the
   line itself as the export finds it); a coupling line's tone is no
   qudit's reference.
+- **A program without its coupling lines, for a backend's export.**
+  `backends._without_coupling_lines(program)`, private and supported beside
+  `backends._coupling_pulses`, gives a program that holds coupling lines
+  with every operation on one erased, which `export_to_controller()`
+  exports in format `/1` or `/2` as a program without them: no new export
+  key, and no second kernel written by hand without the coupling lines.
+  It is a copy of the program's module with its values in, and nothing is
+  scheduled again: every other operation keeps its start, phase, frequency
+  and amplitude, and a coupling line's delay moves none of them. Its lines
+  are the program's other lines, numbered from 0 in the same order; its
+  loops stay rolled with the program's trip counts and round periods, the
+  `trips` that `_coupling_pulses` gives; a measured `if` keeps both arms; a
+  sync keeps its other lines (one left with fewer than two goes); a kept
+  call loses the coupling lines it takes and gives back; the tone of a
+  coupling line goes with it. Its export numbers its tones and their
+  updates among its own, as its lines. It is a program of its own: a
+  pickle gives it back as it is, its `generic` is itself, and it has no
+  float values to `rebind`; a program whose float values are not bound is
+  an `UnsupportedError`. The program's limits, its coupling lines'
+  included, stay checked where it compiles. A program without coupling
+  lines is returned as it is.
 - **`pulse.load` on a controller with a longest program or an instruction
   memory.** `load` refused any controller with `max_program_duration` or
   `max_instructions` ("load() does not check a controller's max_instructions
