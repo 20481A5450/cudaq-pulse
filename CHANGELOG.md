@@ -2780,6 +2780,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A number a measured `if` chooses gets the answer of the classical call
+  it is sent to.** The call ran in each arm of an `if` on the measurement,
+  but its answer was taken after the `if`, where nothing that reads a call
+  looks for it: simulation played the answer as 0, `classical_report()`
+  gave `taken_cycles=None`, and the schedule ignored `result(timeout=...)`
+  and placed the answer at the function's `max_latency_ns`. The call now
+  takes its answer in each arm, with the ops up to the last that uses it,
+  as a kernel that writes the call in both arms does.
 - **A loop that states its period is no longer refused for a line it
   leaves on time.** The check that each line and tone leaves such a loop
   once its last round is done with it (in the schedule pass and in
