@@ -983,15 +983,12 @@ class Processor:
             raise InvalidValueError(f"Processor.links lists a link twice: {list(links)}")
         object.__setattr__(self, "links", links)
         clock = self.clock_ghz
-        if clock is not None and (
-            isinstance(clock, bool)
-            or not isinstance(clock, (int, float))
-            or not math.isfinite(clock)
-            or not clock > 0
-        ):
-            raise InvalidValueError(
-                f"Processor.clock_ghz must be a positive number or None, got {clock!r}"
-            )
+        if clock is not None:
+            message = f"Processor.clock_ghz must be a positive number or None, got {clock!r}"
+            if isinstance(clock, bool) or not isinstance(clock, numbers.Real):
+                raise InvalidTypeError(message)
+            if not isinstance(clock, (int, float)) or not math.isfinite(clock) or not clock > 0:
+                raise InvalidValueError(message)
         from ._op_tables import OpCycles
 
         costs = self.cycles_per_op
@@ -1013,18 +1010,20 @@ class Processor:
             )
         object.__setattr__(self, "unsupported", unsupported)
         calls = self.max_concurrent_calls
-        if isinstance(calls, bool) or not isinstance(calls, int) or calls < 1:
-            raise InvalidValueError(
-                f"Processor.max_concurrent_calls is a whole number >= 1, got {calls!r}"
-            )
+        message = f"Processor.max_concurrent_calls is a whole number >= 1, got {calls!r}"
+        if isinstance(calls, bool) or not isinstance(calls, numbers.Real):
+            raise InvalidTypeError(message)
+        if not isinstance(calls, int) or calls < 1:
+            raise InvalidValueError(message)
         for name in _PROCESSOR_LIMITS:
             value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 1
-            ):
-                raise InvalidValueError(
-                    f"Processor.{name} is a whole number >= 1 or None, got {value!r}"
-                )
+            if value is None:
+                continue
+            message = f"Processor.{name} is a whole number >= 1 or None, got {value!r}"
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise InvalidTypeError(message)
+            if not isinstance(value, int) or value < 1:
+                raise InvalidValueError(message)
         if not isinstance(self.fixed_cost_only, bool):
             raise InvalidTypeError(
                 f"Processor.fixed_cost_only is True or False, got {self.fixed_cost_only!r}"

@@ -420,8 +420,12 @@ def test_link_validation():
         {"bytes_per_ns": math.nan},
         {"slots": 0},
         {"slot_bytes": 24},
+        {"slots": 2.0},
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(pulse.InvalidValueError):
+            Link(**bad)
+    for bad in ({"fixed_ns": "4"}, {"slots": "64"}, {"slot_bytes": None}, {"feedback_ns": True}):
+        with pytest.raises(pulse.InvalidTypeError):
             Link(**bad)
 
 

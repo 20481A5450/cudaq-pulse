@@ -2997,6 +2997,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `k f01 + k (k - 1) / 2 alpha`, and `TransmonModel`'s says which qudits
   have every level at 0 Hz and which raise `InvalidValueError`; the API
   reference lists both.
+- **`Link` and `Processor` raise `InvalidTypeError` for a field that is not a
+  number**, as `Controller` does: a bool, a string or `None` where `None` is
+  not allowed, with the message they had. A number out of range, or a float
+  where a whole count goes (`max_concurrent_calls=2.0`), is still an
+  `InvalidValueError`.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
