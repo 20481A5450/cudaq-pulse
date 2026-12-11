@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ._programs import _CheckedPerCall, _ClockedLowered
-from .compiler import ScheduledKernel, _copied_slots, _View
+from .compiler import ScheduledKernel, _View
 
 # The values an i64 argument may take: a signed 64-bit integer.
 _I64 = range(-(2**63), 2**63)
@@ -151,21 +151,27 @@ class _LoadedChecked(_CheckedPerCall):
         return self._accept(_viewed(ScheduledKernel.bind(self, values)))
 
 
-# By type of program: the slots ``loaded`` copies to the loaded function,
-# those a copy takes over (``compiler._copied_slots``: all but its own weak
-# references) but those often unset: what a program keeps for itself
-# between calls (``_pickling._KEPT``), and ``_arity``, which a generic
-# module's first bind sets.
-_LOADED_COPIED: dict[type, tuple[str, ...]] = {}
+# By type of program: the slots ``loaded`` copies to the loaded function.
+# It leaves out what a program keeps for itself between calls
+# (``_pickling._KEPT``), what a program fresh from load never holds or keeps
+# elsewhere (``_arity``, set by a generic module's first bind;
+# ``_loaded_from``, which a program given values keeps in ``_reload``), and
+# the slots that are not attributes to copy (``__weakref__``, ``__dict__``).
+_COPIED: dict[type, tuple[str, ...]] = {}
+_NOT_COPIED = frozenset({"_arity", "_loaded_from", "__weakref__", "__dict__"})
 
 
 def _copied(cls: type) -> tuple[str, ...]:
-    names = _LOADED_COPIED.get(cls)
+    names = _COPIED.get(cls)
     if names is None:
         from ._pickling import _KEPT
 
-        names = tuple(name for name in _copied_slots(cls) if name not in _KEPT and name != "_arity")
-        _LOADED_COPIED[cls] = names
+        skipped = _KEPT | _NOT_COPIED
+        found: list[str] = []
+        for klass in cls.__mro__:
+            slots = getattr(klass, "__slots__", ())
+            found.extend((slots,) if isinstance(slots, str) else slots)
+        names = _COPIED[cls] = tuple(name for name in found if name not in skipped)
     return names
 
 
@@ -193,10 +199,7 @@ def loaded(
     else:
         cls = _Loaded
     generic: Any = cls.__new__(cls)
-    names = _LOADED_COPIED.get(type(program))
-    if names is None:
-        names = _copied(type(program))
-    for name in names:
+    for name in _COPIED.get(type(program)) or _copied(type(program)):
         try:
             setattr(generic, name, getattr(program, name))
         except AttributeError:

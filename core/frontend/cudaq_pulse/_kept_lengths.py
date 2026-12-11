@@ -21,8 +21,9 @@ from collections.abc import Sequence
 from operator import itemgetter
 from typing import Any
 
+from ._named_values import _COPIED, _copied
 from ._programs import _CheckedPerCall, _schedule_args
-from .compiler import _COPIED, _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _copied_slots, _View
+from .compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _View
 
 # For a _KeptValuesChecked module (on a control system with a limit that
 # reads the values): how many checked calls with some lengths come before
@@ -158,10 +159,8 @@ def keep(lowered: ScheduledKernel) -> ScheduledKernel:
     take the module kept for their lengths (a ``_KeptLowered``, which holds
     what they keep: a program of another kernel holds nothing for it)."""
     kept = _KeptLowered.__new__(_KeptLowered)
-    names = _COPIED.get(ScheduledKernel)
-    if names is None:
-        names = _copied_slots(ScheduledKernel)
-    for name in names:
+    # The slots loaded() copies (_named_values._copied).
+    for name in _COPIED.get(ScheduledKernel) or _copied(ScheduledKernel):
         try:
             setattr(kept, name, getattr(lowered, name))
         except AttributeError:

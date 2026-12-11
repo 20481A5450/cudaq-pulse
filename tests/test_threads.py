@@ -1120,6 +1120,37 @@ def test_first_compiles_at_once_of_a_kernel_that_asks_for_a_line():
         assert _together(8, work) == [_ROUNDED] * 8
 
 
+@pytest.mark.parametrize("loop_exit", [None, "run_out"])
+def test_what_a_kernel_gets_after_it_is_made_adds_no_attribute(loop_exit):
+    # Other threads may load a kernel's attributes, or its dispatcher's,
+    # while it is first asked for a line (the test above) or first compiled
+    # with another loop_exit=. On free-threaded CPython 3.14 an attribute
+    # added then, not replaced, moves the others out of the object's inline
+    # values, and a method-form load (``kernel._dispatcher_type(...)``)
+    # running meanwhile may find none of them: an AttributeError, rarely.
+    # Every attribute set later is one the object has from the start.
+    qpu = _two_timesteps()
+    if loop_exit is None:
+        kernel = pulse.kernel(_rounded)
+    else:
+        kernel = pulse.kernel(_rounded, loop_exit=loop_exit)
+    own = kernel._dispatch
+    held, own_held = set(vars(kernel)), set(vars(own))
+    assert kernel._keyed_by_lines is None
+    compiled = pulse.compile(kernel, schedule="asap", quantum_system=qpu)
+    assert _drives(compiled, qpu, (2, 0)) == _ROUNDED
+    assert _drives(kernel, qpu, (0, 2)) == _ROUNDED
+    other = "host" if loop_exit == "run_out" else "run_out"
+    twin = pulse.compile(kernel, schedule="asap", quantum_system=qpu, loop_exit=other).kernel
+    assert _drives(twin, qpu, (2, 0)) == _ROUNDED
+    assert kernel._keyed_by_lines is not None and kernel._loop_exit_twins
+    assert own._tables and own._twins is kernel._loop_exit_twins
+    assert (set(vars(kernel)), set(vars(own))) == (held, own_held)
+    # cache_clear() still clears the twins' specializations.
+    kernel.cache_clear()
+    assert len(twin._dispatch._entries) == 0
+
+
 def test_one_thread_makes_every_dispatcher_of_a_kernel_that_asks_with_its_lines(monkeypatch):
     # What finds a dispatcher made while its kernel was first asked is
     # never run by a program with one thread, whichever way and whenever

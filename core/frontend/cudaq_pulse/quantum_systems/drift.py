@@ -61,7 +61,7 @@ import numpy as np
 from .._device import QuantumSystem, Qudit, _Handles
 from .._errors import InvalidTypeError, InvalidValueError, UnsupportedError, _count
 from .._units import Time
-from ..compiler import _COPIED, _copied_slots
+from ..compiler import _COPIED_SLOTS, _copied_slots
 from .base import (
     Coupling,
     MicrowaveDrive,
@@ -952,7 +952,7 @@ def _rebuilt(
 def _rebound(lowered: ScheduledKernel, system: QuantumSystem) -> ScheduledKernel:
     """*lowered*, a view of the same module, for *system*."""
     view = lowered.__class__.__new__(lowered.__class__)
-    names = _COPIED.get(lowered.__class__)
+    names = _COPIED_SLOTS.get(lowered.__class__)
     if names is None:
         names = _copied_slots(lowered.__class__)
     for name in names:
