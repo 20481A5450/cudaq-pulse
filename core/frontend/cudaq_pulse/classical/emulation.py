@@ -38,6 +38,7 @@ from .._errors import (
     NotFoundError,
     UnsupportedError,
     _CallTimeoutError,
+    _count,
     _positive_int,
 )
 from ..compiler import _dispatch_keys
@@ -393,6 +394,20 @@ class EmulationResult:
     _sent: list[tuple[int, int]] = field(
         default_factory=list, init=False, repr=False, compare=False
     )
+
+    def __repr__(self) -> str:
+        sent = set(self._sent)
+        late = sum(
+            not c.in_time
+            for s, shot in enumerate(self.calls)
+            for k, c in enumerate(shot)
+            if (s, k) not in sent
+        )
+        calls = sum(len(shot) for shot in self.calls)
+        return (
+            f"<EmulationResult {_count(len(self.calls), 'shot')}, "
+            f"{_count(calls, 'call')}, {late} late, {self.wall_s:g} s wall>"
+        )
 
     @property
     def late_fraction(self) -> float:
