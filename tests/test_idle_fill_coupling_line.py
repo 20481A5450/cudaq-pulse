@@ -86,7 +86,6 @@ def _events(program):
     )
 
 
-@pytest.mark.level0
 def test_a_fill_pumps_its_qudits_coupling_line_over_the_whole_window():
     program = _filled()
     windows = [(w.qudit, w.start, w.end, w.filled, w.result) for w in program.idle_windows]
