@@ -512,6 +512,88 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
     return lines, pulses
 
 
+def _without_coupling_lines(scheduled: Any) -> Any:
+    """*scheduled* (a ``ScheduledKernel``) without its coupling lines: the
+    same scheduled program with every operation on a coupling line erased,
+    which ``export_to_controller()`` (format /1 or /2) and the walks read as
+    a program that holds none. A backend that plays coupling lines reads
+    them with ``_coupling_pulses`` and everything else from this program::
+
+        lines, pulses = backends._coupling_pulses(backend, program)
+        rest = backends._without_coupling_lines(program).export_to_controller(version=2)
+
+    It is a copy of the program's module with its values in, in which the
+    operations that fetch a coupling line, drive it, wait on it, or make or
+    change its tone are erased, and each sync, loop, branch and call loses
+    the coupling lines and tones it carries. Nothing is scheduled again:
+    every other operation keeps its start, its phase, its frequency and its
+    amplitude, which a delay of a coupling line does not move. A loop stays
+    rolled, with the trip count and the round period it has in the program,
+    so that the export's loops are the loops ``_coupling_pulses`` gives
+    each pulse's ``trips`` from; a measured ``if`` keeps both arms. A sync
+    keeps its other lines, and is listed where they meet; one left with a
+    single line, or none, is erased. A kept call and the function it runs
+    lose the coupling lines and tones they take and give back.
+
+    Its ``lines`` are those of ``scheduled.lines`` that are not coupling
+    lines, in the same order, numbered from 0: line ``k`` of the export is
+    the ``k``-th line of ``scheduled.lines`` whose role is not
+    ``"coupling"``. Its ``qudits`` are the qudits those lines reach.
+
+    The controller's limits, the coupling lines' own included, are checked
+    on *scheduled* where it is compiled or its values bound; the export
+    checks the other lines again, which keep to them there. The result is
+    a view to export: compiling, checking or simulating it alone leaves the
+    coupling lines out.
+
+    A program that holds no coupling line is returned as it is. A program
+    whose coupling line or tone reaches an operation this does not cut
+    raises ``UnsupportedError``, naming the operation.
+    """
+    module = scheduled._concrete()
+    with scheduled._lock:
+        found: Any = module.without_coupling_lines()
+    if found is None:
+        return scheduled
+    return _twin(scheduled, found)
+
+
+# What _twin does not take from the program: its module and what was read
+# or kept from it, and how many values its first bind took.
+_OWN_SLOTS = frozenset(("_module", "_text", "_lock", "_concrete_module", "_export_parts", "_arity"))
+
+
+def _twin(scheduled: Any, module: Any) -> Any:
+    """A copy of *scheduled* whose module is *module*, its module without
+    its coupling lines, with the values already in."""
+    cls = type(scheduled)
+    twin = object.__new__(cls)
+    for klass in cls.__mro__:
+        slots = klass.__dict__.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else slots:
+            if name in _OWN_SLOTS or name in ("__weakref__", "__dict__"):
+                continue
+            slot = klass.__dict__.get(name)
+            try:
+                value = slot.__get__(scheduled, cls)  # type: ignore[union-attr]
+            except AttributeError:
+                continue
+            object.__setattr__(twin, name, value)
+    own = getattr(scheduled, "__dict__", None)
+    if own:
+        twin.__dict__.update(own)
+    # The values are in the module: it is the module of the program's
+    # values too, and the program's parameters and values stay its own.
+    twin._module = module
+    twin._concrete_module = None if not scheduled.arguments else module
+    twin._text = None
+    twin._lock = threading.Lock()
+    # The qudits that a line of it still reaches.
+    reached = {q for line in twin.lines for q in (*line.qudits, *(line.output_qudits or ()))}
+    twin.qudits = tuple(q for q in scheduled.qudits if q in reached)
+    return twin
+
+
 def _real(values: Any) -> Any:
     """The samples of a pulse on a coupling line: real, read-only."""
     import numpy as np

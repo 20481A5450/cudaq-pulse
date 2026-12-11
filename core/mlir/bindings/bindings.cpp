@@ -111,6 +111,7 @@
 #include "ModuleLoader.h"
 #include "SegmentBoundaries.h"
 #include "TimingBreaks.h"
+#include "WithoutCouplingLines.h"
 #include "cudaq-pulse/Analysis/ClassicalTiming.h"
 #include "cudaq-pulse/Analysis/Execution.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
@@ -5458,6 +5459,26 @@ public:
     if (!saysCouplingLines() || takesMoveLine())
       return nb::none();
     return cudaq_pulse::couplingPulses(*module_, shape_.calls);
+  }
+
+  /// This module without its coupling lines (WithoutCouplingLines.h): a
+  /// copy with every op on one erased and every other op where it is; None
+  /// for a module that holds no coupling line, which is read as it is.
+  LLVM_ATTRIBUTE_NOINLINE __attribute__((cold)) nb::object
+  without_coupling_lines() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!saysCouplingLines())
+      return nb::none();
+    std::string why;
+    auto copy = cudaq_pulse::withoutCouplingLines(*module_, why);
+    if (!copy)
+      throw Unsupported(why);
+    PulseModule result(ctx_, std::move(copy));
+    result.shape_ = shape_;
+    result.runTime_ = runTime_;
+    result.saysCouplingLines_ = 0;
+    result.verified();
+    return nb::cast(std::move(result), nb::rv_policy::move);
   }
 
   nb::tuple site_tree() {
@@ -13604,6 +13625,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "(lines, pulses): each pulse on a coupling line with no tone, as "
            "(line, start, duration, waveform nodes, trips, arms, call); None "
            "for a module with no coupling line or with a move line")
+      .def("without_coupling_lines", &PulseModule::without_coupling_lines,
+           "A copy of the module with every op on a coupling line erased and "
+           "every other op where it is; None for a module with no coupling "
+           "line")
       .def("site_tree", &PulseModule::site_tree,
            "The lines and the scheduled ops with their numbers, times and "
            "the loops and branches they lie in")

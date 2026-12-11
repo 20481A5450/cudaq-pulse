@@ -227,6 +227,83 @@ of each must match ``cudaq_pulse.simulate`` within ``tolerance`` (0.05 by
 default) plus three standard errors of the ``shots_count``. Validating imports
 nothing until it is called.
 
+.. _writing-backends-coupling-lines:
+
+Coupling lines
+--------------
+
+A program that holds a coupling line (a flux or coupler line, see
+:ref:`coupling-lines`) is not exported: ``export_to_controller`` refuses
+it, as its formats have no event for a pulse on one. A backend that plays
+coupling lines on outputs of their own says so with ``coupling_lines =
+True``, and reads such a program in two parts, through two private
+functions of ``cudaq_pulse.backends`` that it may rely on:
+
+- ``backends._coupling_pulses(backend, program)`` gives ``(lines,
+  pulses)``: ``lines`` is ``program.lines``, and ``pulses`` lists each pulse
+  on a coupling line in program order, sampled, as ``(line, start, samples,
+  trips, arms, call)``, its loops kept rolled (``trips``, their rounds) and
+  the arms of the measured ``if`` statements around it (``arms``);
+- ``backends._without_coupling_lines(program)`` gives the same scheduled
+  program with every operation on a coupling line erased, which
+  ``export_to_controller()`` exports in either format as a program without
+  coupling lines.
+
+For a flux CZ that drives the coupler of qudits 0 and 1 and qudit 0's own
+tuning line, after a pulse on qudit 0 and before one on qudit 1, on a
+flux-tunable pair ``qs`` whose control system has both coupling lines, the
+coupler's delayed 1.5 ns (3 cycles):
+
+.. code-block:: python
+
+   @pulse.kernel
+   def flux_cz(a, b):
+       da, db = get_drive_line(a), get_drive_line(b)
+       cab, ca = get_coupling_line(a, b), get_coupling_line(a)
+       drive(da, square(16, 0.1))
+       sync(da, db, cab, ca)
+       drive(cab, square(24, 0.3))
+       drive(ca, square(24, -0.2))
+       shift_phase(da.tone, -0.1)
+       shift_phase(db.tone, -0.2)
+       wait(da, 24)
+       wait(db, 24)
+       drive(db, square(16, 0.1))
+
+
+   program = pulse.compile(flux_cz, quantum_system=qs, schedule="asap").lower(*qs.qudits)
+   lines, pulses = backends._coupling_pulses(backend, program)
+   print([(line, start, len(samples), float(samples[0])) for line, start, samples, *_ in pulses])
+   # [(2, 19, 24, 0.3), (3, 16, 24, -0.2)]
+   rest = backends._without_coupling_lines(program).export_to_controller(version=2)
+   print([(e["kind"], e.get("line", e.get("lines")), e["start_cycles"]) for e in rest["events"]])
+   # [('play', 0, 0), ('sync', [0, 1], 16), ('frame_update', 0, 16), ('wait', 0, 16),
+   #  ('wait', 1, 16), ('play', 1, 40)]
+
+The program without its coupling lines is a copy of the program's module
+with its values in; nothing in it is scheduled again. Every other
+operation keeps its start, phase, frequency and amplitude: the CZ's phase
+corrections are there, and a coupling line's delay moves only its own
+pulses. Its lines are the program's other lines, in the same order,
+numbered from 0: line ``k`` of the export is the ``k``-th line of
+``program.lines`` that is not a coupling line (here lines 0 and 1 of both),
+and its ``qudits`` are those they reach. Its loops stay rolled, with the
+trip counts and round periods of the program's, so that the export's
+loops are the loops ``_coupling_pulses`` gives each pulse's ``trips``
+from; a measured ``if`` keeps both arms; a kept call loses the coupling
+lines it takes and gives back. A sync keeps its other lines and is listed
+where they meet (here at 16, as in the program); a sync left with one line
+or none is erased.
+
+The controller's limits, the coupling lines' own included, are checked on
+the program where it compiles or its values are bound; the export checks
+the other lines again, which keep to them there. The program without its
+coupling lines is a view to export: checking or simulating it alone leaves
+the coupling lines out. A program that holds no coupling line is returned
+as it is, at no cost. Where a coupling line or its tone reaches an
+operation that is not cut, ``_without_coupling_lines`` raises
+``UnsupportedError`` naming the operation.
+
 .. _writing-backends-errors:
 
 Errors

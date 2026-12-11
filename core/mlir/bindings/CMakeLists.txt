@@ -81,6 +81,8 @@ nanobind_add_module(
   # module that holds a coupling line (backends._coupling_pulses).
   DriveTones.cpp
   DriveTonesCoupled.cpp
+  # Last too: what backends._without_coupling_lines reads.
+  WithoutCouplingLines.cpp
 )
 
 # It derives from an LLVM class, whose type information an LLVM built
