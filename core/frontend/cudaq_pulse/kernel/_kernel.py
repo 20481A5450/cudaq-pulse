@@ -921,7 +921,13 @@ class Kernel[**P]:
         if machine._line_delays and system is not None:
             options = replace(options, machine=system._undelayed()._machine)
         static = self._split[0]
-        return (target.fingerprint, options, static, *[_static_key(values[i]) for i in static])
+        return (
+            target.fingerprint,
+            target._definitions_key,
+            options,
+            static,
+            *[_static_key(values[i]) for i in static],
+        )
 
     # The specialization for *values* scheduled again with the line
     # delays of *options*, from one traced with other delays, if any.

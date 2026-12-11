@@ -1948,7 +1948,18 @@ def _build(
         metrics.op_count = builder._op_count
 
         t0 = time.perf_counter()
-        if slots:
+        if builder.definition_calls:
+            # Calls of the quantum system's definitions by name: the numbers
+            # they name are values of the module after the kernel's own, and
+            # the schedule makes each definition's callee
+            # (kernel/_definition_calls.py).
+            from .kernel._definition_calls import built
+
+            own = parameters
+            module, parameters = built(
+                builder, buf, target, parameters, name, slots, freq, readout_freqs
+            )
+        elif slots:
             module = PulseModuleBuilder().build_from_packed(
                 buf,
                 target.clock_ghz,
@@ -2011,16 +2022,6 @@ def _build(
             [kind for kind in _RUNTIME_KINDS if _can_select_at_runtime(target, kind)]
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
-    if builder.definition_calls:
-        # Calls of the quantum system's definitions by name: each runs the
-        # callee load() makes of its definition (kernel/_definition_calls.py).
-        try:
-            module.resolve_definitions(dict(target.mlir_definitions), [])
-        except (RuntimeError, ValueError) as error:
-            raise CompilationError(str(error), code="wrong_argument") from None
-        # pulse-verify refuses a call that is not placed yet: the schedule
-        # verifies the module once it has placed the calls.
-        cpp_passes = [p for p in cpp_passes if p != "pulse-verify"]
     if clocks is None or clocks.readout_latency_cycles is None:
         schedule_args = options.schedule_args()
     else:
@@ -2201,6 +2202,12 @@ def _build(
             from ._kept_lengths import keep
 
             lowered = keep(lowered)
+    if builder.definition_calls:
+        from .kernel._definition_calls import finished
+
+        lowered = finished(
+            lowered, builder, fn, trace_args, own, target, options, max_duration_cycles
+        )
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)

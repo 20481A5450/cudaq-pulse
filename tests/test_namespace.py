@@ -71,6 +71,7 @@ TOP_LEVEL = {
 }
 
 DSL = {
+    "call",
     "get_drive_line",
     "get_readout_line",
     "get_coupling_line",
@@ -129,7 +130,7 @@ def test_names_that_moved_or_went_are_not_top_level():
 
 def test_the_kernel_language_is_in_ops():
     assert DSL <= set(dir(pulse.ops))
-    assert len(DSL) == 26
+    assert len(DSL) == 27
 
 
 def test_ops_all_is_the_kernel_language_the_tracer_lowers():

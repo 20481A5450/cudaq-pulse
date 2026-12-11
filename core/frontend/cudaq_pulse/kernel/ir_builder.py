@@ -762,11 +762,13 @@ OP_TABLE: dict[str, tuple[int, tuple[str, ...], tuple[str, ...] | None]] = {
 }
 
 # Every op a kernel calls by name: those the tracer emits from their row
-# above, and get_coupling_line (one or more qudits), which
-# kernel/_coupling.py traces: the tracer builds nothing for it.
+# above, get_coupling_line (one or more qudits), which kernel/_coupling.py
+# traces, and call (a definition by name), which
+# kernel/_definition_calls.py traces: the tracer builds nothing for them.
 KERNEL_OPS: dict[str, tuple[int, tuple[str, ...], tuple[str, ...] | None]] = {
     **OP_TABLE,
     "get_coupling_line": (-1, (), ("coupling_line",)),
+    "call": (-1, (), None),
 }
 
 

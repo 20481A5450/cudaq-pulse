@@ -78,6 +78,17 @@ def x_gate(amplitude: float, q: pulse.Qudit) -> None:
 
 
 assert_type(dev.replace(mlir_definitions={"x": x_gate}), pulse.QuantumSystem)
+
+
+# A kernel calls a definition by name: its qudits, then its values by keyword.
+@pulse.kernel
+def calls_x(q: pulse.Qudit, amplitude: float) -> None:
+    pulse.ops.call("x", q, amplitude=amplitude)
+    pulse.ops.call("x", q, amplitude=0.2, length=40)
+    pulse.ops.call(q, amplitude=0.2)  # type: ignore[arg-type]
+    pulse.ops.call("x", q, amplitude="high")  # type: ignore[arg-type]
+
+
 assert_type(
     dev.replace(mlir_definitions={**dev.mlir_definitions, "x": x_gate, "y": "module {}"}),
     pulse.QuantumSystem,

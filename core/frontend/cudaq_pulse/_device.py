@@ -464,6 +464,10 @@ class QuantumSystem:
     # What a kernel whose qudits are runtime parameters depends on, made by
     # the first such kernel (_programs._structure).
     _structure: str | None = None
+    # The calibration definitions, as (name, text) pairs: part of what a
+    # compiled kernel that calls one reads (kernel/_definition_calls.py), so
+    # of the keys of its caches. Empty for a system without definitions.
+    _definitions_key: tuple[tuple[str, str], ...] = ()
 
     def __init__(
         self,

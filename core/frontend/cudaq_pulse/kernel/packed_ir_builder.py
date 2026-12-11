@@ -1175,10 +1175,13 @@ class PackedIRBuilder:
         values: list[int],
         lines: tuple[IRValue, ...],
         measurements: int,
+        readouts: int,
     ) -> tuple[IRValue, ...]:
-        """A ``pulse.call`` of the definition *name*: the value ids, then
-        the lines and tones it takes; its results are a new version of each
-        line and tone, then *measurements* measurements."""
+        """A ``pulse.call`` of the definition *name*
+        (``kernel/_definition_calls.py``): the value ids, then the lines and
+        tones it takes; its results are a new version of each line and
+        tone, then *measurements* measurements. The definition makes
+        *readouts* readouts, numbered among the kernel's."""
         vid = self._next_id
         count = len(lines)
         results = tuple(IRValue(vid + i, line.vtype) for i, line in enumerate(lines)) + tuple(
@@ -1199,6 +1202,7 @@ class PackedIRBuilder:
                 len(values),
                 count,
                 measurements,
+                readouts,
                 *values,
                 *pairs,
                 *(r.vid for r in results[count:]),
