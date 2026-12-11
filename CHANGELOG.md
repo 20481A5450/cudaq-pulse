@@ -13,13 +13,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
-- **The launcher's `--help` lists the registered quantum systems.**
-  `python -m cudaq_pulse --help` ends with the names
-  `available_quantum_systems()` returns, so a quantum system a plugin
-  registers is there too, and with one example of a name that takes an
-  argument (`transmon_lattice:4`, `atom_array:16`). A name no longer has to
-  be found by giving a wrong one first (#893).
-
 - **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
   `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
   makes each coupling between a storage and its buffer the two-photon
@@ -95,6 +88,53 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **The launcher's `--help` lists the registered quantum systems.**
+  `python -m cudaq_pulse --help` ends with the names
+  `available_quantum_systems()` returns, so a quantum system a plugin
+  registers is there too, and with one example of a name that takes an
+  argument (`transmon_lattice:4`, `atom_array:16`). A name no longer has to
+  be found by giving a wrong one first (#893).
+- **Idle fills that read out, and fills over several qudits.** A fill of
+  `compiled.replace_idle(rule)` may now read its qudit out, `sync` its lines,
+  wait on its readout line and branch on what it read (an active reset is a
+  fill), where the kernel holds the qudit's readout line, and may send
+  requests to classical functions. It may also drive, read out and wait on
+  the lines other qudits have in the kernel, between a `sync` of its own
+  drive line with them and a last one, so that one qudit's window holds a
+  round over a patch (a syndrome extraction while a decoder answer is
+  pending). A fill's readout is a readout of the program: results list it
+  with the kernel's in the order readouts end, so a kernel readout after a
+  filled window is one column later; `result.returned` is unchanged.
+  Compiling reads such a fill's length from the schedule and checks that
+  every operation of the kernel keeps its time, that the fill lies in its
+  window, that its requests are sent there on their links, and that the
+  kernel's calls are sent, due and answered as before; a window where that
+  does not hold is left alone and says why, as is one where the schedule
+  makes the fill longer than its window. Above 64 pairs, the check that no
+  written pulse plays while its qudit is busy asks only the pairs that can
+  meet, for every fill. A fill that only drives and waits, whatever names its
+  code uses, compiles to the same program as before: a window next to an
+  arm of a branch is left alone for it, as it was. Whether a fill reads out
+  there is found by tracing it alone into such a window it could fill; the
+  answer is kept by the fill, the qudit, the window's length (where the
+  fill's code reads it), the colour, the alignment and the quantum system,
+  and is asked again once what that trace read changes, as a compiled
+  kernel's guard sees it (a global, a closure, an item or attribute it
+  read; a trace that called a function whose result can change is never
+  kept).
+- **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
+  rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
+  qudit in two) fill one program: the windows are found once, each qudit's
+  are filled as its own rule says (threshold, fill, alignment, leading and
+  trailing), and the filled program is checked once. A rule without a fill
+  and a staggered rule are given alone.
+- **Example: a surface-code memory experiment as three pulse gadgets.**
+  `examples/transmon/transmon_surface17_memory_gadgets.py` writes
+  `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as
+  pulse kernels on `transmon_surface17`, each gate kind described once and
+  given each qudit's pulses by a calibration argument, and chains them into
+  a distance-3 memory experiment whose number of rounds (two or more) is an
+  argument of the kernel.
 - **A device's gates written as kernels.** `QuantumSystem.replace(
   mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
   definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
@@ -2787,6 +2827,52 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
+  the error for a `drive` or `readout` with the wrong number of positional
+  arguments, use the API's words.** They said "play" for the drive and
+  "frame phase" for the tone's phase; the error said the call "plays on the
+  line's own tone" and counted one argument as "1 positional arguments". It
+  now says the call "runs on the line's own tone" and "1 positional
+  argument" (#776).
+
+- **A waveform called with the wrong arguments in a kernel names its
+  parameters.** A wrong count gave only the counts (`gaussian: expected 3
+  args, got 2`), and a misspelled keyword was reported as the missing
+  parameter. A wrong count now gives the call form and what is missing or
+  extra (`gaussian(duration, amplitude, sigma) takes 3 arguments, got 2:
+  sigma is missing`), and an unknown keyword is named with a close
+  parameter (`gaussian() got an unexpected keyword argument 'sgima'; did you
+  mean 'sigma'?`). This covers `gaussian`, `square`, `drag`, `cosine`,
+  `tanh_ramp` and `gaussian_square`; the code stays `wrong_argument` (#778).
+- **`CompiledKernel.mlir()` and `.schedule` raise `InvalidTypeError` when
+  the compiled kernel has no single program.** They raised a bare
+  `TypeError`, so `except pulse.PulseError` missed it. The message is the
+  same, and `except TypeError` still catches it (#782).
+- **`serve_udp` keeps serving after a request it cannot answer.** A handler
+  that raised, a function with no handler, or a request at no served
+  dispatch key ended the server thread, and every later request timed out.
+  It now answers such a request with the wire's status for it
+  (`INTERNAL_ERROR`, with the handler's traceback on stderr, or
+  `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
+  on. A function without a handler is served by its body, as `emulate`
+  does, and one with neither is refused when the server starts.
+- **`Pass.MERGE_WAITS` keeps two waits apart when a tone change is made
+  between them.** It merged them, so the merged wait started from the line
+  before both and the change was made before it: a frequency shift meant
+  for the second wait acted during the first too, and every later pulse on
+  the tone had the wrong phase. The waits now stay as they are, and the
+  change is made after the first.
+- **`emulate()` binds each answer in a window of the program, as
+  `simulate()` does.** It bound every answer in the whole program and
+  scheduled that again, so an adaptive loop of calls cost more per call the
+  longer it ran, and its cost grew with the square of its rounds. A call
+  now costs the same at any number of rounds, and the calls, outcomes and
+  ends are as before.
+- **A loop of a few hundred rounds that measures and calls a classical
+  function simulates.** `simulate` walked a program with calls with two or
+  three nested Python calls per round, and raised `RecursionError` from
+  about 330 rounds on. The walk is now iterative; a seed draws the same
+  shots as before.
 - **A number a measured `if` chooses gets the answer of the classical call
   it is sent to.** The call ran in each arm of an `if` on the measurement,
   but its answer was taken after the `if`, where nothing that reads a call

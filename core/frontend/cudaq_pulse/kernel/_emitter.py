@@ -3662,9 +3662,9 @@ class PulseIREmitter:
                         raise self._unknown_name(name)
                     call_args = _bind_positional(op_fn, call_args, kwargs)
                 elif name in _PLAYS and len(call_args) > 2:
-                    from ._emit_errors import play_arity_error
+                    from ._emit_errors import line_op_arity_error
 
-                    raise play_arity_error(name, len(call_args))
+                    raise line_op_arity_error(name, len(call_args))
                 if name in KERNEL_OPS:
                     self._push_pulse_results(name, call_args)
                 elif name == "range":
@@ -3696,9 +3696,9 @@ class PulseIREmitter:
             elif kwargs:
                 call_args = _bind_positional(callable_val, call_args, kwargs)
             elif op_name in _PLAYS and call_args[2:]:
-                from ._emit_errors import play_arity_error
+                from ._emit_errors import line_op_arity_error
 
-                raise play_arity_error(op_name, len(call_args))
+                raise line_op_arity_error(op_name, len(call_args))
             self._push_pulse_results(op_name, call_args)
             return
 
@@ -4354,9 +4354,9 @@ class PulseIREmitter:
                     # drive(line, waveform) and readout(line, waveform): the
                     # line's own tone; the operand checks name a non-line.
                     if len(call_args) != 2:
-                        from ._emit_errors import play_arity_error
+                        from ._emit_errors import line_op_arity_error
 
-                        raise play_arity_error(fname, len(call_args))
+                        raise line_op_arity_error(fname, len(call_args))
                     line, waveform = call_args
                     try:
                         line_tone = line.chan.held.cells[1].value
@@ -4370,11 +4370,9 @@ class PulseIREmitter:
                             from ._emit_errors import no_broadcast_line
 
                             raise no_broadcast_line(len(call_args))
-                        raise CompilationError(
-                            f"{fname}: expected {value_count + len(attr_names)} args, "
-                            f"got {len(call_args)}",
-                            code="wrong_argument",
-                        )
+                        from ._emit_errors import arity_error
+
+                        raise arity_error(fname, value_count, attr_names, len(call_args))
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4791,7 +4789,9 @@ def _bound(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal]) -> inspec
     try:
         bound = hit[1].bind(*args, **kwargs)
     except TypeError as e:
-        raise CompilationError(f"{getattr(fn, '__name__', fn)}: {e}", code="wrong_argument") from e
+        from ._emit_errors import bind_error
+
+        raise bind_error(fn, kwargs, e) from e
     bound.apply_defaults()
     return bound
 
