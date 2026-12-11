@@ -2941,6 +2941,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and placed the answer at the function's `max_latency_ns`. The call now
   takes its answer in each arm, with the ops up to the last that uses it,
   as a kernel that writes the call in both arms does.
+- **The docs say how a T2* above 2 T1 is simulated.** A T2* (or T2 echo)
+  given as a number and longer than 2 T1 is accepted and simulated as 2 T1,
+  with no pure dephasing, while the same value given per transition is an
+  error. Only the per-transition rule was written down. `PhysicalQudit`'s
+  docstring and the Quantum Systems guide now state both; the simulation is
+  unchanged.
 - **A loop that states its period is no longer refused for a line it
   leaves on time.** The check that each line and tone leaves such a loop
   once its last round is done with it (in the schedule pass and in

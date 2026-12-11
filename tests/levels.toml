@@ -284,3 +284,4 @@
 "tests/test_namespace.py::test_the_installed_builtins_stub_reexports_exactly_ops_all" = "the editor stub lists the kernel language"
 "tests/test_namespace.py::test_builtins_stub_reexports_exactly_ops_all" = "the editor stub's generator lists the kernel language"
 "tests/physics/test_dissipation.py::test_t2_of_a_qutrit_02" = "a slow physics check, also marked nightly"
+"tests/physics/test_dissipation.py::test_a_t2_star_given_as_a_number_above_2_t1_is_simulated_as_2_t1" = "docs consistency: a number T2* above 2 T1 simulates as 2 T1"
