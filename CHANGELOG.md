@@ -3003,6 +3003,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line may start there earlier than before, as soon as its last pulse has
   ended as played. Programs whose lines have no delay, or whose tones play
   on one line each, are scheduled as before.
+- **A kernel's `unassigned_name` error keeps its fix in `CompilationError.fix`.**
+  The fix ("assign it on every path that reaches this line ...") was in the
+  message but `fix` was empty, as the private error it replaces had none.
 - **A time prints its exact value.** `repr` and `str` of a `pulse.Time`
   kept six significant digits, so two different times could print the
   same (`1234567 * pulse.ns` and `1234568 * pulse.ns` were both
