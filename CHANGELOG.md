@@ -111,6 +111,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a tone. `Program.tree(values)` refuses values of another count than the
   main function's arguments it binds them to. The other nodes, the first
   eight elements of a tone change and the controller export are unchanged.
+- **`python -m cudaq_pulse.doctor --json` prints the installation report as
+  one JSON object.** It has a key for each line of the text report (version,
+  Python, wheel tags, compiler, MLIR context limits, quantum systems,
+  controller backends, process quantum system, kernel cache, MLIR driver, CPU
+  simulation, GPU runtime, CUDA extra, GPU simulation with its error class
+  and advice, result) and the exit code, and nothing else goes to standard
+  output. The text and the JSON are made from the same values, and both exit
+  the same way, with `--allow-no-gpu` and `--expect-no-device` too. The
+  keys are listed on the Getting Started page. `--json` used to apply only to
+  `--system`.
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
