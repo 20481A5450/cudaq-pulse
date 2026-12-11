@@ -2088,6 +2088,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
+- **`backends.get()` and `backends.register()` error messages include actionable
+  hints.** `BackendNotFoundError` suggests a close registered or installed
+  backend name (`did you mean ...?`) and mentions calling
+  `backends.register(name, factory)` in-process alongside entry-point
+  installation. Passing a non-callable instance to `backends.register()`
+  advises passing the backend's class or a factory function such as
+  `lambda: backend`.
 - **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
   `error_0to1`.** The two assignment errors of a qubit are the matrix
   `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
