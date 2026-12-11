@@ -13,6 +13,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Each tone change in the walk's tree carries its amount.** A change of a
+  tone's phase or frequency (`shift_phase`, `set_phase`, `shift_frequency`,
+  `set_frequency`) in the tree a backend walks
+  (`backends._program_tree`) has a 9th element: what it shifts the tone by
+  or sets it to, in rad for a phase and in Hz for a frequency, with the
+  call's values bound, also where the kernel computes the amount from them.
+  It is None where the amount is known only when the program runs:
+  computed from a readout or an answer, or carried from one round of a loop
+  kept rolled to the next; and, in a function a kept call runs, where it is
+  that function's argument. So a backend follows a tone's frequency from the
+  tree alone, and can pad the arms of a branch on a measurement that change
+  a tone. `Program.tree(values)` refuses values of another count than the
+  main function's arguments it binds them to. The other nodes, the first
+  eight elements of a tone change and the controller export are unchanged.
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**

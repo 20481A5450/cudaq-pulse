@@ -72,6 +72,9 @@ def as_sites(nodes: list[Any]) -> list[Any]:
             node = ("for", node[1], as_sites(node[2]))
         elif kind == "if":
             node = ("if", as_sites(node[1]), as_sites(node[2]))
+        elif kind in _CHANGES:
+            # site_tree() has no amount.
+            node = node[:8]
         elif kind == "move":
             # site_tree() lists a move's qudits and sites as lists.
             node = (*node[:8], *map(list, node[8:]))
@@ -376,7 +379,9 @@ EXPECTED: dict[str, tuple[Any, ...]] = {
                 3,
                 [
                     ("drive", None, 0, 0, 0, 40, [240], False),
-                    ("shift_phase", None, -1, 0, 40, 0, [240], False),
+                    # The step is the call's value, which a read without the
+                    # call's values does not know.
+                    ("shift_phase", None, -1, 0, 40, 0, [240], False, None),
                     ("sync", None, [0, 1]),
                     ("readout", None, 1, 1, 40, 200, [240], False),
                     ("sync", None, [0, 1]),
@@ -449,9 +454,9 @@ EXPECTED: dict[str, tuple[Any, ...]] = {
             "late": [
                 ("drive", None, 1, 1, 0, 40, [], False),
                 ("sync", None, [0, 1]),
-                ("shift_phase", None, -1, 0, 40, 0, [], False),
+                ("shift_phase", None, -1, 0, 40, 0, [], False, 0.5),
                 ("drive", None, 0, 0, 40, 24, [], False),
-                ("shift_phase", None, -1, 0, 64, 0, [], False),
+                ("shift_phase", None, -1, 0, 64, 0, [], False, 0.25),
             ],
         },
     ),
@@ -1004,10 +1009,10 @@ def _written_out(tree: tuple[Any, ...]) -> list[Any]:
             if node[0] == "sync":
                 out.append(("sync", node[1], [lines[k] for k in node[2]]))
                 continue
-            kind, op, line, tone, at, duration, _, variable = node
+            kind, op, line, tone, at, duration, _, variable, *amount = node
             line = lines[line] if line >= 0 else -1
             tone = lines[tone] if tone >= 0 else -1
-            out.append((kind, op, line, tone, start + at, duration, shifts, variable))
+            out.append((kind, op, line, tone, start + at, duration, shifts, variable, *amount))
         return out
 
     def walk(body: list[Any]) -> list[Any]:
@@ -1038,7 +1043,7 @@ def test_the_tree_with_its_calls_written_out_is_the_tree_of_sites_of_the_written
         module.run_passes(["pulse-expand-calls"])
         lines, sites = module.site_tree()
         assert tree[0] == lines
-        assert _written_out(tree) == sites
+        assert as_sites(_written_out(tree)) == sites
         compared += count(sites)
     assert compared > 1000
 
@@ -1073,7 +1078,7 @@ def test_a_definition_names_lines_and_tones_by_their_place_among_its_arguments()
     assert lines == [("drive", -1), ("drive", -1)]
     assert definitions == {
         "x": [("drive", None, 0, 0, 0, 40, [], False)],
-        "rz": [("shift_phase", None, -1, 0, 0, 0, [], False)],
+        "rz": [("shift_phase", None, -1, 0, 0, 0, [], False, 0.5)],
     }
     assert [node[0] for node in nodes] == ["for"]
     assert [(node[1], node[4]) for node in nodes[0][2]] == [("x", (0,)), ("rz", (0,)), ("rz", (1,))]
@@ -1099,7 +1104,7 @@ def test_a_definition_names_lines_and_tones_by_their_place_among_its_arguments()
     _, nodes, definitions = read(kept(own)).tree()
     assert nodes == [("call", "both", 0, [], (0, 1))]
     assert definitions == {
-        "both": [("shift_phase", None, -1, 0, 0, 0, [], False), ("sync", None, [1, 0])]
+        "both": [("shift_phase", None, -1, 0, 0, 0, [], False, 0.5), ("sync", None, [1, 0])]
     }
 
 
