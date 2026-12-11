@@ -2949,6 +2949,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameter (`gaussian() got an unexpected keyword argument 'sgima'; did you
   mean 'sigma'?`). This covers `gaussian`, `square`, `drag`, `cosine`,
   `tanh_ramp` and `gaussian_square`; the code stays `wrong_argument` (#778).
+- **`ControlSystem(reference_clock_ghz=...)` checks its value as
+  `Controller(clock_ghz=...)` does.** A bool or a non-number is an
+  `InvalidTypeError`, and zero, a negative number, NaN or infinity an
+  `InvalidValueError`, each saying "must be a positive number or None" and
+  naming the value. A string or a list used to fail with Python's own
+  `TypeError`, and `True` and `inf` were accepted.
 - **`CompiledKernel.mlir()` and `.schedule` raise `InvalidTypeError` when
   the compiled kernel has no single program.** They raised a bare
   `TypeError`, so `except pulse.PulseError` missed it. The message is the

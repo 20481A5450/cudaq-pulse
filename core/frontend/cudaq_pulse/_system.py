@@ -2095,10 +2095,14 @@ class ControlSystem:
                 )
         object.__setattr__(self, "links", MappingProxyType(dict(self.links)))
         ghz = self.reference_clock_ghz
-        if ghz is not None and not ghz > 0:
-            raise InvalidValueError(
-                f"ControlSystem.reference_clock_ghz must be positive, got {ghz}"
+        if ghz is not None:
+            message = (
+                f"ControlSystem.reference_clock_ghz must be a positive number or None, got {ghz!r}"
             )
+            if isinstance(ghz, bool) or not isinstance(ghz, numbers.Real):
+                raise InvalidTypeError(message)
+            if not (math.isfinite(ghz) and ghz > 0):
+                raise InvalidValueError(message)
         owners = {
             (role, carrier): index
             for index, controller in enumerate(controllers)
