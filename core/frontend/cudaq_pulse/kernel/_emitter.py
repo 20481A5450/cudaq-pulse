@@ -1877,7 +1877,10 @@ class PulseIREmitter:
                     fix="assign it on every path that reaches this line (an if on a value "
                     "known while tracing takes only one arm)",
                 )
+            # The private error's attributes, but the fix just given.
+            fix = error.fix
             error.__dict__.update(e.__dict__)
+            error.fix = fix
             raise error from None
 
     # ── Interpreter loop ─────────────────────────────────────────────
