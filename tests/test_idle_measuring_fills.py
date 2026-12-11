@@ -13,7 +13,7 @@ import weakref
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse import ControlSystem, _idle, _idle_fills, _idle_windows
+from cudaq_pulse import ControlSystem, _idle, _idle_fills, _idle_reads, _idle_windows
 from cudaq_pulse.classical import Link
 
 from tests._handles import Q
@@ -22,10 +22,10 @@ from tests._handles import Q
 @pytest.fixture(autouse=True)
 def _nothing_seen_before():
     """Each test starts with no fill seen to read out in an earlier one
-    (``_idle._READ_OUT``): what it counts does not depend on the order."""
-    _idle._READ_OUT.clear()
+    (``_idle_reads._READ_OUT``): what it counts does not depend on the order."""
+    _idle_reads._READ_OUT.clear()
     yield
-    _idle._READ_OUT.clear()
+    _idle_reads._READ_OUT.clear()
 
 
 _MACHINE = ControlSystem(links={"host": Link(fixed_ns=100), "narrow": Link(fixed_ns=100, slots=1)})
@@ -808,7 +808,7 @@ def test_only_a_fill_that_reads_out_is_compiled_a_third_time(monkeypatch):
 
     def compilations(fill, schedule, align):
         del traces[:]
-        _idle._READ_OUT.clear()
+        _idle_reads._READ_OUT.clear()
         _program(host, Q[0], Q[1], fill=fill, schedule=schedule, align=align)
         return traces[:]
 
@@ -2084,7 +2084,7 @@ def test_only_a_compilation_error_of_the_length_reading_leaves_a_window_alone(mo
 
     monkeypatch.setattr(kernel_class, "_specialize", failing)
     # Each program found to read out as the first one is.
-    monkeypatch.setattr(_idle, "_saw_reading", lambda *args: None)
+    monkeypatch.setattr(_idle_reads, "_saw_reading", lambda *args: None)
     # A policy each: nothing is taken from an earlier compilation.
     for fault, schedule in (
         (pulse.UnsupportedError("not built yet"), "asap"),
@@ -4090,8 +4090,8 @@ def test_a_fill_that_reads_out_only_in_long_windows_is_asked_at_each_length():
     )
     assert [w.result for w in program.idle_windows] == ["filled by reads_when_long()"]
     assert sum(e.kind == "readout" for e in program.schedule) == 2
-    assert _idle._reads_window(reads_when_long.__pulse_kernel_fn__)
-    assert not _idle._reads_window(drives_and_waits_named.__pulse_kernel_fn__)
+    assert _idle_reads._reads_window(reads_when_long.__pulse_kernel_fn__)
+    assert not _idle_reads._reads_window(drives_and_waits_named.__pulse_kernel_fn__)
 
 
 # -- What the answer of the trace alone is kept by ----------------------------------
@@ -4282,7 +4282,7 @@ def long_resets_shapes():
 
 @pytest.mark.parametrize("fill", long_resets_shapes(), ids=lambda fill: fill.__name__)
 def test_a_fill_that_reads_its_windows_length_is_asked_at_each_length(fill):
-    assert _idle._reads_window(fill.__pulse_kernel_fn__)
+    assert _idle_reads._reads_window(fill.__pulse_kernel_fn__)
     short = _program(
         flip_after,
         Q[0],
@@ -4318,13 +4318,13 @@ def arm_then_idle(a, b):
 
 def test_a_gap_no_way_writes_is_not_traced_for(monkeypatch):
     calls = []
-    real = _idle_windows.reads_at
+    real = _idle_reads.reads_at
 
     def counted(*args, **kwargs):
         calls.append(args[2])
         return real(*args, **kwargs)
 
-    monkeypatch.setattr(_idle_windows, "reads_at", counted)
+    monkeypatch.setattr(_idle_reads, "reads_at", counted)
     program = _program(arm_then_idle, Q[0], Q[1], fill=measure, qudits=[Q[0]], threshold=300)
     assert [w.result for w in program.idle_windows] == [
         "left alone: in or next to an arm of a branch"
@@ -4389,8 +4389,8 @@ def test_a_windows_reason_does_not_depend_on_what_was_compiled_before():
     # The fill seen to read out in another program, and its traces alone kept.
     _flipped(reset_body_fill)
     assert _rounds_rows() == fresh
-    _idle._READS.clear()
-    _idle._READ_OUT[reset_body_fill.__pulse_kernel_fn__] = _Holds()
+    _idle_reads._READS.clear()
+    _idle_reads._READ_OUT[reset_body_fill.__pulse_kernel_fn__] = _Holds()
     assert _rounds_rows() == fresh
 
 
@@ -4455,7 +4455,7 @@ def test_two_threads_that_find_a_fills_guard_failed_both_go_on():
             time.sleep(0.05)
             return False
 
-    _idle._READ_OUT[reset_body_fill.__pulse_kernel_fn__] = Slow()
+    _idle_reads._READ_OUT[reset_body_fill.__pulse_kernel_fn__] = Slow()
     options = _idle._IdleOptions(
         idle_replacement=pulse.IdleReplacement(reset_body_fill, threshold=300)
     )
@@ -4463,7 +4463,7 @@ def test_two_threads_that_find_a_fills_guard_failed_both_go_on():
 
     def ask():
         try:
-            answers.append(_idle._seen_reading(options))
+            answers.append(_idle_reads._seen_reading(options))
         except Exception as error:  # noqa: BLE001
             errors.append(error)
 
@@ -4478,17 +4478,17 @@ def test_two_threads_that_find_a_fills_guard_failed_both_go_on():
 
 def test_only_a_gap_that_ends_at_an_op_in_an_arm_is_looked_at(monkeypatch):
     looked = []
-    real = _idle._may_be_written
+    real = _idle_reads._may_be_written
 
     def counted(gap):
         looked.append(gap)
         return real(gap)
 
-    monkeypatch.setattr(_idle, "_may_be_written", counted)
+    monkeypatch.setattr(_idle_reads, "_may_be_written", counted)
     program = _program(host, Q[0], Q[1], fill=reset_body_fill, qudits=[Q[0]])
     assert [w.result for w in program.idle_windows] == ["filled by reset_body_fill()"]
     assert looked == []
-    _idle._READ_OUT.clear()
+    _idle_reads._READ_OUT.clear()
     assert _flipped(reset_body_fill) == ["filled by reset_body_fill()"]
     assert looked
 

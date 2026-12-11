@@ -13,7 +13,7 @@ import random
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import _idle_fills as iw
-from cudaq_pulse import _idle_windows
+from cudaq_pulse import _idle_index, _idle_windows
 from cudaq_pulse._idle_windows import Gap, _Event
 
 from tests._handles import Q
@@ -21,10 +21,12 @@ from tests._handles import Q
 
 def _patch(monkeypatch, name, value):
     """Set *name* where the proof reads it: this module's names, those of
-    ``_idle_windows`` (whose checks the proof of fills runs) and the
-    scopes those checks are rebound in (``_idle_fills._rebound``)."""
+    ``_idle_windows`` (whose checks the proof of fills runs) and of
+    ``_idle_index``, and the scopes those checks are rebound in
+    (``_idle_fills._rebound``)."""
     monkeypatch.setattr(iw, name, value, raising=False)
     monkeypatch.setattr(_idle_windows, name, value, raising=False)
+    monkeypatch.setattr(_idle_index, name, value, raising=False)
     for scope in iw._SCOPES:
         monkeypatch.setitem(scope, name, value)
 
@@ -84,15 +86,15 @@ def test_the_index_finds_the_clash_that_every_pair_finds_first(where):
         pulses = [_event(rng, "drive", True, where) for _ in range(rng.randrange(0, 9))]
         others = [_event(rng, "busy", False, where) for _ in range(rng.randrange(0, 9))]
         expected = _every_pair(pulses, others)
-        found = _idle_windows._first_clash(pulses, others)
+        found = _idle_index._first_clash(pulses, others)
         assert (found is None) == (expected is None)
         if expected is not None:
             clashes += 1
             assert found[0] is expected[0] and found[1] is expected[1]
         # A pulse the index leaves out can meet no execution of the op.
-        spans = iw._Spans([_idle_windows._reach(pulse_) for pulse_ in pulses])
+        spans = iw._Spans([_idle_index._reach(pulse_) for pulse_ in pulses])
         for other in others:
-            near = set(spans.meeting(*_idle_windows._reach(other)))
+            near = set(spans.meeting(*_idle_index._reach(other)))
             for place, pulse_ in enumerate(pulses):
                 assert place in near or not iw._overlap(pulse_, other)
     assert 20 < clashes < 400
@@ -127,17 +129,17 @@ def test_intervals_that_only_touch_do_not_clash_and_are_not_asked_about():
     before = _Event(-1, "drive", 0, 0, 60, 100, (), (), ())
     after = _Event(-1, "drive", 0, 0, 300, 340, (), (), ())
     inside = _Event(-1, "drive", 0, 0, 299, 300, (), (), ())
-    spans = iw._Spans([_idle_windows._reach(e) for e in (before, after, inside)])
-    assert spans.meeting(*_idle_windows._reach(readout)) == [2]
-    assert _idle_windows._first_clash([before, after], [readout]) is None
-    assert _idle_windows._first_clash([before, after, inside], [readout]) == (inside, readout)
+    spans = iw._Spans([_idle_index._reach(e) for e in (before, after, inside)])
+    assert spans.meeting(*_idle_index._reach(readout)) == [2]
+    assert _idle_index._first_clash([before, after], [readout]) is None
+    assert _idle_index._first_clash([before, after, inside], [readout]) == (inside, readout)
     # In a loop: the pulse's rounds end where the readout's begin.
     rolled = _Event(-1, "drive", 0, 0, 0, 40, (50,), ((1, 0, 3),), ())
     late = _Event(7, "readout", 1, 1, 140, 200, (), (), ())
-    assert _idle_windows._reach(rolled) == (0, 140)
-    assert _idle_windows._first_clash([rolled], [late]) is None and not iw._overlap(rolled, late)
+    assert _idle_index._reach(rolled) == (0, 140)
+    assert _idle_index._first_clash([rolled], [late]) is None and not iw._overlap(rolled, late)
     early = _Event(7, "readout", 1, 1, 139, 200, (), (), ())
-    assert _idle_windows._first_clash([rolled], [early]) == (rolled, early)
+    assert _idle_index._first_clash([rolled], [early]) == (rolled, early)
 
 
 def _gap(rng, where):
@@ -362,12 +364,12 @@ def test_the_index_gives_every_clash_and_its_work_is_counted(case):
     with iw.Counting() as brute:
         expected = _all_clashes(pulses, others)
     assert (brute.queries, brute.ends, brute.exact) == (0, 0, len(pulses) * len(others))
-    spans = iw._Spans([_idle_windows._reach(pulse_) for pulse_ in pulses])
+    spans = iw._Spans([_idle_index._reach(pulse_) for pulse_ in pulses])
     with iw.Counting() as work:
         found = [
             (place, at)
             for at, other in enumerate(others)
-            for place in spans.meeting(*_idle_windows._reach(other))
+            for place in spans.meeting(*_idle_index._reach(other))
             if iw._overlap(pulses[place], other)
         ]
     # The same pairs, in the order looking at every pair finds them.

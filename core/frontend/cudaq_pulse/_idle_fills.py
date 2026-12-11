@@ -27,6 +27,7 @@ from bisect import bisect_left, bisect_right
 from typing import TYPE_CHECKING, Any
 
 from . import _idle as _driver
+from . import _idle_reads as _reads
 from . import _idle_windows as _windows
 from ._errors import (
     CompilationError,
@@ -36,7 +37,6 @@ from ._errors import (
 )
 from ._idle import (
     _TRIALS,
-    NotPlainError,
     _chosen,
     _cycles,
     _EmptyFillError,
@@ -46,6 +46,9 @@ from ._idle import (
     _IdleOptions,
     _traced,
 )
+from ._idle_index import _reach, _Spans
+from ._idle_reads import NotPlainError
+from ._idle_rules import _Rules
 from ._idle_windows import (
     _ACQUIRING,
     _INDEX_FROM,
@@ -61,8 +64,6 @@ from ._idle_windows import (
     _Event,
     _lay,
     _overlap,
-    _reach,
-    _Spans,
     gaps,
     read,
     report,
@@ -875,7 +876,7 @@ class _FillTracer:
             self._emit_pulse_call("wait", [line.value, window])
             return
         qudit = builder._qref_to_qudit.get(held.key[0])
-        rule = _driver._rule_of(rule, qudit)
+        rule = _rule_of(rule, qudit)
         length = None
         if rule.align != "start":
             # The wait before the fill is as long as the fill leaves over:
@@ -931,7 +932,7 @@ class _FillTracer:
 
         builder: Any = self.b  # type: ignore[attr-defined]
         sites: FillSites = builder._sites
-        fill = _driver._rule_of(sites.rule, qudit).fill
+        fill = _rule_of(sites.rule, qudit).fill
         name = fill.__name__
         line, tone = held.cells
         first: Any = IRValue(held.key[0], "qref")
@@ -1993,6 +1994,73 @@ def _counted(rounds: int, most: int, name: str) -> int:
     return rounds + 1
 
 
+def _first_bounds(gap: Gap, filled: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Each idle part in *filled* (as ``gap.idle()`` gives them) as it is in
+    the gap's first execution, which is longer than the reported one where
+    a loop's first round idles more: what a fill that reads out is held to
+    (``Tile.first``)."""
+    opening = gap.executions[0].idle() if gap.executions else []
+    listed = gap.idle()
+    if len(opening) != len(listed):
+        return list(filled)
+    return [opening[listed.index(part)] for part in filled]
+
+
+def _at_clock(rule: Any, target: Any) -> Any:
+    """*rule* as a compilation for *target* reads it: several rules on its
+    clock (``_idle_rules._RulesAt``), one rule (or None) as it is."""
+    return rule.at(target.clock_ghz) if rule.__class__ is _Rules else rule
+
+
+def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: Any) -> Any:
+    """The gaps of each qudit of scheduled *module* (``gaps``, given what
+    ``read`` gave of it), as ``_idle.specialize`` finds them: the drive
+    lines that reach moving qudits are passed (``_reaching``), and a qudit
+    two drive lines of the program reach idles on neither alone (its
+    windows are those of one line), so it has none."""
+    found = gaps(lines, items, _driver._reaching(lines, options, module))
+    # A line with a name is made by the control systems' module: until it
+    # is imported (a program with no control system), no line has one.
+    system_module = sys.modules.get(f"{__package__}._system")
+    if system_module is not None and system_module._Line._named:
+        from ._named_lines import crowded
+
+        for crowded_qudit in crowded(lines, module, options.machine):
+            found.pop(crowded_qudit, None)
+    return found
+
+
+def _at_its_branch(gap: Gap) -> bool:
+    """Whether *gap*, branched, is a window of this way of compiling
+    (``_idle_windows.kept``): it ends where a branch on the qudit itself
+    begins (only the op it ends at lies in an arm), and is not
+    ``contested`` (both arms on the line, which need not start together)."""
+    hi = gap.hi
+    if gap.contested or hi is None or not hi.arms:
+        return False
+    return not any(
+        event is not None and event.arms
+        for event in (gap.lo, *(event for event, _, _, _ in gap.inner))
+    )
+
+
+def _rule_of(rule: Any, qudit: int | None) -> Any:
+    """The rule that fills *qudit*'s windows: *rule*, or with several
+    rules (``_idle_rules._RulesAt``) the qudit's own."""
+    per = getattr(rule, "per", None)
+    return rule if per is None else per[qudit][0]
+
+
+def _keep_parts(tile: Tile, gap: Gap, filled: list[tuple[int, int]], bounded: bool) -> None:
+    """Give *tile*, a piece of *gap*, what the plan of fills that read out
+    reads of it (``Tile.parts``, ``first`` and ``gap``): the parts its
+    fills fill, and, where *bounded*, their bounds in the gap's first
+    execution (``_first_bounds``), else the parts themselves."""
+    tile.parts = filled
+    tile.first = _first_bounds(gap, filled) if bounded else filled
+    tile.gap = id(gap)
+
+
 def _specialize_fills(
     kernel: Kernel[...],
     values: tuple[Any, ...],
@@ -2024,8 +2092,8 @@ def _specialize_fills(
         )
 
     # Each tile keeps what the checks of a fill that reads out read of it.
-    plan: Any = functools.partial(_windows.plan, keeps_parts=True)
-    rule: Any = _driver._at_clock(options.idle_replacement, target)
+    plan: Any = functools.partial(_windows.plan, keeps_parts=_keep_parts)
+    rule: Any = _at_clock(options.idle_replacement, target)
     assert rule is not None
     grouped = () if rule.stagger is True or not rule.stagger else rule.stagger
     named = [("qudits=", q) for q in rule.qudits or ()]
@@ -2054,7 +2122,7 @@ def _specialize_fills(
     module = lowered._module
     lines, items = read(module)
     # Found as ``specialize`` finds them (moves, crowded qudits).
-    found = _driver._found(gaps_near, lines, items, options, module)
+    found = _found(gaps_near, lines, items, options, module)
     mark_contested(found, items)
     # The gaps a branch on their qudit ends (``_plain_at_branches``).
     branched = frozenset(id(gap) for listed in found.values() for gap in listed if gap.branched())
@@ -2368,7 +2436,7 @@ def _read_lengths(
     windows of those fills together, with the error's sentence. An error
     while tracing is the fill's own and stays an error, as does every
     other kind (an unsupported construct, an internal error)."""
-    rule: Any = _driver._at_clock(options.idle_replacement, target)
+    rule: Any = _at_clock(options.idle_replacement, target)
     filling = record(planned, rule)
     try:
         entry = kernel._specialize(values, target, options.traced(filling, keeps_schedule=True))
@@ -2722,7 +2790,7 @@ def _filled_fills(
     are the gaps (by identity) that a branch on their qudit ends, where a
     fill that turns out to read out nothing is not written either."""
 
-    rule: Any = _driver._at_clock(options.idle_replacement, target)
+    rule: Any = _at_clock(options.idle_replacement, target)
     assert rule is not None and rule.fill is not None
     from .controller import ControllerLimitError
 
@@ -2888,8 +2956,8 @@ def _filled_fills(
 
 def _own_names(windows: IdleWindows, rule: Any) -> IdleWindows:
     """*windows* with each reason naming the fill of its own qudit: with
-    several rules (``_idle._RulesAt``) the checks name the rules' fills
-    together (``_idle._FillNames``)."""
+    several rules (``_idle_rules._RulesAt``) the checks name the rules' fills
+    together (``_idle_rules._FillNames``)."""
     per = getattr(rule, "per", None)
     if per is None:
         return windows
@@ -2922,7 +2990,7 @@ def _handed_over(
     is the answer only where ``specialize`` cannot compile the fill either.
     So which way a program takes changes its cost, not what it is. A
     program whose fill was seen to read out comes here from then on
-    (``_idle._seen_reading``), as for *branch*."""
+    (``_idle_reads._seen_reading``), as for *branch*."""
     _seen.more = False
     _seen.fns = {}
     failed: Exception | None = None
@@ -2935,8 +3003,8 @@ def _handed_over(
     if getattr(_seen, "more", False):
         # Each fill that did is traced alone where it did, and goes the
         # other way at once while what that trace read holds.
-        rule = _driver._at_clock(getattr(options, "idle_replacement", None), target)
-        _driver._saw_reading(seen, rule, target, options)
+        rule = _at_clock(getattr(options, "idle_replacement", None), target)
+        _reads._saw_reading(seen, rule, target, options)
     del seen
     if not branch or getattr(_seen, "more", False):
         if failed is not None:
@@ -2962,7 +3030,7 @@ _seen = threading.local()
 def _saw(filling: _ReadingFilling, colours: Any) -> None:
     """The fill being traced (*filling*) read out, synced, branched or sent
     a request: noted by its function, with the qudit and window it did so
-    in and the colours given (``_idle._saw_reading``)."""
+    in and the colours given (``_idle_reads._saw_reading``)."""
     _seen.more = True
     fns = getattr(_seen, "fns", None)
     if fns is not None:

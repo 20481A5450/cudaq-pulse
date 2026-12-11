@@ -16,7 +16,6 @@ from __future__ import annotations
 import dataclasses
 import re
 import sys
-import weakref
 from typing import TYPE_CHECKING, Any
 
 from ._errors import (
@@ -35,6 +34,7 @@ if TYPE_CHECKING:
 
     from ._device import Qudit
     from ._idle_fills import FillSites
+    from ._idle_rules import _Rules
     from ._idle_windows import IdleWindows, Plan, Sites
     from ._units import Time
     from .kernel._kernel import Kernel, _Entry
@@ -422,10 +422,14 @@ class _SiteOptions(CompileOptions):
         return self._sites.attach(builder, checked)
 
 
+# The module of fills that do more than drive and wait.
+_READS_MODULE = f"{__package__}._idle_reads"
+
+
 class _IdleKernel:
     """*kernel*, as a dispatcher of a kernel whose idle windows are
     replaced sees it: each specialization is ``specialize``'s, or, once
-    its fill was seen to read out (``_seen_reading``), the other way's
+    its fill was seen to read out (``_idle_reads._seen_reading``), the other way's
     (``_idle_fills._handed_over``), which gives ``specialize``'s program
     for a program where it reads nothing."""
 
@@ -441,195 +445,23 @@ class _IdleKernel:
         setattr(self._kernel, name, value)
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
-        if _seen_reading(options):
-            branch = True
-        else:
+        # Until a fill is found to do more than drive and wait, which loads
+        # _idle_reads (its NotPlainError), nothing else is asked.
+        raised = None
+        if _READS_MODULE not in sys.modules:
             try:
                 return specialize(self._kernel, values, target, options)
-            except NotPlainError as error:
-                branch = error.branch
-        # The fill does more than drive and wait: compiled the other way.
-        from ._idle_fills import _handed_over
+            except CompilationError as error:
+                if _READS_MODULE not in sys.modules:
+                    raise
+                raised = error
+        # Out of the handler: what the other way raises is not chained to
+        # what specialize raised. The import waits for a module another
+        # thread is still loading.
+        from ._idle_reads import specialize_idle
 
-        entry: _Entry = _handed_over(self, values, target, options, branch)
+        entry: _Entry = specialize_idle(self, values, target, options, raised)
         return entry
-
-
-# By fill function: the guard of what it read when a program of it was seen
-# to read out, sync, branch or send a request (``_idle_fills._handed_over``).
-# While the guard holds, its programs go the other way at once.
-class _OnTheFill:
-    """A map keyed by fill function whose values are kept on the function
-    itself (in its ``__dict__``, under *name*): a dropped fill and what
-    its value refers to (a guard holds the objects its trace read, which
-    may refer back to the fill) are freed together, as a kernel's own
-    cache is. The functions with a value are known weakly, to be cleared."""
-
-    __slots__ = ("_name", "_keys")
-
-    def __init__(self, name: str) -> None:
-        self._name = name
-        self._keys: weakref.WeakSet[Any] = weakref.WeakSet()
-
-    def get(self, fn: Any, default: Any = None) -> Any:
-        return fn.__dict__.get(self._name, default)
-
-    def __setitem__(self, fn: Any, value: Any) -> None:
-        fn.__dict__[self._name] = value
-        self._keys.add(fn)
-
-    def __getitem__(self, fn: Any) -> Any:
-        return fn.__dict__[self._name]
-
-    def pop(self, fn: Any, default: Any = None) -> Any:
-        self._keys.discard(fn)
-        return fn.__dict__.pop(self._name, default)
-
-    def __contains__(self, fn: Any) -> bool:
-        return self._name in fn.__dict__
-
-    def __len__(self) -> int:
-        return len(self._keys)
-
-    def keys(self) -> list[Any]:
-        return list(self._keys)
-
-    def clear(self) -> None:
-        for fn in list(self._keys):
-            fn.__dict__.pop(self._name, None)
-        self._keys.clear()
-
-
-_READ_OUT = _OnTheFill("_pulse_idle_read_out")
-
-
-def _fills_of(rule: Any) -> list[Any]:
-    """The fill functions of *rule* (one rule, or several)."""
-    rules = getattr(rule, "rules", (rule,))
-    return [one.fill.__pulse_kernel_fn__ for one in rules if one.fill is not None]
-
-
-def _seen_reading(options: CompileOptions) -> bool:
-    """Whether a fill of the rule of *options* was seen to read out, and
-    what it reads is unchanged since."""
-    rule = getattr(options, "idle_replacement", None)
-    if rule is None or not _READ_OUT:
-        return False
-    for fn in _fills_of(rule):
-        guard = _READ_OUT.get(fn)
-        if guard is not None:
-            if guard.check():
-                return True
-            # Another thread may have dropped it already.
-            _READ_OUT.pop(fn, None)
-    return False
-
-
-def _saw_reading(seen: Any, rule: Any, target: Any, options: Any) -> None:
-    """Note that programs of the fill functions in *seen* (each with the
-    qudit and window it read out in, and the colours given) read out
-    (``_seen_reading``): while what its trace alone reads there holds
-    (``_idle_windows.reads_at``'s guard), so that a "yes" that changes is
-    asked again. One whose trace alone reads nothing is not noted."""
-    from ._idle_windows import reads_at
-
-    for fn, ((qudit, window), colours) in seen.items():
-        if fn in _READ_OUT or qudit < 0:
-            continue
-        answer, guard = reads_at(rule, fn, target.qudits[qudit], window, colours, target, options)
-        if answer:
-            _READ_OUT[fn] = guard
-
-
-class _FillNames:
-    """What messages name as the fill of several rules: ``__name__`` is
-    their fills' names, so that ``f"{fill.__name__}()"`` reads
-    ``dd() and cpmg4()``."""
-
-    __slots__ = ("__name__",)
-
-    def __init__(self, rules: tuple[IdleReplacement, ...]) -> None:
-        names = [rule.fill.__name__ for rule in rules if rule.fill is not None]
-        self.__name__ = "() and ".join(names)
-
-
-class _Rules:
-    """The rules of one ``replace_idle(rule_a, rule_b, ...)`` call: each
-    names its qudits, and no qudit is named twice. The windows are found
-    once, on the program without fills; each qudit's windows are filled as
-    its own rule says (threshold, fill, alignment, leading and trailing),
-    and the filled program is proved once, as for one rule.
-
-    ``per_qudit(clock_ghz)`` gives, by qudit index, its rule and threshold
-    in cycles; the planner and the tracer ask it. The other attributes are
-    those the compilation reads of a rule as a whole."""
-
-    __slots__ = ("rules", "fill", "qudits", "_cycles")
-    if TYPE_CHECKING:
-        rules: tuple[IdleReplacement, ...]
-        fill: _FillNames
-        qudits: tuple[Qudit, ...]
-        _cycles: dict[float, _RulesAt]
-
-    stagger = False
-    threshold = 0
-
-    def __init__(self, rules: tuple[IdleReplacement, ...]) -> None:
-        object.__setattr__(self, "rules", rules)
-        object.__setattr__(self, "fill", _FillNames(rules))
-        qudits = tuple(q for rule in rules for q in rule.qudits or ())
-        object.__setattr__(self, "qudits", qudits)
-        object.__setattr__(self, "_cycles", {})
-
-    def __setattr__(self, name: str, value: object) -> None:
-        raise AttributeError("the rules of replace_idle() are immutable")
-
-    def at(self, clock_ghz: float) -> _RulesAt:
-        """These rules on a quantum system of clock *clock_ghz*: each
-        qudit's rule and threshold in cycles (``_RulesAt.per``)."""
-        found = self._cycles.get(clock_ghz)
-        if found is None:
-            found = self._cycles[clock_ghz] = _RulesAt(self, clock_ghz)
-        return found
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, _Rules) and other.rules == self.rules
-
-    def __hash__(self) -> int:
-        return hash(self.rules)
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        return (_Rules, (self.rules,))
-
-    def __repr__(self) -> str:
-        return ", ".join(repr(rule) for rule in self.rules)
-
-
-class _RulesAt:
-    """``_Rules`` on one clock, as one compilation reads it: ``per``, by
-    qudit index, the qudit's rule and its threshold in cycles, which the
-    planner (``_idle_windows.plan``) and the tracer (``_fill``) ask; and
-    what is read of the rules as a whole."""
-
-    __slots__ = ("rules", "fill", "qudits", "per")
-    if TYPE_CHECKING:
-        rules: tuple[IdleReplacement, ...]
-        fill: _FillNames
-        qudits: tuple[Qudit, ...]
-        per: dict[int, tuple[IdleReplacement, int]]
-
-    stagger = False
-    threshold = 0
-
-    def __init__(self, rules: _Rules, clock_ghz: float) -> None:
-        self.rules = rules.rules
-        self.fill = rules.fill
-        self.qudits = rules.qudits
-        self.per = {
-            q.index: (rule, _cycles(rule.threshold, clock_ghz))
-            for rule in rules.rules
-            for q in rule.qudits or ()
-        }
 
 
 def _fill_of(rule: Any, qudit: int) -> Any:
@@ -638,73 +470,18 @@ def _fill_of(rule: Any, qudit: int) -> Any:
     return rule.fill if per is None else per[qudit][0].fill
 
 
-def _at_clock(rule: Any, target: Any) -> Any:
-    """*rule* as a compilation for *target* reads it: several rules on its
-    clock (``_RulesAt``), one rule as it is."""
-    return rule.at(target.clock_ghz) if rule.__class__ is _Rules else rule
-
-
-def _rule_of(rule: Any, qudit: int | None) -> Any:
-    """The rule that fills *qudit*'s windows: *rule*, or with several
-    rules (``_RulesAt``) the qudit's own."""
-    per = getattr(rule, "per", None)
-    return rule if per is None else per[qudit][0]
-
-
-def _several(rules: tuple[IdleReplacement, ...]) -> IdleReplacement | _Rules:
-    """The rule of ``replace_idle(*rules)``: the one rule, or ``_Rules``
-    once each is checked to name its own qudits."""
-    for given in rules:
-        if not isinstance(given, IdleReplacement):
-            raise InvalidTypeError(f"replace_idle() takes a pulse.IdleReplacement, got {given!r}")
-    if len(rules) == 1:
-        return rules[0]
-    if not rules:
-        raise InvalidTypeError("replace_idle() takes a pulse.IdleReplacement, and was given none")
-    seen: dict[Any, int] = {}
-    for number, rule in enumerate(rules):
-        if rule.fill is None:
-            raise InvalidValueError(
-                f"replace_idle(): rule {number + 1} has no fill; a rule with fill None lists the "
-                "idle windows, and is given alone"
-            )
-        if rule.qudits is None:
-            raise InvalidValueError(
-                f"replace_idle(): rule {number + 1} ({rule.fill.__name__}) names no qudits; with "
-                "several rules each names its own qudits (qudits=[...]), and no qudit is in two"
-            )
-        if rule.stagger:
-            raise UnsupportedError(
-                f"replace_idle(): rule {number + 1} ({rule.fill.__name__}) has stagger=; a "
-                "staggered rule is given alone in this version"
-            )
-        for qudit in rule.qudits:
-            if qudit in seen:
-                raise InvalidValueError(
-                    f"replace_idle(): {qudit!r} is named by rule {seen[qudit] + 1} and rule "
-                    f"{number + 1}; each qudit's windows are filled by one rule"
-                )
-            seen[qudit] = number
-    systems = {q.quantum_system.fingerprint for q in seen}
-    if len(systems) > 1:
-        raise InvalidValueError(
-            "replace_idle(): the rules name qudits of different quantum systems"
-        )
-    return _Rules(tuple(rules))
-
-
-def _named(rule: Any) -> str:
-    """The fill or fills of *rule*, as messages name them: ``dd()``."""
-    return f"{rule.fill.__name__}()"
-
-
 class IdledKernel(CompiledKernel):  # type: ignore[type-arg]
     """``compiled.replace_idle(rule)``: *compiled*, whose programs have each
     idle window replaced as *rule* says. It lowers, calls, simulates and
     pickles as a compiled kernel; *compiled* is unchanged."""
 
     def __init__(self, compiled: CompiledKernel[...], *rules: IdleReplacement) -> None:
-        rule = _several(rules)
+        if len(rules) == 1 and rules[0].__class__ is IdleReplacement:
+            rule: IdleReplacement | _Rules = rules[0]
+        else:
+            from ._idle_rules import several
+
+            rule = several(rules)
         if isinstance(compiled, IdledKernel):
             raise InvalidValueError(
                 "replace_idle() is given a kernel whose idle windows are replaced already; "
@@ -741,7 +518,7 @@ class IdledKernel(CompiledKernel):  # type: ignore[type-arg]
 
     def __reduce__(self) -> tuple[Any, ...]:
         rule = self._rule
-        rules = rule.rules if isinstance(rule, _Rules) else (rule,)
+        rules = (rule,) if isinstance(rule, IdleReplacement) else rule.rules
         return (IdledKernel, (self._compiled, *rules))
 
     def __repr__(self) -> str:
@@ -750,28 +527,6 @@ class IdledKernel(CompiledKernel):  # type: ignore[type-arg]
 
 # The most windows the rcp fallback tries one at a time (one compilation each).
 _TRIALS = 64
-
-
-class NotPlainError(CompilationError):
-    """Raised while a program is compiled as one whose fill only drives
-    and waits on its qudit's drive line (``specialize``; ``Sites``,
-    ``_Filling`` and ``_SiteTracer`` of ``_idle_windows``: what such a
-    fill has always been compiled by), where that is not the case: the
-    fill reads its qudit out, syncs, branches, waits on its readout line
-    or a length given as a time, or sends a request. ``_IdleKernel`` then
-    compiles the program the other way (``_idle_fills``), where such a
-    fill is checked and placed, or refused by name. A fill that only
-    drives and waits never gets there."""
-
-    # Whether it was raised for a window next to an arm of a branch, which
-    # ``specialize`` leaves alone, and not by a fill it traced.
-    branch = False
-
-    def __init__(self) -> None:
-        super().__init__(
-            "idle replacement: the fill does more than drive and wait on its qudit's drive line",
-            code="unsupported_construct",
-        )
 
 
 class _EmptyFillError(Exception):
@@ -874,159 +629,6 @@ def _reaching(lines: list[Any], options: _IdleOptions, module: Any) -> frozenset
     return reaching(lines, options.machine, module)
 
 
-def _found(gaps: Any, lines: list[Any], items: list[Any], options: Any, module: Any) -> Any:
-    """The gaps of each qudit of scheduled *module* (``gaps``, given what
-    ``read`` gave of it), as both ways of compiling a rule find them: the
-    drive lines that reach moving qudits are passed (``_reaching``), and a
-    qudit two drive lines of the program reach idles on neither alone (its
-    windows are those of one line), so it has none."""
-    found = gaps(lines, items, _reaching(lines, options, module))
-    # A line with a name is made by the control systems' module: until it
-    # is imported (a program with no control system), no line has one.
-    system_module = sys.modules.get(f"{__package__}._system")
-    if system_module is not None and system_module._Line._named:
-        from ._named_lines import crowded
-
-        for crowded_qudit in crowded(lines, module, options.machine):
-            found.pop(crowded_qudit, None)
-    return found
-
-
-# By fill function: whether its code reads its window's length, and by
-# system, qudit, length, colour and alignment whether it does more than
-# drive and wait there, with the guard that answer holds while
-# (``_reads_at_a_branch``). Weak, so that it keeps no fill alive.
-_READS = _OnTheFill("_pulse_idle_reads")
-
-
-def _reads_window(fn: Any) -> bool:
-    """Whether the code of fill function *fn* reads its second parameter,
-    the window's length, anywhere (a function it defines included, which
-    takes it as a cell), as the tracer decodes it: if not, its trace is
-    the same at every length. Not knowing is reading."""
-    from .kernel import _bytecode_normalize as bc
-
-    code = fn.__code__
-    if code.co_argcount < 2:
-        return True
-    name = code.co_varnames[1]
-    if name in code.co_cellvars:
-        return True
-    return any(
-        arg == name and op in (bc.LOAD_FAST, bc.LOAD_FAST_AND_CLEAR, bc.DELETE_FAST)
-        for op, arg in bc.decode(code).instrs
-    )
-
-
-def _may_be_written(gap: Any) -> bool:
-    """Whether the other way of compiling (``_idle_fills``) can write a
-    fill into *gap*, which ends at an op in an arm of a branch (``gap.hi``
-    has arms): only where nothing else of it is in an arm (as
-    ``_idle_windows.kept`` says)."""
-    lo = gap.lo
-    if lo is not None and lo.arms:
-        return False
-    for event, _, _, _ in gap.inner:
-        if event is not None and event.arms:
-            return False
-    return True
-
-
-def _leading(gap: Any, part: tuple[int, int], rule: Any) -> bool:
-    """Whether the idle part *part* of *gap* is before the qudit's first op
-    and left alone for it by *rule* (``_idle_windows.kept``)."""
-    from ._idle_windows import _ON_QUDIT
-
-    return bool(
-        gap.first
-        and not rule.leading
-        and not gap.repeats_op
-        and not gap.read_before
-        and not any(what in _ON_QUDIT and a < part[0] for _, a, _, what in gap.inner)
-    )
-
-
-def _reads_at_a_branch(
-    rule: Any,
-    found: dict[int, list[Any]],
-    threshold: int,
-    colours: tuple[dict[int, int], int] | None,
-    target: Any,
-    options: Any,
-) -> bool:
-    """Whether the fill of a qudit with a gap the other way of compiling
-    can write (it ends at an op in an arm of a branch, ``_may_be_written``)
-    does more than drive and wait in a window of that length: there only
-    such a fill is written, by that way (``_idle_fills``). The fill is
-    traced alone into such a window (``_idle_windows.reads_at``; at one
-    length for a fill that does not read its window's length). The answer
-    is kept by the fill, the qudit, the length, the colour, the alignment
-    and the system, while the guard it came with holds: for no, what that
-    trace read, as a kernel's own guard."""
-    from ._idle_windows import reads_at
-
-    per = getattr(rule, "per", None)
-    chosen = _chosen(rule) if per is None else None
-    system: Any = None
-    for qudit, listed in found.items():
-        if per is not None:
-            if qudit not in per:
-                continue
-            own, cycles = per[qudit]
-        elif chosen is not None and qudit not in chosen:
-            continue
-        else:
-            own, cycles = rule, threshold
-        fn = own.fill.__pulse_kernel_fn__
-        entry = _READS.get(fn)
-        if entry is None:
-            entry = _READS[fn] = [_reads_window(fn), {}]
-        by_length, known = entry
-        if system is None:
-            system = target.fingerprint
-        colour = None if colours is None else colours[0].get(qudit)
-        if not by_length:
-            # One answer for every length of the qudit's windows.
-            held = known.get((system, qudit, None, colour, own.align))
-            if held is not None and held[0] is False and held[1].check():
-                continue
-        writable = [
-            gap for gap in listed if gap.hi is not None and gap.hi.arms and _may_be_written(gap)
-        ]
-        if not writable:
-            continue
-        if by_length:
-            lengths = {
-                b - a
-                for gap in writable
-                for a, b in gap.idle()
-                if b - a >= cycles and not _leading(gap, (a, b), own)
-            }
-            if not lengths:
-                continue
-        else:
-            # Its trace is the same at every length: traced at the
-            # threshold's, once for the qudit, where it has such a window
-            # (a fill that only drives is not traced for a qudit without).
-            if not any(
-                b - a >= cycles and not _leading(gap, (a, b), own)
-                for gap in writable
-                for a, b in gap.idle()
-            ):
-                continue
-            lengths = {cycles}
-        for length in sorted(lengths):
-            key = (system, qudit, length if by_length else None, colour, own.align)
-            held = known.get(key)
-            if held is None or not held[1].check():
-                held = known[key] = reads_at(
-                    rule, fn, target.qudits[qudit], length, colours, target, options
-                )
-            if held[0]:
-                return True
-    return False
-
-
 def _cycles(threshold: int | Time, clock_ghz: float) -> int:
     """*threshold* in clock cycles: the fewest that last at least a time."""
     if isinstance(threshold, int):
@@ -1096,7 +698,7 @@ def specialize(
 
     rule: Any = options.idle_replacement
     assert rule is not None
-    if rule.__class__ is _Rules:
+    if not isinstance(rule, IdleReplacement):
         rule = rule.at(target.clock_ghz)
     grouped = () if rule.stagger is True or not rule.stagger else rule.stagger
     named = [("qudits=", q) for q in rule.qudits or ()]
@@ -1124,7 +726,17 @@ def specialize(
         )
     module = lowered._module
     lines, items = read(module)
-    found = _found(gaps, lines, items, options, module)
+    found = gaps(lines, items, _reaching(lines, options, module))
+    # A line with a name is made by the control systems' module: until it
+    # is imported (a program with no control system), no line has one.
+    system_module = sys.modules.get(f"{__package__}._system")
+    if system_module is not None and system_module._Line._named:
+        from ._named_lines import crowded
+
+        # A qudit two drive lines of the program reach idles on neither
+        # alone: its windows are those of one line (gaps), so it has none.
+        for crowded_qudit in crowded(lines, module, options.machine):
+            found.pop(crowded_qudit, None)
     threshold, chosen = _cycles(rule.threshold, target.clock_ghz), _chosen(rule)
     made = None
     if rule.stagger:
@@ -1139,13 +751,13 @@ def specialize(
     if (
         hand_over
         and rule.fill is not None
-        and _reads_at_a_branch(rule, found, threshold, made, target, options)
+        and any(gap.hi is not None and gap.hi.arms for listed in found.values() for gap in listed)
     ):
-        # Next to a branch only a fill that reads out, syncs or branches
-        # is written, which this way does not compile: the other way does.
-        at_a_branch = NotPlainError()
-        at_a_branch.branch = True
-        raise at_a_branch
+        # Next to a branch only a fill that reads out, syncs or branches is
+        # written, which this way does not compile: the other way does.
+        from ._idle_reads import hand_over_at_a_branch
+
+        hand_over_at_a_branch(rule, found, threshold, made, target, options)
     forward = options.schedule in ("asap", "rcp")
     if rule.fill is None:
         windows = report(found, rule, sites.log, threshold, chosen, forward)
@@ -1277,7 +889,7 @@ def specialize(
                         # The stretch has no statement to be written at
                         # and the gap after it is longer: what is left of
                         # that gap is planned whatever the windows chosen
-                        # (``_after_unwritten``), so this is not the plan
+                        # (``_idle_loops._after_unwritten``), so this is not the plan
                         # of the kept windows. The stretch says why it is
                         # left alone, and stays out of the plans to come.
                         earlier.update(
@@ -1460,7 +1072,7 @@ def _filled(
 
     rule: Any = options.idle_replacement
     assert rule is not None and rule.fill is not None
-    if rule.__class__ is _Rules:
+    if not isinstance(rule, IdleReplacement):
         rule = rule.at(target.clock_ghz)
     try:
         filling = Sites(planned, rule)
