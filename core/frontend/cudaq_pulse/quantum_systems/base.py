@@ -775,7 +775,7 @@ def _qudit_calibration(qudit: PhysicalQudit, gate: Any, transition: Any) -> Any:
             return found.replace(
                 amplitude=math.pi
                 / _PI_DIVISORS[name]
-                / (_drive_scale(qudit) * _area_ns(found, _qudit_name(qudit)))
+                / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit)))
             )
         return found
     if _CALIBRATION_TYPES[name] is VirtualZ:
@@ -808,6 +808,27 @@ def _drive_scale(qudit: PhysicalQudit) -> float:
         if explicit is not None:
             return float(explicit)
     return 1.0
+
+
+# The Rabi rate in rad/ns of amplitude 1 on transition *at* of *qudit*, as
+# simulation drives it: the drive scale (``drive_amplitude_scale``, which a
+# published X amplitude gives when the drive does not), times the transition's
+# matrix element, sqrt(upper) on a ladder's (upper - 1, upper) and 1 on a qudit
+# with a carrier per transition (one that gives neither a frequency nor an
+# anharmonicity).
+def _rabi_rate(qudit: PhysicalQudit, at: tuple[int, int]) -> float:
+    scale = _drive_scale(qudit)
+    drive = qudit.drive
+    if drive.__class__ in _SCALED_DRIVES and drive._values[0] is None:
+        x: Any = qudit._calibrations.get("x")
+        if x is not None and x.amplitude:
+            scale = math.pi / (float(x.amplitude) * _area_ns(x, _qudit_name(qudit)))
+    lower, upper = at
+    if upper == lower + 1 and (
+        qudit.frequency_hz is not None or qudit.anharmonicity_hz is not None
+    ):
+        scale *= math.sqrt(upper)
+    return scale
 
 
 class _QuditFields:
