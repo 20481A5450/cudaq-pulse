@@ -2659,6 +2659,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`get_calibration` derives an unpublished amplitude at the Rabi rate the
+  simulator drives with.** It left out the transition's matrix element, so
+  a 1-2 `X` published without an amplitude on a transmon turned by sqrt(2)
+  pi, and it read the drive scale only from the drive, so next to a
+  published `X` amplitude an `X90` without one turned by about 0.66 pi / 2.
+  It now divides by sqrt(upper) on a ladder's transition (a qudit with a
+  carrier per transition keeps 1) and takes the drive scale that
+  `drive_amplitude_scale` gives.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
