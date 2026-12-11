@@ -2780,6 +2780,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`serve_udp` keeps serving after a request it cannot answer.** A handler
+  that raised, a function with no handler, or a request at no served
+  dispatch key ended the server thread, and every later request timed out.
+  It now answers such a request with the wire's status for it
+  (`INTERNAL_ERROR`, with the handler's traceback on stderr, or
+  `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
+  on. A function without a handler is served by its body, as `emulate`
+  does, and one with neither is refused when the server starts.
 - **`Pass.MERGE_WAITS` keeps two waits apart when a tone change is made
   between them.** It merged them, so the merged wait started from the line
   before both and the change was made before it: a frequency shift meant
