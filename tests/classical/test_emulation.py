@@ -272,6 +272,37 @@ def test_udp_channel_repr_includes_its_configuration_after_close(options, expect
     assert repr(channel) == expected
 
 
+def test_emulation_result_repr_when_empty():
+    assert repr(emulation.EmulationResult()) == (
+        "<EmulationResult 0 shots, 0 calls, 0 late, 0 s wall>"
+    )
+
+
+def test_emulation_result_repr_uses_singular_counts():
+    trace = emulation.CallTrace("decode", 100.0, 300.0, 500.0, False, (3,), 2)
+    result = emulation.EmulationResult(calls=[[trace]], wall_s=0.25)
+    assert repr(result) == "<EmulationResult 1 shot, 1 call, 1 late, 0.25 s wall>"
+    result._sent.append((0, 0))
+    assert repr(result) == "<EmulationResult 1 shot, 1 call, 0 late, 0.25 s wall>"
+
+
+def test_emulation_result_repr_is_one_line_and_constant_size():
+    trace = emulation.CallTrace("decode", 100.0, 300.0, 500.0, True, (3,), 2)
+    result = emulation.EmulationResult(calls=[[trace] for _ in range(1000)], wall_s=0.25)
+    actual = repr(result)
+    assert actual == "<EmulationResult 1000 shots, 1000 calls, 0 late, 0.25 s wall>"
+    assert "\n" not in actual
+
+    larger = emulation.EmulationResult(calls=[[trace] for _ in range(9999)], wall_s=0.25)
+    assert len(actual) == len(repr(larger))
+
+
+def test_empty_emulation_result_metrics():
+    result = emulation.EmulationResult()
+    assert result.late_fraction == 0.0
+    assert result.calls_per_second == math.inf
+
+
 def test_udp_gives_the_same_answers_as_in_process():
     low = pulse.compile(adaptive).lower(Q[0])
     functions = low.classical
