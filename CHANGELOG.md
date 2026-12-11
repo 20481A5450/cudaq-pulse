@@ -1882,6 +1882,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`backends.get()` and `backends.register()` error messages include actionable
+  hints.** `BackendNotFoundError` suggests a close registered or installed
+  backend name (`did you mean ...?`) and mentions calling
+  `backends.register(name, factory)` in-process alongside entry-point
+  installation. Passing a non-callable instance to `backends.register()`
+  advises passing the backend's class or a factory function such as
+  `lambda: backend`.
 - **A small job's first run in a process does less work.** An idle
   replacement with no control system no longer imports the control
   systems' module. Each operation an idle replacement's trace records reads
