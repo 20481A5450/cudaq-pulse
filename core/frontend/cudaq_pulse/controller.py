@@ -3599,6 +3599,9 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
     exceeds whatever their values; a call's values are checked when it is
     made, so a limit never fails first at export. A shared line of *limits*
     is checked as compiling for it checks it (the tones it plays at once).
+    A program split into programs its controller runs one after another
+    (``ScheduledKernel.programs``) is each of them checked, each violation
+    naming its program.
     """
     try:
         machine = lowered.options.machine
@@ -3614,6 +3617,15 @@ def check(lowered: ScheduledKernel, limits: Controller | None = None) -> Sequenc
             raise InvalidTypeError(
                 f"check()'s limits are a pulse.Controller or None, got {type(limits).__name__}"
             )
+    pieces = lowered.programs
+    if len(pieces) > 1:
+        # Split into programs the controller runs one after another: each
+        # is checked, as compiling checked it.
+        return [
+            f"program {k}: {violation}"
+            for k, piece in enumerate(pieces)
+            for violation in check(piece, limits)
+        ]
     try:
         return _checked(lowered, machine, limits)
     except NotImplementedError as refused:
@@ -3690,6 +3702,26 @@ def _with_instructions(
 
 
 def _instruction_violations(
+    lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None
+) -> list[str]:
+    """The violations of ``max_instructions`` (``_total_violations``) and,
+    of a controller that states them (``Controller._programs``), of the
+    instructions each line holds and the readouts its branches read
+    (``_line_programs``)."""
+    found = _total_violations(lowered, limits, system)
+    if not (limits is not None and limits._programs) and not (
+        system is not None and any(c._programs for c in system.controllers)
+    ):
+        return found
+    from ._line_programs import stating, violations
+
+    controllers = stating(limits, system)
+    if not controllers:
+        return found
+    return [*found, *violations(lowered, controllers, system)]
+
+
+def _total_violations(
     lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None
 ) -> list[str]:
     """The violations of ``max_instructions``: a controller holds the events
@@ -3825,6 +3857,42 @@ def _instructions_of_each(
         if text is not None:
             found.append(f"{_label(index, controller)}: {text}")
     return found
+
+
+def _line_counts(
+    lowered: ScheduledKernel,
+) -> tuple[list[dict[str, Any]], dict[int, list[Any]], list[dict[str, Any]]]:
+    """The events each line of *lowered* takes part in, from the walk that
+    keeps loops rolled: the lines (as ``_rolled_walk`` gives them); by
+    line, ``[total, held, rounds]``: every execution, those in the first
+    round of every loop around them, and by outermost loop (its index in
+    the flattened walk) ``[trips, per_round, first_start]``; and the
+    flattened walk (``_flattened``). An event counts on its line; a sync
+    once on each line it names; a call or an answer on none (its line is a
+    link)."""
+    flat: list[dict[str, Any]] = []
+    weights: list[tuple[int, bool, int]] = []
+    lines, items, _ = _rolled_walk(lowered)
+    _flattened(items, 1, True, -1, flat, weights)
+    counts: dict[int, list[Any]] = {}
+    for event, (times, first, outer) in zip(flat, weights, strict=True):
+        kind = event["kind"]
+        if kind == "sync":
+            on = event.get("lines") or ()
+        elif kind in ("loop", "submit", "answer") or event["line"] is None:
+            continue
+        else:
+            on = (event["line"],)
+        for line in on:
+            row = counts.setdefault(line, [0, 0, {}])
+            row[0] += times
+            row[1] += first
+            if outer >= 0:
+                loop = flat[outer]
+                trips = loop["trips"]
+                rounds = row[2].setdefault(outer, [trips, 0, event.get("start_cycles") or 0])
+                rounds[1] += times // trips
+    return lines, counts, flat
 
 
 def _rolled_walk(
