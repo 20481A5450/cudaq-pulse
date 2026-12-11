@@ -4329,7 +4329,7 @@ class PulseIREmitter:
             if fname == "call":
                 from ._definition_calls import traced_call
 
-                return traced_call(self, call_args, {}, results=True)
+                return tuple(traced_call(self, call_args, {}, results=True))
             if fname == "round_period":
                 from ._round_period import traced_round_period
 

@@ -403,10 +403,10 @@ def finished(
 
 
 # By class of program, its class that holds the numbers its calls name.
-_CALLED: dict[type, type] = {}
+_CALLED: dict[type, Any] = {}
 
 
-def _called_class(base: type) -> type:
+def _called_class(base: Any) -> Any:
     cls = _CALLED.get(base)
     if cls is None:
 
