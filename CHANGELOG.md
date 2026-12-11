@@ -13,6 +13,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **The launcher's `--help` lists the registered quantum systems.**
+  `python -m cudaq_pulse --help` ends with the names
+  `available_quantum_systems()` returns, so a quantum system a plugin
+  registers is there too, and with one example of a name that takes an
+  argument (`transmon_lattice:4`, `atom_array:16`). A name no longer has to
+  be found by giving a wrong one first (#893).
+
 - **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
   `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
   makes each coupling between a storage and its buffer the two-photon
