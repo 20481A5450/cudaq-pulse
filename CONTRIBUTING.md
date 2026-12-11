@@ -1067,7 +1067,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,
   `cudaq_pulse.classical.wire`, `cudaq_pulse.classical.emulation`,
   `cudaq_pulse.classical.calibration`, `cudaq_pulse.classical.loop`,
-  `cudaq_pulse.quantum_systems.drift`,
+  `cudaq_pulse.quantum_systems.drift`, `cudaq_pulse.quantum_systems.cat`,
   `cudaq_pulse.quantum_systems.neutral_atom` and `cudaq_pulse.summary`), their
   documented behavior, the `cudaq_pulse.backends` entry-point group, the
   controller export format (whose version is `cudaq_pulse.controller.FORMAT`),

@@ -113,6 +113,7 @@ say "simulates".
 | [`cat/storage_mode_displacement.py`](cat/storage_mode_displacement.py) | A storage mode of 30 levels driven into a coherent state, and its photon number read out | CPU, simulates |
 | [`cat/storage_mode_loss.py`](cat/storage_mode_loss.py) | Single-photon loss keeps a coherent state pure and coherent | CPU, simulates |
 | [`cat/dispersive_shift.py`](cat/dispersive_shift.py) | The dispersive shift of a mode by a transmon, against an exact diagonalization | CPU, simulates |
+| [`cat/stabilized_cat.py`](cat/stabilized_cat.py) | A cat held by the pump and the buffer drive on the shipped `cat_chain:1`, its code states, and the same hold with the buffer left out | CPU, simulates |
 | [`cat/photon_number_parity.py`](cat/photon_number_parity.py) | The photon-number parity of even and odd cats read through an ancilla, and `X` as a phase change of the storage tone | CPU, simulates |
 | [`neutral_atom/transition_carriers.py`](neutral_atom/transition_carriers.py) | An atom of three levels, each transition driven on a carrier of its own, against the two-level closed form | CPU, simulates |
 | [`neutral_atom/decay_per_transition.py`](neutral_atom/decay_per_transition.py) | An atom's decay and dephasing stated per transition (`t1_us` and `t2_star_us` mappings), against closed forms | CPU, simulates |
