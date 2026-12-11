@@ -153,7 +153,9 @@ gives the definitions, by name, read-only: list them, or read one's text.
 system carries it. A ``replace`` that changes the program clock checks the
 definitions again, and refuses one that states another clock. Two systems
 with different definitions are not equal; their ``fingerprint`` is the
-same, as no compiled kernel reads a definition.
+same. A kernel that calls a definition (below) is compiled again for a
+system with other definitions: its caches are keyed by the definitions
+too.
 
 Load a shot of the device's gates
 ---------------------------------
@@ -222,6 +224,67 @@ the drive line before are synced with the lines it was synced with after,
 as written in place, and a definition whose order cannot be kept so is
 refused by name. A definition that drives such a qudit is refused,
 naming the line it lacks.
+
+Call a gate from a kernel
+-------------------------
+
+A kernel runs a definition with ``call``: the definition's name, its
+qudits, and its values by keyword. The call fetches the lines the
+definition plays on, as the shot above passes them, and the schedule places
+it as the shot's call is placed: here the kernel gives the program the
+shot gives.
+
+.. code-block:: python
+
+   from cudaq_pulse.ops import call
+
+
+   @pulse.kernel
+   def flip_and_read(q):
+       call("x", q, amplitude=0.25)
+       return call("mz", q, amplitude=0.1)
+
+
+   flipped = pulse.compile(flip_and_read, schedule="asap").lower(device.qudits[0])
+   for event in flipped.schedule:
+       print(event.kind, event.start_cycles, event.duration_cycles)
+   assert list(flipped.schedule) == list(program.schedule)
+   print(flipped.generic.parameters)
+   stronger = flipped.rebind({"D1.x.amplitude": 0.3})
+   print(stronger.arguments)
+
+.. code-block:: text
+   :class: output
+
+   drive 0 40
+   readout 40 64
+   ('D1.x.amplitude', 'D1.mz.amplitude')
+   (0.3, 0.1)
+
+A number the kernel gives is a value of the program, named after the
+call's qudits (their labels joined by ``__``, as in ``D1__D2.cx.amp``), the
+definition and the value, so ``rebind`` changes it by that name without
+compiling or scheduling again. A ``float`` argument of the kernel passed to
+a call keeps its own name. Two calls that give one name the same number
+share it; two different numbers are refused, naming both calls. A number
+that sets a length (an ``i64`` value, or an ``f64`` one the definition
+waits or plays for) is put in when the kernel compiles, and a ``rebind``
+of it compiles the kernel again with the new number, as a fresh compile
+with it gives. A kernel whose qudits are bound at each call (``Qudit``
+parameters) keeps the numbers its calls give as they are: pass a value as
+an argument to rebind it.
+
+The call returns the definition's measurements, which the kernel may return
+or branch on. Calls run in loops, which stay rolled, and in arms of a
+branch on a measurement; under resource limits and on delayed lines they
+are placed as ``pulse.load`` places them. On a control system without a
+drive line for a qudit, a call takes that qudit's readout line alone, and a
+definition that drives the qudit is refused, naming the line it lacks. A
+name the system does not define, a wrong number of qudits, a value the
+definition does not take or one it needs and is not given, a line where a
+qudit goes, and a number that is not finite, or not whole for an ``i64``,
+are refused by name. A compiled kernel that calls a definition is compiled
+again for a system with other definitions.
 
 Swap a gate's definition
 ------------------------

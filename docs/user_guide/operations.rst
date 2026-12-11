@@ -83,6 +83,13 @@ Scheduling Operations
    Synchronize two or more lines to a common time point.
    All lines are padded to the latest time among them.
 
+.. function:: call(name, *qudits, **values)
+
+   Run the quantum system's calibration definition *name* on *qudits*, its
+   values given by keyword, as one unit; it returns the definition's
+   measurements. A number given is the program's value
+   ``<qudits>.<name>.<value>``. See :doc:`calibrations`.
+
 .. _coupling-line-pulses:
 
 Pulses on a coupling line

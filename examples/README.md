@@ -73,6 +73,7 @@ For people who tune up and characterize qubits.
 | [`24_pipelined_calibration.py`](24_pipelined_calibration.py) | Closed-loop calibration whose programs worker processes bind and export from one pickled compile, while the QPU runs the last batch | CPU, simulates |
 | [`25_precompiled_branches.py`](25_precompiled_branches.py) | Every next program of an adaptive experiment compiled ahead in worker processes, looked up by the check's outcome | CPU, simulates |
 | [`26_drift_following.py`](26_drift_following.py) | A background process recompiles on drift, by quantum system fingerprint; programs are swapped in between batches | CPU, simulates |
+| [`transmon/transmon_surface17_flux_cz_call.py`](transmon/transmon_surface17_flux_cz_call.py) | A flux CZ kept as a calibration definition, run from a kernel with `call`, against the shot that calls it by hand; values rebound by name | CPU, simulates |
 
 ## Run feedback and error correction
 

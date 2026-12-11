@@ -13,6 +13,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A kernel runs a calibration definition by name: `call("cz", aux, data,
+  amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
+  plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
+  fetch them, for the lines the control system has of each qudit, and runs
+  the definition as one unit: the program is the one `pulse.load` gives for
+  a module that calls the definition by hand, under every policy, in rolled
+  loops and in arms of a branch on a measurement, under resource limits and
+  on delayed lines. It returns the definition's measurements. A number a
+  call gives is a value of the program named after its qudits, the
+  definition and the value (`X2__D4.cz.amplitude`), which `rebind` changes
+  by that name; a length (an `i64`, or an `f64` the definition waits or
+  plays for) is put in, and its `rebind` compiles the kernel again. A float
+  argument of the kernel keeps its name; two calls that give one name
+  different numbers are refused, naming both. A compiled kernel that calls a
+  definition is compiled again for a system with other definitions. New
+  example `transmon/transmon_surface17_flux_cz_call.py`; the calibration
+  guide has a section on it.
+
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
