@@ -21,7 +21,7 @@ import pytest
 from cudaq_pulse.kernel import _guard
 from cudaq_pulse.kernel.ir_builder import CompilationError
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit, TransmonModel
-from cudaq_pulse.quantum_systems._registry import ENV_VAR, available_quantum_systems
+from cudaq_pulse.quantum_systems._registry import ENV_VAR, _builtin_factories
 
 from tests._handles import Q, rebuilt
 
@@ -1077,7 +1077,9 @@ def test_the_launcher_help_lists_the_registered_quantum_systems(tmp_path: Path):
     run = _launch_module(tmp_path, "--help")
     assert run.returncode == 0, run.stderr
     assert "quantum systems:" in run.stdout
-    for name in available_quantum_systems():
+    # The launcher's process has the shipped names; this one may have more,
+    # registered by other tests.
+    for name in _builtin_factories():
         assert name in run.stdout
     assert "--quantum-system transmon_lattice:4" in run.stdout
 
