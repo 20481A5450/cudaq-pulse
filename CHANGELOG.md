@@ -2780,6 +2780,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`emulate()` binds each answer in a window of the program, as
+  `simulate()` does.** It bound every answer in the whole program and
+  scheduled that again, so an adaptive loop of calls cost more per call the
+  longer it ran, and its cost grew with the square of its rounds. A call
+  now costs the same at any number of rounds, and the calls, outcomes and
+  ends are as before.
 - **A loop of a few hundred rounds that measures and calls a classical
   function simulates.** `simulate` walked a program with calls with two or
   three nested Python calls per round, and raised `RecursionError` from
