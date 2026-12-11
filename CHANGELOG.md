@@ -2984,6 +2984,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   longer it ran, and its cost grew with the square of its rounds. A call
   now costs the same at any number of rounds, and the calls, outcomes and
   ends are as before.
+- **`simulate(levels={...})` takes a qudit handle and refuses a key that
+  names no qudit.** A key of the dict that was not an int index of the
+  quantum system was dropped without a word, so the qudit kept its default
+  levels: `levels={q0: 4}` simulated 3 levels. A handle now means its index,
+  as it does in `result.level_populations(q0)`. A key that is not a qudit
+  of the system (`99`, `-1`) or a handle of another system raises
+  `InvalidValueError`, and one that is neither an int nor a handle (`"D1"`,
+  `0.0`) raises `InvalidTypeError`, naming the key and the system's qudits.
+  An index of a qudit the program does not use is still allowed and
+  ignored. `simulate_map(levels=...)` takes its keys the same way.
 - **A loop of a few hundred rounds that measures and calls a classical
   function simulates.** `simulate` walked a program with calls with two or
   three nested Python calls per round, and raised `RecursionError` from
