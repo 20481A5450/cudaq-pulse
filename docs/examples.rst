@@ -168,7 +168,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``neutral_atom/control_electronics.py``
 
-      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, and the schedule they execute
+      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, the schedule they execute and what a backend reads
 
       Source: :example:`neutral_atom/control_electronics.py <neutral_atom/control_electronics.py>`
 
