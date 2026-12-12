@@ -70,6 +70,7 @@ from .base import (
     _frequency_frame,
     _HeldQudit,
     _qudit_value_problems,
+    _unit_photons,
 )
 
 if TYPE_CHECKING:
@@ -641,6 +642,18 @@ class Drift:
                     f"(a coupling), got {target!r}"
                 )
             checked[target] = _laws_of(fields, f"{_target_name(target)}")
+            if "calibrations" in checked[target]:
+                owner = _target_name(target)
+                instead = (
+                    f"drift {owner}'s readout.photons_at_unit_amplitude (the line's "
+                    "attenuation) or drive.amplitude_scale_rad_per_ns"
+                    if target.__class__ is int
+                    else f"drift {owner}'s strength_hz"
+                )
+                raise InvalidValueError(
+                    f"Drift names {owner}'s calibrations: calibrations are what the "
+                    f"controller plays and do not drift; {instead}"
+                )
         self._given = laws
         self._laws = checked
         self._seed = seed
@@ -686,6 +699,13 @@ class Drift:
             if current is None and field == "amplitude_scale_rad_per_ns":
                 # Derived by the system from the qudit's frequency.
                 current = _drive_scale(qudit)
+            if (
+                current is None
+                and field == "photons_at_unit_amplitude"
+                and isinstance(value, DispersiveReadout)
+            ):
+                # Derived by the system from the READOUT calibration's amplitude.
+                current = _unit_photons(qudit)
             if current is None and field == "efficiency" and isinstance(value, DispersiveReadout):
                 if value.amplifiers:
                     raise InvalidValueError(

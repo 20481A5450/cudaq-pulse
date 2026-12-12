@@ -168,8 +168,9 @@ resonator. ``qs.replace(readout_crosstalk=[...])`` declares it, as
 ``chi_hz`` times n. A tuple, ``chi_hz=(-20e3, -26e3)``, gives the shift by
 the level of the qudit read out, a higher level taking the last value.
 ``pulse.simulate`` follows the photons as the readout plays them, from the
-qudit's ``DispersiveReadout`` (its ``dispersive_shift_hz`` and
-``linewidth_hz``) and ``READOUT`` calibration: they ring up while the
+qudit's ``DispersiveReadout`` (its ``dispersive_shift_hz``,
+``linewidth_hz`` and ``photons_at_unit_amplitude``, else 4 photons at the
+``READOUT`` calibration's amplitude) and the envelope played: they ring up while the
 readout plays at its tone and ring down after it, and depend on the level
 of the qudit read out wherever the tone is not midway between the
 frequencies its levels pull the resonator to. A resonator without a

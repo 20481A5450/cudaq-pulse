@@ -4522,6 +4522,35 @@ class _Reader:
                 )
                 continue
             made = _CALIBRATION_TYPES[gate]
+            if "photon_number" in item and made.__name__ == "ReadoutPulse":
+                # Files written before the photons became the device's.
+                photons, amplitude = item["photon_number"], item.get("amplitude")
+                numbers = all(
+                    v.__class__ in (int, float) and math.isfinite(v) for v in (photons, amplitude)
+                )
+                if amplitude is None:
+                    fix = (
+                        "state readout.photons_at_unit_amplitude = photon_number / a**2, with "
+                        "a the amplitude the readouts play (this file's photons were held at "
+                        "any amplitude)"
+                    )
+                else:
+                    example = (
+                        f" (here {photons:g} / {amplitude:g}**2 = {photons / amplitude**2:g})"
+                        if numbers and amplitude
+                        else ""
+                    )
+                    fix = (
+                        "state readout.photons_at_unit_amplitude = photon_number / "
+                        f"amplitude**2{example}"
+                    )
+                self.problem(
+                    where,
+                    "ReadoutPulse has no photon_number: the photons a readout holds belong "
+                    "to the device",
+                    fix=fix,
+                )
+                item = {k: v for k, v in item.items() if k != "photon_number"}
             self.mapping(item, where, ("gate", "transition", *made._fields))
             pulse = self.build(where, made, **{k: item[k] for k in made._fields if k in item})
             if pulse is None:

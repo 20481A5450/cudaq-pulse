@@ -2150,6 +2150,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `Drift` reaches each stage as `"readout": {"amplifiers": {0: {"gain_db":
   law}}}`, so a TWPA's pump dropping out is a drift of its gain to 0 dB.
   System files write the chain as a list of objects.
+- **The photons a readout holds are the device's: `ReadoutPulse` loses
+  `photon_number`.** `DispersiveReadout(photons_at_unit_amplitude=...)`
+  states the photons a readout of envelope 1 holds midway between the
+  pulled frequencies; a readout of amplitude `a` holds that times `a**2`.
+  Left out, it is `4 / A**2` of the `READOUT` calibration's amplitude `A`
+  (1.0 when it publishes none), so a readout at the calibrated amplitude
+  holds the 4 photons it held before. A readout at another amplitude on a
+  system that publishes no `READOUT` amplitude now holds fewer or more:
+  on `transmon_surface17`, a readout at 0.05 holds 0.01 photons where it
+  held 4. IQ points and readout crosstalk both follow it, and `Drift`
+  moves it (a law on it left out starts from the derived value), as the
+  line's attenuation drifts. `ReadoutPulse(photon_number=...)` is a
+  `TypeError`, a system file whose `READOUT` entry states `photon_number`
+  is refused with the conversion `photons_at_unit_amplitude =
+  photon_number / amplitude**2`, and a `Drift` law under a qudit's
+  `"calibrations"` is refused with a message that says what drifts
+  instead. A `ReadoutPulse` pickled before this release does not load.
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.

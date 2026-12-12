@@ -115,6 +115,11 @@ class _Component:
     __replace__ = replace
 
 
+# The values a quantum system's fingerprint takes of a component (a
+# ReadoutPulse adds to them): the ``_values`` slot under a second name.
+_Component._fingerprint = vars(_Component)["_values"]  # type: ignore[attr-defined]
+
+
 # A readout's ``confusion`` as a tuple of rows, each a tuple of floats: what
 # ``DispersiveReadout`` holds and compares. Anything that is not rows of
 # numbers is an ``InvalidTypeError``; whether each row is a distribution is
@@ -287,8 +292,13 @@ class DispersiveReadout(Readout):
     ``f`` away from the resonator turns its points by a further
     ``-2 pi f delay_ns``. Both are 0 by default.
 
-    The readout pulse the quantum system is tuned for is the qudit's ``READOUT``
-    calibration, a ``ReadoutPulse``.
+    A readout of envelope ``u`` driving the resonator midway between its
+    pulled frequencies holds ``photons_at_unit_amplitude |u|^2`` photons in
+    the steady state: how hard the line drives the resonator, which sets
+    the IQ points' separation and the readout crosstalk. Left out, it is
+    ``4 / A**2``, so that the qudit's ``READOUT`` calibration (a
+    ``ReadoutPulse``), of peak amplitude ``A`` (1.0 when it publishes
+    none), holds 4 photons.
     """
 
     __slots__ = ()
@@ -303,6 +313,7 @@ class DispersiveReadout(Readout):
         "delay_ns",
         "loss_db",
         "amplifiers",
+        "photons_at_unit_amplitude",
     )
 
     def __init__(
@@ -318,6 +329,7 @@ class DispersiveReadout(Readout):
         delay_ns: float = 0.0,
         loss_db: float = 0.0,
         amplifiers: Sequence[Amplifier] = (),
+        photons_at_unit_amplitude: float | None = None,
     ) -> None:
         object.__setattr__(
             self,
@@ -333,6 +345,7 @@ class DispersiveReadout(Readout):
                 delay_ns,
                 loss_db,
                 tuple(amplifiers),
+                photons_at_unit_amplitude,
             ),
         )
 
@@ -344,7 +357,7 @@ class DispersiveReadout(Readout):
         values = self._values
         if values[3] is None and not values[9]:
             values = (*values[:3], 0.5, *values[4:])
-        if values[6:] == (0.0, 0.0, 0.0, ()):
+        if values[6:] == (0.0, 0.0, 0.0, (), None):
             return values[:6]
         return values
 
@@ -405,6 +418,13 @@ class DispersiveReadout(Readout):
             """The amplifier chain, first stage first."""
             ...
 
+        @property
+        def photons_at_unit_amplitude(self) -> float | None:
+            """The photons a readout of envelope 1 holds, driven midway
+            between the pulled frequencies (``None``: ``4 / A**2`` of the
+            ``READOUT`` calibration's amplitude ``A``)."""
+            ...
+
     else:
         # In the order of _fields.
         (
@@ -418,7 +438,8 @@ class DispersiveReadout(Readout):
             delay_ns,
             loss_db,
             amplifiers,
-        ) = map(_Field, range(10))
+            photons_at_unit_amplitude,
+        ) = map(_Field, range(11))
 
     def _depletion_ns(self) -> float:
         depletion, linewidth = self._values[5], self._values[2]
@@ -560,10 +581,11 @@ class VirtualZ(_Component):
 
 class ReadoutPulse(_Component):
     """The calibrated readout pulse of a qudit (``READOUT``): of peak
-    ``amplitude`` it holds ``photon_number`` photons in the resonator (with
-    no ``amplitude``, any amplitude played does), lasts ``duration_ns``,
-    has edges of width ``sigma_ns`` and is integrated over
-    ``integration_ns`` (else the readout's length).
+    ``amplitude``, it lasts ``duration_ns``, has edges of width
+    ``sigma_ns`` and is integrated over ``integration_ns`` (else the
+    readout's length). The photons it holds are the device's:
+    ``DispersiveReadout``'s ``photons_at_unit_amplitude`` times
+    ``amplitude**2``.
 
     In a kernel, ``readout(line, pulse)`` plays it: ``gaussian_square`` with
     edges of 2 ``sigma_ns`` given a ``sigma_ns``, else ``square``, at
@@ -571,7 +593,7 @@ class ReadoutPulse(_Component):
     """
 
     __slots__ = ()
-    _fields = ("duration_ns", "amplitude", "sigma_ns", "integration_ns", "photon_number")
+    _fields = ("duration_ns", "amplitude", "sigma_ns", "integration_ns")
 
     def __init__(
         self,
@@ -580,11 +602,12 @@ class ReadoutPulse(_Component):
         amplitude: float | None = None,
         sigma_ns: float | None = None,
         integration_ns: float | None = None,
-        photon_number: float = 4.0,
     ) -> None:
-        object.__setattr__(
-            self, "_values", (duration_ns, amplitude, sigma_ns, integration_ns, photon_number)
-        )
+        object.__setattr__(self, "_values", (duration_ns, amplitude, sigma_ns, integration_ns))
+
+    @property
+    def _fingerprint(self) -> tuple[Any, ...]:
+        return (*self._values, 4.0)
 
     if TYPE_CHECKING:
 
@@ -595,7 +618,7 @@ class ReadoutPulse(_Component):
 
         @property
         def amplitude(self) -> float | None:
-            """Its peak amplitude, at which it holds ``photon_number``."""
+            """Its peak amplitude."""
             ...
 
         @property
@@ -608,13 +631,23 @@ class ReadoutPulse(_Component):
             """The time the readout signal is integrated over."""
             ...
 
-        @property
-        def photon_number(self) -> float:
-            """The photons in the resonator at ``amplitude``."""
-            ...
-
     else:
-        duration_ns, amplitude, sigma_ns, integration_ns, photon_number = map(_Field, range(5))
+        duration_ns, amplitude, sigma_ns, integration_ns = map(_Field, range(4))
+
+
+def _unit_photons(qudit: Any) -> float:
+    """The photons a readout of envelope 1 holds in the resonator of
+    *qudit*, whose readout is a ``DispersiveReadout``: its
+    ``photons_at_unit_amplitude``, else ``4 / A**2`` of its ``READOUT``
+    calibration's amplitude ``A`` (1.0 when it publishes none)."""
+    stated = qudit.readout._values[10]
+    if stated is not None:
+        return float(stated)
+    pulse = qudit._calibrations.get("readout")
+    amplitude = None if pulse is None else pulse._values[1]
+    if amplitude.__class__ in (int, float) and math.isfinite(amplitude) and amplitude:
+        return 4.0 / float(amplitude) ** 2
+    return 4.0
 
 
 class FluxCZ(_Component):
@@ -727,6 +760,13 @@ def _calibration_key(name: str, transition: tuple[int, int]) -> Any:
 _COMPONENT_VALUES = attrgetter("_values")
 
 
+# What a fingerprint holds of a calibration: its values (``_fingerprint``,
+# the slot ``_values`` itself, read in C), and for a ReadoutPulse the photon
+# number of 4 it held before the photons became the device's, so that a
+# quantum system keeps the fingerprint it had.
+_calibration_content = attrgetter("_fingerprint")
+
+
 class _Calibrations(dict[Any, Any]):
     """Checked calibrations by gate: read-only, and with what a quantum system's
     fingerprint takes of them (``_content``), made once however many qudits
@@ -737,7 +777,7 @@ class _Calibrations(dict[Any, Any]):
     def __init__(self, checked: Mapping[Any, Any]) -> None:
         dict.__init__(self, checked)
         # A gate's calibration has one type, so the values say what it is.
-        self._content = (tuple(self), tuple(map(_COMPONENT_VALUES, self.values())))
+        self._content = (tuple(self), tuple(map(_calibration_content, self.values())))
 
     def _read_only(self, *args: Any, **kwargs: Any) -> NoReturn:
         raise InvalidTypeError("calibrations are read-only; replace() makes a changed copy")
@@ -2816,6 +2856,7 @@ _READOUT_VALUES = itemgetter(
             "delay_ns",
             "loss_db",
             "amplifiers",
+            "photons_at_unit_amplitude",
         ),
     )
 )
@@ -2836,17 +2877,27 @@ _MOST_DB = 1000.0
 # float in [0, 1], the assignment errors floats in [0, 1], the frequency None
 # or a float above 0, the dispersive shift None or a finite float, the
 # linewidth None or a float 0 or more, the phase a finite float, the delay and
-# the loss finite floats 0 or more, and no amplifier chain (whose stages the
-# complete checks look at).
+# the loss finite floats 0 or more, no amplifier chain (whose stages the
+# complete checks look at), and the photons at unit amplitude None or a float
+# above 0.
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
     kinds = set(map(type, readouts))
     if kinds == {_NONE}:
         return True
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
-    frequencies, shifts, linewidths, fractions, confusions, phases, delays, losses, chains = zip(
-        *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
-    )
+    (
+        frequencies,
+        shifts,
+        linewidths,
+        fractions,
+        confusions,
+        phases,
+        delays,
+        losses,
+        chains,
+        photons,
+    ) = zip(*map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True)
     return (
         (
             confusions.count(None) == len(confusions)
@@ -2866,6 +2917,8 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
         and min(delays + losses) >= 0.0
         and max(losses) <= _MOST_DB
         and not any(chains)
+        and _finite_floats(photons, optional=True)
+        and min((n for n in photons if n is not None), default=1.0) > 0.0
     )
 
 
@@ -3272,6 +3325,17 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
                         fix="give the stage's noise temperature in kelvin, 0 or more",
                     )
                 )
+        photons = readout.photons_at_unit_amplitude
+        if photons is not None and not (_finite(photons) and photons > 0):
+            problems.append(
+                Problem(
+                    f"{photons!r} is not a finite number above 0",
+                    path=f"{where}.readout.photons_at_unit_amplitude",
+                    value=photons,
+                    fix="give the photons a readout of envelope 1 holds, above 0, or None "
+                    "(null in a file) for 4 / A**2 of the READOUT calibration's amplitude A",
+                )
+            )
         confusion = readout.confusion
         wrong = None if confusion is None else _confusion_problem(confusion)
         if confusion is not None and wrong is not None:

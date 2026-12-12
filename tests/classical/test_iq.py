@@ -17,7 +17,13 @@ PLUS = [2**-0.5, 2**-0.5]
 
 
 def _device(t1_us=0.0, thermal_population=0.0, **readout):
-    fields = {"dispersive_shift_hz": 1e6, "linewidth_hz": 2e6, "efficiency": 0.5}
+    # 4 photons at 0.05, the amplitude these tests read out at.
+    fields = {
+        "dispersive_shift_hz": 1e6,
+        "linewidth_hz": 2e6,
+        "efficiency": 0.5,
+        "photons_at_unit_amplitude": 4 / 0.05**2,
+    }
     tuned = {k: readout.pop(k) for k in ReadoutPulse._fields if k in readout}
     fields.update(readout)
     qudit = PhysicalQudit(
@@ -65,7 +71,7 @@ def _iq_reset(discriminate):
 
 
 def test_discrimination_errors_match_the_gaussian_overlap():
-    dev = _device(photon_number=0.4)
+    dev = _device(photons_at_unit_amplitude=0.4 / 0.05**2)
     q = dev.qudits[0]
     discriminate = _threshold(dev)
     shots_count = 4000
@@ -116,11 +122,22 @@ def test_iq_points_scale_with_the_readout_amplitude():
     mean_low = np.mean(seen[0.05])
     mean_high = np.mean(seen[0.1])
     assert abs(mean_high / mean_low) == pytest.approx(2.0, rel=0.1)
-    # Without an amplitude the reference is the amplitude played: 4 photons at any.
-    free = IQModel(_device()._description, (0,), decay=False)
+    # Left out, the photons at unit amplitude are 4 / A**2 of the READOUT
+    # amplitude A: 4 photons at 0.05 here, and at 1.0 without one.
     tau = 1000 / dev.clock_ghz
-    assert abs(free.center(0, 0, math.nan, 0.1, tau)) == pytest.approx(
-        abs(free.center(0, 0, math.nan, 0.05, tau))
+    stated = IQModel(dev._description, (0,), decay=False)
+    derived = IQModel(
+        _device(amplitude=0.05, photons_at_unit_amplitude=None)._description, (0,), decay=False
+    )
+    assert derived.center(0, 0, math.nan, 0.05, tau) == pytest.approx(
+        stated.center(0, 0, math.nan, 0.05, tau), rel=1e-12
+    )
+    free = IQModel(_device(photons_at_unit_amplitude=None)._description, (0,), decay=False)
+    assert free.center(0, 0, math.nan, 1.0, tau) == pytest.approx(
+        stated.center(0, 0, math.nan, 0.05, tau), rel=1e-12
+    )
+    assert free.center(0, 0, math.nan, 0.05, tau) == pytest.approx(
+        free.center(0, 0, math.nan, 1.0, tau) / 20, rel=1e-12
     )
 
 
@@ -172,12 +189,12 @@ def test_a_readout_the_model_cannot_evaluate_is_an_error():
     lowered = pulse.compile(probe, quantum_system=dev).lower(q)
     # The receiver samples a custom envelope of constant samples.
     pulse.simulate(lowered, shots_count=10, seed=2, levels=2)
-    # A peak amplitude that is not a number, with the calibration's, is an error.
-    message = r"qudit 0 depend on its pulse's peak amplitude, .* READOUT calibration's amplitude"
+    # A peak amplitude that is not a number is an error.
+    message = r"qudit 0 depend on its pulse's peak amplitude, which is not a number"
     with pytest.raises(pulse.UnsupportedError, match=message):
         IQModel(dev._description, (0,), False).center(0, 0, math.nan, math.nan, 500)
-    # Without a readout amplitude the pulse's does not matter.
-    plain = _device()
+    # Without a READOUT amplitude, and photons derived from 1.0, it simulates too.
+    plain = _device(photons_at_unit_amplitude=None)
     pulse.simulate(
         pulse.compile(probe, quantum_system=plain).lower(plain.qudits[0]),
         shots_count=10,
@@ -522,7 +539,7 @@ def test_depletion_time_follows_kappa():
 def test_emulation_draws_iq_points_at_the_reported_levels():
     from cudaq_pulse.classical import emulation
 
-    dev = _device(photon_number=10.0)
+    dev = _device(photons_at_unit_amplitude=10.0 / 0.05**2)
     lowered = pulse.compile(_iq_reset(_threshold(dev)), quantum_system=dev).lower(dev.qudits[0])
     result = emulation.emulate(lowered, shots_count=200, outcomes=lambda q, _, rng: 1, seed=3)
     answers = [traces[0].answer for traces in result.calls]

@@ -411,10 +411,12 @@ it.
   ``shots_count``.
   The model reads each qubit's ``DispersiveReadout`` and its ``READOUT``
   calibration (a ``ReadoutPulse``): it puts the resonator at the readout's
-  ``frequency_hz`` and drives it with the pulse's envelope over the
-  calibration's ``amplitude``; without the first every tone is on
-  resonance, and without the second the pulse's peak holds the
-  calibration's photons whatever it is. The resonator rings up while the
+  ``frequency_hz`` (without one every tone is on resonance) and drives it
+  with the pulse's envelope, an envelope of 1 holding the readout's
+  ``photons_at_unit_amplitude`` midway between the pulled frequencies.
+  Left out, those are ``4 / A**2`` of the calibration's ``amplitude`` A
+  (1.0 when it publishes none), so the calibrated readout holds 4 photons
+  and one at a tenth of its amplitude a hundredth of them. The resonator rings up while the
   pulse plays and down after, and the receiver integrates what it hears
   over the window: a readout's starts with its pulse and lasts the
   calibration's ``integration_ns`` (else the pulse's length); an

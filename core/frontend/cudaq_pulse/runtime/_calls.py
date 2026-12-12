@@ -265,9 +265,10 @@ class IQModel:
         Delta_k = 2 pi (f - f_r - chi_k),
 
     from empty, solved exactly over each cycle: it rings up while the pulse
-    plays and down after. ``epsilon`` scales with the envelope: at the
-    pulse's ``amplitude`` (default: the peak played), driving midway holds
-    ``photon_number`` photons, ``|epsilon / (kappa / 2 - i 2 pi chi)|^2``.
+    plays and down after. ``epsilon`` scales with the envelope: an envelope
+    of 1 driving midway holds the readout's ``photons_at_unit_amplitude``
+    (else ``4 / A**2`` of the ``READOUT`` amplitude ``A``, 1.0 when not
+    published), ``|epsilon / (kappa / 2 - i 2 pi chi)|^2``.
     The receiver hears ``sqrt(kappa) alpha_k`` ``delay_ns`` late, turned by
     ``phase_rad - 2 pi (f - f_r) delay_ns``, and integrates it over the
     window against the conjugate of its weights ``w``: a readout's window
@@ -310,12 +311,15 @@ class IQModel:
     changes, so two acquisitions of one probe are drawn as two readouts.
 
     A readout whose tone frequency (with a ``frequency_hz``) or pulse
-    amplitude (with an ``amplitude``) is not a number where it plays is
-    ``UnsupportedError``.
+    amplitude is not a number where it plays is ``UnsupportedError``.
     """
 
     def __init__(self, target: Any, qudits: Sequence[int], decay: bool) -> None:
-        from cudaq_pulse.quantum_systems.base import DispersiveReadout, ReadoutPulse
+        from cudaq_pulse.quantum_systems.base import (
+            DispersiveReadout,
+            ReadoutPulse,
+            _unit_photons,
+        )
 
         self.decay = decay
         self._clock = float(target.clock_ghz)
@@ -347,10 +351,10 @@ class IQModel:
                 raise UnsupportedError(
                     f"{problem}: IQ points are synthesized from a DispersiveReadout"
                 )
-            # DispersiveReadout._fields and ReadoutPulse._fields, in their order.
-            f_r, chi, linewidth, eta, _, depletion, phase, delay, loss, chain = r._values
+            # DispersiveReadout._fields, in their order.
+            f_r, chi, linewidth, eta, _, depletion, phase, delay, loss, chain, _ = r._values
             pulse = q._calibrations.get("readout") or ReadoutPulse()
-            _, amp, _, tau, photons = pulse._values
+            tau = pulse._values[3]
             if chi is None or linewidth is None:
                 from .._errors import UnsupportedError
 
@@ -372,8 +376,7 @@ class IQModel:
                 "chi": float(chi),
                 "kappa": 2 * math.pi * float(linewidth) * 1e-9,
                 "f_r": nan if f_r is None else float(f_r),
-                "amp": nan if amp is None else float(amp),
-                "photons": float(photons),
+                "photons": _unit_photons(q),
                 "eta": 0.5 if eta is None else float(eta),
                 "transmission": 10 ** (-float(loss) / 10),
                 "tau": nan if tau is None else float(tau),
@@ -505,7 +508,6 @@ class IQModel:
 
         p = self._params[qudit]
         f, f_r = self._tones(qudit, frequency_hz, start_hz)
-        reference = p["amp"]
         clock = self._clock
         if (
             signal is not None
@@ -522,32 +524,23 @@ class IQModel:
                 "and custom_samples waveforms of constant parameters"
             )
         if signal is not None and signal.envelope is not None:
-            envelope = signal.envelope
-            peak = float(np.abs(envelope).max(initial=0.0))
-            if math.isfinite(reference) and reference:
-                drive = envelope / reference
-            else:
-                drive = envelope / peak if peak else envelope
+            drive = signal.envelope
             offset, window = signal.offset, signal.window
         else:
             if not math.isfinite(amplitude):
-                if math.isfinite(reference):
-                    from .._errors import UnsupportedError
+                from .._errors import UnsupportedError
 
-                    raise UnsupportedError(
-                        f"the IQ points of a readout of qudit {qudit} depend on its pulse's "
-                        "peak amplitude, which is not a number where the readout plays: the "
-                        "readout model computes it from constants, float arguments and the "
-                        "answers of earlier calls, for a built-in waveform; its READOUT "
-                        "calibration's amplitude needs it"
-                    )
-                level = 1.0
-            else:
-                level = amplitude / reference if math.isfinite(reference) and reference else 1.0
+                raise UnsupportedError(
+                    f"the IQ points of a readout of qudit {qudit} depend on its pulse's "
+                    "peak amplitude, which is not a number where the readout plays (or the "
+                    "readout model found no pulse for it): the readout model computes it "
+                    "from constants, float arguments and the answers of earlier calls, for "
+                    "a built-in waveform"
+                )
             cycles = (
                 signal.window if signal is not None else max(int(round(duration_ns * clock)), 1)
             )
-            drive = np.full(cycles, level, dtype=np.complex128)
+            drive = np.full(cycles, amplitude, dtype=np.complex128)
             offset, window = 0, cycles
         weights = None if signal is None else signal.weights
         if weights is None:
@@ -639,7 +632,7 @@ class IQModel:
         p = self._params[qudit]
         kappa, chi = p["kappa"], p["chi"]
         lam = complex(kappa / 2, -2 * math.pi * (detuning_hz - (2 * level - 1) * chi) * 1e-9)
-        # Midway, an envelope of 1 holds the calibration's photons.
+        # Midway, an envelope of 1 holds the readout's photons at unit amplitude.
         epsilon = math.sqrt(p["photons"]) * abs(complex(kappa / 2, -2 * math.pi * chi * 1e-9))
         window = len(conj_weights)
         cycles = max(first + window, len(drive), 0)

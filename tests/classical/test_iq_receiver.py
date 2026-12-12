@@ -22,6 +22,8 @@ KAPPA = 2 * math.pi * LINEWIDTH * 1e-9
 def _device(t1_us=0.0, readout=None, **tuned):
     fields = {"dispersive_shift_hz": CHI, "linewidth_hz": LINEWIDTH, "efficiency": ETA}
     fields.update(readout or {})
+    # Read out at 0.05, the calibrated amplitude: 4 photons midway.
+    tuned.setdefault("amplitude", 0.05)
     qudit = PhysicalQudit(
         index=0,
         frequency_hz=5e9,
@@ -39,7 +41,7 @@ def _lam(level, detuning_hz=0.0):
 
 
 def _settled(level, photons=4.0, detuning_hz=0.0):
-    # Midway an envelope of 1 holds the calibration's photons.
+    # Midway the calibrated amplitude holds *photons*.
     epsilon = math.sqrt(photons) * abs(complex(KAPPA / 2, -2 * math.pi * CHI * 1e-9))
     return epsilon / _lam(level, detuning_hz)
 

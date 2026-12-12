@@ -18,6 +18,7 @@ from cudaq_pulse.quantum_systems import (
     MicrowaveDrive,
     PhysicalQudit,
     Readout,
+    ReadoutPulse,
     SimulationModel,
     TransmonModel,
     transmon_surface17,
@@ -91,6 +92,7 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
         "delay_ns",
         "loss_db",
         "amplifiers",
+        "photons_at_unit_amplitude",
     )
     for tuned in ("x_amplitude", "x_duration_ns", "x_sigma_ns"):
         with pytest.raises(TypeError):
@@ -98,6 +100,9 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
     for tuned in ("amplitude", "duration_ns", "sigma_ns", "integration_ns", "photon_number"):
         with pytest.raises(TypeError):
             DispersiveReadout(**{tuned: 1.0})
+    # The photons a readout holds are the device's, not the calibration's.
+    with pytest.raises(TypeError):
+        ReadoutPulse(photon_number=4.0)  # type: ignore[call-arg]
 
 
 def test_the_anharmonicity_is_a_keyword_a_qudit_may_leave_out():
