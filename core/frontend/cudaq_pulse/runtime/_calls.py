@@ -17,7 +17,7 @@ import math
 import sys
 import types
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from .._errors import InvalidTypeError, InvalidValueError
@@ -52,6 +52,24 @@ class CallRecord:
     answer: Any
     #: Whether the answer came within its timeout.
     in_time: bool
+    # The window of the program the call ended, for the drives of its
+    # readouts (``result.iq``): its module, the path's entries in it and,
+    # for a call that took IQ points, each of its shots' points by
+    # measurement (else None). Not pickled: a result resolves it first.
+    _window: Any = field(default=None, repr=False, compare=False)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (
+            CallRecord,
+            (
+                self.function,
+                self.compiled_name,
+                self.start_ns,
+                self.inputs,
+                self.answer,
+                self.in_time,
+            ),
+        )
 
 
 def latency_in_time_probability(function: ClassicalFunction[..., Any], timeout_ns: float) -> float:
@@ -135,6 +153,28 @@ def _answer_values(function: ClassicalFunction[..., Any], answer: Any) -> list[f
         for item in items:
             flat.append(float(bool(item)) if spec.answer == "i1" else float(item))
     return flat
+
+
+def _record(path: Sequence[int], times: Sequence[float]) -> tuple[float, ...]:
+    """The levels a point held, *path*, and the times it changed level at,
+    as one row: the first level, then per change its time and the level
+    after (``IQModel.drawn_path``, the rows of ``IQModel.points``)."""
+    row = [float(path[0])]
+    for t, level in zip(times, path[1:], strict=True):
+        row += (float(t), float(level))
+    return tuple(row)
+
+
+def _unrecord(row: Sequence[float]) -> tuple[list[int], list[float]]:
+    """The levels and change times of a row of ``_record``, NaN-padded."""
+    path = [int(row[0])]
+    times: list[float] = []
+    for i in range(1, len(row) - 1, 2):
+        if row[i] != row[i]:
+            break
+        times.append(float(row[i]))
+        path.append(int(row[i + 1]))
+    return path, times
 
 
 class ReadoutSignal:
@@ -322,6 +362,10 @@ class IQModel:
         )
 
         self.decay = decay
+        # The point last drawn, for its trace: the level its window started
+        # at, then per change the time after its pulse's start it changed at
+        # and the level it changed to (``_record``).
+        self.drawn_path: tuple[float, ...] = ()
         self._clock = float(target.clock_ghz)
         self._params: dict[int, dict[str, float]] = {}
         # The qudits' T1 and thermal population, for their rates (``_rates``).
@@ -652,7 +696,7 @@ class IQModel:
         # left[b]: the window from sample b on, against a field of 1 left at
         # the cycle sample b hears, decaying at this level's rate.
         left = _settle(conj_weights[::-1], decay)[::-1] * carry
-        return complex(running[-1]), running, boundary, left, decay, carry, first
+        return complex(running[-1]), running, boundary, left, decay, carry, first, heard
 
     def _segments(
         self, response: _Response, levels: Sequence[int], times_ns: Sequence[float]
@@ -743,9 +787,12 @@ class IQModel:
         path, times = self._path(rng, qudit, truth, duration_ns, response.past_ns)
         if times:
             # The field's time starts with the pulse, before the window.
-            point = self._through(response, path, [response.offset_ns + t for t in times])
+            times = [response.offset_ns + t for t in times]
+            point = self._through(response, path, times)
+            self.drawn_path = _record(path, times)
         else:
             point = response.scale * response.level(path[0])[0]
+            self.drawn_path = (float(path[0]),)
         noise = rng.normal(0.0, response.sd, 2)
         return (point.real + noise[0], point.imag + noise[1])
 
@@ -896,6 +943,149 @@ class IQModel:
             row = np.where(row > 1e-15 * weight, row / weight, 0.0)
             found.append(tuple(map(float, row)))
         return found
+
+    def points(
+        self,
+        rng: np.random.Generator,
+        response: _Response,
+        qudit: int,
+        truth: tuple[int, Sequence[float]],
+        n: int,
+        duration_ns: float,
+    ) -> tuple[Any, Any]:
+        """*n* points of a readout of *truth* (its true level at the end of
+        its window of *duration_ns* and the probabilities of the level the
+        window started at, as ``sample`` takes them), drawn as ``sample``
+        draws each, and per point the levels it held and when it changed,
+        as rows of ``_record`` (NaN-padded; None where every point started
+        and stayed at the true level)."""
+        import numpy as np
+
+        level, starts = truth
+        first = np.full(n, level)
+        if starts and starts[level] < 1.0:
+            u = rng.random(n)
+            chosen = np.zeros(n, dtype=bool)
+            held = 0.0
+            for j, chance in enumerate(starts):
+                if j != level and chance > 0:
+                    held += chance
+                    now = ~chosen & (u < held)
+                    first[now] = j
+                    chosen |= now
+        paths: list[tuple[list[int], list[float]] | None] = [None] * n
+        if self.decay and qudit not in self._still:
+            g, leave = self._ladder(qudit, max(len(starts), level + 1, 2))
+            offset = response.offset_ns
+            for j in np.unique(first).tolist():
+                rows = np.flatnonzero(first == j)
+                if j != level:
+                    # The shortest way, as sample takes it.
+                    step = 1 if level > j else -1
+                    path = list(range(j, level + step, step))
+                    if any(g[b][a] <= 0 for a, b in zip(path, path[1:], strict=False)):
+                        path = [j, level]
+                    rates = [leave[k] for k in path]
+                    if len(path) == 2:
+                        # The one change, drawn at once.
+                        rate = rates[0] - rates[1]
+                        u = rng.random(len(rows))
+                        times = (
+                            -np.log1p(u * math.expm1(-rate * duration_ns)) / rate
+                            if abs(rate * duration_ns) > 1e-12
+                            else u * duration_ns
+                        )
+                        for row, t in zip(rows.tolist(), times.tolist(), strict=True):
+                            paths[row] = (path, [offset + t])
+                    else:
+                        for row in rows.tolist():
+                            drawn = self._change_times(rng, rates, duration_ns)
+                            paths[row] = (path, [offset + t for t in drawn])
+                elif response.past_ns > 0 and leave[level] > 0:
+                    # Integrated past the readout's end, where the state was taken.
+                    times = duration_ns + rng.exponential(1 / leave[level], len(rows))
+                    to = [k for k in range(len(leave)) if k != level and g[k][level] > 0]
+                    afters = (
+                        np.full(len(rows), to[0])
+                        if len(to) == 1
+                        else rng.choice(to, len(rows), p=[g[k][level] / leave[level] for k in to])
+                    )
+                    for row, t, after in zip(
+                        rows.tolist(), times.tolist(), afters.tolist(), strict=True
+                    ):
+                        paths[row] = ([level, int(after)], [offset + t])
+        centers = np.full(n, response.scale * response.level(level)[0], dtype=complex)
+        for j in np.unique(first[first != level]).tolist():
+            centers[first == j] = response.scale * response.level(j)[0]
+        widest = 1
+        for row, found in enumerate(paths):
+            if found is not None:
+                centers[row] = self._through(response, *found)
+                widest = max(widest, 2 * len(found[1]) + 1)
+        noise = rng.normal(0.0, response.sd, (n, 2))
+        changes = None
+        if widest > 1 or (first != level).any():
+            changes = np.full((n, widest), np.nan)
+            changes[:, 0] = first
+            for row, found in enumerate(paths):
+                if found is not None:
+                    record = _record(*found)
+                    changes[row, : len(record)] = record
+        return centers + noise[:, 0] + 1j * noise[:, 1], changes
+
+    def traces(
+        self,
+        rng: np.random.Generator,
+        response: _Response,
+        level: int,
+        points: Any,
+        changes: Any,
+    ) -> Any:
+        """The demodulated signal of each window sample, one row per point of
+        *points* (of *level*, or as *changes* gives each, in ``points``'s
+        rows: the levels it held and when it changed, as rows of
+        ``_record``; None: all held *level*), with its noise: white per
+        sample, and drawn given the point, so that a row integrates to it,
+        ``sum(conj(w) row) dt / sqrt(window)``."""
+        import numpy as np
+
+        _, _, _, first, conj_weights, dt = response._args
+        window = len(conj_weights)
+        n = len(points)
+        if not window:
+            return np.zeros((n, 0), dtype=np.complex128)
+        k = math.sqrt(dt / window)
+        per_sample = response.scale / k
+        *_, heard = response.level(level)
+        mean = np.broadcast_to(per_sample * heard, (n, window)).copy()
+        if changes is not None:
+            j = np.arange(window)
+            # The rows that started at another level or changed level; NaN
+            # marks a point that was not drawn here.
+            starts = changes[:, 0]
+            other = ~np.isnan(starts) & (starts != level)
+            if changes.shape[1] > 1:
+                other |= ~np.isnan(changes[:, 1])
+            for row in np.flatnonzero(other).tolist():
+                path, times = _unrecord(changes[row].tolist())
+                for held_level, s, e, b, held in self._segments(response, path, times):
+                    if s >= e:
+                        continue
+                    _, _, _, _, decay, carry, _, heard_at = response.level(held_level)
+                    part = heard_at[s:e]
+                    if held:
+                        # The field held at the change rings to this level's.
+                        part = part + held * decay ** (j[s:e] - b) * carry
+                    mean[row, s:e] = per_sample * part
+        weights = np.conj(conj_weights)
+        power = float(np.sum(np.abs(weights) ** 2))
+        if not power:
+            return mean
+        sigma = response.sd / (k * math.sqrt(power))
+        noise = rng.normal(0.0, sigma, (n, window, 2))
+        rows = mean + noise[..., 0] + 1j * noise[..., 1]
+        rest = np.asarray(points) - k * (rows @ conj_weights)
+        return rows + rest[:, None] * (weights / (k * power))[None, :]
 
 
 class _FromTree(str):

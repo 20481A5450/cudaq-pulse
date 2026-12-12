@@ -203,6 +203,10 @@ class SimulationResult:
     #: where every level is reported as it is.
     true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
+    #: What ``iq`` and ``iq_trace`` draw from (``runtime._iq``), set where
+    #: shots were taken; not made by ``__init__``, so that a result without
+    #: shots holds nothing for them.
+    _iq_source: Any = field(init=False, repr=False, compare=False)
 
     def __repr__(self) -> str:
         paths = len(self.branches)
@@ -276,6 +280,7 @@ class SimulationResult:
             rho += density * (branch.probability / float(np.real(np.trace(density))))
         records = self.records
         true_records = self.true_records
+        chosen = None
         if records is not None:
             taken = {b.levels for b, k in zip(branches, kept, strict=True) if k}
             if taken.isdisjoint(b.levels for b, k in zip(branches, kept, strict=True) if not k):
@@ -308,7 +313,22 @@ class SimulationResult:
             from ._expectations import kept as with_values
 
             with_values(self, out, kept)
+        if chosen is not None and "_iq_source" in self.__dict__:
+            # The kept shots' points and traces, as this result draws them.
+            out.__dict__["_iq_source"] = (self, chosen)
         return out
+
+    def __getstate__(self) -> dict[str, Any]:
+        state = self.__dict__
+        if "_iq_source" in state:
+            # The program's windows do not pickle: what result.iq reads of
+            # them, worked out now.
+            from ._iq import resolved
+
+            state = {**state, "_iq_source": resolved(self)}
+        if "_iq_model" in state:
+            state = {k: v for k, v in state.items() if k != "_iq_model"}
+        return state
 
     if TYPE_CHECKING:
         # What a result reads beside its fields; ``runtime._returned`` holds
@@ -320,6 +340,9 @@ class SimulationResult:
         @property
         def counts(self) -> Any: ...
         def code_state(self, qudit: int | Qudit | None = None) -> Any: ...
+        @property
+        def iq(self) -> npt.NDArray[np.complex128]: ...
+        def iq_trace(self, measurement: int | Measurement) -> npt.NDArray[np.complex64]: ...
 
     def level_populations(self, qudit: int | Qudit | None = None) -> list[float]:
         """The probability of each level of *qudit*, from level 0 up: the
@@ -1652,11 +1675,14 @@ def _simulate_compiled(
             clock_ghz,
             mode,
             sampled,
+            seed,
         )
     # Only shots draw: numpy.random, and the hashing it imports, load for them.
     rng: np.random.Generator = None if shots_count is None else np.random.default_rng(seed)  # type: ignore[assignment]
     seen: dict[tuple[int, tuple[int, ...]], Measurement] = {}
-    leaves: list[tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int]], int]] = []
+    leaves: list[
+        tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int, Any, list[int]]], int]
+    ] = []
     found = module.next_measurement([])
     if found is None or found[4] > t_end:
         if t_end > t_start:
@@ -1685,18 +1711,26 @@ def _simulate_compiled(
     for leaf, path, count in leaves:
         density = engine.density(leaf)
         if sampled:
-            density = density * (count / (shots_count or 1) / float(np.real(np.trace(density))))
+            density = density * (count / (shots_count or 1) / float(density.trace().real))
         rho += density
         outcomes = [-1] * len(measurements)
-        for key, k in path:
+        for key, k, _, _ in path:
             outcomes[column[key]] = k
-        branches.append(Branch(tuple(outcomes), float(np.real(np.trace(density)))))
+        branches.append(Branch(tuple(outcomes), float(density.trace().real)))
         rows.extend([outcomes] * count)
-    records = None
-    if shots_count is not None:
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
-        rng.shuffle(records)
-    return SimulationResult(
+    if shots_count is None:
+        return SimulationResult(
+            density_matrix=rho,
+            dims=dims,
+            qudits=qudits,
+            measurements=measurements,
+            branches=branches,
+            times_ns=(t_start, t_end),
+            _states=[leaf for leaf, _, _ in leaves],
+        )
+    records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
+    rng.shuffle(records)
+    result = SimulationResult(
         density_matrix=rho,
         dims=dims,
         qudits=qudits,
@@ -1707,6 +1741,8 @@ def _simulate_compiled(
         true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
     )
+    result._iq_source = (False, target, False, seed, leaves, column, module)
+    return result
 
 
 def _kernel_numbered(
@@ -1756,12 +1792,15 @@ def _measurement_tree(
     shots: int,
     rng: np.random.Generator,
     sampled: bool,
-    leaves: list[tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int]], int]],
+    leaves: list[tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int, Any, list[int]]], int]],
     seen: dict[tuple[int, tuple[int, ...]], Measurement],
 ) -> None:
     """Walk the outcome paths of a program without classical calls from
     *state* over *window*, appending each path's end (state, outcomes, shots)
-    to *leaves* in depth-first order and each measurement to *seen*.
+    to *leaves* in depth-first order and each measurement to *seen*. An
+    outcome is (measurement, level, the measured qudit's level populations
+    at the measurement's end, for IQ points (``result.iq``), and the path
+    entry the module reads, ``[index, *iteration, level]``).
 
     Shots are drawn at each measurement in that order, as each path is
     reached. Paths that reach the same window together evolve together
@@ -1778,7 +1817,7 @@ def _measurement_tree(
         found = []
         windows: dict[tuple[float, float], list[int]] = {}
         for i, path in enumerate(paths):
-            entries = [[index, *iteration, k] for (index, iteration), k in path[0]]
+            entries = [outcome[3] for outcome in path[0]]
             next_one = module.next_measurement(entries)
             boundary = t_end if next_one is None or next_one[4] > t_end else next_one[4]
             found.append(next_one)
@@ -1836,8 +1875,9 @@ def _measurement_tree(
             # still starts at t_start.
             t = max(measurement.end_ns, path[2])
             total = weights.sum()
+            entry = [measurement.readout, *measurement.iteration]
             children = [
-                [[*path[0], (key, k)], branch / w, t, int(counts[k])]
+                [[*path[0], (key, k, weights, [*entry, k])], branch / w, t, int(counts[k])]
                 for k, (branch, w) in enumerate(zip(projected, weights, strict=False))
                 if counts[k] and w > _NEGLIGIBLE * total
             ]
@@ -1875,8 +1915,9 @@ def _measurement_tree(
                 projected, weights = projection
                 t = max(path[4].end_ns, path[2])
                 key = (path[4].readout, path[4].iteration)
+                entry = [path[4].readout, *path[4].iteration]
                 children = [
-                    (k, [[*path[0], (key, k)], branch, t, 0])
+                    (k, [[*path[0], (key, k, weights, [*entry, k])], branch, t, 0])
                     for k, (branch, w) in enumerate(zip(projected, weights, strict=False))
                     if w > _NEGLIGIBLE * norm
                 ]
@@ -1904,6 +1945,7 @@ def _simulate_tree(
     clock_ghz: float,
     mode: Mapping[int, int],
     sampled: bool = False,
+    seed: Any = None,
 ) -> SimulationResult:
     """Simulate a program with classical calls or a readout model.
 
@@ -1962,42 +2004,46 @@ def _simulate_tree(
     for leaf in leaves:
         density = engine.density(leaf.state)
         if sampled:
-            density = density * (
-                leaf.count / (shots_count or 1) / float(np.real(np.trace(density)))
-            )
+            density = density * (leaf.count / (shots_count or 1) / float(density.trace().real))
         else:
             density = leaf.weight * density
         rho += density
         outcomes = [-1] * len(measurements)
         for key, k in leaf.path:
             outcomes[column[key]] = k
-        branches.append(
-            Branch(tuple(outcomes), float(np.real(np.trace(density))), tuple(leaf.calls))
-        )
+        branches.append(Branch(tuple(outcomes), float(density.trace().real), tuple(leaf.calls)))
         rows.extend([outcomes] * leaf.count)
         if true_rows is not None:
             true = [-1] * len(measurements)
-            truth = leaf.truth or {}
-            for key, k in leaf.path:
-                true[column[key]] = truth[key][0] if key in truth else k
+            # Every measurement on the path has its true level in truth.
+            for key, (k, _) in (leaf.truth or {}).items():
+                true[column[key]] = k
             true_rows.append(true)
             shots.append(leaf.count)
-    records = true_records = None
-    if shots_count is not None:
-        width = len(measurements)
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
-        if true_rows is None:
-            rng.shuffle(records)
-            true_records = records
-        else:
-            # One order for both, the one shuffle() would give the records
-            # alone, so that the rows stay paired and every seed's records are
-            # what they are without the true levels.
-            order = rng.permutation(len(rows))
-            records = records[order]
-            trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
-            true_records = np.repeat(trues, shots, axis=0)[order]
-    return SimulationResult(
+    if shots_count is None:
+        return SimulationResult(
+            density_matrix=rho,
+            dims=dims,
+            qudits=compiled.qudits,
+            measurements=measurements,
+            branches=branches,
+            times_ns=(t_start, t_end),
+            _states=[leaf.state for leaf in leaves],
+        )
+    width = len(measurements)
+    records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
+    if true_rows is None:
+        rng.shuffle(records)
+        true_records = records
+    else:
+        # One order for both, the one shuffle() would give the records
+        # alone, so that the rows stay paired and every seed's records are
+        # what they are without the true levels.
+        order = rng.permutation(len(rows))
+        records = records[order]
+        trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
+        true_records = np.repeat(trues, shots, axis=0)[order]
+    result = SimulationResult(
         density_matrix=rho,
         dims=dims,
         qudits=compiled.qudits,
@@ -2008,6 +2054,8 @@ def _simulate_tree(
         true_records=true_records,
         _states=[leaf.state for leaf in leaves],
     )
+    result._iq_source = (True, target, readout == "model_with_decay", seed, leaves, column, module)
+    return result
 
 
 def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:

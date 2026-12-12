@@ -19,6 +19,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integration step, and prints a table per sweep or one JSON object with
   `--json`. A change that makes a simulation slower is now measurable;
   nothing is gated (#870).
+- **`result.iq` and `result.iq_trace(m)`: a simulation's IQ points and the
+  received signal they integrate.** `result.iq` is a `complex128` array
+  shaped as `records`, NaN where a shot did not measure, drawn when first
+  read as a classical call's IQ points are drawn (at the level the shot's
+  window started at, its relaxation in the window counted once), from a
+  stream of its own seeded by the simulation's
+  seed, so `records` and the state do not depend on reading it; a shot
+  that gave a call its IQ points has those. `result.iq_trace(m)` takes an
+  index into `measurements` (or one of its entries) and gives, per shot,
+  the demodulated signal of that measurement's window with its noise, one
+  `complex64` sample per clock cycle, drawn given the shot's point so that
+  `iq[:, m] == (trace * conj(w)).sum(axis=1) * dt / sqrt(window_ns)`. A
+  300 ns window at 2 GHz is 240 MB for 50,000 shots, read one measurement
+  at a time. `postselect` keeps the kept shots' points and traces, and a
+  pickled result reads the same ones. A simulation that reads neither
+  does no more work than before.
 - **Kernel ops for the derivative, complex factors and acquisitions, and
   operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
   `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,

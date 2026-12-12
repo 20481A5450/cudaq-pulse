@@ -174,6 +174,10 @@ assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)
 # Readout errors by qudit for one simulation, and each shot's true levels.
 modelled = pulse.simulate(lowered, readout={0: [[0.9, 0.1], [0.2, 0.8]]}, shots_count=10)
 assert_type(modelled.true_records, npt.NDArray[np.int64] | None)
+assert_type(modelled.iq, npt.NDArray[np.complex128])
+assert_type(modelled.iq_trace(0), npt.NDArray[np.complex64])
+assert_type(modelled.iq_trace(modelled.measurements[0]), npt.NDArray[np.complex64])
+modelled.iq_trace("0")  # type: ignore[arg-type]
 assert_type(lowered.generic.bind([0.7]), pulse.ScheduledKernel)
 # A program's values are rebound by name, the schedule kept.
 assert_type(lowered.rebind({"amp": 0.7}), pulse.ScheduledKernel)

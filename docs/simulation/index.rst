@@ -504,6 +504,38 @@ system. Here the active reset above, whose arm follows a wrong report too:
        )
        wrong = (swept.records != swept.true_records).mean()   # about error
 
+A simulation with shots also gives each shot's IQ points and, one
+measurement at a time, the received signal they integrate. Neither is
+drawn until it is read, and reading them changes no other value of the
+result. The qubit needs a resonator to read out through:
+
+.. code-block:: python
+
+   from cudaq_pulse.quantum_systems import DispersiveReadout
+
+   resonator = DispersiveReadout(
+       dispersive_shift_hz=-2.0e6, linewidth_hz=6.3e6, photons_at_unit_amplitude=1600.0
+   )
+   read_qs = qs.replace(qudits={0: qs.physical_qudits[0].replace(readout=resonator)})
+   result = pulse.simulate(
+       active_reset.lower(read_qs.qudits[0]), shots_count=2000, seed=11, readout="model"
+   )
+   result.iq.shape            # (2000, 1): complex128, NaN where a shot did not measure
+   trace = result.iq_trace(0)  # (2000, 1000): complex64, a sample per cycle of the 500 ns window
+
+``result.iq`` is drawn from the qudit's ``DispersiveReadout`` and the
+envelope its readout played, as a classical call's IQ points are
+(:doc:`../user_guide/classical_calls`): at the level the shot's window
+started at, so a relaxation in the window counts once. A shot that gave a
+call its points has those. ``result.iq_trace(m)`` is the
+demodulated signal of measurement ``m``'s window with its noise, drawn
+given each shot's point so that it integrates to it:
+``iq[:, m] == (trace * conj(w)).sum(axis=1) * dt / sqrt(window_ns)``, with
+``w`` the window's weights (1 for a ``readout``) and ``dt`` one cycle. A
+trace of a 300 ns window at 2 GHz takes 240 MB for 50,000 shots, so it is
+read per measurement. ``postselect`` keeps the kept shots' points and
+traces, and a pickled result reads the same ones.
+
 What is not modeled
 -------------------
 
