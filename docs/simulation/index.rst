@@ -47,7 +47,8 @@ of ``pulse.simulate`` that choose what the model includes
 - ``readout``: ``"ideal"`` (the default) reports the measured level.
   ``"model"`` reports through each qudit's assignment error, the
   ``confusion`` matrix of its ``DispersiveReadout``, and
-  ``"model_with_decay"`` adds relaxation during the readout window. A
+  ``"model_with_decay"`` also reads a ``|1>`` as 0 by relaxation during
+  the readout window. A
   mapping from qudits to matrices, ``readout={q: [[0.98, 0.02], [0.1,
   0.9]]}``, gives those qudits' matrices for this simulation alone (see
   `Readout errors`_).

@@ -523,7 +523,8 @@ def simulate(
         probability that true level ``k`` is reported ``r``; a level past its
         last row, or a qudit without one, is reported as itself) or its
         ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
-        ``"model_with_decay"`` adds relaxation during the readout window. A
+        ``"model_with_decay"`` also reads a ``|1>`` as 0 by relaxation
+        during the readout window. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
@@ -532,9 +533,13 @@ def simulate(
         whatever the matrix's size, the state is projected on the true one,
         and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
-        points synthesized per shot at each readout's true level, from its
-        tone's frequency and its pulse's amplitude (``IQModel``; with
-        ``"model_with_decay"``, relaxation during the window too); it needs
+        points synthesized per shot from each readout's tone's frequency and
+        its pulse's amplitude (``IQModel``). The true level is taken at the
+        end of the readout's window, relaxation in it included; a point is
+        drawn at the level the window starts at, and with
+        ``"model_with_decay"`` a qudit that relaxed in the window
+        integrates the point of ``|1>`` until it relaxed and of ``|0>``
+        after, so its relaxation counts once; it needs
         ``shots_count``, and each shot from the call on is simulated as its own
         trajectory.
     quantum_system:
@@ -1821,7 +1826,7 @@ def _simulate_tree(
             true = [-1] * len(measurements)
             truth = leaf.truth or {}
             for key, k in leaf.path:
-                true[column[key]] = truth.get(key, k)
+                true[column[key]] = truth[key][0] if key in truth else k
             true_rows.append(true)
             shots.append(leaf.count)
     records = true_records = None

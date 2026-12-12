@@ -16,7 +16,7 @@ PI_AMP = math.pi / 20
 PLUS = [2**-0.5, 2**-0.5]
 
 
-def _device(t1_us=0.0, **readout):
+def _device(t1_us=0.0, thermal_population=0.0, **readout):
     fields = {"dispersive_shift_hz": 1e6, "linewidth_hz": 2e6, "efficiency": 0.5}
     tuned = {k: readout.pop(k) for k in ReadoutPulse._fields if k in readout}
     fields.update(readout)
@@ -26,6 +26,7 @@ def _device(t1_us=0.0, **readout):
         anharmonicity_hz=-2e8,
         t1_us=t1_us,
         t2_star_us=0.0,
+        thermal_population=thermal_population,
         readout=DispersiveReadout(**fields),
         calibrations={pulse.gates.READOUT: ReadoutPulse(**tuned)},
     )
@@ -236,19 +237,119 @@ def test_the_centers_follow_the_readout_frequency():
     assert on_one[1] == pytest.approx(on_zero[0])
 
 
-def test_relaxation_during_the_window_pulls_one_toward_zero():
-    t1_us = 1.0
-    dev = _device(t1_us=t1_us, integration_ns=500.0)
-    tau, t1 = 500.0, t1_us * 1e3
+def _window_points(t1_us, mode, thermal=0.0, initial_state=None, shots_count=4000):
+    """IQ points and true levels of one readout of 1000 samples, simulated
+    with readout=*mode*; the readout starts at time 0."""
+    dev = _device(t1_us=t1_us, thermal_population=thermal)
+    seen: list[complex] = []
+
+    @pulse.classical(max_latency_ns=0, name="record")
+    def record(point: complex) -> bool:
+        seen.append(point)
+        return False
+
+    @pulse.kernel
+    def probe(q):
+        r = get_readout_line(q)
+        record.submit(readout(r, square(1000, 0.05))).result()
+
+    lowered = pulse.compile(probe, quantum_system=dev).lower(dev.qudits[0])
+    result = pulse.simulate(
+        lowered,
+        initial_state=initial_state,
+        shots_count=shots_count,
+        seed=7,
+        levels=2,
+        readout=mode,
+        branches="sampled",
+    )
+    window = 1000 / dev.clock_ghz
+    true_zero = float(np.mean(np.asarray(result.true_records)[:, 0] == 0))
+    return np.array(seen), true_zero, window, _centers(dev, duration_ns=window)
+
+
+def _close(points, expected, c0, c1):
+    """The mean of *points* is *expected*, within 5 standard errors of
+    the shots (the noise and the spread of the levels)."""
+    spread = math.sqrt(0.5 * 2 + abs(c1 - c0) ** 2 / 4)
+    assert abs(np.mean(points) - expected) < 5 * spread / math.sqrt(len(points))
+
+
+@pytest.mark.parametrize("t1_us", [0.2, 1.0, 5.0])
+def test_a_readout_counts_the_relaxation_in_its_window_once(t1_us):
+    # T1 0.2 us is short against the 500 ns window, 5 us long.
+    t1 = t1_us * 1e3
+    model, true_zero, window, (c0, c1) = _window_points(t1_us, "model", initial_state=[0, 1])
+    # The true level is taken at the window's end, relaxation in it included.
+    lost = 1 - math.exp(-window / t1)
+    assert true_zero == pytest.approx(lost, abs=4 * math.sqrt(lost * (1 - lost) / 4000))
+    # "model" draws every point at |1>, the level the window started at.
+    _close(model, c1, c0, c1)
+    # "model_with_decay" relaxes once: E[min(t, window)] / window at |1>,
+    # t ~ Exp(T1).
+    decay, true_zero, _, _ = _window_points(t1_us, "model_with_decay", initial_state=[0, 1])
+    assert true_zero == pytest.approx(lost, abs=4 * math.sqrt(lost * (1 - lost) / 4000))
+    held = (t1 / window) * lost
+    _close(decay, c0 + (c1 - c0) * held, c0, c1)
+
+
+def test_iq_points_follow_the_thermal_population():
+    p, t1_us = 0.1, 1.0
+    t1 = t1_us * 1e3
+    # The thermal mixture is steady: P(|1>) = p at the start and the end.
+    model, true_zero, window, (c0, c1) = _window_points(t1_us, "model", thermal=p)
+    assert true_zero == pytest.approx(1 - p, abs=4 * math.sqrt(p * (1 - p) / 4000))
+    _close(model, (1 - p) * c0 + p * c1, c0, c1)
+    decay, _, _, _ = _window_points(t1_us, "model_with_decay", thermal=p)
+    _close(decay, (1 - p) * c0 + p * c1, c0, c1)
+    # From |1>, relaxation towards p: P_1(t) = p + (1 - p) exp(-t / T1).
+    model, _, _, _ = _window_points(t1_us, "model", thermal=p, initial_state=[0, 1])
+    _close(model, c1, c0, c1)
+    decay, _, _, _ = _window_points(t1_us, "model_with_decay", thermal=p, initial_state=[0, 1])
+    held = p + (1 - p) * (t1 / window) * (1 - math.exp(-window / t1))
+    _close(decay, c0 + (c1 - c0) * held, c0, c1)
+
+
+def test_the_start_of_a_window_is_inferred_from_its_end():
+    from types import MappingProxyType
+
+    model = IQModel(_device(t1_us=1.0, thermal_population=0.1)._description, (0,), decay=False)
+    window = 500.0
+    moved = 1 - math.exp(-window / 1e3)
+    # The steady mixture, P(|1>) = 0.1 at both ends.
+    changed, stayed = 0.1 * 0.9 * moved, 0.9 * (1 - 0.1 * moved)
+    assert model.start_changed_probability(0, 0, [0.9, 0.1], window) == pytest.approx(
+        changed / (changed + stayed)
+    )
+    changed, stayed = 0.9 * 0.1 * moved, 0.1 * (1 - 0.9 * moved)
+    assert model.start_changed_probability(0, 1, [0.9, 0.1], window) == pytest.approx(
+        changed / (changed + stayed)
+    )
+    # A window the end no longer tells the start of starts steady.
+    assert model.start_changed_probability(0, 0, [0.5, 0.5], 1e6) == pytest.approx(0.1)
+    assert model.start_changed_probability(0, 2, [0.5, 0.3, 0.2], window) == 0.0
+    # The simulation's rates: per transition, or from T1 and the thermal population.
+    rates = IQModel._rates(MappingProxyType({(1, 0): 2.0, (0, 1): 50.0}), 0.0)
+    assert rates == pytest.approx({"down": 1 / 2000, "up": 1 / 50000})
+    assert IQModel._rates(1.0, 0.1) == pytest.approx({"down": 0.9e-3, "up": 0.1e-3})
+    assert IQModel._rates(0.0, 0.1) == {"down": 0.0, "up": 0.0}
+
+
+def test_an_integration_past_the_readout_relaxes_the_rest():
+    # integration_ns 2000 over a 500 ns readout: a |1> still there at the
+    # readout's end may relax in the 1500 ns after it.
+    t1_us, tau = 1.0, 2000.0
+    t1 = t1_us * 1e3
+    dev = _device(t1_us=t1_us, integration_ns=tau)
     model = IQModel(dev._description, (0,), decay=True)
     c0 = model.center(0, 0, math.nan, 0.05, tau)
     c1 = model.center(0, 1, math.nan, 0.05, tau)
     rng = np.random.default_rng(2)
-    points = [complex(*model.sample(rng, 0, 1, math.nan, 0.05, tau)) for _ in range(20000)]
-    # E[point] = c0 + (c1 - c0) E[min(t, tau)] / tau, t ~ Exp(T1).
-    fraction = (t1 / tau) * (1 - math.exp(-tau / t1))
-    expected = c0 + (c1 - c0) * fraction
-    assert abs(np.mean(points) - expected) < 0.03 * abs(c1 - c0)
+    window = 500.0
+    points = [complex(*model.sample(rng, 0, 1, math.nan, 0.05, window)) for _ in range(20000)]
+    # E[min(t, tau)] / tau at |1>, t = window + Exp(T1).
+    held = (window + t1 * (1 - math.exp(-(tau - window) / t1))) / tau
+    assert abs(np.mean(points) - (c0 + (c1 - c0) * held)) < 0.03 * abs(c1 - c0)
 
 
 def test_iq_calls_need_shots_and_are_seeded():

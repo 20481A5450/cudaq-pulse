@@ -387,7 +387,8 @@ def test_readers_of_a_t1_number_read_the_stated_transitions():
     ]
     # A 1 decays during the window and is read as 0.
     assert dict(reports[0])[0] > 0.005 and reports[0] == reports[1]
-    assert IQModel(mapped._description, (0,), decay=True)._params[0]["t1"] == 30e3
+    params = IQModel(mapped._description, (0,), decay=True)._params[0]
+    assert (params["down"], params["up"]) == (1 / 30e3, 0.0)
     rows = [
         pulse.compile(drive_and_wait, quantum_system=s).lower(s.qudits[0]).exposure
         for s in (numbers, mapped)

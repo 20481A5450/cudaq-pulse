@@ -18,8 +18,9 @@ carry a weight instead of copying it.
 
 A call that takes IQ points needs shots: each shot on the path from that
 call on is its own trajectory, with IQ points drawn for it from the
-``IQModel`` at the true level of each readout (the state stays shared until
-the answers differ).
+``IQModel`` at the level each readout's window started at, inferred from
+the true level at its end (the state stays shared until the answers
+differ).
 """
 
 from __future__ import annotations
@@ -52,7 +53,9 @@ _NEGLIGIBLE = 1e-14
 class _Leaf:
     """One branch of the call tree: its state, path (the reported level of
     each measurement), shots and calls, and the true level of each
-    measurement (``truth``, by the path's keys)."""
+    measurement (``truth``, by the path's keys), with the probability that
+    the measured qudit started the readout's window at the other of levels
+    0 and 1 (``IQModel.start_changed_probability``; 0 without IQ points)."""
 
     state: Any
     path: list[tuple[tuple[int, tuple[int, ...]], int]]
@@ -60,7 +63,7 @@ class _Leaf:
     weight: float
     calls: list[CallRecord]
     end: float = 0.0
-    truth: Mapping[tuple[int, tuple[int, ...]], int] | None = None
+    truth: Mapping[tuple[int, tuple[int, ...]], tuple[int, float]] | None = None
 
 
 class ReadoutModel:
@@ -230,7 +233,7 @@ def simulate_tree(
         current: Any,
         entries: list[list[int]],
         path: list[tuple[tuple[int, tuple[int, ...]], int]],
-        truth: dict[tuple[int, tuple[int, ...]], int],
+        truth: dict[tuple[int, tuple[int, ...]], tuple[int, float]],
         state: Any,
         t: float,
         count: int,
@@ -342,7 +345,7 @@ def simulate_tree(
     def run(
         current: Any,
         path: list[tuple[tuple[int, tuple[int, ...]], int]],
-        truth: dict[tuple[int, tuple[int, ...]], int],
+        truth: dict[tuple[int, tuple[int, ...]], tuple[int, float]],
         state: Any,
         t: float,
         count: int,
@@ -449,8 +452,9 @@ def simulate_tree(
             def point(key: tuple[int, tuple[int, ...]]) -> tuple[float, float]:
                 _, _, qudit, begin, finish = seen[key]
                 frequency, amplitude, line_start = drives.get(key, (math.nan, math.nan, math.nan))
+                level, changed = truth[key]
                 return iq_model.sample(
-                    rng, qudit, truth[key], frequency, amplitude, finish - begin, line_start
+                    rng, qudit, level, frequency, amplitude, finish - begin, line_start, changed
                 )
 
             # Each shot draws its own points; a path that got no shots still
@@ -512,6 +516,16 @@ def simulate_tree(
             if count and total > 0
             else np.zeros(len(branches), dtype=np.int64)
         )
+        # The state was taken at the window's end, relaxation in it included:
+        # IQ points need the level the window started at.
+        changed = (
+            [
+                iq_model.start_changed_probability(qudit, k, norms, end - start)
+                for k in range(dims[m])
+            ]
+            if iq_model is not None
+            else [0.0] * dims[m]
+        )
         followed = []
         for (r, k, branch, p), n in zip(branches, counts, strict=False):
             if sampled:
@@ -520,7 +534,9 @@ def simulate_tree(
                 # A path of many measurements is improbable as a whole;
                 # each followed outcome is kept at unit weight instead.
                 branch = branch / norms[k]
-            followed.append(([*path, (key, r)], {**truth, key: k}, branch, int(n), weight * p))
+            followed.append(
+                ([*path, (key, r)], {**truth, key: (k, changed[k])}, branch, int(n), weight * p)
+            )
         t = max(end, t)
         if not engine.batches:
             for child_path, child_truth, branch, n, child_weight in followed:

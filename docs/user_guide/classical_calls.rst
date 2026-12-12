@@ -393,8 +393,12 @@ it.
   true one, which ``result.true_records`` holds for each shot.
 - A function that takes IQ points (``complex`` or ``list[complex]``) gets
   them synthesized per shot from a
-  dispersive readout model, at the true level of each readout, from the
-  frequency of its tone and the amplitude of its pulse. It needs ``shots_count``.
+  dispersive readout model, from the frequency of each readout's tone and
+  the amplitude of its pulse. The true level is taken at the end of the
+  readout, after any relaxation in it; a point is drawn at the level the
+  readout starts at, and with ``"model_with_decay"`` a qubit that relaxed
+  during the readout integrates the point of ``|1>`` until then and of
+  ``|0>`` after. It needs ``shots_count``.
   The model reads each qubit's ``DispersiveReadout`` and its ``READOUT``
   calibration (a ``ReadoutPulse``): it puts the resonator at the readout's
   ``frequency_hz`` and scales the points by the pulse's amplitude over the

@@ -155,9 +155,21 @@ class IQModel:
         sqrt(eta kappa tau) alpha_k + noise,
 
     with vacuum noise of variance 1/2 per quadrature and efficiency
-    ``efficiency`` eta. With ``decay``, a qubit in ``|1>``
-    that relaxes at a time ``t`` drawn from its T1 within the window
-    integrates ``alpha_1`` for ``t`` and ``alpha_0`` after.
+    ``efficiency`` eta.
+
+    A simulation evolves the qudit, its relaxation included, through the
+    readout and takes the true level at the window's end; ``sample`` is
+    given that level and the probability that the level at the window's
+    start was the other of 0 and 1 (``start_changed``). Without ``decay`` a
+    point is drawn at the level the window starts at: no relaxation within
+    it. With ``decay``, a qudit that went from ``|1>`` to ``|0>`` in the
+    window relaxed once, at a time ``t`` drawn from its T1 within the
+    window, and integrates ``alpha_1`` for ``t`` and ``alpha_0`` after (a
+    thermal excitation from ``|0>`` to ``|1>`` likewise); one that stayed
+    integrates its level's point, and relaxes or is excited again only in
+    an ``integration_ns`` longer than the readout. The start is inferred
+    from levels 0 and 1 alone, exchanging population only with each other
+    in the window, and a point changes level at most once within it.
 
     A readout whose tone frequency (with a ``frequency_hz``) or pulse
     amplitude (with an ``amplitude``) is not a number where it plays is
@@ -208,15 +220,24 @@ class IQModel:
                 "photons": float(photons),
                 "eta": float(eta),
                 "tau": nan if tau is None else float(tau),
-                # Stated per transition: a 1 decays towards the point of 0 by 1 -> 0.
-                "t1": float(
-                    q.t1_us.get((1, 0), 0.0)
-                    if q.t1_us.__class__ is types.MappingProxyType
-                    else q.t1_us
-                )
-                * 1e3,
+                # The rates, per ns, of 1 -> 0 and 0 -> 1, as the simulation's.
+                **self._rates(q.t1_us, float(q.thermal_population)),
                 "depletion": nan if depletion is None else float(depletion),
             }
+
+    @staticmethod
+    def _rates(t1_us: Any, thermal: float) -> dict[str, float]:
+        """A qudit's relaxation rate ``down`` (1 -> 0) and excitation rate
+        ``up`` (0 -> 1), per ns: (1 - p) / T1 and p / T1 for a number T1 and
+        thermal population p, else the entries (1, 0) and (0, 1) of a T1 given
+        per transition."""
+        if t1_us.__class__ is types.MappingProxyType:
+            down, up = (float(t1_us.get(pair, 0.0)) * 1e3 for pair in ((1, 0), (0, 1)))
+            return {"down": 1 / down if down > 0 else 0.0, "up": 1 / up if up > 0 else 0.0}
+        t1 = float(t1_us) * 1e3
+        if t1 <= 0:
+            return {"down": 0.0, "up": 0.0}
+        return {"down": (1 - thermal) / t1, "up": thermal / t1}
 
     def depletion_ns(self, qudit: int) -> float:
         """The time the resonator takes to empty to 1% of its photons
@@ -307,17 +328,82 @@ class IQModel:
         amplitude: float,
         duration_ns: float,
         start_hz: float | None = None,
+        start_changed: float = 0.0,
     ) -> tuple[float, float]:
-        point = self.center(qudit, level, frequency_hz, amplitude, duration_ns, start_hz)
+        """A noisy point of a readout whose true level at the end of its
+        window of *duration_ns* is *level*; *start_changed* is the
+        probability that the window started at the other of levels 0 and 1
+        (``start_changed_probability``)."""
+        start = level
+        if start_changed > 0 and level < 2 and rng.random() < start_changed:
+            start = 1 - level
+        point = self.center(qudit, start, frequency_hz, amplitude, duration_ns, start_hz)
         p = self._params[qudit]
-        if self.decay and level == 1 and p["t1"] > 0:
+        if self.decay and level < 2 and p["down"] + p["up"] > 0:
             tau = p["tau"] if math.isfinite(p["tau"]) else duration_ns
-            t = rng.exponential(p["t1"])
+            # The rates of leaving 0 (an excitation) and 1 (a relaxation).
+            leave = (p["up"], p["down"])
+            after = level
+            if start != level:
+                # The one change within the window: its time has the density
+                # exp(-leave[start] t) exp(-leave[level] (duration - t)).
+                rate = leave[start] - leave[level]
+                u = rng.random()
+                t = (
+                    -math.log1p(u * math.expm1(-rate * duration_ns)) / rate
+                    if abs(rate * duration_ns) > 1e-12
+                    else u * duration_ns
+                )
+            elif tau > duration_ns and leave[level] > 0:
+                # Integrated past the readout's end, where the state was taken.
+                t = duration_ns + rng.exponential(1 / leave[level])
+                after = 1 - level
+            else:
+                t = math.inf
             if t < tau:
-                ground = self.center(qudit, 0, frequency_hz, amplitude, duration_ns, start_hz)
-                point = (t * point + (tau - t) * ground) / tau
+                # The level held first until t, the one changed to after.
+                then = self.center(qudit, after, frequency_hz, amplitude, duration_ns, start_hz)
+                point = (t * point + (tau - t) * then) / tau
         noise = rng.normal(0.0, math.sqrt(0.5), 2)
         return (point.real + noise[0], point.imag + noise[1])
+
+    def start_changed_probability(
+        self, qudit: int, level: int, populations: Sequence[float], window_ns: float
+    ) -> float:
+        """The probability that a readout of *qudit* whose true level at the
+        end of its window of *window_ns* is *level* started the window at
+        the other of levels 0 and 1, from *populations*, the qudit's level
+        populations at the window's end.
+
+        In the window levels 0 and 1 alone exchange population, down at the
+        relaxation rate and up at the excitation rate (``_rates``), with
+        nothing else driving the qudit: the population of 1 at the start is
+        then ``q + (P_1 - q) exp(window rate)``, where ``rate`` is their sum
+        and ``q`` the steady population of 1. A window so long against the
+        rates that the end no longer tells the start takes the start as
+        steady."""
+        p = self._params[qudit]
+        down, up = p["down"], p["up"]
+        rate = down + up
+        if level > 1 or rate <= 0 or len(populations) < 2:
+            return 0.0
+        n0, n1 = float(populations[0]), float(populations[1])
+        if n0 + n1 <= 0:
+            return 0.0
+        steady = up / rate
+        kept = math.exp(-window_ns * rate)
+        started = (
+            min(1.0, max(0.0, steady + (n1 / (n0 + n1) - steady) / kept)) if kept > 1e-6 else steady
+        )
+        moved = 1 - kept
+        # The joint probabilities of (start, end): changed and stayed.
+        if level == 0:
+            changed = started * (1 - steady) * moved
+            stayed = (1 - started) * (1 - steady * moved)
+        else:
+            changed = (1 - started) * steady * moved
+            stayed = started * (1 - (1 - steady) * moved)
+        return changed / (changed + stayed) if changed > 0 else 0.0
 
 
 class _FromTree(str):
