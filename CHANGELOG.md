@@ -3015,6 +3015,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `backends._coupling_pulses`, the waveform memory check and simulation
   read the samples the line outputs. The drive and readout lines beside it
   are unchanged.
+- **An idle-replacement fill that fetches a coupling line no longer crashes
+  the compile.** A fill that fetched its coupling line a second time stopped
+  with a plain-Python `TypeError` ("Cannot create a consistent method
+  resolution order"). A fill that took a coupling line or its tone before
+  the kernel did, where the kernel took it first in a loop, gave an
+  `InternalError` ("the program traced differently the second time"): the
+  loop was unrolled in the trace the windows were planned from but kept
+  rolled with the fills written. Both now compile, with the kernel's loops
+  as they are without fills; a fill that does something refused gets the
+  `CompilationError` that names it.
 
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
