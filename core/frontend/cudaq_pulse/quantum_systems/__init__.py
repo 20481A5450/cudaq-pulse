@@ -4,6 +4,7 @@
 
 from ._registry import UnknownQuantumSystemError, available_quantum_systems, register_quantum_system
 from .base import (
+    Amplifier,
     Coupling,
     DispersiveReadout,
     DragPulse,
@@ -27,6 +28,7 @@ __all__ = [
     "Offset",
     "Readout",
     "DispersiveReadout",
+    "Amplifier",
     "Drive",
     "MicrowaveDrive",
     "Coupling",

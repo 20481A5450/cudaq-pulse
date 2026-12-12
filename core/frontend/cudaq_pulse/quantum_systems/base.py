@@ -265,8 +265,20 @@ class DispersiveReadout(Readout):
     0.75]]`` is a discriminator of two outcomes that reports ``|2>`` mostly
     as 1. A level past its last row is reported as itself, and ``None``
     (the default) reports every level as itself. The resonator empties in
-    ``depletion_ns`` (else ln(100) / kappa) at measurement efficiency
-    ``efficiency``.
+    ``depletion_ns`` (else ln(100) / kappa).
+
+    What the receiver adds to the signal is the measurement efficiency
+    eta: ``efficiency`` (0.5 when left out), or, given ``amplifiers``, the
+    chain's. ``amplifiers`` lists the stages of the amplifier chain, first
+    stage first, each an ``Amplifier`` of a power gain and a noise
+    temperature, behind ``loss_db`` of loss: the chain adds, referred to its
+    input, ``N = N_1 + N_2 / G_1 + N_3 / (G_1 G_2) + ...`` photons per
+    quadrature (Friis), ``N_i = k_B T_i / (h f_r)`` for each stage, so that
+    ``eta = 10^(-loss_db / 10) / (1 + 2 N)``, and it multiplies the signal
+    and its noise by its voltage gain ``10^(sum gain_db / 20)``: IQ points
+    are then in the chain's output units. A readout states ``efficiency``
+    or ``amplifiers``, not both. Without a chain, ``loss_db`` lowers the
+    efficiency by the same factor.
 
     The receiver turns every IQ point by ``phase_rad``, its phase at the
     resonator's frequency, and hears the resonator ``delay_ns`` late (the
@@ -289,10 +301,9 @@ class DispersiveReadout(Readout):
         "depletion_ns",
         "phase_rad",
         "delay_ns",
+        "loss_db",
+        "amplifiers",
     )
-    # How many fields a fingerprint held before the receiver's, and those
-    # fields' defaults: a readout that keeps them hashes as it did.
-    _LATER: ClassVar[tuple[int, tuple[Any, ...]]] = (6, (0.0, 0.0))
 
     def __init__(
         self,
@@ -300,11 +311,13 @@ class DispersiveReadout(Readout):
         frequency_hz: float | None = None,
         dispersive_shift_hz: float | None = None,
         linewidth_hz: float | None = None,
-        efficiency: float = 0.5,
+        efficiency: float | None = None,
         confusion: Sequence[Sequence[float]] | None = None,
         depletion_ns: float | None = None,
         phase_rad: float = 0.0,
         delay_ns: float = 0.0,
+        loss_db: float = 0.0,
+        amplifiers: Sequence[Amplifier] = (),
     ) -> None:
         object.__setattr__(
             self,
@@ -318,8 +331,22 @@ class DispersiveReadout(Readout):
                 depletion_ns,
                 phase_rad,
                 delay_ns,
+                loss_db,
+                tuple(amplifiers),
             ),
         )
+
+    # What a fingerprint holds of the readout: its values as they were
+    # before the receiver's fields, while those keep their defaults, so that
+    # a quantum system that does not state them keeps its fingerprint
+    # (``efficiency`` left out, without a chain, is the 0.5 it was).
+    def _content(self) -> tuple[Any, ...]:
+        values = self._values
+        if values[3] is None and not values[9]:
+            values = (*values[:3], 0.5, *values[4:])
+        if values[6:] == (0.0, 0.0, 0.0, ()):
+            return values[:6]
+        return values
 
     if TYPE_CHECKING:
 
@@ -339,8 +366,9 @@ class DispersiveReadout(Readout):
             ...
 
         @property
-        def efficiency(self) -> float:
-            """The measurement efficiency."""
+        def efficiency(self) -> float | None:
+            """The measurement efficiency, as stated (``None``: 0.5, or the
+            amplifier chain's)."""
             ...
 
         @property
@@ -367,6 +395,16 @@ class DispersiveReadout(Readout):
             resonator."""
             ...
 
+        @property
+        def loss_db(self) -> float:
+            """The loss before the first amplifier, in dB."""
+            ...
+
+        @property
+        def amplifiers(self) -> tuple[Amplifier, ...]:
+            """The amplifier chain, first stage first."""
+            ...
+
     else:
         # In the order of _fields.
         (
@@ -378,7 +416,9 @@ class DispersiveReadout(Readout):
             depletion_ns,
             phase_rad,
             delay_ns,
-        ) = map(_Field, range(8))
+            loss_db,
+            amplifiers,
+        ) = map(_Field, range(10))
 
     def _depletion_ns(self) -> float:
         depletion, linewidth = self._values[5], self._values[2]
@@ -387,6 +427,35 @@ class DispersiveReadout(Readout):
         if linewidth:
             return math.log(100.0) / (2 * math.pi * float(linewidth) * 1e-9)
         return 0.0
+
+
+class Amplifier(_Component):
+    """One stage of a readout's amplifier chain (``DispersiveReadout``'s
+    ``amplifiers``): its power gain ``gain_db`` and its noise temperature
+    ``noise_temperature_k``, the noise it adds referred to its input,
+    ``k_B T / (h f)`` photons per quadrature at the resonator's frequency
+    ``f``. A parametric amplifier with its pump off is a stage of 0 dB."""
+
+    __slots__ = ()
+    _fields = ("gain_db", "noise_temperature_k")
+
+    def __init__(self, *, gain_db: float, noise_temperature_k: float) -> None:
+        object.__setattr__(self, "_values", (gain_db, noise_temperature_k))
+
+    if TYPE_CHECKING:
+
+        @property
+        def gain_db(self) -> float:
+            """The stage's power gain in dB."""
+            ...
+
+        @property
+        def noise_temperature_k(self) -> float:
+            """The stage's noise temperature in kelvin."""
+            ...
+
+    else:
+        gain_db, noise_temperature_k = map(_Field, range(2))
 
 
 class MicrowaveDrive(Drive):
@@ -2745,6 +2814,8 @@ _READOUT_VALUES = itemgetter(
             "confusion",
             "phase_rad",
             "delay_ns",
+            "loss_db",
+            "amplifiers",
         ),
     )
 )
@@ -2755,19 +2826,25 @@ def _none_or(kind: type, values: Any) -> bool:
     return all(t is _NONE or issubclass(t, kind) for t in set(map(type, values)))
 
 
+# The most loss, and the most gain of an amplifier chain up to any stage, in
+# dB: past it the power ratio is not a float.
+_MOST_DB = 1000.0
+
+
 # Whether no readout of *readouts*, one per qudit, needs the complete checks:
-# each is None or a DispersiveReadout, and of those the efficiency and
-# assignment errors are floats in [0, 1], the frequency is None or a float
-# above 0, the dispersive shift None or a finite float, and the linewidth
-# None or a float 0 or more, the phase a finite float and the delay a finite
-# float 0 or more.
+# each is None or a DispersiveReadout, and of those the efficiency None or a
+# float in [0, 1], the assignment errors floats in [0, 1], the frequency None
+# or a float above 0, the dispersive shift None or a finite float, the
+# linewidth None or a float 0 or more, the phase a finite float, the delay and
+# the loss finite floats 0 or more, and no amplifier chain (whose stages the
+# complete checks look at).
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
     kinds = set(map(type, readouts))
     if kinds == {_NONE}:
         return True
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
-    frequencies, shifts, linewidths, fractions, confusions, phases, delays = zip(
+    frequencies, shifts, linewidths, fractions, confusions, phases, delays, losses, chains = zip(
         *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
     )
     return (
@@ -2775,9 +2852,9 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
             confusions.count(None) == len(confusions)
             or all(c is None or _confusion_problem(c) is None for c in confusions)
         )
-        and _finite_floats(fractions)
-        and min(fractions) >= 0.0
-        and max(fractions) <= 1.0
+        and _finite_floats(fractions, optional=True)
+        and min((f for f in fractions if f is not None), default=0.0) >= 0.0
+        and max((f for f in fractions if f is not None), default=0.0) <= 1.0
         and _finite_floats(frequencies, optional=True)
         # filter(None, ...) leaves a frequency of 0.0 out, which is refused.
         and 0.0 not in frequencies
@@ -2785,8 +2862,10 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
         and _finite_floats(shifts, optional=True)
         and _finite_floats(linewidths, optional=True)
         and min(filter(None, linewidths), default=0.0) >= 0.0
-        and _finite_floats(phases + delays)
-        and min(delays) >= 0.0
+        and _finite_floats(phases + delays + losses)
+        and min(delays + losses) >= 0.0
+        and max(losses) <= _MOST_DB
+        and not any(chains)
     )
 
 
@@ -3120,15 +3199,79 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
     )
     if isinstance(readout, DispersiveReadout):
         value = readout.efficiency
-        if not (_finite(value) and 0 <= value <= 1):
+        chain = readout.amplifiers
+        if value is not None and not (_finite(value) and 0 <= value <= 1):
             problems.append(
                 Problem(
                     f"{value!r} is not a finite number in [0, 1]",
                     path=f"{where}.readout.efficiency",
                     value=value,
-                    fix="give the measurement efficiency as a fraction from 0 to 1",
+                    fix="give the measurement efficiency as a fraction from 0 to 1, or None "
+                    "(null in a file) for 0.5",
                 )
             )
+        elif value is not None and chain:
+            problems.append(
+                Problem(
+                    "is stated beside an amplifier chain, which gives the efficiency",
+                    path=f"{where}.readout.efficiency",
+                    value=value,
+                    fix="leave efficiency out (None) to take it from the amplifiers, or leave "
+                    "the amplifiers out to state it",
+                )
+            )
+        loss = readout.loss_db
+        if not (_finite(loss) and 0 <= loss <= _MOST_DB):
+            problems.append(
+                Problem(
+                    f"{loss!r} is not a finite number of dB from 0 to {_MOST_DB:g}",
+                    path=f"{where}.readout.loss_db",
+                    value=loss,
+                    fix=f"give the loss before the first amplifier in dB, from 0 to {_MOST_DB:g}",
+                )
+            )
+        total = 0.0
+        for i, stage in enumerate(chain):
+            at = f"{where}.readout.amplifiers[{i}]"
+            if not isinstance(stage, Amplifier):
+                problems.append(
+                    Problem(
+                        f"is a {type(stage).__name__}, not an Amplifier",
+                        path=at,
+                        value=stage,
+                        fix="give each stage as Amplifier(gain_db=..., noise_temperature_k=...)",
+                    )
+                )
+                continue
+            if not _finite(stage.gain_db):
+                problems.append(
+                    Problem(
+                        f"{stage.gain_db!r} is not a finite number of dB",
+                        path=f"{at}.gain_db",
+                        value=stage.gain_db,
+                        fix="give the stage's power gain in dB (0 for a stage that adds none)",
+                    )
+                )
+            elif not abs(total := total + stage.gain_db) <= _MOST_DB:
+                problems.append(
+                    Problem(
+                        f"brings the chain's gain to {total:g} dB, past +-{_MOST_DB:g} dB",
+                        path=f"{at}.gain_db",
+                        value=stage.gain_db,
+                        fix=f"give the stages' power gains in dB so that the chain's gain up to "
+                        f"each stage stays within +-{_MOST_DB:g} dB",
+                    )
+                )
+            t = stage.noise_temperature_k
+            if not (_finite(t) and t >= 0):
+                problems.append(
+                    Problem(
+                        f"{t!r} is not a finite number of kelvin, 0 or more",
+                        path=f"{at}.noise_temperature_k",
+                        value=t,
+                        fix="give the stage's noise temperature in kelvin, 0 or more",
+                    )
+                )
         confusion = readout.confusion
         wrong = None if confusion is None else _confusion_problem(confusion)
         if confusion is not None and wrong is not None:

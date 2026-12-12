@@ -2135,6 +2135,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tone `f` away from the resonator by a further `-2 pi f delay_ns`. Both
   are 0 by default, checked (finite, and the delay 0 or more), written to
   system files and reached by `Drift`.
+- **A readout's loss and amplifier chain set its efficiency and IQ scale.**
+  `DispersiveReadout` takes `loss_db`, the loss before the first
+  amplifier, and `amplifiers`, a list of `Amplifier(gain_db=...,
+  noise_temperature_k=...)` stages, first stage first. The chain's added
+  noise follows Friis's formula, so a TWPA of 20 dB at 0.3 K before a HEMT
+  of 40 dB at 3 K behind 1 dB of loss gives an efficiency of 0.262 at
+  6.77 GHz, and the same chain with the TWPA's pump off 0.037. IQ points of
+  a readout with a chain are in the chain's output units: the signal
+  through the loss and the noise, times the chain's voltage gain.
+  `efficiency` is now `None` by default, which is 0.5 without a chain (a
+  `Drift` law on it starts there); stating it beside a chain is an error.
+  Without a chain, `loss_db` lowers the efficiency by its transmission.
+  `Drift` reaches each stage as `"readout": {"amplifiers": {0: {"gain_db":
+  law}}}`, so a TWPA's pump dropping out is a drift of its gain to 0 dB.
+  System files write the chain as a list of objects.
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.

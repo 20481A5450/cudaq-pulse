@@ -18,6 +18,7 @@ import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import QuantumSystemDefinitionError
 from cudaq_pulse.quantum_systems import (
+    Amplifier,
     Coupling,
     DispersiveReadout,
     FluxCZ,
@@ -611,6 +612,42 @@ def test_a_readout_receiver_phase_is_finite_and_its_delay_0_or_more(fields, acce
         [problem] = _qudit_problems(qudits)
         (name,) = fields
         assert problem.startswith(f"qudits[0].readout.{name}: ")
+
+
+@pytest.mark.parametrize(
+    ("fields", "path"),
+    [
+        ({"loss_db": -1.0}, "loss_db"),
+        ({"loss_db": math.nan}, "loss_db"),
+        ({"loss_db": 4000.0}, "loss_db"),
+        (
+            {
+                "amplifiers": (
+                    Amplifier(gain_db=900.0, noise_temperature_k=1.0),
+                    Amplifier(gain_db=900.0, noise_temperature_k=1.0),
+                )
+            },
+            "amplifiers[1].gain_db",
+        ),
+        (
+            {"amplifiers": (Amplifier(gain_db=math.inf, noise_temperature_k=1.0),)},
+            "amplifiers[0].gain_db",
+        ),
+        (
+            {"amplifiers": (Amplifier(gain_db=20.0, noise_temperature_k=-0.1),)},
+            "amplifiers[0].noise_temperature_k",
+        ),
+        ({"amplifiers": ((20.0, 0.3),)}, "amplifiers[0]"),
+        (
+            {"efficiency": 0.4, "amplifiers": (Amplifier(gain_db=20.0, noise_temperature_k=0.3),)},
+            "efficiency",
+        ),
+    ],
+)
+def test_a_readout_amplifier_chain_is_checked(fields, path):
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=DispersiveReadout(**fields))}
+    [problem] = _qudit_problems(qudits)
+    assert problem.startswith(f"qudits[0].readout.{path}: ")
 
 
 @pytest.mark.parametrize(

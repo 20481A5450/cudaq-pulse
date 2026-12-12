@@ -31,6 +31,7 @@ from cudaq_pulse.controller import (
 )
 from cudaq_pulse.ops import Waveform
 from cudaq_pulse.quantum_systems import (
+    Amplifier,
     Coupling,
     DispersiveReadout,
     DragPulse,
@@ -346,7 +347,13 @@ pulse.controller(3)  # type: ignore[arg-type]
 
 readout = DispersiveReadout(frequency_hz=7.0e9, linewidth_hz=1.0e6)
 assert_type(readout.frequency_hz, float | None)
-assert_type(readout.efficiency, float)
+assert_type(readout.efficiency, float | None)
+chained = DispersiveReadout(
+    loss_db=1.0, amplifiers=[Amplifier(gain_db=20.0, noise_temperature_k=0.3)]
+)
+assert_type(chained.amplifiers, tuple[Amplifier, ...])
+assert_type(chained.amplifiers[0].gain_db, float)
+Amplifier(20.0, 0.3)  # type: ignore[call-arg]
 assert_type(readout.confusion, tuple[tuple[float, ...], ...] | None)
 DispersiveReadout(confusion=[[0.98, 0.02], [0.1, 0.9]])
 assert_type(readout.replace(linewidth_hz=2.0e6), DispersiveReadout)

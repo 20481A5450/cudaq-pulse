@@ -3975,6 +3975,10 @@ def _component_data(member: str, component: Any) -> dict[str, Any] | None:
     data = {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
     if data.get("confusion") is not None:
         data["confusion"] = [list(row) for row in data["confusion"]]
+    if "amplifiers" in data:
+        data["amplifiers"] = [
+            dict(zip(stage._fields, stage._values, strict=True)) for stage in data["amplifiers"]
+        ]
     return data
 
 
@@ -4318,7 +4322,36 @@ class _Reader:
             if data is None:
                 return None
         self.mapping(data, path, ("kind", *known))
-        return self.build(path, made, **{k: data[k] for k in known if k in data})
+        kwargs = {k: data[k] for k in known if k in data}
+        if kind == "dispersive" and "amplifiers" in kwargs:
+            stages = self.amplifiers(kwargs["amplifiers"], f"{path}.amplifiers")
+            if stages is None:
+                return None
+            kwargs["amplifiers"] = stages
+        return self.build(path, made, **kwargs)
+
+    def amplifiers(self, data: Any, path: str) -> list[Any] | None:
+        """A dispersive readout's amplifier chain: a list of stages, each a
+        mapping of an ``Amplifier``'s fields."""
+        from .quantum_systems.base import Amplifier
+
+        if not isinstance(data, list):
+            self.problem(path, f"must be a list of stages, got {type(data).__name__}", data)
+            return None
+        stages = []
+        for i, item in enumerate(data):
+            where = f"{path}[{i}]"
+            if not isinstance(item, Mapping):
+                self.problem(where, f"must be a mapping, got {type(item).__name__}", item)
+                return None
+            self.mapping(item, where, Amplifier._fields)
+            stage = self.build(
+                where, Amplifier, **{k: item[k] for k in Amplifier._fields if k in item}
+            )
+            if stage is None:
+                return None
+            stages.append(stage)
+        return stages
 
     def build[T](self, path: str, make: Callable[..., T], **kwargs: Any) -> T | None:
         try:

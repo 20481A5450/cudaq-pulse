@@ -277,10 +277,18 @@ class IQModel:
 
         sqrt(eta) sum_n conj(w_n) s_n dt / sqrt(window) + noise,
 
-    with efficiency ``efficiency`` eta and vacuum noise of variance
+    with efficiency ``efficiency`` eta (0.5 when not stated, times the
+    transmission of ``loss_db``) and vacuum noise of variance
     ``mean |w|^2 / 2`` per quadrature: 1/2 for weights of magnitude 1, and
     a window long against 1 / kappa gives the steady state's
-    ``sqrt(eta kappa tau) alpha_k``.
+    ``sqrt(eta kappa tau) alpha_k``. A readout with ``amplifiers`` gives its
+    points at the chain's output instead,
+
+        G (sqrt(T) sum_n conj(w_n) s_n dt / sqrt(window) + noise),
+
+    with the chain's voltage gain ``G``, the transmission ``T`` of
+    ``loss_db`` and noise of variance ``T mean |w|^2 / (2 eta)``, eta the
+    chain's (``DispersiveReadout``).
 
     A simulation evolves the qudit, its relaxation included, through the
     readout and takes the true level at the end of the readout's window;
@@ -322,6 +330,8 @@ class IQModel:
         self._still: set[int] = set()
         self._windows: dict[tuple[int, int, float], tuple[Any, Any, Any]] = {}
         self._responses: dict[tuple[Any, ...], _Response] = {}
+        # Each qudit's amplifier chain: (gain in dB, noise temperature in K) by stage.
+        self._chains: dict[int, tuple[tuple[float, float], ...]] = {}
         nan = math.nan
         for qudit in qudits:
             q = target.qudits[qudit]
@@ -338,7 +348,7 @@ class IQModel:
                     f"{problem}: IQ points are synthesized from a DispersiveReadout"
                 )
             # DispersiveReadout._fields and ReadoutPulse._fields, in their order.
-            f_r, chi, linewidth, eta, _, depletion, phase, delay = r._values
+            f_r, chi, linewidth, eta, _, depletion, phase, delay, loss, chain = r._values
             pulse = q._calibrations.get("readout") or ReadoutPulse()
             _, amp, _, tau, photons = pulse._values
             if chi is None or linewidth is None:
@@ -364,12 +374,16 @@ class IQModel:
                 "f_r": nan if f_r is None else float(f_r),
                 "amp": nan if amp is None else float(amp),
                 "photons": float(photons),
-                "eta": float(eta),
+                "eta": 0.5 if eta is None else float(eta),
+                "transmission": 10 ** (-float(loss) / 10),
                 "tau": nan if tau is None else float(tau),
                 "depletion": nan if depletion is None else float(depletion),
                 "phase": float(phase),
                 "delay": float(delay),
             }
+            self._chains[qudit] = tuple(
+                (float(stage.gain_db), float(stage.noise_temperature_k)) for stage in chain
+            )
 
     @staticmethod
     def _rates(t1_us: Any, thermal: float, levels: int) -> Any:
@@ -544,9 +558,21 @@ class IQModel:
             weights = np.ones(window, dtype=np.complex128)
         dt = 1.0 / clock
         theta = p["phase"] - 2 * math.pi * (f - f_r) * p["delay"] * 1e-9
+        eta, gain = self._receiver(qudit, f_r)
+        mean_square = float(np.mean(np.abs(weights) ** 2)) if window else 0.0
+        if gain is None:
+            # No chain: the point in units of the vacuum noise, sqrt(eta) of the signal.
+            level_scale, sd = math.sqrt(eta), math.sqrt(0.5 * mean_square)
+        else:
+            # The chain's output: the signal through the loss, and the vacuum
+            # and the chain's added noise, 1 / (2 eta) of the signal's power
+            # referred to the input, times the chain's gain.
+            through = math.sqrt(p["transmission"])
+            level_scale = gain * through
+            sd = gain * through * math.sqrt(0.5 * mean_square / eta)
         # A window of no cycles integrates nothing.
         scale = (
-            math.sqrt(p["eta"])
+            level_scale
             * complex(math.cos(theta), math.sin(theta))
             * math.sqrt(p["kappa"])
             * dt
@@ -554,7 +580,6 @@ class IQModel:
             if window
             else 0j
         )
-        sd = math.sqrt(0.5 * float(np.mean(np.abs(weights) ** 2))) if window else 0.0
         # The field cycle each window sample hears: late by the delay.
         first = offset - int(round(p["delay"] * clock))
         # A readout's state is taken at its pulse's end: an integration_ns
@@ -572,6 +597,29 @@ class IQModel:
         )
         self._responses[key] = response
         return response
+
+    def _receiver(self, qudit: int, f_r: float) -> tuple[float, float | None]:
+        """The measurement efficiency of *qudit*'s readout and its chain's
+        voltage gain (None without a chain), at the resonator's frequency
+        *f_r*: the chain's added noise by Friis's formula."""
+        p = self._params[qudit]
+        chain = self._chains[qudit]
+        if not chain:
+            return p["eta"] * p["transmission"], None
+        if not f_r > 0:
+            from .._errors import UnsupportedError
+
+            raise UnsupportedError(
+                f"the IQ points of qudit {qudit} need its resonator's frequency, for the noise "
+                "of its amplifier chain in photons: give its DispersiveReadout's frequency_hz, "
+                "or read out at a tone that is a number"
+            )
+        photon = 6.62607015e-34 * f_r / 1.380649e-23  # h f / k_B, in K
+        added, power = 0.0, 1.0
+        for gain_db, temperature in chain:
+            added += temperature / photon / power
+            power *= 10 ** (gain_db / 10)
+        return p["transmission"] / (1 + 2 * added), math.sqrt(power)
 
     def _level(
         self,

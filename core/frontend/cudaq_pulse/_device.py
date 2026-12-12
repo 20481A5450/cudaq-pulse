@@ -132,17 +132,14 @@ def _read_only(array: Any) -> Any:
     return array
 
 
-# What a readout adds to a fingerprint: its values, without the fields a
-# DispersiveReadout took later (``_LATER``) while they all keep their
-# defaults, so that a quantum system that does not state them keeps the
-# fingerprint it had.
+# What a readout adds to a fingerprint: its ``_content`` if it says what to
+# hold (a DispersiveReadout leaves out fields it took later while they keep
+# their defaults, so that a quantum system that does not state them keeps
+# the fingerprint it had), else its values.
 def _readout_content(readout: Any) -> tuple[Any, ...]:
-    values: tuple[Any, ...] = readout._values
-    later = getattr(type(readout), "_LATER", None)
-    if later is None:
-        return values
-    kept, defaults = later
-    return values[:kept] if values[kept:] == defaults else values
+    content = getattr(readout, "_content", None)
+    values: tuple[Any, ...] = readout._values if content is None else content()
+    return values
 
 
 # Content hash of everything a compiled kernel depends on, and of the
