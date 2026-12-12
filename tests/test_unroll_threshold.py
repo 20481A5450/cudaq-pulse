@@ -70,12 +70,19 @@ def test_the_kernel_option_and_compile_override():
     assert not _rolled(pulse.compile(k).lower(Q[0]))
     assert _rolled(pulse.compile(k, unroll_threshold=0).lower(Q[0]))
     message = r"must be a non-negative int \(0 means never unroll\), got "
-    for bad in (-1, 1.5, "8", True, np.int64(8)):
-        with pytest.raises(ValueError, match=message):
+    # A negative int is a wrong value; any other type is a wrong type.
+    for bad, error in (
+        (-1, ValueError),
+        (1.5, TypeError),
+        ("8", TypeError),
+        (True, TypeError),
+        (np.int64(8), TypeError),
+    ):
+        with pytest.raises(error, match=message):
             pulse.compile(k, unroll_threshold=bad)
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(error, match=message):
             pulse.kernel(unroll_threshold=bad)
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(error, match=message):
             compile_kernel_bytecode(k.__wrapped__, unroll_threshold=bad)
 
 
