@@ -400,8 +400,9 @@ it.
   readout starts at, inferred from the populations of all simulated levels
   at its end (a qutrit that ends at ``|0>`` may have started at ``|2>``),
   with the default ``readout="ideal"`` as with the others. With
-  ``"model_with_decay"`` a qubit that relaxed during the readout integrates
-  each level's point for the time it held it. A point holds each level at
+  ``"model_with_decay"`` a qubit that relaxed during the readout holds the
+  field of each level it passed through until it changed, ringing towards
+  the next level's. A point holds each level at
   most once in the readout: exact without thermal population, and with one
   it misses a qubit that was excited and relaxed again during the readout,
   which matters only for a readout long against T1 (off by 0.095 of the
@@ -410,10 +411,19 @@ it.
   ``shots_count``.
   The model reads each qubit's ``DispersiveReadout`` and its ``READOUT``
   calibration (a ``ReadoutPulse``): it puts the resonator at the readout's
-  ``frequency_hz`` and scales the points by the pulse's amplitude over the
+  ``frequency_hz`` and drives it with the pulse's envelope over the
   calibration's ``amplitude``; without the first every tone is on
-  resonance, and without the second the amplitude does not change the
-  points. A tone frequency or amplitude it
+  resonance, and without the second the pulse's peak holds the
+  calibration's photons whatever it is. The resonator rings up while the
+  pulse plays and down after, and the receiver integrates what it hears
+  over the window: a readout's starts with its pulse and lasts the
+  calibration's ``integration_ns`` (else the pulse's length); an
+  ``acquire``'s starts at its offset from its probe and is weighted by its
+  weights, whose size scales the point and its noise alike. The receiver
+  hears the resonator the readout's ``delay_ns`` late and turns every point
+  by its ``phase_rad``; a ``shift_phase`` of the readout's tone before the
+  readout turns the signal and the receiver's reference alike, and so no
+  point. A tone frequency or amplitude it
   needs and cannot compute where the readout plays (from constants, float
   arguments and earlier answers; an amplitude only of a built-in waveform)
   is ``UnsupportedError``.

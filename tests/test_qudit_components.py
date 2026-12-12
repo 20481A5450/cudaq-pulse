@@ -87,6 +87,8 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
         "efficiency",
         "confusion",
         "depletion_ns",
+        "phase_rad",
+        "delay_ns",
     )
     for tuned in ("x_amplitude", "x_duration_ns", "x_sigma_ns"):
         with pytest.raises(TypeError):

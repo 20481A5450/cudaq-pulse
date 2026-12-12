@@ -696,19 +696,21 @@ def simulate(
         and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
         points synthesized per shot from each readout's tone's frequency and
-        its pulse's amplitude (``IQModel``). The true level is taken at the
-        end of the readout's window, relaxation in it included; a point is
-        drawn at the level the window starts at, inferred from the
-        populations of all levels at its end (a qutrit at ``|0>`` may have
-        started at ``|2>``), under every ``readout``. With
-        ``"model_with_decay"`` a qudit that relaxed in the window
-        integrates each level's point for the time it held it, so its
-        relaxation counts once. A point holds each level at most once in
-        the window: exact without thermal population, and with one it
-        misses a qudit excited and relaxed again within the window, which
-        matters only where the window is long against T1 (0.095 of the
-        separation of ``|0>`` and ``|1>`` for a 2 us window at T1 = 0.3 us
-        and thermal population 0.15, 0.005 at T1 = 3 us). It needs
+        its pulse's envelope, as the resonator rings up and down and the
+        receiver integrates its window (``IQModel``). The true level is
+        taken at the end of the readout's window, relaxation in it included;
+        a point is drawn at the level the window starts at, inferred from
+        the populations of all levels at its end (a qutrit at ``|0>`` may
+        have started at ``|2>``), under every ``readout``. With
+        ``"model_with_decay"`` a qudit that relaxed in the window holds the
+        field of each level it passed through until it changed, ringing
+        towards the next level's, so its relaxation counts once. A point
+        holds each level at most once in the window: exact without thermal
+        population, and with one it misses a qudit excited and relaxed again
+        within the window, which matters only where the window is long
+        against T1 (0.095 of the separation of ``|0>`` and ``|1>`` for a 2
+        us window at T1 = 0.3 us and thermal population 0.15, 0.005 at T1 =
+        3 us). It needs
         ``shots_count``, and each shot from the call on is simulated as its own
         trajectory.
     quantum_system:

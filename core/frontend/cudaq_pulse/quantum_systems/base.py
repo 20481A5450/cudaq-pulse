@@ -268,6 +268,13 @@ class DispersiveReadout(Readout):
     ``depletion_ns`` (else ln(100) / kappa) at measurement efficiency
     ``efficiency``.
 
+    The receiver turns every IQ point by ``phase_rad``, its phase at the
+    resonator's frequency, and hears the resonator ``delay_ns`` late (the
+    electrical delay of the output line): a window that starts with the
+    readout misses the first ``delay_ns`` of the signal, and a tone
+    ``f`` away from the resonator turns its points by a further
+    ``-2 pi f delay_ns``. Both are 0 by default.
+
     The readout pulse the quantum system is tuned for is the qudit's ``READOUT``
     calibration, a ``ReadoutPulse``.
     """
@@ -280,7 +287,12 @@ class DispersiveReadout(Readout):
         "efficiency",
         "confusion",
         "depletion_ns",
+        "phase_rad",
+        "delay_ns",
     )
+    # How many fields a fingerprint held before the receiver's, and those
+    # fields' defaults: a readout that keeps them hashes as it did.
+    _LATER: ClassVar[tuple[int, tuple[Any, ...]]] = (6, (0.0, 0.0))
 
     def __init__(
         self,
@@ -291,6 +303,8 @@ class DispersiveReadout(Readout):
         efficiency: float = 0.5,
         confusion: Sequence[Sequence[float]] | None = None,
         depletion_ns: float | None = None,
+        phase_rad: float = 0.0,
+        delay_ns: float = 0.0,
     ) -> None:
         object.__setattr__(
             self,
@@ -302,6 +316,8 @@ class DispersiveReadout(Readout):
                 efficiency,
                 None if confusion is None else _matrix(confusion),
                 depletion_ns,
+                phase_rad,
+                delay_ns,
             ),
         )
 
@@ -339,6 +355,18 @@ class DispersiveReadout(Readout):
             """The time the resonator takes to empty after a readout."""
             ...
 
+        @property
+        def phase_rad(self) -> float:
+            """The receiver's phase at the resonator's frequency: every IQ
+            point turns by it."""
+            ...
+
+        @property
+        def delay_ns(self) -> float:
+            """The electrical delay: how late the receiver hears the
+            resonator."""
+            ...
+
     else:
         # In the order of _fields.
         (
@@ -348,7 +376,9 @@ class DispersiveReadout(Readout):
             efficiency,
             confusion,
             depletion_ns,
-        ) = map(_Field, range(6))
+            phase_rad,
+            delay_ns,
+        ) = map(_Field, range(8))
 
     def _depletion_ns(self) -> float:
         depletion, linewidth = self._values[5], self._values[2]
@@ -2713,6 +2743,8 @@ _READOUT_VALUES = itemgetter(
             "linewidth_hz",
             "efficiency",
             "confusion",
+            "phase_rad",
+            "delay_ns",
         ),
     )
 )
@@ -2727,14 +2759,15 @@ def _none_or(kind: type, values: Any) -> bool:
 # each is None or a DispersiveReadout, and of those the efficiency and
 # assignment errors are floats in [0, 1], the frequency is None or a float
 # above 0, the dispersive shift None or a finite float, and the linewidth
-# None or a float 0 or more.
+# None or a float 0 or more, the phase a finite float and the delay a finite
+# float 0 or more.
 def _readouts_ok(readouts: Sequence[Any]) -> bool:
     kinds = set(map(type, readouts))
     if kinds == {_NONE}:
         return True
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
-    frequencies, shifts, linewidths, fractions, confusions = zip(
+    frequencies, shifts, linewidths, fractions, confusions, phases, delays = zip(
         *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
     )
     return (
@@ -2752,6 +2785,8 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
         and _finite_floats(shifts, optional=True)
         and _finite_floats(linewidths, optional=True)
         and min(filter(None, linewidths), default=0.0) >= 0.0
+        and _finite_floats(phases + delays)
+        and min(delays) >= 0.0
     )
 
 
@@ -3150,6 +3185,26 @@ def _qudit_value_problems(qudit: PhysicalQudit, where: str) -> list[Problem]:
                         "give the readout linewidth in Hz, 0 or more, or None (null in a file) "
                         "if it is not known"
                     ),
+                )
+            )
+        phase = readout.phase_rad
+        if not _finite(phase):
+            problems.append(
+                Problem(
+                    f"{phase!r} is not a finite number of radians",
+                    path=f"{where}.readout.phase_rad",
+                    value=phase,
+                    fix="give the receiver's phase in radians, 0 if it is not known",
+                )
+            )
+        delay = readout.delay_ns
+        if not (_finite(delay) and delay >= 0):
+            problems.append(
+                Problem(
+                    f"{delay!r} is not a finite number of ns, 0 or more",
+                    path=f"{where}.readout.delay_ns",
+                    value=delay,
+                    fix="give the electrical delay in ns, 0 or more; 0 if it is not known",
                 )
             )
     elif isinstance(readout, Readout):

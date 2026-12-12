@@ -592,6 +592,28 @@ def test_a_readout_efficiency_is_a_fraction_from_0_to_1(value, accepted):
 
 
 @pytest.mark.parametrize(
+    ("fields", "accepted"),
+    [
+        ({"phase_rad": -2.5, "delay_ns": 35.0}, True),
+        ({"phase_rad": math.nan}, False),
+        ({"phase_rad": math.inf}, False),
+        ({"delay_ns": -1.0}, False),
+        ({"delay_ns": math.nan}, False),
+    ],
+)
+def test_a_readout_receiver_phase_is_finite_and_its_delay_0_or_more(fields, accepted):
+    readout = DispersiveReadout(**fields)
+    qudits = {0: PhysicalQudit(0, 5.0e9, 50.0, 40.0, readout=readout)}
+    if accepted:
+        target = pulse.quantum_system(name="checked", qudits=qudits)
+        assert target.physical_qudits[0].readout == readout
+    else:
+        [problem] = _qudit_problems(qudits)
+        (name,) = fields
+        assert problem.startswith(f"qudits[0].readout.{name}: ")
+
+
+@pytest.mark.parametrize(
     "matrix",
     [
         [[1, 0], [0, 1]],

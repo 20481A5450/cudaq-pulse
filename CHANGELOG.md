@@ -2113,6 +2113,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ControlSystem` reprs are, so a field added later is covered, and
   `eval(repr(x)) == x` holds where the fields' own reprs allow. Equality,
   hashing and pickling are unchanged (#892).
+- **IQ points come from a time-domain receiver.** A call that takes IQ
+  points gets the resonator's field as the readout's own envelope drives
+  it, sampled per cycle: it rings up while the pulse plays and down after,
+  and the receiver integrates what it hears over the window. A readout's
+  window starts with its pulse and lasts the `READOUT` calibration's
+  `integration_ns` (else the pulse's length); an `acquire`'s starts at its
+  offset from its probe and integrates against the conjugate of its
+  weights, whose size scales the point and its noise alike. A short readout
+  loses signal to ring-up: a 300 ns square readout of a resonator of
+  linewidth 6.3 MHz keeps 76% of the steady state's separation of `|0>` and
+  `|1>`, and a window longer than the readout now integrates the ring-down
+  in place of a steady field. With `"model_with_decay"`, a qubit that
+  relaxed in the window, counted once as before, holds the field of each
+  level it passed through until it changed, and that field rings towards
+  the next level's. Each point draws the same random numbers as before.
+- **`DispersiveReadout` takes the receiver's `phase_rad` and `delay_ns`.**
+  `phase_rad` turns every IQ point; `delay_ns`, the output line's
+  electrical delay, starts the signal that late in the window (an
+  `acquire` whose window starts that much later hears it all) and turns a
+  tone `f` away from the resonator by a further `-2 pi f delay_ns`. Both
+  are 0 by default, checked (finite, and the delay 0 or more), written to
+  system files and reached by `Drift`.
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.
@@ -3180,6 +3202,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   as they are without fills; a fill that does something refused gets the
   `CompilationError` that names it.
 
+- **A `probe` and its `acquire` feed a call that takes IQ points.** The
+  readout model read the acquisition's offset as its pulse and refused the
+  call; it now takes the probe's pulse and the acquisition's window and
+  weights. A readout of `custom_samples` gives IQ points too.
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
   arguments, use the API's words.** They said "play" for the drive and

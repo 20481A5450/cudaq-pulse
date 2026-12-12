@@ -59,6 +59,7 @@
 #include "cudaq-pulse/Runtime/WaveformCallback.h"
 
 #include "ReadoutPhotons.h"
+#include "cudaq-pulse/Transforms/Passes.h"
 
 #include <complex>
 #include <map>
@@ -2403,6 +2404,21 @@ namespace pulse {
 
 std::unique_ptr<mlir::Pass> createPulseToQOpPass() {
   return std::make_unique<PulseToQOpPass>();
+}
+
+std::optional<std::vector<std::complex<double>>>
+sampleEnvelope(mlir::Value waveform, int64_t cycles, double clockGHz) {
+  const double stepNs = 1.0 / clockGHz;
+  const double durationNs = static_cast<double>(cycles) * stepNs;
+  std::vector<std::complex<double>> samples;
+  samples.reserve(static_cast<size_t>(std::max<int64_t>(cycles, 0)));
+  for (int64_t k = 0; k < cycles; ++k) {
+    auto value = envelopeAt(waveform, (k + 0.5) * stepNs, durationNs, clockGHz);
+    if (!value)
+      return std::nullopt;
+    samples.push_back(*value);
+  }
+  return samples;
 }
 
 } // namespace pulse

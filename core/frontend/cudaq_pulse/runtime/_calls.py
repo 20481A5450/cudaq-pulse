@@ -137,6 +137,115 @@ def _answer_values(function: ClassicalFunction[..., Any], answer: Any) -> list[f
     return flat
 
 
+class ReadoutSignal:
+    """What the receiver of one readout hears, as ``readout_drives`` gives
+    it: the complex envelope, per cycle, of the pulse that drives the
+    resonator (a readout's own, an acquisition's probe's; ``None`` where a
+    sample is not a number), the window's start in cycles from that pulse's
+    start and its length in cycles, and its weights per cycle (``None``: a
+    flat window, a readout's; for an acquisition, weights that are not
+    numbers). Compared by value, so that the receiver's response is worked
+    out once for each signal."""
+
+    __slots__ = ("envelope", "offset", "window", "weights", "acquired", "_key")
+
+    def __init__(
+        self,
+        envelope: Sequence[complex] | None,
+        offset: int,
+        window: int,
+        weights: Sequence[complex] | None,
+        acquired: bool,
+    ) -> None:
+        import numpy as np
+
+        self.envelope = None if envelope is None else np.asarray(envelope, dtype=np.complex128)
+        self.offset = int(offset)
+        self.window = int(window)
+        self.weights = None if weights is None else np.asarray(weights, dtype=np.complex128)
+        self.acquired = bool(acquired)
+        self._key = (
+            None if self.envelope is None else self.envelope.tobytes(),
+            self.offset,
+            self.window,
+            None if self.weights is None else self.weights.tobytes(),
+            self.acquired,
+        )
+
+    @classmethod
+    def of(cls, drive: Sequence[Any]) -> tuple[float, float, float, ReadoutSignal]:
+        """(frequency, amplitude, start frequency, signal) of one entry of
+        ``readout_drives``."""
+        _, _, frequency, amplitude, start, envelope, offset, window, weights, acquired = drive
+        signal = cls(
+            envelope if len(envelope) or not window else None,
+            offset,
+            window,
+            weights if len(weights) else None,
+            acquired,
+        )
+        return frequency, amplitude, start, signal
+
+    def __eq__(self, other: object) -> bool:
+        return isinstance(other, ReadoutSignal) and other._key == self._key
+
+    def __hash__(self) -> int:
+        return hash(self._key)
+
+
+def _settle(x: np.ndarray, factor: complex) -> np.ndarray:
+    """y with y[0] = 0 and y[n + 1] = factor y[n] + x[n], for every n: the
+    resonator's field at each cycle boundary, in blocks short enough that
+    the powers of 1 / factor stay small."""
+    import numpy as np
+
+    n = len(x)
+    y = np.zeros(n + 1, dtype=np.complex128)
+    block = 128
+    powers = factor ** np.arange(block + 1)
+    inverse = 1.0 / powers[:block]
+    for start in range(0, n, block):
+        part = x[start : start + block]
+        m = len(part)
+        y[start + 1 : start + m + 1] = powers[1 : m + 1] * y[start] + powers[:m] * np.cumsum(
+            inverse[:m] * part
+        )
+    return y
+
+
+class _Response:
+    """The receiver's response to one signal of one qudit at one detuning:
+    per level, the noiseless point and what a level change within the
+    window needs (``IQModel._through``); the window's start after the
+    pulse's (``offset_ns``) and how far it lasts past the readout's end,
+    where the simulation takes the state (``past_ns``)."""
+
+    __slots__ = ("scale", "sd", "offset_ns", "past_ns", "levels", "_model", "_args")
+
+    def __init__(
+        self,
+        scale: complex,
+        sd: float,
+        offset_ns: float,
+        past_ns: float,
+        model: Any,
+        args: tuple[Any, ...],
+    ) -> None:
+        self.scale = scale
+        self.sd = sd
+        self.offset_ns = offset_ns
+        self.past_ns = past_ns
+        self.levels: dict[int, tuple[Any, ...]] = {}
+        self._model = model
+        self._args = args
+
+    def level(self, level: int) -> tuple[Any, ...]:
+        found = self.levels.get(level)
+        if found is None:
+            found = self.levels[level] = self._model._level(level, *self._args)
+        return found
+
+
 class IQModel:
     """Synthesized IQ points of readouts, from each qudit's
     ``DispersiveReadout``, which must give its ``dispersive_shift_hz`` and
@@ -147,39 +256,50 @@ class IQModel:
     The resonator, at its ``frequency_hz`` (else at the tone its readout
     line starts the program at, so that tone sits midway between the pulled
     frequencies and a ``shift_frequency`` of it detunes the readout), is
-    pulled by
-    ``chi_k = (2k - 1) chi`` for qudit level ``k`` (``dispersive_shift_hz``).
-    Driven at the readout tone's frequency ``f`` with field rate ``epsilon``
-    it settles at
+    pulled by ``chi_k = (2k - 1) chi`` for qudit level ``k``
+    (``dispersive_shift_hz``), with linewidth ``linewidth_hz`` (kappa / 2
+    pi). Driven at the readout tone's frequency ``f`` by the readout's
+    envelope ``u(t)``, its field follows
 
-        alpha_k = epsilon / (kappa / 2 - i 2 pi (f - f_r - chi_k)),
+        d alpha_k / dt = -(kappa / 2 - i Delta_k) alpha_k + epsilon u(t),
+        Delta_k = 2 pi (f - f_r - chi_k),
 
-    (``linewidth_hz``). ``epsilon`` scales with the readout pulse's
-    amplitude: at the pulse's ``amplitude`` (default: the amplitude played) driving
-    midway holds ``photon_number`` photons. The integrated point over
-    ``integration_ns`` (else the readout's length) ``tau`` is
+    from empty, solved exactly over each cycle: it rings up while the pulse
+    plays and down after. ``epsilon`` scales with the envelope: at the
+    pulse's ``amplitude`` (default: the peak played), driving midway holds
+    ``photon_number`` photons, ``|epsilon / (kappa / 2 - i 2 pi chi)|^2``.
+    The receiver hears ``sqrt(kappa) alpha_k`` ``delay_ns`` late, turned by
+    ``phase_rad - 2 pi (f - f_r) delay_ns``, and integrates it over the
+    window against the conjugate of its weights ``w``: a readout's window
+    starts with its pulse and lasts ``integration_ns`` (else the readout's
+    length), with weights 1; an acquisition's starts at its offset from its
+    probe and lasts as long as its weights. The point is
 
-        sqrt(eta kappa tau) alpha_k + noise,
+        sqrt(eta) sum_n conj(w_n) s_n dt / sqrt(window) + noise,
 
-    with vacuum noise of variance 1/2 per quadrature and efficiency
-    ``efficiency`` eta.
+    with efficiency ``efficiency`` eta and vacuum noise of variance
+    ``mean |w|^2 / 2`` per quadrature: 1/2 for weights of magnitude 1, and
+    a window long against 1 / kappa gives the steady state's
+    ``sqrt(eta kappa tau) alpha_k``.
 
     A simulation evolves the qudit, its relaxation included, through the
-    readout and takes the true level at the window's end; ``sample`` is
-    given that level and the probabilities of the level the window started
-    at (``window_starts``), inferred from the populations of all simulated
-    levels at the end under the simulation's rates: a qudit that ends at
-    ``|0>`` may have started at ``|2>`` and cascaded through ``|1>``.
-    Without ``decay`` a point is drawn at the level the window starts at:
-    no relaxation within it. With ``decay``, a qudit whose level changed in
-    the window went the shortest way, one step at a time (``|2>`` to
-    ``|1>`` to ``|0>``; a single change where a step has no rate), at times
-    drawn from the rates of the levels it held, and integrates each level's
-    point for the time it held it; one that stayed integrates its level's
-    point, and changes level again only in an ``integration_ns`` longer
-    than the readout. A point thus holds each level at most once in the
-    window: a qudit that went back and forth in it, as thermal excitation
-    allows, is not drawn (``window_starts`` has the regime).
+    readout and takes the true level at the end of the readout's window;
+    ``sample`` is given that level and the probabilities of the level the
+    window started at (``window_starts``), inferred from the populations of
+    all simulated levels at the end under the simulation's rates: a qudit
+    that ends at ``|0>`` may have started at ``|2>`` and cascaded through
+    ``|1>``. Without ``decay`` a point is drawn at the level the window
+    starts at, held from the pulse's start: no relaxation within it. With
+    ``decay``, a qudit whose level changed in the window went the shortest
+    way, one step at a time (``|2>`` to ``|1>`` to ``|0>``; a single change
+    where a step has no rate), at times drawn from the rates of the levels
+    it held: at each change the field it held rings towards the field the
+    next level drives. One that stayed holds its level's field, and changes
+    level again only in an ``integration_ns`` longer than the readout. A
+    point thus holds each level at most once in the window: a qudit that
+    went back and forth in it, as thermal excitation allows, is not drawn
+    (``window_starts`` has the regime). Each point draws its own noise and
+    changes, so two acquisitions of one probe are drawn as two readouts.
 
     A readout whose tone frequency (with a ``frequency_hz``) or pulse
     amplitude (with an ``amplitude``) is not a number where it plays is
@@ -190,6 +310,7 @@ class IQModel:
         from cudaq_pulse.quantum_systems.base import DispersiveReadout, ReadoutPulse
 
         self.decay = decay
+        self._clock = float(target.clock_ghz)
         self._params: dict[int, dict[str, float]] = {}
         # The qudits' T1 and thermal population, for their rates (``_rates``).
         self._decay: dict[int, tuple[Any, float]] = {}
@@ -200,6 +321,7 @@ class IQModel:
         # The qudits without rates: their level holds through any window.
         self._still: set[int] = set()
         self._windows: dict[tuple[int, int, float], tuple[Any, Any, Any]] = {}
+        self._responses: dict[tuple[Any, ...], _Response] = {}
         nan = math.nan
         for qudit in qudits:
             q = target.qudits[qudit]
@@ -216,7 +338,7 @@ class IQModel:
                     f"{problem}: IQ points are synthesized from a DispersiveReadout"
                 )
             # DispersiveReadout._fields and ReadoutPulse._fields, in their order.
-            f_r, chi, linewidth, eta, _, depletion = r._values
+            f_r, chi, linewidth, eta, _, depletion, phase, delay = r._values
             pulse = q._calibrations.get("readout") or ReadoutPulse()
             _, amp, _, tau, photons = pulse._values
             if chi is None or linewidth is None:
@@ -245,6 +367,8 @@ class IQModel:
                 "eta": float(eta),
                 "tau": nan if tau is None else float(tau),
                 "depletion": nan if depletion is None else float(depletion),
+                "phase": float(phase),
+                "delay": float(delay),
             }
 
     @staticmethod
@@ -297,21 +421,12 @@ class IQModel:
             return explicit
         return math.log(100.0) / self._params[qudit]["kappa"]
 
-    def center(
-        self,
-        qudit: int,
-        level: int,
-        frequency_hz: float,
-        amplitude: float,
-        duration_ns: float,
-        start_hz: float | None = None,
-    ) -> complex:
-        """The noiseless integrated IQ point of *level*, read out at the tone
-        *frequency_hz* on a line whose tone started the program at
-        *start_hz*, where a resonator without a ``frequency_hz`` sits (None:
-        at the tone). NaN is a value that is not a number."""
+    def _tones(
+        self, qudit: int, frequency_hz: float, start_hz: float | None
+    ) -> tuple[float, float]:
+        """The readout tone's frequency and the resonator's, refused where
+        the points depend on one that is not a number."""
         p = self._params[qudit]
-        kappa, chi = p["kappa"], p["chi"]
         f_r = p["f_r"]
         if not math.isfinite(frequency_hz):
             if math.isfinite(f_r):
@@ -333,8 +448,8 @@ class IQModel:
                     "earlier calls; its resonator sits at the tone its line starts the program "
                     f"at, {start_hz:g} Hz, and the readout's detuning from it needs it"
                 )
-            frequency_hz = f_r = 0.0
-        elif not math.isfinite(f_r):
+            return 0.0, 0.0
+        if not math.isfinite(f_r):
             if start_hz is None:
                 f_r = frequency_hz
             elif math.isfinite(start_hz):
@@ -348,26 +463,226 @@ class IQModel:
                     "DispersiveReadout frequency_hz; that frequency is not a number: the "
                     "readout model computes it from constants"
                 )
-        reference = p["amp"]
-        if not math.isfinite(amplitude):
-            if math.isfinite(reference):
-                from .._errors import UnsupportedError
+        return frequency_hz, f_r
 
-                raise UnsupportedError(
-                    f"the IQ points of a readout of qudit {qudit} depend on its pulse's peak "
-                    "amplitude, which is not a number where the readout plays: the readout "
-                    "model computes it from constants, float arguments and the answers of "
-                    "earlier calls, for a built-in waveform; its READOUT calibration's amplitude "
-                    "needs it"
-                )
-            scale = 1.0
+    def _response(
+        self,
+        qudit: int,
+        frequency_hz: float,
+        amplitude: float,
+        duration_ns: float,
+        start_hz: float | None,
+        signal: ReadoutSignal | None,
+    ) -> _Response:
+        # NaN, a value that is not a number, is never equal to itself.
+        key = (
+            qudit,
+            frequency_hz if frequency_hz == frequency_hz else None,
+            amplitude if amplitude == amplitude else None,
+            duration_ns,
+            # None (at the tone) and NaN (not a number) mean different things.
+            "at the tone" if start_hz is None else start_hz if start_hz == start_hz else None,
+            signal,
+        )
+        found = self._responses.get(key)
+        if found is not None:
+            return found
+        import numpy as np
+
+        p = self._params[qudit]
+        f, f_r = self._tones(qudit, frequency_hz, start_hz)
+        reference = p["amp"]
+        clock = self._clock
+        if (
+            signal is not None
+            and signal.acquired
+            and signal.window
+            and (signal.envelope is None or signal.weights is None)
+        ):
+            from .._errors import UnsupportedError
+
+            which = "probe's envelope" if signal.envelope is None else "weights"
+            raise UnsupportedError(
+                f"the IQ points of an acquisition of qudit {qudit} depend on its {which}, "
+                "which is not a number where it plays: the readout model samples built-in "
+                "and custom_samples waveforms of constant parameters"
+            )
+        if signal is not None and signal.envelope is not None:
+            envelope = signal.envelope
+            peak = float(np.abs(envelope).max(initial=0.0))
+            if math.isfinite(reference) and reference:
+                drive = envelope / reference
+            else:
+                drive = envelope / peak if peak else envelope
+            offset, window = signal.offset, signal.window
         else:
-            scale = amplitude / reference if math.isfinite(reference) and reference else 1.0
+            if not math.isfinite(amplitude):
+                if math.isfinite(reference):
+                    from .._errors import UnsupportedError
+
+                    raise UnsupportedError(
+                        f"the IQ points of a readout of qudit {qudit} depend on its pulse's "
+                        "peak amplitude, which is not a number where the readout plays: the "
+                        "readout model computes it from constants, float arguments and the "
+                        "answers of earlier calls, for a built-in waveform; its READOUT "
+                        "calibration's amplitude needs it"
+                    )
+                level = 1.0
+            else:
+                level = amplitude / reference if math.isfinite(reference) and reference else 1.0
+            cycles = (
+                signal.window if signal is not None else max(int(round(duration_ns * clock)), 1)
+            )
+            drive = np.full(cycles, level, dtype=np.complex128)
+            offset, window = 0, cycles
+        weights = None if signal is None else signal.weights
+        if weights is None:
+            tau = p["tau"]
+            # A readout's window lasts the calibration's integration time.
+            if math.isfinite(tau) and not (signal is not None and signal.acquired):
+                window = max(int(round(tau * clock)), 1)
+            weights = np.ones(window, dtype=np.complex128)
+        dt = 1.0 / clock
+        theta = p["phase"] - 2 * math.pi * (f - f_r) * p["delay"] * 1e-9
+        # A window of no cycles integrates nothing.
+        scale = (
+            math.sqrt(p["eta"])
+            * complex(math.cos(theta), math.sin(theta))
+            * math.sqrt(p["kappa"])
+            * dt
+            / math.sqrt(window * dt)
+            if window
+            else 0j
+        )
+        sd = math.sqrt(0.5 * float(np.mean(np.abs(weights) ** 2))) if window else 0.0
+        # The field cycle each window sample hears: late by the delay.
+        first = offset - int(round(p["delay"] * clock))
+        # A readout's state is taken at its pulse's end: an integration_ns
+        # longer than the pulse integrates past it. An acquisition's window
+        # is its measurement's.
+        acquired = signal is not None and signal.acquired
+        past = window * dt - duration_ns if not acquired else 0.0
+        response = _Response(
+            scale,
+            sd,
+            offset * dt,
+            past if past > 1e-9 else 0.0,
+            self,
+            (qudit, f - f_r, drive, first, np.conj(weights), dt),
+        )
+        self._responses[key] = response
+        return response
+
+    def _level(
+        self,
+        level: int,
+        qudit: int,
+        detuning_hz: float,
+        drive: np.ndarray,
+        first: int,
+        conj_weights: np.ndarray,
+        dt: float,
+    ) -> tuple[Any, ...]:
+        """For *level*: the integral of the window, its running sums, the
+        field at each cycle boundary, and what a field left over at a cycle
+        adds to the window (``_through``)."""
+        import numpy as np
+
+        p = self._params[qudit]
+        kappa, chi = p["kappa"], p["chi"]
+        lam = complex(kappa / 2, -2 * math.pi * (detuning_hz - (2 * level - 1) * chi) * 1e-9)
+        # Midway, an envelope of 1 holds the calibration's photons.
         epsilon = math.sqrt(p["photons"]) * abs(complex(kappa / 2, -2 * math.pi * chi * 1e-9))
-        tau = p["tau"] if math.isfinite(p["tau"]) else duration_ns
-        detuning = 2 * math.pi * (frequency_hz - f_r - (2 * level - 1) * chi) * 1e-9
-        alpha = epsilon * scale / complex(kappa / 2, -detuning)
-        return complex(math.sqrt(p["eta"] * kappa * tau) * alpha)
+        window = len(conj_weights)
+        cycles = max(first + window, len(drive), 0)
+        u = np.zeros(cycles, dtype=np.complex128)
+        u[: len(drive)] = drive
+        settled = epsilon * u / lam
+        decay = complex(np.exp(-lam * dt))
+        carry = (1 - decay) / (lam * dt)
+        boundary = _settle((1 - decay) * settled, decay)
+        means = settled + (boundary[:-1] - settled) * carry
+        heard = np.zeros(window, dtype=np.complex128)
+        index = np.arange(first, first + window)
+        inside = (index >= 0) & (index < cycles)
+        heard[inside] = means[index[inside]]
+        terms = conj_weights * heard
+        running = np.concatenate(([0.0], np.cumsum(terms)))
+        # left[b]: the window from sample b on, against a field of 1 left at
+        # the cycle sample b hears, decaying at this level's rate.
+        left = _settle(conj_weights[::-1], decay)[::-1] * carry
+        return complex(running[-1]), running, boundary, left, decay, carry, first
+
+    def _segments(
+        self, response: _Response, levels: Sequence[int], times_ns: Sequence[float]
+    ) -> list[tuple[int, int, int, int, complex]]:
+        """The window samples of a qudit at *levels* in turn, changing at
+        *times_ns* after its readout's pulse starts: per level held, the
+        level, the first window sample that hears it and the one after its
+        last, the window sample of the cycle it changed to it at, and the
+        field it then held over the one it drives, which rings down at its
+        rate."""
+        level = levels[0]
+        first = response.level(level)[6]
+        window = len(response.level(level)[1]) - 1
+        found = []
+        s = b = 0
+        held = 0j
+        at = 0
+        for after, t_ns in zip(levels[1:], times_ns, strict=False):
+            cycle = int(t_ns * self._clock)
+            changed = cycle - first
+            if changed >= window:
+                break
+            e = max(changed, 0)
+            found.append((level, s, e, b, held))
+            _, _, boundary, _, decay, *_ = response.level(level)
+            field = boundary[cycle] + (held * decay ** (cycle - at) if held else 0j)
+            held = complex(field - response.level(after)[2][cycle])
+            level, s, b, at = after, e, changed, cycle
+        found.append((level, s, window, b, held))
+        return found
+
+    def _through(
+        self, response: _Response, levels: Sequence[int], times_ns: Sequence[float]
+    ) -> complex:
+        """The noiseless point of a qudit at *levels* in turn, changing at
+        *times_ns* after its readout's pulse starts: at each change the
+        field it held rings towards the field the next level drives."""
+        value = 0j
+        for level, s, e, b, held in self._segments(response, levels, times_ns):
+            if s >= e:
+                continue
+            _, running, _, left, decay, *_ = response.level(level)
+            value += running[e] - running[s]
+            if held:
+                tail = left[e] * decay ** (e - s) if e < len(left) else 0.0
+                value += held * decay ** (s - b) * (left[s] - tail)
+        return response.scale * complex(value)
+
+    def _switched(self, response: _Response, before: int, after: int, t_ns: float) -> complex:
+        """The noiseless point of a qudit at *before* that is at *after* from
+        *t_ns* after its readout's pulse starts (``_through``)."""
+        return self._through(response, (before, after), (t_ns,))
+
+    def center(
+        self,
+        qudit: int,
+        level: int,
+        frequency_hz: float,
+        amplitude: float,
+        duration_ns: float,
+        start_hz: float | None = None,
+        signal: ReadoutSignal | None = None,
+    ) -> complex:
+        """The noiseless integrated IQ point of *level*, read out at the tone
+        *frequency_hz* on a line whose tone started the program at
+        *start_hz*, where a resonator without a ``frequency_hz`` sits (None:
+        at the tone), by *signal* (None: a flat pulse of *amplitude* for
+        *duration_ns*, integrated as a readout's). NaN is a value that is
+        not a number."""
+        response = self._response(qudit, frequency_hz, amplitude, duration_ns, start_hz, signal)
+        return complex(response.scale * response.level(level)[0])
 
     def sample(
         self,
@@ -378,10 +693,33 @@ class IQModel:
         amplitude: float,
         duration_ns: float,
         start_hz: float | None = None,
+        signal: ReadoutSignal | None = None,
     ) -> tuple[float, float]:
         """A noisy point of a readout of *truth*: its true level at the end
         of its window of *duration_ns* and the probabilities that the window
         started at each level (``window_starts``; none: at that level)."""
+        response = self._response(qudit, frequency_hz, amplitude, duration_ns, start_hz, signal)
+        path, times = self._path(rng, qudit, truth, duration_ns, response.past_ns)
+        if times:
+            # The field's time starts with the pulse, before the window.
+            point = self._through(response, path, [response.offset_ns + t for t in times])
+        else:
+            point = response.scale * response.level(path[0])[0]
+        noise = rng.normal(0.0, response.sd, 2)
+        return (point.real + noise[0], point.imag + noise[1])
+
+    def _path(
+        self,
+        rng: np.random.Generator,
+        qudit: int,
+        truth: tuple[int, Sequence[float]],
+        duration_ns: float,
+        past_ns: float,
+    ) -> tuple[list[int], list[float]]:
+        """The levels a readout of *truth* (``sample``) held in turn, from
+        the one its window started at, and the times it changed level at,
+        after the start of its readout of *duration_ns*, whose window lasts
+        *past_ns* past its end."""
         level, starts = truth
         start = level
         if starts and starts[level] < 1.0:
@@ -392,45 +730,29 @@ class IQModel:
                     if u < 0:
                         start = j
                         break
-        point = self.center(qudit, start, frequency_hz, amplitude, duration_ns, start_hz)
-        if self.decay and qudit not in self._still:
-            g, leave = self._ladder(qudit, max(len(starts), level + 1, start + 1, 2))
-            p = self._params[qudit]
-            tau = p["tau"] if math.isfinite(p["tau"]) else duration_ns
-            path = [level]
-            times: list[float] = []
-            if start != level:
-                # The shortest way, one step at a time where every step has
-                # a rate, else at once; its times have the density
-                # exp(-sum of each level's leaving rate times its hold).
-                step = 1 if level > start else -1
-                path = list(range(start, level + step, step))
-                if any(g[b][a] <= 0 for a, b in zip(path, path[1:], strict=False)):
-                    path = [start, level]
-                times = self._change_times(rng, [leave[k] for k in path], duration_ns)
-            elif tau > duration_ns and leave[level] > 0:
-                # Integrated past the readout's end, where the state was taken.
-                times = [duration_ns + rng.exponential(1 / leave[level])]
-                to = [k for k in range(len(leave)) if k != level and g[k][level] > 0]
-                after = (
-                    to[0]
-                    if len(to) == 1
-                    else int(rng.choice(to, p=[g[k][level] / leave[level] for k in to]))
-                )
-                path = [level, after]
-            if times and times[0] < tau:
-                # Each level held from one change to the next, cut at tau.
-                edges = [0.0, *(min(t, tau) for t in times), tau]
-                point = (
-                    sum(
-                        (edges[i + 1] - edges[i])
-                        * self.center(qudit, k, frequency_hz, amplitude, duration_ns, start_hz)
-                        for i, k in enumerate(path)
-                    )
-                    / tau
-                )
-        noise = rng.normal(0.0, math.sqrt(0.5), 2)
-        return (point.real + noise[0], point.imag + noise[1])
+        if not self.decay or qudit in self._still:
+            return [start], []
+        g, leave = self._ladder(qudit, max(len(starts), level + 1, start + 1, 2))
+        if start != level:
+            # The shortest way, one step at a time where every step has a
+            # rate, else at once; its times have the density
+            # exp(-sum of each level's leaving rate times its hold).
+            step = 1 if level > start else -1
+            path = list(range(start, level + step, step))
+            if any(g[b][a] <= 0 for a, b in zip(path, path[1:], strict=False)):
+                path = [start, level]
+            return path, self._change_times(rng, [leave[k] for k in path], duration_ns)
+        if past_ns > 0 and leave[level] > 0:
+            # Integrated past the readout's end, where the state was taken.
+            t = duration_ns + rng.exponential(1 / leave[level])
+            to = [k for k in range(len(leave)) if k != level and g[k][level] > 0]
+            after = (
+                to[0]
+                if len(to) == 1
+                else int(rng.choice(to, p=[g[k][level] / leave[level] for k in to]))
+            )
+            return [level, after], [t]
+        return [level], []
 
     @staticmethod
     def _change_times(

@@ -37,6 +37,7 @@ from ..classical import ClassicalFunction, _NotReadyError
 from ._calls import (
     CallRecord,
     IQModel,
+    ReadoutSignal,
     _answer_values,
     _call_inputs,
     latency_in_time_probability,
@@ -425,16 +426,22 @@ def simulate_tree(
                 raise InvalidValueError(
                     f"{callee}: IQ points are drawn per shot; simulate with shots_count"
                 )
-            drives = {
-                (i + readouts, tuple(it)): (f, a, s)
-                for i, it, f, a, s in current.readout_drives(entries)
+            # Each readout's signal, made the first time a point of it is drawn.
+            drives: dict[tuple[int, tuple[int, ...]], Any] = {
+                (drive[0] + readouts, tuple(drive[1])): drive
+                for drive in current.readout_drives(entries)
             }
 
             def point(key: tuple[int, tuple[int, ...]]) -> tuple[float, float]:
                 _, _, qudit, begin, finish = seen[key]
-                frequency, amplitude, line_start = drives.get(key, (math.nan, math.nan, math.nan))
+                drive = drives.get(key)
+                if drive is None:
+                    drive = drives[key] = (math.nan, math.nan, math.nan, None)
+                elif len(drive) > 4:  # as readout_drives gives it
+                    drive = drives[key] = ReadoutSignal.of(drive)
+                frequency, amplitude, line_start, signal = drive
                 return iq_model.sample(
-                    rng, qudit, truth[key], frequency, amplitude, finish - begin, line_start
+                    rng, qudit, truth[key], frequency, amplitude, finish - begin, line_start, signal
                 )
 
             # Each shot draws its own points; a path that got no shots still
