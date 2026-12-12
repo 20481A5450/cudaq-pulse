@@ -8,7 +8,7 @@ pastes them would run them, and each output block is what the block before
 it prints, line for line, as on a tutorial page. Its map is then held to
 what the section says of it: ``error`` is the average gate fidelity of the
 Pauli errors and the leakage, the composed map is the map of the kernel that
-plays both pulses, and the map of one transmon at three levels takes nine
+drives both pulses, and the map of one transmon at three levels takes nine
 simulations. The page's other blocks are not run here.
 """
 

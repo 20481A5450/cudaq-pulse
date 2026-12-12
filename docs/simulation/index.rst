@@ -101,7 +101,7 @@ minus the average gate fidelity F, with the leakage counted:
 ``second @ first`` is the map of *first* then *second*, on the same qudits
 at the same levels. A map is seen from the program's tones, so the maps of
 kernels run one after the other compose to the map of the whole program:
-two X gates composed are the map of a kernel that plays both pulses, close
+two X gates composed are the map of a kernel that drives both pulses, close
 to the identity.
 
 .. code-block:: python
