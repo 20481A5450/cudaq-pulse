@@ -712,6 +712,17 @@ class QuantumSystem:
     def qudit(self, label: str) -> Qudit:
         """The handle of the qudit labelled *label* (``PhysicalQudit.label``), as in
         ``qs.qudit("D1")``; a ``NotFoundError`` names the labels there are."""
+        if isinstance(label, int) and not isinstance(label, bool):
+            raise InvalidTypeError(
+                f"qs.qudit() takes a label such as 'D1'; for the qudit at index {label} "
+                f"write qs.qudits[{label}]"
+            )
+        if isinstance(label, Qudit):
+            raise InvalidTypeError(
+                f"qs.qudit() takes a label such as 'D1'; {label!r} is already a qudit handle"
+            )
+        if not isinstance(label, str):
+            raise InvalidTypeError(f"qs.qudit() takes a label (str), got {type(label).__name__}")
         qudits = self._description.qudits
         # The empty label is that of a qudit made without one: it names none.
         if label:
@@ -1494,6 +1505,21 @@ def quantum_system(
     the process quantum system, named by ``CUDAQ_PULSE_QUANTUM_SYSTEM`` (``python -m
     cudaq_pulse --quantum-system NAME`` sets it); without one it raises
     ``NoProcessQuantumSystemError``.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        surface = pulse.quantum_system("transmon_surface17")
+        lattice = pulse.quantum_system("transmon_lattice:4")
+        single = pulse.quantum_system(name="single", qudits={0: surface.physical_qudits[0]})
+
+        @pulse.kernel
+        def excite(q):
+            drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
+
+        for system in (surface, lattice, single):
+            program = excite.lower(system.qudits[0])
 
     ``quantum_system(name="chip", qudits={0: PhysicalQudit(...), ...})`` builds
     one: ``qudits`` are its ``PhysicalQudit`` carriers by index, ``couplings``

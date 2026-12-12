@@ -50,6 +50,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of every pulse, wait and tone change, with each window's weights and
   levels. A controller that states `detectors` refuses such a program for
   now: the checks do not count a window's detector lease yet.
+- **An Example for `classical.random_index`.** Its docstring shows a kernel
+  that drives a qudit when the index is 1, simulates it, and prints the two
+  branches, each with probability 1/2, and the value each drew; with
+  `shots_count=`, each shot draws one value instead. A test runs the Example
+  as written (#896).
 - **Waveform values: `load(values=)` and `rebind` take a list of floats for
   a `!pulse.waveform` value argument.** One sample per cycle, put in as
   `pulse.custom_samples`; a definition and a call take waveforms beside
@@ -68,6 +73,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   own derivative); the controller export writes a `derivative` node over
   its waveform, and a complex factor as the `mul` of the waveform and a
   `square` of the factor (no new key).
+- **Export and document `CallRecord` on `cudaq_pulse.runtime.simulate`.**
+  `CallRecord` (the entries of `Branch.calls`) is now exported from
+  `cudaq_pulse.runtime.simulate` and documented on the Simulation API page
+  with descriptions for every field (`function`, `compiled_name`,
+  `start_ns`, `inputs`, `answer`, and `in_time`).
 - **`sample_waveform(node, n, samples_per_cycle, at=...)`: where in its
   period each sample is taken.** `at` is a fraction of the sample period,
   0 (the period's start, as before and the default) to below 1; a backend
@@ -113,6 +123,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   has strength 0, and no line of the program reaches both its qudits, so
   it is off.
 
+- **Examples in the `SimulationResult` and `Branch.answers` docstrings.**
+  `SimulationResult.level_populations`, `SimulationResult.level_population`,
+  `SimulationResult.postselect`, and `Branch.answers` now include runnable
+  `Example::` blocks on the Simulation API page.
 - **An idle fill may drive the coupling line of its qudit.** The fill of
   `pulse.IdleReplacement` may drive a coupling line that reaches its own
   qudit, at the line's tone (`tone=line.tone`), on the terms of a fill
@@ -2036,6 +2050,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   What every program, schedule, export and error says is unchanged. The perf
   gate counts a new case, `first_idle_replacement`: a small job's first
   idle replacement in a process, never warmed.
+- **`examples/03_t1_t2_dissipator.py` asserts what it prints.** Each T1
+  population is within 0.01 of the decay it prints beside it, the Ramsey
+  populations fall towards 0.5 without crossing it and the echo populations
+  rise towards it, so a change that broke the dissipator fails
+  `tests/test_examples.py` instead of only changing the numbers (#900).
 - **An idle replacement traces each fill once per qudit and window length.**
   A fill not aligned at its window's start was traced twice in each window,
   once to learn its length and once to write it, and a window of a length
@@ -2084,6 +2103,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contexts' threads; a load now runs that work in order on the thread that
   calls it, so that it does the same work in every run. What `load` accepts,
   refuses and returns is unchanged.
+- **`SimulationResult.level_populations` and `level_population` raise
+  `pulse.InvalidTypeError` for a qudit or a level of the wrong type.** A
+  string, a float, a bool or any other value that is neither an integer
+  (Python or NumPy) nor a qudit handle was an `InvalidValueError`, like a
+  qudit the result does not model; code that catches `ValueError` for "this
+  qudit is not simulated" could not tell the two apart. A qudit or level of
+  the right type that the result does not have stays an `InvalidValueError`,
+  and every message still names the result's qudits or levels (#886).
 - **`register_quantum_system` refuses a factory that cannot take the text
   after the colon, with `pulse.InvalidTypeError`.** A factory of no arguments
   was accepted and failed only when the system was first asked for, with
@@ -2095,6 +2122,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
+- **`simulate` and `simulate_map` check each option before the program is
+  lowered.** An `integrator` other than `"rk4"` on the CPU backend, which
+  integrates with RK4 and ignored it, raises `InvalidValueError` that says
+  it applies to `backend="gpu"`. A `handlers` that is not a mapping and a
+  `latency_branching` that is not a bool, which ran, raise
+  `InvalidTypeError`, as does an `integrator`, `backend`, `dephasing` or
+  `branches` that is not a string, naming the choices. A negative `seed`
+  raises `InvalidValueError` (it raised `InvalidTypeError`). `simulate_map`
+  checks `backend`, `integrator` and `dephasing` the same way before it
+  lowers the program and runs its simulations (#867).
 - **`backends.get()` and `backends.register()` error messages include actionable
   hints.** `BackendNotFoundError` suggests a close registered or installed
   backend name (`did you mean ...?`) and mentions calling
@@ -2114,6 +2151,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `model_with_decay` reads a `|1>` that decays during the window as 0, as
   before, now as a mixture of row 1 and a certain 0.
 
+- **`qs.qudit()` rejects non-string arguments with `InvalidTypeError`.** Passing
+  an integer index points to `qs.qudits[i]`, passing a `Qudit` handle notes that
+  it is already a handle, and any other non-`str` value names its type instead of
+  searching for it as a label.
 - **A `transmon_lattice` name with a qudit count that is not a whole number
   says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
   or `:four` said the system needs a qudit count; it now says
@@ -2140,6 +2181,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   number a helper's arms returned names it by the call: `the value pick()
   returns from the measurement-conditioned if at line 3`. Kernels without
   such arms trace as before, and do no more work.
+- **`Controller`, `ControlSystem`, and `CompileMetrics` print concise reprs.**
+  `Controller` and `ControlSystem` list only fields whose values differ from
+  their defaults (in field order, with `MappingProxyType` shown as `dict` so
+  plain instances round-trip through `eval`), and `CompileMetrics` prints a
+  single-line summary with two-decimal timings.
 - **A `SimulationResult` prints on one line.** Its `repr` printed the whole
   density matrix, every measurement, every branch and the records, 3,244
   characters over 45 lines for two qudits of three levels. It now prints
