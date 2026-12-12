@@ -25,11 +25,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   definition and the value (`X2__D4.cz.amplitude`), which `rebind` changes
   by that name; a length (an `i64`, or an `f64` the definition waits or
   plays for) is put in, and its `rebind` compiles the kernel again. A float
-  argument of the kernel keeps its name; two calls that give one name
-  different numbers are refused, naming both. A compiled kernel that calls a
-  definition is compiled again for a system with other definitions. New
-  example `transmon/transmon_surface17_flux_cz_call.py`; the calibration
-  guide has a section on it.
+  argument of the kernel keeps its name, also where the definition takes it
+  as a length, and a number computed from it is named after the call; a
+  length is a whole number of cycles. Two calls that give one name different
+  numbers, or one name to two values, are refused, naming both, and so is a
+  call whose value changes with a loop variable. Such a program pickles (as
+  a pickle earlier versions do not read); `rebind_definitions` refuses it,
+  as its calls are written out. A compiled kernel that calls a definition is
+  compiled again for a system with other definitions. New example
+  `transmon/transmon_surface17_flux_cz_call.py`; the calibration guide has a
+  section on it.
 
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
@@ -1802,6 +1807,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   simulator is unchanged.
 
 ### Changed
+
+- **`pulse.load` refuses an `f64` value that sets a length and is not a whole
+  number of cycles.** `values={"g": 12.5}` for a value a definition waits
+  for was truncated to 12 cycles by the definition; it is now refused,
+  naming the value, as a kernel's `call` refuses it. A `rebind` of such a
+  value is checked the same way.
 
 - **A small job's first run in a process does less work.** An idle
   replacement with no control system no longer imports the control

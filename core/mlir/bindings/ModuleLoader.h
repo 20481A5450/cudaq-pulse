@@ -86,8 +86,11 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
 bool setsLength(mlir::Value value, mlir::ModuleOp module);
 
 /// Each call of `module`'s main that passes a function numbers that set a
-/// length in it runs that function's copy timed for them, as load() makes
-/// it (a kernel's calls of definitions by name).
+/// length in it runs that function's copy with those numbers in, timed for
+/// them, as load() makes it when its passes schedule the function (a
+/// kernel's calls of definitions by name): also at the lengths the function
+/// is written with, so that a call whose number is an f64 is one unit of a
+/// known length.
 void retimeCalls(mlir::ModuleOp module);
 
 /// For a `module` whose main function() gave to be scheduled with the

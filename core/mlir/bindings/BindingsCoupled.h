@@ -72,10 +72,11 @@ using CoupledEvent = std::tuple<std::string, int64_t, int64_t,
 
 /// PulseModuleBuilder::build_from_packed for a stream that holds the record
 /// of a coupling line, in the builder's context `context`; `lost` is what
-/// the builder was told to expect lost (expectLost).
+/// the builder was told to expect lost (expectLost); `definitionCalls`,
+/// whether it takes calls of definitions by name (allowDefinitionCalls).
 DecodedModule decodeCoupled(
     const std::shared_ptr<mlir::MLIRContext> &context,
-    const std::vector<int64_t> &lost,
+    const std::vector<int64_t> &lost, bool definitionCalls,
     const nanobind::ndarray<int64_t, nanobind::ndim<1>, nanobind::c_contig>
         &stream,
     double clockGHz, int64_t quditCount,

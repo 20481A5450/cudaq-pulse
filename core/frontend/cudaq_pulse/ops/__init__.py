@@ -323,7 +323,7 @@ def readout(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Meas
     _require_context("readout")
 
 
-def call(name: str, *qudits: Any, **values: Numeric) -> Any:
+def call(name: str, /, *qudits: Any, **values: Numeric) -> Any:
     """Run the calibration definition *name* of the quantum system the
     kernel compiles for, on *qudits*, with its values given by keyword.
 
@@ -339,12 +339,17 @@ def call(name: str, *qudits: Any, **values: Numeric) -> Any:
     a float argument of the kernel. A number is a value of the program,
     named after the qudits, the definition and the value:
     ``"X2__D4.cz.amplitude"``, the qudits' labels joined by ``__``, so
-    ``program.rebind({"X2__D4.cz.amplitude": 0.22})`` changes it. A float
-    argument of the kernel keeps its own name. Two calls that give one name
-    different numbers are refused. A number that sets a length (an ``i64``
-    value, or an ``f64`` one the definition waits or plays for) is put in
-    when the kernel compiles, and a ``rebind`` of it compiles the kernel
-    again.
+    ``program.rebind({"X2__D4.cz.amplitude": 0.22})`` changes it (a qudit
+    without a label by its index, ``q3``). A float argument of the kernel
+    keeps its own name; an int argument is a number the kernel is compiled
+    for, named after the call as a literal is. Two calls that give one name different numbers are
+    refused, and so is one name for two values (of other definitions, values
+    or qudits), naming both calls. A number that sets a length (an ``i64``
+    value, or an ``f64`` one the definition waits or plays for) is a whole
+    number of cycles from 1 to 2**53, put in when the kernel compiles: a
+    ``rebind`` of it, or of a float argument given as one, compiles the
+    kernel again. Every keyword is a value of the definition, ``tone`` and
+    ``name`` too.
 
     Example::
 
@@ -883,3 +888,10 @@ def wf_neg(waveform: Waveform) -> Waveform:
         Negated waveform ``-waveform``.
     """
     return _require_context("wf_neg")
+
+
+# The ops the tracer has no row for, by function, to their names
+# (kernel/_emitter.py, _load_pulse_functions): get_coupling_line, which
+# kernel/_coupling.py traces, and call, which kernel/_definition_calls.py
+# traces.
+_WITHOUT_ROWS = {get_coupling_line: "get_coupling_line", call: "call"}

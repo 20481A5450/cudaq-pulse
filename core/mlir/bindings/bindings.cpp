@@ -31,6 +31,7 @@
 #include <string>
 #include <thread>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 
 #include "llvm/ADT/StringMap.h"
@@ -63,9 +64,12 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ExecutionEngine/Orc/Mangling.h"
 #include "llvm/Support/TargetSelect.h"
 #include "llvm/Support/ThreadPool.h"
@@ -259,6 +263,21 @@ constexpr int kOpLoopPeriod = 54;
 // A kernel's call of a definition of the quantum system by name (a pulse.call
 // of the definition's name, resolved after the module is built).
 constexpr int kOpCallDefinition = 59;
+// What build_from_packed says of such a call unless it was asked to build
+// one (PulseModuleBuilder::allowDefinitionCalls).
+constexpr char kDefinitionCallsRefused[] = "packed: calls definitions by name";
+// How a pickled module of a kernel whose calls were written out states the
+// schedule they were placed by: policy;drives;readouts;latency;penalty.
+constexpr char kWrittenCalls[] = "pulse.written-calls=";
+// What serialize() notes of a kernel's module whose calls are not written
+// out yet (a compile left its schedule to each call's values): a read-back
+// module writes them out when it is scheduled, as this one does.
+constexpr char kKernelCalls[] = "pulse.kernel-calls";
+// A module whose source holds a kernel's calls not written out
+// (sourceCalls_); kCallSource: the source written is the module before its
+// calls were written out, and the module has no other (callSource_).
+constexpr char kSourceCalls[] = "pulse.source-calls";
+constexpr char kCallSource[] = "pulse.call-source";
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
@@ -744,6 +763,17 @@ unknownValue(const llvm::DenseMap<int64_t, MixedResult> &mixed, int64_t vid) {
     rejectArms(lost->second);
   throw std::runtime_error("packed: SSA value not found for vid=" +
                            std::to_string(vid));
+}
+
+/// Whether the `len` packed words at `d` hold a record with `opcode`.
+inline bool holdsRecord(const int64_t *d, size_t len, int64_t opcode) {
+  for (size_t cur = 0; cur < len;) {
+    const RecordHeader header = readRecordHeader(d, cur, len);
+    if (header.opcode == opcode)
+      return true;
+    cur += header.headerWords + static_cast<size_t>(header.plen);
+  }
+  return false;
 }
 
 #if PULSE_BINDINGS_COUPLED
@@ -4361,6 +4391,12 @@ public:
     result.rewrites_ = rewrites_;
     if (source_)
       result.source_ = resolve(*source_);
+    result.sourceCalls_ = sourceCalls_ && !callSource_;
+    if (callSource_ && !source_) [[unlikely]] {
+      result.callSource_ = std::make_shared<CallSource>();
+      result.callSource_->module = resolve(source());
+      result.sourceCalls_ = true;
+    }
     return result;
   }
 
@@ -4387,7 +4423,28 @@ public:
     std::vector<std::string> rewrites;
     for (const pulse::RewriteStage *stage : rewrites_)
       rewrites.push_back(stage->argument.str());
-    return {write(*module_), source_ ? write(*source_) : std::string(),
+    // A kernel's calls written out (schedule()): its schedule stands, and a
+    // read-back module puts its values into a copy of it, as this one does;
+    // only while the module is the one that schedule placed.
+    if (writtenCalls_ && keptState_ && keptState_->scheduledAs &&
+        keptState_->scheduledAs->version == version_.load()) [[unlikely]] {
+      const ScheduledAs &as = *keptState_->scheduledAs;
+      rewrites.push_back(std::string(kWrittenCalls) + as.schedule + ";" +
+                         std::to_string(as.maxDrives) + ";" +
+                         std::to_string(as.maxReadouts) + ";" +
+                         std::to_string(as.readoutLatency) + ";" +
+                         std::to_string(as.switchPenalty));
+    }
+    if (kernelCalls_) [[unlikely]]
+      rewrites.push_back(kKernelCalls);
+    // A module whose calls were written out keeps the module before, in
+    // the place of a source it has not got.
+    if (sourceCalls_) [[unlikely]]
+      rewrites.push_back(source_ ? kSourceCalls : kCallSource);
+    return {write(*module_),
+            source_       ? write(*source_)
+            : callSource_ ? write(source())
+                          : std::string(),
             runTime_, std::move(rewrites)};
   }
 
@@ -4438,48 +4495,81 @@ public:
       // The schedule passes do not place a call under a controller's
       // longest program: in a function the loader gave, whose calls are
       // written out below, the program is checked against it once they are.
-      mlir::Attribute limits;
-      if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
-          main && main->hasAttr("pulse.loaded_entry"))
-        limits = (*module_)->removeAttr("pulse.program_limits");
-      scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
-                        switchPenalty);
-      verified();
-      if (keepPlaced) {
-        // With the limits on it, as the program this module becomes has
-        // them: a module written out of it has them too.
-        placed.emplace(ctx_,
-                       mlir::OwningOpRef<mlir::ModuleOp>(module_->clone()));
-        if (limits)
-          (*placed->module_)->setAttr("pulse.program_limits", limits);
-        placed->verified();
+      // A kernel's module whose schedule fails is left as it was before
+      // it, its calls not written out: a call of it with its values
+      // (specialize) schedules that.
+      const bool kernel = kernelCalls_;
+      mlir::OwningOpRef<mlir::ModuleOp> before;
+      if (kernel)
+        before = module_->clone();
+      try {
+        mlir::Attribute limits;
+        if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main");
+            main && main->hasAttr("pulse.loaded_entry"))
+          limits = (*module_)->removeAttr("pulse.program_limits");
+        scheduleWithCalls(policy, maxDrives, maxReadouts, readoutLatency,
+                          switchPenalty);
+        verified();
+        if (keepPlaced) {
+          // With the limits on it, as the program this module becomes has
+          // them: a module written out of it has them too.
+          placed.emplace(ctx_,
+                         mlir::OwningOpRef<mlir::ModuleOp>(module_->clone()));
+          if (limits)
+            (*placed->module_)->setAttr("pulse.program_limits", limits);
+          placed->verified();
+        }
+        // A function the loader gave to be scheduled: its calls are written
+        // out now that they are placed, and the functions they run taken
+        // away (loader::writeCalls).
+        if (cudaq_pulse::loader::writeCalls(ctx_.get(), *module_)) {
+          changed();
+          programs_.clear();
+          noteCalls();
+        }
+        // A kernel's calls of definitions (resolve_definitions), written
+        // out: the schedule stands, and values are put into a copy of it.
+        if (kernel) {
+          // Which tone changes no drive or readout takes, decided on the
+          // calls written out, as load() decides it; then verified as
+          // load() verifies a schedule.
+          pulse::markFrameUpdates(*module_);
+          mlir::PassManager verify(ctx_.get());
+          verify.addPass(pulse::createPulseVerifyPass());
+          runPipelineVerifyingOnce(verify, *module_,
+                                   "pulse verification failed", false);
+        }
+        if (limits) {
+          (*module_)->setAttr("pulse.program_limits", limits);
+          check_program_limits(readoutLatency);
+        }
+      } catch (const std::invalid_argument &error) {
+        if (!kernel)
+          throw;
+        restoreCalls(std::move(before));
+        throw std::invalid_argument(kernelWording(error.what()));
+      } catch (...) {
+        if (kernel)
+          restoreCalls(std::move(before));
+        throw;
       }
-      // A function the loader gave to be scheduled: its calls are written
-      // out now that they are placed, and the functions they run taken
-      // away (loader::writeCalls).
-      if (cudaq_pulse::loader::writeCalls(ctx_.get(), *module_)) {
-        changed();
-        programs_.clear();
-        noteCalls();
-      }
-      // A kernel's calls of definitions (resolve_definitions), written out:
-      // the schedule stands, and values are put into a copy of it.
-      if (kernelCalls_) {
+      if (kernel) {
         kernelCalls_ = false;
-        // Which tone changes no drive or readout takes, decided on the
-        // calls written out, as load() decides it; then verified as load()
-        // verifies a schedule.
-        pulse::markFrameUpdates(*module_);
-        mlir::PassManager verify(ctx_.get());
-        verify.addPass(pulse::createPulseVerifyPass());
-        runPipelineVerifyingOnce(verify, *module_, "pulse verification failed",
-                                 false);
         noteScheduledAs(policy, maxDrives, maxReadouts, readoutLatency,
                         switchPenalty);
-      }
-      if (limits) {
-        (*module_)->setAttr("pulse.program_limits", limits);
-        check_program_limits(readoutLatency);
+        writtenCalls_ = true;
+        // What specialize() schedules this module again from: the module
+        // before this schedule, its calls not written out (source()),
+        // placed and written out again as here. Written out, a definition's
+        // operations would each be placed on their own.
+        if (!source_) {
+          // Kept as bytecode, a fraction of the module's size in memory,
+          // and read back when it is first scheduled again.
+          callSource_ = std::make_shared<CallSource>();
+          callSource_->bytes = bytecodeOf(*before);
+          callValues_.reset();
+        }
+        sourceCalls_ = true;
       }
       return placed;
     }
@@ -4631,6 +4721,37 @@ public:
   /// schedule() of a module that holds pulse.call ops: the schedule pass
   /// runs on the module, where it places each call by the function it
   /// runs; then the passes runSchedule() runs after it.
+  /// The module of a kernel's calls as it was before a schedule that
+  /// failed (`before`), its calls not written out.
+  void restoreCalls(mlir::OwningOpRef<mlir::ModuleOp> before) {
+    module_ = std::move(before);
+    changed();
+    programs_.clear();
+    noteCalls();
+    kernelCalls_ = true;
+    writtenCalls_ = false;
+  }
+
+  /// What writing a kernel's calls out says, as a kernel's: "load: main
+  /// calls x.1d093cdc ..." is "the kernel calls x ...".
+  static std::string kernelWording(llvm::StringRef said) {
+    constexpr llvm::StringLiteral loaded = "load: main calls ";
+    if (!said.consume_front(loaded))
+      return said.str();
+    auto [callee, rest] = said.split(' ');
+    // A definition's callee is named <definition>.<8 hex digits>, a copy
+    // of it after that.
+    size_t dot = callee.find('.');
+    while (dot != llvm::StringRef::npos) {
+      llvm::StringRef hex = callee.substr(dot + 1, 8);
+      if (hex.size() == 8 && llvm::all_of(hex, llvm::isHexDigit))
+        break;
+      dot = callee.find('.', dot + 1);
+    }
+    return "the kernel calls " + callee.take_front(dot).str() + " " +
+           rest.str();
+  }
+
   void scheduleWithCalls(const std::string &policy, int64_t maxDrives,
                          int64_t maxReadouts, int64_t readoutLatency,
                          int64_t switchPenalty) {
@@ -5915,7 +6036,63 @@ public:
   /// are computed from; a qref argument stands for its qudit's native
   /// frequency (see nativeOffset).
   std::vector<ControllerWalk::Dependencies> controller_dependencies() {
-    return std::move(trackedWalk()->dependencies);
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return withCallsInlined(
+        [&] { return std::move(trackedWalk()->dependencies); });
+  }
+
+  /// `walk()` on this module, or, for a kernel's module whose calls are not
+  /// written out yet (its schedule waits for each call's values), on a copy
+  /// with each call's function written in at the call: what a call of it
+  /// exports, in that order. The caller holds the module's lock.
+  template <typename Walk>
+  std::invoke_result_t<Walk> withCallsInlined(Walk walk) {
+    if (!kernelCalls_ || !shape_.calls) [[likely]]
+      return walk();
+    mlir::OwningOpRef<mlir::ModuleOp> inlined = module_->clone();
+    inlineCalls(*inlined);
+    std::swap(module_, inlined);
+    auto restore = llvm::make_scope_exit([&] { std::swap(module_, inlined); });
+    return walk();
+  }
+
+  /// Each pulse.call of `main` in `module` replaced by the body of the
+  /// function it runs, its arguments the call's operands.
+  static void inlineCalls(mlir::ModuleOp module) {
+    auto main = module.lookupSymbol<mlir::func::FuncOp>("main");
+    if (!main)
+      return;
+    llvm::SetVector<mlir::Operation *> callees;
+    for (bool found = true; found;) {
+      llvm::SmallVector<pulse::CallOp> calls;
+      main.walk([&](pulse::CallOp call) { calls.push_back(call); });
+      found = false;
+      for (pulse::CallOp call : calls) {
+        auto callee =
+            module.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr());
+        if (!callee || callee.getBody().getBlocks().size() != 1)
+          continue;
+        callees.insert(callee);
+        mlir::Block &body = callee.getBody().front();
+        mlir::IRMapping mapping;
+        for (auto [argument, operand] :
+             llvm::zip(body.getArguments(), call->getOperands()))
+          mapping.map(argument, operand);
+        mlir::OpBuilder at(call);
+        for (mlir::Operation &op : body.without_terminator())
+          at.clone(op, mapping);
+        mlir::Operation *ret = body.getTerminator();
+        for (auto [result, returned] :
+             llvm::zip(call->getResults(), ret->getOperands()))
+          result.replaceAllUsesWith(mapping.lookupOrDefault(returned));
+        call->erase();
+        found = true;
+      }
+    }
+    // The functions the calls ran, which a walk of the module would read
+    // as programs of their own.
+    for (mlir::Operation *callee : callees)
+      callee->erase();
   }
 
   /// For each event of controller_program(), not rolled, in the same order,
@@ -5952,6 +6129,12 @@ public:
   /// the module of a call's values, the events match where loops roll alike.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_rolled_dependencies() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return withCallsInlined([&] { return rolledDependencies(); });
+  }
+
+  std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+  rolledDependencies() {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Rolled);
     walk.runTime = runTime_;
     walk.track = true;
@@ -6298,7 +6481,7 @@ public:
   std::vector<std::vector<std::string>> parameter_roles() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::vector<std::vector<std::string>> out;
-    auto func = source().lookupSymbol<mlir::func::FuncOp>("main");
+    auto func = writtenSource().lookupSymbol<mlir::func::FuncOp>("main");
     if (!func || func.getBody().empty())
       return out;
     static const std::map<std::string, std::set<unsigned>> amplitudes = {
@@ -6628,8 +6811,8 @@ public:
     result.saysCouplingLines_ = saysCouplingLines_;
     result.rewrites_ = rewrites_;
     result.keepSource();
-    runSchedule(*result.module_, false, policy, maxDrives, maxReadouts,
-                readoutLatency, switchPenalty, "simulation: scheduling failed");
+    scheduleAgain(result, false, policy, maxDrives, maxReadouts, readoutLatency,
+                  switchPenalty, "simulation: scheduling failed");
     result.verified();
     result.simulation_ = true;
     return result;
@@ -6695,6 +6878,115 @@ public:
     return result;
   }
 
+  /// with_holds() of a kernel's module whose calls were written out: from
+  /// source(), its calls not written out. Each drive, readout and frame
+  /// change of main is numbered in walk order, and each call takes the
+  /// numbers of the ones its function holds, in their order there
+  /// (pulse.op_local), which the operations it writes out carry (call
+  /// expansion): the numbers the written-out program has. A call is held
+  /// back whole, by the most any of its numbers is held, so that its
+  /// operations keep their places in it; no operation moves earlier.
+  [[gnu::cold, gnu::noinline]] PulseModule
+  withHeldCalls(const std::map<int64_t, int64_t> &holds,
+                const std::string &policy, int64_t maxDrives,
+                int64_t maxReadouts, int64_t readoutLatency,
+                int64_t switchPenalty) {
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
+    auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto numbered = [](mlir::Operation *op) {
+      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::ShiftPhaseOp,
+                       pulse::SetPhaseOp, pulse::ShiftFrequencyOp,
+                       pulse::SetFrequencyOp>(op);
+    };
+    // By function, how many numbered operations it holds, each marked with
+    // its place.
+    llvm::DenseMap<mlir::Operation *, int64_t> counts;
+    auto countOf = [&](mlir::func::FuncOp callee) {
+      auto [found, added] = counts.try_emplace(callee.getOperation(), 0);
+      if (added)
+        callee.walk([&](mlir::Operation *op) {
+          if (numbered(op))
+            op->setAttr("pulse.op_local",
+                        mlir::IntegerAttr::get(i64, found->second++));
+        });
+      return found->second;
+    };
+    auto heldBy = [&](int64_t id) {
+      auto hold = holds.find(id);
+      return hold != holds.end() ? hold->second : 0;
+    };
+    auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
+    mlir::SymbolTable symbols(*copy);
+    int64_t next = 0;
+    std::map<int64_t, int64_t> own;
+    std::vector<int64_t> spans;
+    main.walk([&](mlir::Operation *op) {
+      if (auto call = mlir::dyn_cast<pulse::CallOp>(op)) {
+        auto callee = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+        int64_t count = callee ? countOf(callee) : 0;
+        int64_t most = 0;
+        llvm::SmallVector<int64_t> locals;
+        for (int64_t id = next; id < next + count; ++id) {
+          locals.push_back(heldBy(id));
+          most = std::max(most, locals.back());
+        }
+        // A change the schedule writes in place (writeChangesInPlace) is
+        // held back on its own.
+        if (most > 0)
+          call->setAttr("pulse.local_holds",
+                        mlir::DenseI64ArrayAttr::get(ctx_.get(), locals));
+        else
+          call->removeAttr("pulse.local_holds");
+        call->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, next));
+        spans.push_back(next);
+        spans.push_back(count);
+        if (most > 0)
+          call->setAttr("pulse.hold_cycles", mlir::IntegerAttr::get(i64, most));
+        else
+          call->removeAttr("pulse.hold_cycles");
+        next += count;
+        return;
+      }
+      if (!numbered(op))
+        return;
+      int64_t id = next++;
+      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      int64_t hold = heldBy(id);
+      if (hold != 0)
+        own[id] = hold;
+      if (hold > 0)
+        op->setAttr("pulse.hold_cycles", mlir::IntegerAttr::get(i64, hold));
+      else
+        op->removeAttr("pulse.hold_cycles");
+    });
+    // A drive or readout of main moved ahead (a negative number); a call
+    // is not.
+    bool ahead = cudaq_pulse::waitAfterHeld(*copy, own);
+    PulseModule result(ctx_, std::move(copy));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.rewrites_ = rewrites_;
+    result.runTime_ = runTime_;
+    result.keepSource();
+    result.heldCalls_ = std::move(spans);
+    scheduleAgain(result, true, policy, maxDrives, maxReadouts, readoutLatency,
+                  switchPenalty, "pulse scheduling failed");
+    if (ahead) {
+      cudaq_pulse::dropSpacingWaits(*result.module_);
+      if (result.source_)
+        cudaq_pulse::dropSpacingWaits(*result.source_);
+    }
+    // The numbers of a call's changes the schedule wrote in place: held
+    // each on its own, not with the call.
+    (*result.module_)->walk([&](mlir::Operation *op) {
+      if (op->hasAttr("pulse.in_place"))
+        if (auto id = op->getAttrOfType<mlir::IntegerAttr>("pulse.op_id"))
+          result.inPlace_.push_back(id.getInt());
+    });
+    result.verified();
+    return result;
+  }
+
   /// This module scheduled again from its module before scheduling, each
   /// drive, readout and frame change numbered in walk order
   /// (`pulse.op_id`, which controller_program() gives with `ids`) and held
@@ -6703,11 +6995,22 @@ public:
   /// number moves a drive or a readout ahead instead: a wait after it
   /// places it (waitAfterHeld) and is removed once the module is scheduled
   /// (dropSpacingWaits).
+  /// Of each call with_holds held back whole, the number of its first
+  /// operation and how many it has, flat; empty for a module without calls.
+  const std::vector<int64_t> &held_calls() const { return heldCalls_; }
+
+  /// Of the numbers held_calls() spans, those of a call's changes written in
+  /// place before the schedule (each held on its own).
+  const std::vector<int64_t> &written_in_place() const { return inPlace_; }
+
   PulseModule with_holds(const std::map<int64_t, int64_t> &holds,
                          const std::string &policy, int64_t maxDrives,
                          int64_t maxReadouts, int64_t readoutLatency,
                          int64_t switchPenalty) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (sourceCalls_) [[unlikely]]
+      return withHeldCalls(holds, policy, maxDrives, maxReadouts,
+                           readoutLatency, switchPenalty);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
     int64_t next = 0;
@@ -6847,7 +7150,7 @@ public:
               bindInWindow(index, values, *path, policy, maxDrives, maxReadouts,
                            readoutLatency, switchPenalty))
         return std::move(*window);
-    bool unscheduled = static_cast<bool>(source_);
+    bool unscheduled = source_ || callSource_;
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     classical::SubmitOp found;
     int64_t seen = 0;
@@ -6880,6 +7183,11 @@ public:
     PulseModule result(ctx_, std::move(copy));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
+    if (sourceCalls_) [[unlikely]] {
+      // Its calls not written out (source()): placed and written out again.
+      result.kernelCalls_ = true;
+      result.shape_.calls = true;
+    }
     if (rebound || unscheduled)
       result.schedule(policy, maxDrives, maxReadouts, readoutLatency,
                       switchPenalty);
@@ -7605,8 +7913,8 @@ public:
     if (specialized_.ops.load() >= 0)
       return;
     int64_t ops = 0;
-    source().walk([&](mlir::Operation *) { ++ops; });
-    specialized_.frameChanges = pulse::hasFrameChangeWork(source());
+    writtenSource().walk([&](mlir::Operation *) { ++ops; });
+    specialized_.frameChanges = pulse::hasFrameChangeWork(writtenSource());
     specialized_.slotLines.clear();
     specialized_.listedLines.clear();
     auto note = [](llvm::SmallVector<uint8_t> &table, int64_t at,
@@ -7775,8 +8083,8 @@ public:
       result.runTime_ = runTime_;
       result.keepSource();
       try {
-        runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
-                    readoutLatency, switchPenalty, "pulse scheduling failed");
+        scheduleAgain(result, true, policy, maxDrives, maxReadouts,
+                      readoutLatency, switchPenalty, "pulse scheduling failed");
       } catch (const std::runtime_error &error) {
         pulse::rethrowPastProgramLimit(error);
       }
@@ -7789,8 +8097,10 @@ public:
     PulseModule result(ctx_, std::move(owning));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
+    bindCallSource(result, slots, true);
     if (source_) {
       result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
+      result.sourceCalls_ = sourceCalls_ && !callSource_;
       bindSlots(*result.source_, slots);
       dropQrefArguments(*result.source_);
     }
@@ -7874,6 +8184,7 @@ public:
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
+    shareCallSource(result, f64_args, {});
     if (verified_ == version_.load())
       result.verified();
     return result;
@@ -7907,8 +8218,10 @@ public:
       result.shape_ = shape_;
       result.saysCouplingLines_ = saysCouplingLines_;
       if (!listed) {
+        bindCallSource(result, slots, false);
         if (source_) {
           result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
+          result.sourceCalls_ = sourceCalls_ && !callSource_;
           bindSlots(*result.source_, slots);
           dropArguments(*result.source_);
         }
@@ -7917,10 +8230,10 @@ public:
       result.runTime_ = runTime_;
       result.keepSource();
       try {
-        runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
-                    readoutLatency, switchPenalty,
-                    "specialize: pass pipeline failed",
-                    specialized_.frameChanges, verifyEverything());
+        scheduleAgain(result, true, schedule, maxDrives, maxReadouts,
+                      readoutLatency, switchPenalty,
+                      "specialize: pass pipeline failed",
+                      specialized_.frameChanges, verifyEverything());
       } catch (const std::runtime_error &error) {
         pulse::rethrowPastProgramLimit(error);
       }
@@ -8005,8 +8318,10 @@ public:
     result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
     if (scheduled) {
+      shareCallSource(result, f64_args, i64_args);
       if (source_) {
         result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
+        result.sourceCalls_ = sourceCalls_ && !callSource_;
         if (placed)
           bindSlots(*result.source_, slots);
       }
@@ -8017,10 +8332,22 @@ public:
         positiveZeros(funcOp);
       result.keepSource();
       try {
-        runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
-                    readoutLatency, switchPenalty,
-                    "specialize: pass pipeline failed",
-                    specialized_.frameChanges, verifyEverything());
+        if (shape_.calls || sourceCalls_) [[unlikely]] {
+          // A kernel's calls of definitions in a module its compile did not
+          // schedule (a length a float argument sets), or in the module
+          // before its compile wrote them out (sourceCalls_): placed and
+          // written out as schedule() places them, as a compile with these
+          // values does.
+          result.kernelCalls_ = kernelCalls_ || sourceCalls_;
+          result.shape_.calls = true;
+          result.schedule(schedule, maxDrives, maxReadouts, readoutLatency,
+                          switchPenalty);
+        } else {
+          runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
+                      readoutLatency, switchPenalty,
+                      "specialize: pass pipeline failed",
+                      specialized_.frameChanges, verifyEverything());
+        }
       } catch (const std::runtime_error &error) {
         // Values that take the schedule past a controller's longest program
         // are what is wrong: an error of the values.
@@ -8552,7 +8879,9 @@ private:
     last.values = false;
     last.folds = false;
     last.callTaken = false;
-    auto main = source().lookupSymbol<mlir::func::FuncOp>("main");
+    // The written-out module: a float argument reaches the operations a
+    // call wrote out there, not the call.
+    auto main = writtenSource().lookupSymbol<mlir::func::FuncOp>("main");
     if (!main || main.getBody().empty())
       return;
     for (mlir::Type type : main.getArgumentTypes())
@@ -8677,10 +9006,10 @@ private:
     result.keptState().kept = true;
     result.keepSource();
     try {
-      runSchedule(*result.module_, true, schedule, maxDrives, maxReadouts,
-                  readoutLatency, switchPenalty,
-                  "specialize: pass pipeline failed", specialized_.frameChanges,
-                  verifyEverything());
+      scheduleAgain(result, true, schedule, maxDrives, maxReadouts,
+                    readoutLatency, switchPenalty,
+                    "specialize: pass pipeline failed",
+                    specialized_.frameChanges, verifyEverything());
     } catch (const std::runtime_error &error) {
       pulse::rethrowPastProgramLimit(error);
     }
@@ -9563,7 +9892,134 @@ private:
 
   /// What a module scheduled again starts from: the module before it was
   /// scheduled, if it had blocks, else the module.
-  mlir::ModuleOp source() { return source_ ? *source_ : *module_; }
+  /// For a kernel's module whose calls schedule() wrote out, the module
+  /// before it did (callSource_, or source_ with its blocks), its calls not
+  /// written out: what is scheduled again places them again, through
+  /// scheduleAgain(), so that each definition is placed whole.
+  mlir::ModuleOp source() {
+    if (callSource_) [[unlikely]] {
+      if (callValues_)
+        putCallValues();
+      return callSource_->of(ctx_.get());
+    }
+    return source_ ? *source_ : *module_;
+  }
+
+  /// A kernel's module before its calls were written out: its bytecode,
+  /// read back once (of()), and shared by the modules made from the one
+  /// that kept it.
+  struct CallSource {
+    std::mutex lock;
+    std::string bytes;
+    mlir::OwningOpRef<mlir::ModuleOp> module;
+
+    mlir::ModuleOp of(mlir::MLIRContext *context) {
+      std::lock_guard<std::mutex> guard(lock);
+      if (!module)
+        module = parseModule(bytes, context,
+                             "cannot read the module before its calls");
+      return *module;
+    }
+  };
+
+  static std::string bytecodeOf(mlir::ModuleOp module) {
+    std::string bytes;
+    llvm::raw_string_ostream os(bytes);
+    if (mlir::failed(mlir::writeBytecodeToFile(
+            module, os,
+            mlir::BytecodeWriterConfig(cudaq_pulse::kBytecodeProducer))))
+      throw std::runtime_error("cannot write the module as bytecode");
+    return bytes;
+  }
+
+  /// callSource_ with the values of callValues_ put in for main's float
+  /// and int arguments, in order, as this module's: a copy of its own,
+  /// made when first asked for.
+  [[gnu::cold, gnu::noinline]] void putCallValues() {
+    auto copy =
+        mlir::OwningOpRef<mlir::ModuleOp>(callSource_->of(ctx_.get()).clone());
+    auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
+    mlir::Block &entry = main.getBody().front();
+    mlir::OpBuilder builder(ctx_.get());
+    builder.setInsertionPointToStart(&entry);
+    size_t f = 0, n = 0;
+    const auto &[floats, ints] = *callValues_;
+    for (mlir::BlockArgument arg : entry.getArguments()) {
+      if (mlir::isa<pulse::QuditType>(arg.getType()))
+        continue;
+      mlir::Value constant;
+      if (arg.getType().isInteger(64) && n < ints.size())
+        constant = mlir::arith::ConstantIntOp::create(builder, main.getLoc(),
+                                                      ints[n++], 64);
+      else if (mlir::isa<mlir::FloatType>(arg.getType()) && f < floats.size())
+        constant = mlir::arith::ConstantFloatOp::create(
+            builder, main.getLoc(), builder.getF64Type(),
+            llvm::APFloat(floats[f++]));
+      if (constant)
+        arg.replaceAllUsesWith(constant);
+    }
+    dropArguments(main);
+    callSource_ = std::make_shared<CallSource>();
+    callSource_->module = std::move(copy);
+    callValues_.reset();
+  }
+
+  /// `result`, made from this module with its schedule as it stands and
+  /// `floats` and `ints` put in, schedules again from this module's
+  /// source() with them: shared, the values put in when it is asked for.
+  void shareCallSource(PulseModule &result, const std::vector<double> &floats,
+                       const std::vector<int64_t> &ints) {
+    if (!callSource_ || source_) [[likely]]
+      return;
+    if (callValues_)
+      putCallValues();
+    result.callSource_ = callSource_;
+    result.callValues_ = std::make_shared<
+        const std::pair<std::vector<double>, std::vector<int64_t>>>(floats,
+                                                                    ints);
+    result.sourceCalls_ = true;
+  }
+
+  /// `result`, made from this module with its schedule as it stands and
+  /// `slots` bound, schedules again from source() with them bound.
+  void bindCallSource(PulseModule &result, const Slots &slots, bool qrefs) {
+    if (!callSource_ || source_) [[likely]]
+      return;
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
+    bindSlots(*copy, slots);
+    if (qrefs)
+      dropQrefArguments(*copy);
+    else
+      dropArguments(*copy);
+    result.callSource_ = std::make_shared<CallSource>();
+    result.callSource_->module = std::move(copy);
+    result.sourceCalls_ = true;
+  }
+
+  /// The module with its calls written out (what source() was before
+  /// sourceCalls_): read for what its operations take (readLengths,
+  /// parameter_roles), never scheduled again.
+  mlir::ModuleOp writtenSource() { return source_ ? *source_ : *module_; }
+
+  /// Schedule `result`, made from source(), again: a kernel's calls not
+  /// written out (sourceCalls_) are placed and written out as schedule()
+  /// does; otherwise the schedule passes run on it (runSchedule).
+  void scheduleAgain(PulseModule &result, bool checkCalls,
+                     const std::string &policy, int64_t maxDrives,
+                     int64_t maxReadouts, int64_t readoutLatency,
+                     int64_t switchPenalty, const std::string &what,
+                     std::optional<bool> frameChanges = std::nullopt,
+                     bool verify = true) {
+    if (sourceCalls_) [[unlikely]] {
+      result.kernelCalls_ = true;
+      result.shape_.calls = true;
+      result.schedule(policy, maxDrives, maxReadouts, readoutLatency,
+                      switchPenalty);
+      return;
+    }
+    runSchedule(*result.module_, checkCalls, policy, maxDrives, maxReadouts,
+                readoutLatency, switchPenalty, what, frameChanges, verify);
+  }
 
   /// Keep a copy of the module before it is scheduled, its uses in their
   /// order, when it is compiled for line delays (keep_unscheduled): a
@@ -9679,6 +10135,12 @@ private:
                             std::vector<std::pair<bool, bool>>>>
       pendingDefinitions_;
   bool kernelCalls_ = false;
+  // Whether schedule() wrote a kernel's calls out: serialize() keeps the
+  // schedule it recorded (kWrittenCalls).
+  bool writtenCalls_ = false;
+  // Whether source() holds a kernel's calls not written out
+  // (schedule()): specialize() places and writes them out again.
+  bool sourceCalls_ = false;
   // What the readers ask of the module before they walk it, copied with
   // it. `loops`: false only for a module built from a program with no
   // loop, whose event_tree() is its events(). `calls`: whether it holds
@@ -9710,6 +10172,17 @@ private:
   // The module before scheduling, while it has schedule blocks (see
   // keepSource).
   mlir::OwningOpRef<mlir::ModuleOp> source_;
+  // A kernel's module before schedule() wrote its calls out, where it has
+  // no source_ (which then holds them): source().
+  std::shared_ptr<CallSource> callSource_;
+  // The calls with_holds held back whole: of each, the number of its first
+  // operation and how many it has (withHeldCalls).
+  std::vector<int64_t> heldCalls_;
+  std::vector<int64_t> inPlace_;
+  // Values a module made from another puts into its callSource_, shared
+  // with that one, when it is first asked for (putCallValues).
+  std::shared_ptr<const std::pair<std::vector<double>, std::vector<int64_t>>>
+      callValues_;
   // The module before scheduling, its uses in their order, for a module
   // compiled for line delays (see keepUnscheduled): what with_line_delays
   // schedules again.
@@ -10335,6 +10808,16 @@ public:
     lostLines_ = std::move(results);
   }
 
+  /// Builds a trace that calls definitions by name (kOpCallDefinition);
+  /// without it, build_from_packed refuses such a call with
+  /// kDefinitionCallsRefused, which compile() takes as the sign to build
+  /// the module that way (kernel/_definition_calls.py), so a kernel without
+  /// a call pays nothing for them.
+  void allowDefinitionCalls() {
+    std::lock_guard<std::mutex> guard(lock_);
+    definitionCalls_ = true;
+  }
+
 #if PULSE_BINDINGS_COUPLED
   /// A builder in the context of the builder that asked (BindingsCoupled.h).
   explicit PulseModuleBuilder(std::shared_ptr<mlir::MLIRContext> context)
@@ -10381,8 +10864,9 @@ public:
           SimulationContextPool::acquire(static_cast<int64_t>(stream.shape(0)));
     cudaq_pulse::CoupledFailure failure;
     cudaq_pulse::DecodedModule decoded = cudaq_pulse::decodeCoupled(
-        context, lostLines_, stream, clock_ghz, qudit_count, qubit_freqs,
-        param_names, param_types, name, slot_count, readout_freqs, failure);
+        context, lostLines_, definitionCalls_, stream, clock_ghz, qudit_count,
+        qubit_freqs, param_names, param_types, name, slot_count, readout_freqs,
+        failure);
     throwCoupled(failure);
     PulseModule result(context, std::move(decoded.module));
     result.runTime_ = decoded.runTime;
@@ -11507,9 +11991,14 @@ public:
         // Parameter reference: p[0] = vid, p[1] = param_index
         // The value comes from the func.func block argument
         int64_t paramIdx = p[1];
-        if (paramIdx < 0 || paramIdx >= static_cast<int64_t>(firstSlot))
+        if (paramIdx < 0 || paramIdx >= static_cast<int64_t>(firstSlot)) {
+          // The parameters of a call's values follow the kernel's own, so a
+          // build that does not take calls meets one of them first.
+          if (!definitionCalls_ && holdsRecord(d, len, kOpCallDefinition))
+            throw PackedValueError(kDefinitionCallsRefused, 0);
           throw std::invalid_argument("packed: parameter index out of range: " +
                                       std::to_string(paramIdx));
+        }
         bind(p[0], entryBlock->getArgument(paramIdx));
         break;
       }
@@ -12235,6 +12724,8 @@ public:
       }
 
       case kOpCallDefinition: {
+        if (!definitionCalls_) [[unlikely]]
+          throw PackedValueError(kDefinitionCallsRefused, 0);
         // [name bytes, values, lines, measurements, readouts, value ids...,
         //  (id in, id out) per line and tone, measurement ids..., name
         //  words]: a pulse.call of the definition's name, which
@@ -12284,6 +12775,9 @@ public:
         // (resolve_definitions): until then the call names a function the
         // module does not hold.
         calledDefinitions = true;
+        // What its callee runs is not seen here: a change of a tone in an
+        // arm of a branch among it, for one.
+        runTime = true;
         break;
       }
 
@@ -12387,6 +12881,38 @@ public:
           parseModule(source, context.get(), "cannot read a pickled module");
     result.runTime_ = runTime;
     for (const std::string &name : rewrites) {
+      if (llvm::StringRef(name).starts_with(kWrittenCalls)) [[unlikely]] {
+        llvm::SmallVector<llvm::StringRef, 5> parts;
+        llvm::StringRef(name)
+            .drop_front(sizeof(kWrittenCalls) - 1)
+            .split(parts, ';');
+        int64_t numbers[4] = {};
+        bool read = parts.size() == 5;
+        for (size_t i = 0; read && i < 4; ++i)
+          read = !parts[i + 1].getAsInteger(10, numbers[i]);
+        if (!read)
+          throw std::runtime_error("a pickled module states its schedule "
+                                   "badly: " +
+                                   name);
+        result.writtenCalls_ = true;
+        result.noteScheduledAs(parts[0].str(), numbers[0], numbers[1],
+                               numbers[2], numbers[3]);
+        continue;
+      }
+      if (name == kSourceCalls || name == kCallSource) [[unlikely]] {
+        if (name == kCallSource && result.source_) {
+          result.callSource_ = std::make_shared<PulseModule::CallSource>();
+          result.callSource_->module = std::move(result.source_);
+        }
+        result.sourceCalls_ =
+            static_cast<bool>(result.source_) || result.callSource_;
+        continue;
+      }
+      if (name == kKernelCalls) [[unlikely]] {
+        result.kernelCalls_ = true;
+        result.noteCalls();
+        continue;
+      }
       const pulse::RewriteStage *stage = pulse::findRewriteStage(name);
       if (!stage)
         throw std::runtime_error("a pickled module names an unknown rewrite: " +
@@ -12776,6 +13302,8 @@ private:
   std::mutex lock_;
   // See expectLost.
   std::vector<int64_t> lostLines_;
+  // See allowDefinitionCalls.
+  bool definitionCalls_ = false;
 };
 
 // -----------------------------------------------------------------------
@@ -13199,7 +13727,7 @@ static void followCouplingTones(mlir::ModuleOp module) {
 
 cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
     const std::shared_ptr<mlir::MLIRContext> &context,
-    const std::vector<int64_t> &lost,
+    const std::vector<int64_t> &lost, bool definitionCalls,
     const nb::ndarray<int64_t, nb::ndim<1>, nb::c_contig> &stream,
     double clockGHz, int64_t quditCount,
     const nb::ndarray<double, nb::ndim<1>, nb::c_contig> &qubitFreqs,
@@ -13212,6 +13740,8 @@ cudaq_pulse::DecodedModule cudaq_pulse::decodeCoupled(
   DecodedModule decoded;
   PulseModuleBuilder builder(context);
   builder.expectLost(lost);
+  if (definitionCalls)
+    builder.allowDefinitionCalls();
   runCoupled(failure, [&] {
     decoded = builder
                   .build_from_packed(stream, clockGHz, quditCount, qubitFreqs,
@@ -13985,6 +14515,12 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("lines"), nb::arg("policy"), nb::arg("max_drives") = 4,
            nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
            nb::arg("switch_penalty") = 0)
+      .def("written_in_place", &PulseModule::written_in_place,
+           "Of the numbers held_calls spans, those of a call's changes "
+           "written in place, each held on its own")
+      .def("held_calls", &PulseModule::held_calls,
+           "Of each call with_holds held back whole, the number of its first "
+           "operation and how many it has, flat")
       .def("with_holds", &PulseModule::with_holds,
            nb::call_guard<nb::gil_scoped_release>(),
            "This module with its ops held back, or moved ahead, as `holds` "
@@ -14135,6 +14671,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
 
   nb::class_<PulseModuleBuilder>(m, "PulseModuleBuilder")
       .def(nb::init<>())
+      .def("allow_definition_calls", &PulseModuleBuilder::allowDefinitionCalls,
+           "Build a trace that calls definitions by name; without it, "
+           "build_from_packed raises PackedValueError('packed: calls "
+           "definitions by name', 0) at such a call")
       .def("build_from_packed", &PulseModuleBuilder::build_from_packed,
            nb::call_guard<nb::gil_scoped_release>(),
            "Build an in-memory PulseModule from a packed int64 numpy buffer; "

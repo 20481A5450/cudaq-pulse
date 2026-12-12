@@ -879,8 +879,10 @@ class Kernel[**P]:
                     raise
                 operation = e.operation or "an operation that needs its value"
                 where = _traced_line(e)
+                # Lengths a call of a definition takes: compiled for quietly.
+                quiet = getattr(e, "quiet", False)
             promoted = self._promote(promote)
-            if promoted:
+            if promoted and not quiet:
                 _warn_static(self.__name__, [names[i] for i in promoted], operation, where)
         returns = _return_spec(builder, lowered, self)
         guard = build_guard(
@@ -921,13 +923,7 @@ class Kernel[**P]:
         if machine._line_delays and system is not None:
             options = replace(options, machine=system._undelayed()._machine)
         static = self._split[0]
-        return (
-            target.fingerprint,
-            target._definitions_key,
-            options,
-            static,
-            *[_static_key(values[i]) for i in static],
-        )
+        return (target.fingerprint, options, static, *[_static_key(values[i]) for i in static])
 
     # The specialization for *values* scheduled again with the line
     # delays of *options*, from one traced with other delays, if any.

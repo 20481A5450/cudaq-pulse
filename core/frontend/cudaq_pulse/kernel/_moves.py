@@ -40,7 +40,9 @@ _extend_tracer()
 
 class Keywords(dict):  # type: ignore[type-arg]
     """The keyword arguments of a call to ``move``, ``get_move_line`` or
-    ``call``, passed last among its arguments (``_emitter._bind_positional``)."""
+    ``call``, passed last among its arguments (``_emitter._bind_positional``);
+    every keyword of ``call``, ``tone`` and ``name`` too, is a value of its
+    definition."""
 
 
 class _Acquired:

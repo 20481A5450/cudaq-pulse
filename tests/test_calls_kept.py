@@ -339,7 +339,23 @@ RZ = (
 )
 
 
-def _rounds_of_x_and_rz(rounds: int) -> str:
+def _rounds_of_x_and_rz(rounds: int, by_hand: bool = False) -> str:
+    """Each round an x and an rz on one qudit, and an rz on a tone whose line
+    the loop leaves alone; *by_hand*: the two changes written in place."""
+    if by_hand:
+        z = (
+            "      %p = arith.constant 0.5 : f64\n"
+            f"      %zt = pulse.shift_phase %x#1, %p : {_T}, f64 -> {_T}\n"
+            f"      %yt = pulse.shift_phase %mt, %p : {_T}, f64 -> {_T}\n"
+            f"      scf.yield %x#0, %zt, %m, %yt : {_D}, {_T}, {_D}, {_T}\n"
+        )
+    else:
+        z = (
+            f"      %z:2 = pulse.call @rz(%x#0, %x#1) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+            # A change on a tone whose line the loop leaves alone.
+            f"      %y:2 = pulse.call @rz(%m, %mt) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+            f"      scf.yield %z#0, %z#1, %y#0, %y#1 : {_D}, {_T}, {_D}, {_T}\n"
+        )
     return (
         "module {\n" + X40 + RZ + "  func.func @kernel(%q: !pulse.qudit, %other: !pulse.qudit) {\n"
         f"    %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> ({_D}, {_T})\n"
@@ -349,37 +365,38 @@ def _rounds_of_x_and_rz(rounds: int) -> str:
         f"    %out:4 = scf.for %i = %c0 to %cn step %c1 iter_args(%l = %a, %lt = %at, %m = %b,"
         f" %mt = %bt) -> ({_D}, {_T}, {_D}, {_T}) {{\n"
         f"      %x:2 = pulse.call @x(%l, %lt) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-        f"      %z:2 = pulse.call @rz(%x#0, %x#1) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-        # A change on a tone whose line the loop leaves alone.
-        f"      %y:2 = pulse.call @rz(%m, %mt) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-        f"      scf.yield %z#0, %z#1, %y#0, %y#1 : {_D}, {_T}, {_D}, {_T}\n"
-        "    }\n    return\n  }\n}\n"
+        + z
+        + "    }\n    return\n  }\n}\n"
     )
+
+
+def _changes(kernel: str) -> list[tuple[str, str]]:
+    """Each tone change of *kernel*, scheduled, and where it is placed."""
+    return re.findall(r"pulse\.(shift_phase|set_phase) [^<]*<\{(.*?)\}>", kernel)
 
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_call_that_only_changes_a_tone_waits_for_the_tone_and_the_loop_stays_rolled(policy):
-    """A function that only changes a tone lasts no time. Its call starts
-    where the tone is free: after the pulse before it on that tone, in every
-    round; and no later than what follows it on the tone. The loop is kept
-    rolled whatever its number of rounds, also with a call whose tone the
-    rounds do not move."""
+    """A function that only changes a tone lasts no time. Its call is
+    written in place before the schedule, and its change placed as the same
+    change written there is: after the pulse before it on that tone, in
+    every round. The loop is kept rolled whatever its number of rounds,
+    also with a change whose tone the rounds do not move."""
     sizes = []
     for rounds in (5, 4000):
         text = scheduled(_rounds_of_x_and_rz(rounds), policy)
         kernel = text[text.index("func.func @kernel(") :]
-        assert kernel.count("pulse.call @") == 3
+        assert kernel.count("pulse.call @") == 1
         assert kernel.count("scf.for") == 1
         calls = re.findall(r"pulse\.call @(\w+)\(.*?\) <\{(.*?)\}>", kernel)
         assert calls[0] == (
             "x",
             "duration_cycles = 40 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64",
         )
-        assert calls[1] == (
-            "rz",
-            "duration_cycles = 0 : i64, period_cycles = array<i64: 40>, start_cycles = 40 : i64",
-        )
-        assert calls[2][0] == "rz" and "period_cycles = array<i64: 0>" in calls[2][1]
+        hand = scheduled(_rounds_of_x_and_rz(rounds, by_hand=True), policy)
+        changes = _changes(kernel)
+        assert changes == _changes(hand[hand.index("func.func @kernel(") :])
+        assert "period_cycles = array<i64: 40>, start_cycles = 40 : i64" in changes[0][1]
         sizes.append(len(text))
     assert sizes[1] < sizes[0] + 16
 
@@ -395,10 +412,25 @@ PHASE_OF_THE_SECOND = (
 )
 
 
-def _rounds_that_do_not_move_a_call(rounds: int) -> str:
+def _rounds_that_do_not_move_a_call(rounds: int, by_hand: bool = False) -> str:
     """Each round changes, through a call, a tone that nothing drives on,
     drives the other line, and syncs the two lines: every line moves by the
-    round, and the call that waits for the tone alone does not."""
+    round. *by_hand*: the change written in place."""
+    if by_hand:
+        z = (
+            "      %p = arith.constant 0.5 : f64\n"
+            f"      %bt1 = pulse.set_phase %mt, %p : {_T}, f64 -> {_T}\n"
+            f"      %x:2 = pulse.call @x(%l, %lt) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+            f"      %s:2 = pulse.sync %x#0, %m : {_D}, {_D} -> {_D}, {_D}\n"
+            f"      scf.yield %s#0, %x#1, %s#1, %bt1 : {_LINES}\n"
+        )
+    else:
+        z = (
+            f"      %z:4 = pulse.call @pz(%l, %lt, %m, %mt) : ({_LINES}) -> ({_LINES})\n"
+            f"      %x:2 = pulse.call @x(%z#0, %z#1) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+            f"      %s:2 = pulse.sync %x#0, %z#2 : {_D}, {_D} -> {_D}, {_D}\n"
+            f"      scf.yield %s#0, %x#1, %s#1, %z#3 : {_LINES}\n"
+        )
     return (
         "module {\n"
         + X40
@@ -409,29 +441,26 @@ def _rounds_that_do_not_move_a_call(rounds: int) -> str:
         "    %c0 = arith.constant 0 : index\n    %c1 = arith.constant 1 : index\n"
         f"    %cn = arith.constant {rounds} : index\n"
         f"    %out:4 = scf.for %i = %c0 to %cn step %c1 iter_args(%l = %a, %lt = %at, %m = %b,"
-        f" %mt = %bt) -> ({_LINES}) {{\n"
-        f"      %z:4 = pulse.call @pz(%l, %lt, %m, %mt) : ({_LINES}) -> ({_LINES})\n"
-        f"      %x:2 = pulse.call @x(%z#0, %z#1) : ({_D}, {_T}) -> ({_D}, {_T})\n"
-        f"      %s:2 = pulse.sync %x#0, %z#2 : {_D}, {_D} -> {_D}, {_D}\n"
-        f"      scf.yield %s#0, %x#1, %s#1, %z#3 : {_LINES}\n"
-        "    }\n    return\n  }\n}\n"
+        f" %mt = %bt) -> ({_LINES}) {{\n" + z + "    }\n    return\n  }\n}\n"
     )
 
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_loop_stays_rolled_with_a_call_its_rounds_do_not_move(policy):
-    """A call that waits only for a tone the rounds leave alone starts at
-    the same cycle in every round, while the lines of the loop move by the
-    round. The loop is kept rolled, with each call written once, whatever
-    its number of rounds."""
+    """A call that changes only a tone is written in place, and its change
+    placed where the tone's line is in the program, as the change written
+    there is: it moves with the line, synced by the round. The loop is kept
+    rolled, with the other call written once, whatever its number of
+    rounds."""
     sizes = []
     for rounds in (7, 4000):
         text = scheduled(_rounds_that_do_not_move_a_call(rounds), policy)
         kernel = text[text.index("func.func @kernel(") :]
-        assert kernel.count("pulse.call @") == 2
+        assert kernel.count("pulse.call @") == 1
         assert kernel.count("scf.for") == 1
         calls = dict(re.findall(r"pulse\.call @(\w+)\(.*?\) <\{(.*?)\}>", kernel))
-        assert "duration_cycles = 0 : i64, period_cycles = array<i64: 0>" in calls["pz"]
+        hand = scheduled(_rounds_that_do_not_move_a_call(rounds, by_hand=True), policy)
+        assert _changes(kernel) == _changes(hand[hand.index("func.func @kernel(") :])
         assert calls["x"] == (
             "duration_cycles = 40 : i64, period_cycles = array<i64: 40>, start_cycles = 0 : i64"
         )

@@ -18,7 +18,10 @@ A number the kernel gives a value is a value of the program named
 that sets no length is a float parameter of the module, which ``rebind``
 changes; a length (an ``i64``, or an ``f64`` the definition waits or plays
 for) is put in, and ``rebind`` compiles the kernel again with the new
-number (``Recompile``). A float argument of the kernel keeps its name.
+number (``Recompile``). A float argument of the kernel keeps its name; one
+the definition takes as a length is put in as such a number, under its own
+name. Each name stands for one value of one definition on its qudits: a
+second call that names another value so is refused.
 
 ``compile`` makes the callee of each definition the module calls
 (``PulseModule.resolve_definitions``), as ``pulse.load`` makes it, and the
@@ -28,11 +31,14 @@ Loaded only by a kernel that calls a definition."""
 
 from __future__ import annotations
 
+import hashlib
 import math
+import sys
 from contextvars import ContextVar
 from typing import Any
 
 from .ir_builder import (
+    MAX_CYCLES,
     AnswerValue,
     CompilationError,
     IRValue,
@@ -42,8 +48,10 @@ from .ir_builder import (
     parameter_names,
 )
 
-# Per (definition, text, lines), what a call of it passes and takes.
+# Per (definition, text, lines), what a call of it passes and takes: the
+# latest few, so that a long session's recalibrations do not pile up.
 _SIGNATURES: dict[tuple[str, str, tuple[tuple[bool, bool], ...]], tuple[Any, ...]] = {}
+_SIGNATURES_KEPT = 64
 
 # The numbers a compile again for a rebind gives lengths a call names
 # (Recompile.again), by name.
@@ -57,7 +65,7 @@ def _signature(name: str, text: str, lines: tuple[tuple[bool, bool], ...]) -> tu
     readout) per qudit, the places of the qudits each coupling line reaches,
     readouts, the readout of each measurement returned) of *name*."""
     key = (name, text, lines)
-    found = _SIGNATURES.get(key)
+    found = _SIGNATURES.pop(key, None)
     if found is None:
         from .._native import _cudaq_pulse_native as native
 
@@ -65,23 +73,36 @@ def _signature(name: str, text: str, lines: tuple[tuple[bool, bool], ...]) -> tu
             found = tuple(native.definition_signature(name, text, list(lines)))
         except (RuntimeError, ValueError) as error:
             raise CompilationError(f"{_WHERE}: {error}", code="wrong_argument") from None
-        _SIGNATURES[key] = found
+        seen: set[str] = set()
+        for value_name, _, _ in found[0]:
+            if not value_name or value_name in seen:
+                raise CompilationError(
+                    f"{_WHERE}: the definition {name} names two of its values "
+                    f"{value_name!r}, so a call cannot give each its own number; give each "
+                    "value its own name (pulse.param_names)",
+                    code="wrong_argument",
+                )
+            seen.add(value_name)
+        while len(_SIGNATURES) >= _SIGNATURES_KEPT:
+            del _SIGNATURES[next(iter(_SIGNATURES))]
+    _SIGNATURES[key] = found
     return found
 
 
-def _lines(emitter: Any, carriers: list[int]) -> tuple[tuple[bool, bool], ...]:
+def _lines(emitter: Any, carriers: list[int], target: Any) -> tuple[tuple[bool, bool], ...]:
     """Per qudit, whether the control system has a drive line and a
-    readout line for it; empty where it has both for every qudit."""
+    readout line for it; empty where it has both for every qudit. With
+    qudits bound at each call, any qudit of the system may be bound: empty
+    where it has both for every one."""
     machine = emitter.b.machine
     if machine is None:
         return ()
     from .._calibration_definitions import lines_of
 
-    known = tuple(c if c >= 0 else 0 for c in carriers)
-    lines = lines_of(known, machine)
-    if not lines:
-        return ()
     if any(c < 0 for c in carriers):
+        every = tuple(range(len(target.qudits))) if target is not None else ()
+        if all(d and r for d, r in lines_of(every, machine)):
+            return ()
         raise CompilationError(
             f"{_WHERE}: the kernel's qudits are bound at each call, and the control system "
             "does not give every qudit a drive line and a readout line, so the lines the "
@@ -89,12 +110,14 @@ def _lines(emitter: Any, carriers: list[int]) -> tuple[tuple[bool, bool], ...]:
             "for its qudits (no Qudit annotation)",
             code="wrong_argument",
         )
+    lines = lines_of(tuple(carriers), machine)
     return tuple((bool(d), bool(r)) for d, r in lines)
 
 
-def _labels(emitter: Any, target: Any, carriers: list[int], qudits: list[IRValue]) -> str | None:
+def _labels(target: Any, carriers: list[int]) -> str | None:
     """The qudits' labels joined by ``__``: the locus a number of the call
-    is named after; None where a qudit is bound at each call."""
+    is named after (a qudit without a label by its index, ``q3``); None
+    where a qudit is bound at each call."""
     if target is None or any(c < 0 for c in carriers):
         return None
     handles = target.qudits
@@ -108,18 +131,45 @@ def _labels(emitter: Any, target: Any, carriers: list[int], qudits: list[IRValue
 
 
 def _line_of_call() -> str:
-    """Where the call being traced is, as ``line N``."""
+    """Where the call being traced is, as ``the call at line N``."""
     from ._emitter import tracing_frames
 
-    frames = tracing_frames()
-    if not frames:
+    stack = tracing_frames()
+    if not stack:
         return "a call"
-    prog, index = frames[0]
+    prog, index = stack[0]
     return f"the call at line {prog.location(index)[1]}"
 
 
-def _number(value: Any, value_name: str, definition: str, kind: str) -> int | float:
-    """The literal *value* of a call as an ``int`` or a finite ``float``."""
+def _argument_named(value: Any) -> str | None:
+    """The name of the kernel's own argument *value* is: the float the
+    kernel was called with and compiled for (``_durations.Cycles``), the
+    very object. None for any other value, a number made from an argument
+    or a name rebound to one too."""
+    from ._durations import Cycles
+    from .bytecode_bridge import _trace
+
+    if value.__class__ is not Cycles:
+        return None
+    trace = _trace.__code__
+    caller: Any = sys._getframe(1)
+    found = None
+    while caller is not None:
+        if caller.f_code is trace:
+            # The outermost trace is the kernel's own.
+            found = caller.f_locals
+        caller = caller.f_back
+    if found is None:
+        return None
+    for name, given in zip(found["params"], found["args"], strict=False):
+        if given is value:
+            return str(name)
+    return None
+
+
+def _number(value: Any, value_name: str, definition: str, kind: str, length: bool) -> int | float:
+    """The literal *value* of a call as an ``int`` or a finite ``float``;
+    a length is a whole number of cycles from 1 to ``MAX_CYCLES``."""
     import operator
 
     cls = value.__class__
@@ -129,6 +179,7 @@ def _number(value: Any, value_name: str, definition: str, kind: str) -> int | fl
             f"{type(value).__name__} {value!r}",
             code="wrong_argument",
         )
+    number: int | float
     if kind == "i64":
         if cls is float or not hasattr(value, "__index__"):
             raise CompilationError(
@@ -136,17 +187,24 @@ def _number(value: Any, value_name: str, definition: str, kind: str) -> int | fl
                 f"{type(value).__name__} {value!r}",
                 code="wrong_argument",
             )
-        return operator.index(value)
-    if not hasattr(value, "__float__"):
+        number = operator.index(value)
+    else:
+        if not hasattr(value, "__float__"):
+            raise CompilationError(
+                f"{_WHERE}: {value_name} of {definition} is a number, got "
+                f"{type(value).__name__} {value!r}",
+                code="wrong_argument",
+            )
+        number = float(value)
+        if not math.isfinite(number):
+            raise CompilationError(
+                f"{_WHERE}: {value_name} of {definition} is {number}; a value is a finite number",
+                code="wrong_argument",
+            )
+    if length and not (1 <= number <= MAX_CYCLES and float(number).is_integer()):
         raise CompilationError(
-            f"{_WHERE}: {value_name} of {definition} is a number, got "
-            f"{type(value).__name__} {value!r}",
-            code="wrong_argument",
-        )
-    number = float(value)
-    if not math.isfinite(number):
-        raise CompilationError(
-            f"{_WHERE}: {value_name} of {definition} is {number}; a value is a finite number",
+            f"{_WHERE}: {value_name} of {definition} sets a length, a whole number of cycles "
+            f"from 1 to {MAX_CYCLES}, got {number!r}",
             code="wrong_argument",
         )
     return number
@@ -258,7 +316,7 @@ def traced_call(
             qudits[place] = ref
     indices: dict[int, int] = b._qref_to_qudit
     carriers = [indices.get(q.vid, -1) for q in qudits]
-    lines = _lines(emitter, carriers)
+    lines = _lines(emitter, carriers, target)
     # The qudit count first: lines are given per qudit of the definition.
     value_rows, held, coupling, readouts, returned = _signature(name, text, ())
     if len(qudits) != len(held):
@@ -286,9 +344,10 @@ def traced_call(
             f"(its values: {', '.join(names)})",
             code="wrong_argument",
         )
-    locus = _labels(emitter, target, carriers, qudits)
+    locus = _labels(target, carriers)
+    site = (name, tuple(carriers))
     values = [
-        _value(b, name, locus, value_name, kind, length, kwargs[value_name])
+        _value(b, site, locus, value_name, kind, length, kwargs[value_name])
         for value_name, kind, length in value_rows
     ]
     passed: list[IRValue] = []
@@ -324,14 +383,16 @@ def traced_call(
 
 def _value(
     b: Any,
-    definition: str,
+    site: tuple[str, tuple[int, ...]],
     locus: str | None,
     value_name: str,
     kind: str,
     length: bool,
     value: Any,
 ) -> int:
-    """The id of the value *value_name* a call of *definition* passes."""
+    """The id of the value *value_name* a call of the definition at *site*
+    (its name and its qudits) passes."""
+    definition = site[0]
     if (
         is_symbolic(value)
         or isinstance(value, (Selection, AnswerValue))
@@ -343,24 +404,63 @@ def _value(
                 code="wrong_argument",
             )
         if length and is_symbolic(value):
-            # A length is known while the kernel compiles.
-            b.structural.update(parameter_names(value))
+            # A length is known while the kernel compiles: the kernel is
+            # compiled for the argument, which keeps its name
+            # (``_argument_named`` below), quietly.
+            names = parameter_names(value)
+            b.structural.update(names)
+            b.__dict__.setdefault("call_lengths", set()).update(names)
         return b._get_numeric_vid(value, kind)  # type: ignore[no-any-return]
-    number = _number(value, value_name, definition, kind)
-    if locus is None:
+    argument = _argument_named(value) if length else None
+    number = _number(value, value_name, definition, kind, length)
+    owner: Any
+    if argument is not None:
+        # A float argument of the kernel the definition takes as a length:
+        # put in, under the argument's name.
+        named, owner = argument, ("argument", argument)
+    elif locus is None:
         # Qudits bound at each call: no locus names it.
         return b._get_numeric_vid(number, kind)  # type: ignore[no-any-return]
-    named = f"{locus}.{definition}.{value_name}"
+    else:
+        named, owner = f"{locus}.{definition}.{value_name}", (site, value_name)
     put_in = length or kind == "i64"
-    if put_in:
-        # A rebind of a length compiles the kernel again with its number.
+    if put_in and argument is None:
+        # A rebind that set this length compiles the kernel again with its
+        # number, held to what a call takes.
         given = _LENGTHS.get()
         if given is not None and named in given:
-            number = given[named]
-    kept: dict[str, tuple[int | float, str, Any]] = b.__dict__.setdefault("call_values", {})
+            again = given[named]
+            if kind == "i64" and again.__class__ is float and again.is_integer():
+                again = int(again)
+            number = _number(again, value_name, definition, kind, length)
+    kept: dict[str, tuple[int | float, str, Any, Any]] = b.__dict__.setdefault("call_values", {})
     where = _line_of_call()
     held = kept.get(named)
     if held is not None:
+        if held[3] != owner:
+            raise CompilationError(
+                f"{_WHERE}: {named} names a value of {_owner(held[3])} in {held[1]} and of "
+                f"{_owner(owner)} in {where}; one name stands for one value: pass one of "
+                "them as an argument of the kernel",
+                code="wrong_argument",
+            )
+        if (held[0] != number or type(held[0]) is not type(number)) and held[1] == where:
+            # One call, run again by a loop with another number.
+            advice = (
+                "a length a call sets is one number in a program: write the pulses of other "
+                "lengths in the kernel, as drive(line, square(8 * (i + 1), 0.2))"
+                if length
+                else "an i64 value of a call is one number in a program: write one call for "
+                "each number"
+                if put_in
+                else "multiply a float argument of the kernel by the loop variable instead, as "
+                "amp=step * i with step: float an argument of the kernel"
+            )
+            raise CompilationError(
+                f"{_WHERE}: {named} changes between the iterations of a loop in {where} "
+                f"({held[0]!r}, then {number!r}); {advice}",
+                code="wrong_argument",
+            )
         if held[0] != number or type(held[0]) is not type(number):
             raise CompilationError(
                 f"{_WHERE}: {named} is {held[0]!r} in {held[1]} and {number!r} in {where}; "
@@ -370,15 +470,24 @@ def _value(
             )
     if put_in:
         if held is None:
-            kept[named] = (number, where, None)
+            kept[named] = (number, where, None, owner)
         return b._get_numeric_vid(number, kind)  # type: ignore[no-any-return]
     if held is None:
         # A float parameter of the module after the kernel's own.
         parameters: dict[str, Parameter] = b.__dict__.setdefault("call_parameters", {})
         index = len(b.locate_structural) + len(parameters)
-        held = kept[named] = (number, where, Parameter(named, index, "f64"))
+        held = kept[named] = (number, where, Parameter(named, index, "f64"), owner)
         parameters[named] = held[2]
     return b._get_parameter_base_vid(held[2], "f64")  # type: ignore[no-any-return]
+
+
+def _owner(owner: Any) -> str:
+    """What the owner of a value's name is, in words."""
+    if owner[0] == "argument":
+        return f"the kernel's argument {owner[1]}"
+    (definition, carriers), value_name = owner
+    qudits = ", ".join(str(c) for c in carriers)
+    return f"{definition}'s {value_name} on qudits {qudits}"
 
 
 def built(
@@ -399,7 +508,9 @@ def built(
 
     named = tuple(vars(builder).get("call_parameters", ()))
     every = (*parameters, *named)
-    module = native.PulseModuleBuilder().build_from_packed(
+    building = native.PulseModuleBuilder()
+    building.allow_definition_calls()
+    module = building.build_from_packed(
         buf,
         target.clock_ghz,
         builder.qudit_count,
@@ -433,25 +544,32 @@ def finished(
     """*lowered*, the program of a trace that calls definitions, as one
     that holds the numbers its calls name: a float one is a value of the
     program, which a call of the kernel gives after the kernel's own, and a
-    length one is put in, which ``rebind`` compiles the kernel again for.
-    Itself where its calls name no number."""
-    kept: dict[str, tuple[int | float, str, Any]] = vars(builder).get("call_values", {})
-    if not kept:
-        return lowered
+    length one is put in, which ``rebind`` compiles the kernel again for."""
+    kept: dict[str, tuple[int | float, str, Any, Any]] = vars(builder).get("call_values", {})
     floats = tuple(float(kept[n][0]) for n in vars(builder).get("call_parameters", ()))
-    lengths = {n: number for n, (number, _, param) in kept.items() if param is None}
-    cls = _called_class(type(lowered))
-    from .._named_values import _copied
-
-    program: Any = cls.__new__(cls)
-    for slot in _copied(type(lowered)):
-        try:
-            setattr(program, slot, getattr(lowered, slot))
-        except AttributeError:
-            pass
+    lengths = {n: row[0] for n, row in kept.items() if row[2] is None}
+    program = _as_called(lowered)
+    role = program._role
+    if role is not None:
+        # Programs whose qudits are bound at each call are told apart by
+        # the system's structure, which leaves out its definitions: these
+        # run them.
+        role.program_id = hashlib.blake2b(
+            repr((role.program_id, target._definitions_key)).encode(), digest_size=16
+        ).hexdigest()
     program._fixed = lengths
     program._reload = (
-        Recompile(fn, trace_args, own, target, options, max_duration_cycles) if lengths else None
+        Recompile(
+            fn,
+            trace_args,
+            own,
+            target,
+            options,
+            max_duration_cycles,
+            {n: row[0] for n, row in kept.items() if row[3][0] != "argument"},
+        )
+        if lengths
+        else None
     )
     program._defaults = floats
     program._own = len(own)
@@ -462,39 +580,87 @@ def finished(
     return program
 
 
+def _as_called(lowered: Any) -> Any:
+    """*lowered* as the class of its program that holds the numbers its
+    calls name, its other fields as they are."""
+    from .._named_values import _copied
+    from .._pickling import _KEPT
+
+    cls = _called_class(type(lowered))
+    program: Any = cls.__new__(cls)
+    # Every field, the state a program kept for its lengths too (*lowered*
+    # is not used again).
+    for slot in (*_copied(type(lowered)), *_KEPT):
+        try:
+            setattr(program, slot, getattr(lowered, slot))
+        except AttributeError:
+            pass
+    return program
+
+
 # By class of program, its class that holds the numbers its calls name.
 _CALLED: dict[type, Any] = {}
 
 
+def _with_values(self: Any, values: Any) -> Any:
+    # A call of the kernel gives its own values; the numbers the calls name
+    # follow them.
+    if len(values) == self._own:
+        values = (*values, *self._defaults)
+    base = next(c for c in type(self).__mro__[1:] if "_with_values" in c.__dict__)
+    return base.__dict__["_with_values"](self, values)
+
+
+def _called_name(base: type) -> str:
+    return f"_Called_{base.__module__.replace('.', '_')}_{base.__qualname__}"
+
+
 def _called_class(base: Any) -> Any:
+    """The class of programs of class *base* that hold the numbers their
+    calls name: a class of this module, named after *base*, so that such a
+    program pickles."""
     cls = _CALLED.get(base)
     if cls is None:
-
-        def _with_values(self: Any, values: Any) -> Any:
-            # A call of the kernel gives its own values; the numbers the
-            # calls name follow them.
-            if len(values) == self._own:
-                values = (*values, *self._defaults)
-            return base._with_values(self, values)
-
-        cls = _CALLED[base] = type(
-            f"_Called{base.__name__.lstrip('_')}",
+        qualname = _called_name(base)
+        cls = type(
+            qualname,
             (base,),
             {
                 "__slots__": ("_fixed", "_reload", "_defaults", "_own"),
                 "__module__": __name__,
-                "__qualname__": f"_Called{base.__name__.lstrip('_')}",
+                "__qualname__": qualname,
                 "_with_values": _with_values,
+                "_definition_calls": True,
             },
         )
+        _CALLED[base] = cls
+        globals()[qualname] = cls
     return cls
+
+
+def __getattr__(name: str) -> Any:
+    """The class of programs a pickle names (``_Called_<base>``), made in a
+    new process the first time it is asked for: any class of program a
+    compile gives, those its modules derive from ``ScheduledKernel`` too."""
+    if name.startswith("_Called_"):
+        from .. import _coupling_limits, _kept_lengths, _programs  # noqa: F401
+        from ..compiler import ScheduledKernel
+
+        work: list[type] = [ScheduledKernel]
+        while work:
+            base = work.pop()
+            work.extend(base.__subclasses__())
+            if "_definition_calls" not in base.__dict__ and name == _called_name(base):
+                return _called_class(base)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class Recompile:
     """What a ``rebind`` of a length a call names compiles the kernel again
-    with (``_named_values.rebind`` calls ``again``)."""
+    with (``_named_values.rebind`` calls ``again``). Pickled with the kernel
+    by its module and name, which a new process imports."""
 
-    __slots__ = ("fn", "trace_args", "own", "target", "options", "longest")
+    __slots__ = ("fn", "trace_args", "own", "target", "options", "longest", "traced", "explicit")
 
     def __init__(
         self,
@@ -504,6 +670,8 @@ class Recompile:
         target: Any,
         options: Any,
         longest: int | None,
+        traced: dict[str, int | float],
+        explicit: dict[str, int | float] | None = None,
     ) -> None:
         self.fn = fn
         self.trace_args = list(trace_args)
@@ -511,17 +679,72 @@ class Recompile:
         self.target = target
         self.options = options
         self.longest = longest
+        # The numbers the calls name as the kernel's trace gave them, and
+        # those a rebind set itself, which a later trace keeps.
+        self.traced = traced
+        self.explicit = dict(explicit or {})
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        from .._pickling import named
+
+        fn: Any = self.fn
+        module: str = fn.__module__
+        qualname: str = fn.__qualname__
+        try:
+            found = named(module, qualname)
+        except (ImportError, AttributeError):
+            found = None
+        if getattr(found, "__pulse_kernel_fn__", None) is not fn:
+            # A kernel no import finds (one of __main__, or made in a
+            # function): its program pickles, and a rebind of a length there
+            # says to compile the kernel again.
+            return (_unfound, (qualname,))
+        return (
+            _recompile,
+            (
+                module,
+                qualname,
+                self.trace_args,
+                self.own,
+                self.target,
+                self.options,
+                self.longest,
+                self.traced,
+                self.explicit,
+            ),
+        )
+
+    @property
+    def args(self) -> Any:
+        """What ``rebind_definitions`` reads of a loaded program's record:
+        a compiled kernel has none to swap."""
+        raise refused_swap()
 
     def again(self, numbers: dict[str, int | float]) -> Any:
         """The program the kernel compiles to with *numbers* for the
         lengths its calls name, given every value of the program by name."""
         from ..compiler import build
+        from ._durations import Cycles
 
-        token = _LENGTHS.set(dict(numbers))
+        arguments = list(self.trace_args)
+        code = self.fn.__code__
+        for place, argument in enumerate(code.co_varnames[: code.co_argcount]):
+            # A float argument the kernel was compiled for, a length a call
+            # takes: the new number.
+            if argument in numbers and arguments[place].__class__ is Cycles:
+                arguments[place] = Cycles(numbers[argument])
+        # The numbers the calls name come from the new trace, as a fresh
+        # compile gives them, except those a rebind set itself: an earlier
+        # rebind's number stays set until a rebind gives that name another.
+        explicit = {}
+        for name, number in numbers.items():
+            if name in self.explicit or (name in self.traced and number != self.traced[name]):
+                explicit[name] = number
+        token = _LENGTHS.set(explicit)
         try:
             lowered, builder = build(
                 self.fn,
-                list(self.trace_args),
+                arguments,
                 self.own,
                 self.target,
                 self.options,
@@ -531,10 +754,73 @@ class Recompile:
             _LENGTHS.reset(token)
         generic = lowered.generic
         names = generic.parameters
-        program = generic.bind([numbers[n] for n in names]) if names else generic
+        own = set(self.own)
+        traced = dict(zip(names[len(self.own) :], getattr(generic, "_defaults", ()), strict=False))
+        given: list[float] = [
+            numbers[n] if n in own else explicit.get(n, traced.get(n, numbers[n])) for n in names
+        ]
+        program = generic.bind(given) if names else generic
+        again = getattr(generic, "_reload", None)
+        if again is not None and again.__class__ is Recompile:
+            again.explicit = explicit
         if builder.returned is not None:
             # What the kernel returns, described for the new program.
             from ._kernel import _return_spec
 
             _return_spec(builder, program, self.fn)
         return program
+
+
+def _recompile(
+    module: str,
+    qualname: str,
+    trace_args: Any,
+    own: tuple[str, ...],
+    target: Any,
+    options: Any,
+    longest: int | None,
+    traced: dict[str, int | float],
+    explicit: dict[str, int | float],
+) -> Recompile:
+    """A pickled ``Recompile``: the kernel *qualname* of *module* again."""
+    from .._pickling import named
+
+    found = named(module, qualname)
+    fn = getattr(found, "__pulse_kernel_fn__", found)
+    return Recompile(fn, trace_args, own, target, options, longest, traced, explicit)
+
+
+class _Unfound:
+    """The ``Recompile`` of a pickled program whose kernel no import finds."""
+
+    __slots__ = ("qualname",)
+
+    def __init__(self, qualname: str) -> None:
+        self.qualname = qualname
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (_unfound, (self.qualname,))
+
+    def again(self, numbers: dict[str, int | float]) -> Any:
+        from .._errors import UnsupportedError
+
+        raise UnsupportedError(
+            f"rebind(): a length a call names sets the program's schedule, and this program "
+            f"was unpickled without its kernel {self.qualname}, which no import finds: "
+            "compile the kernel again with the new number"
+        )
+
+
+def _unfound(qualname: str) -> _Unfound:
+    return _Unfound(qualname)
+
+
+def refused_swap() -> Exception:
+    """``rebind_definitions`` of a compiled kernel that calls definitions."""
+    from .._errors import UnsupportedError
+
+    return UnsupportedError(
+        "rebind_definitions() does not take a compiled kernel that calls definitions: "
+        "its calls are written out when it is compiled; compile it for "
+        "QuantumSystem.replace(mlir_definitions=...) with the new definitions"
+    )

@@ -8,6 +8,7 @@
 #include "ModuleLoader.h"
 #include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
+#include "llvm/ADT/SmallString.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
@@ -25,6 +26,7 @@
 #include "mlir/Parser/Parser.h"
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -1322,6 +1324,16 @@ private:
         kept.push_back(builder.getStringAttr(name));
         continue;
       }
+      // A length is a whole number of cycles, as a kernel's call of a
+      // definition takes it.
+      if (!whole && std::trunc(value.number) != value.number) {
+        llvm::SmallString<24> text;
+        llvm::APFloat(value.number).toString(text);
+        throw std::invalid_argument("load: the value " + name +
+                                    " sets a length, a whole number of "
+                                    "cycles, got " +
+                                    std::string(text.str()));
+      }
       mlir::Value constant =
           whole ? mlir::Value(mlir::arith::ConstantIntOp::create(
                       builder, main.getLoc(), value.whole, 64))
@@ -2496,7 +2508,7 @@ bool setsLength(mlir::Value value, mlir::ModuleOp module) {
 
 void retimeCalls(mlir::ModuleOp module) {
   if (auto main = module.lookupSymbol<mlir::func::FuncOp>("main"))
-    Loader::retimeCalled(module, main, /*always=*/false);
+    Loader::retimeCalled(module, main, /*always=*/true);
 }
 
 bool writeCalls(mlir::MLIRContext *ctx, mlir::ModuleOp module) {

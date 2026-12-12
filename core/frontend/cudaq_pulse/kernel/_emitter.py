@@ -266,8 +266,7 @@ def _load_pulse_functions() -> None:
     # Without a row: _emit_pulse_call computes the one while tracing and
     # hands the other to kernel/_coupling.py.
     loaded[ops.round_duration] = "round_duration"
-    loaded[ops.get_coupling_line] = "get_coupling_line"
-    loaded[ops.call] = "call"
+    loaded |= ops._WITHOUT_ROWS
     # One update, so another thread never sees part of the map.
     _PULSE_FUNCTIONS.update(loaded)
 
@@ -4808,7 +4807,9 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
             if getattr(fn, "__name__", None) in ("move", "get_move_line", "call"):
                 from ._moves import Keywords
 
-                return [*bound.args, Keywords(keywords)]
+                # Every keyword of call is a value of the definition, tone=
+                # too (kernel/_definition_calls.py).
+                return [*bound.args, Keywords(bound.kwargs if fn.__name__ == "call" else keywords)]
             if "line" in keywords and getattr(fn, "__name__", None) in _ACQUIRES:
                 # line= where no line has a name, transition or Rabi scale
                 # (_named_lines takes line= before the call binds where one
@@ -4820,7 +4821,13 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",
             )
-        return list(bound.args) if tone is None else [*bound.args, tone]
+        if tone is None:
+            return list(bound.args)
+        if getattr(fn, "__name__", None) == "call":
+            from ._moves import Keywords
+
+            return [*bound.args, Keywords(bound.kwargs)]
+        return [*bound.args, tone]
     return list(bound.args)
 
 

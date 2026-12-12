@@ -167,14 +167,10 @@ class _Role:
 def _structure(quantum_system: QuantumSystem) -> str:
     """``quantum_system._structure``: what a kernel whose qudits are runtime
     parameters depends on, not the carriers or their calibration, which are
-    bound per call: its model, its clock and its calibration definitions."""
+    bound per call."""
     import hashlib
 
-    described: tuple[Any, ...] = (quantum_system._description.model, quantum_system.clock_ghz)
-    if quantum_system._definitions_key:
-        # A kernel that calls a definition runs the system's own.
-        described += (quantum_system._definitions_key,)
-    content = repr(described).encode()
+    content = repr((quantum_system._description.model, quantum_system.clock_ghz)).encode()
     made = quantum_system._structure = hashlib.blake2b(content, digest_size=16).hexdigest()
     return made
 

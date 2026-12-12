@@ -1075,12 +1075,14 @@ def test_a_copy_under_the_limits_is_a_definition_and_its_source_no_program(polic
 def test_a_definition_names_lines_and_tones_by_their_place_among_its_arguments():
     lines, nodes, definitions = read(kept(_rounds_of_x_and_rz(7))).tree()
     assert lines == [("drive", -1), ("drive", -1)]
-    assert definitions == {
-        "x": [("drive", None, 0, 0, 0, 40, [], False)],
-        "rz": [("shift_phase", None, -1, 0, 0, 0, [], False)],
-    }
-    assert [node[0] for node in nodes] == ["for"]
-    assert [(node[1], node[4]) for node in nodes[0][2]] == [("x", (0,)), ("rz", (0,)), ("rz", (1,))]
+    # rz only changes a tone: its calls are written in place, each change
+    # naming the tone of the line its call passed.
+    assert definitions == {"x": [("drive", None, 0, 0, 0, 40, [], False)]}
+    assert [node[0] for node in nodes] == ["shift_phase", "for"]
+    body = nodes[1][2]
+    assert [node[0] for node in body] == ["call", "shift_phase", "shift_phase"]
+    assert (body[0][1], body[0][4]) == ("x", (0,))
+    assert [node[3] for node in body[1:]] == [0, 1]
     # A tone is the place of its argument among the function's tones,
     # whichever line's tone a call passes: here the second line's.
     lines_tone = "!pulse.drive_line, !pulse.drive_line, !pulse.tone"

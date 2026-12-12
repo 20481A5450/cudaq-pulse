@@ -263,16 +263,24 @@ shot gives.
 
 A number the kernel gives is a value of the program, named after the
 call's qudits (their labels joined by ``__``, as in ``D1__D2.cx.amp``), the
-definition and the value, so ``rebind`` changes it by that name without
-compiling or scheduling again. A ``float`` argument of the kernel passed to
-a call keeps its own name. Two calls that give one name the same number
-share it; two different numbers are refused, naming both calls. A number
-that sets a length (an ``i64`` value, or an ``f64`` one the definition
-waits or plays for) is put in when the kernel compiles, and a ``rebind``
-of it compiles the kernel again with the new number, as a fresh compile
-with it gives. A kernel whose qudits are bound at each call (``Qudit``
+definition and the value (a qudit without a label by its index, ``q3``),
+so ``rebind`` changes it by that name without compiling or scheduling
+again. A ``float`` argument of the kernel passed to a call keeps its own
+name; an ``int`` argument is a number the kernel is compiled for, named
+after the call as a literal is. Two calls that give one name the same number share it; two
+different numbers are refused, naming both calls, and so is one name for
+two values (of other definitions, values or qudits). A number that sets a
+length (an ``i64`` value, or an ``f64`` one the definition waits or plays
+for) is a whole number of cycles from 1 to 2**53, put in when the kernel
+compiles: a ``rebind`` of it, or of a ``float`` argument given as one,
+compiles the kernel again with the new number, as a fresh compile with it
+gives. Every keyword of a call is a value of its definition, ``tone`` and
+``name`` too. A kernel whose qudits are bound at each call (``Qudit``
 parameters) keeps the numbers its calls give as they are: pass a value as
-an argument to rebind it.
+an argument to rebind it. A program that calls definitions pickles, and
+its rebinds work after it is read back; ``rebind_definitions`` does not
+take it, as its calls are written out when it compiles: compile the kernel
+for the system with the new definitions instead.
 
 The call returns the definition's measurements, which the kernel may return
 or branch on. Calls run in loops, which stay rolled, and in arms of a

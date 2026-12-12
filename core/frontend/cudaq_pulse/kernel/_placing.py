@@ -9,8 +9,10 @@ the first such kernel.
 from __future__ import annotations
 
 import threading
+import weakref
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Any
+from functools import partial
+from typing import TYPE_CHECKING, Any, cast
 
 from .._device import Qudit, Register
 from .._errors import InvalidTypeError
@@ -141,6 +143,12 @@ class _Placing(_Dispatcher):
                 return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
+            if "_key" not in vars(self) and getattr(
+                type(entry.lowered.generic), "_definition_calls", False
+            ):
+                # A kernel that calls definitions runs the system's own: from
+                # now on its programs are keyed by them too.
+                self._key = partial(_keyed_by_definitions, weakref.ref(self))  # type: ignore[method-assign]
             # Tracing may have made float parameters static.
             key = self._key(target, values)
             if target._drift:
@@ -168,6 +176,17 @@ class _Placing(_Dispatcher):
         if entry.runtime:
             return entry.lowered._with_values(kernel._runtime_values(values, entry.runtime))
         return entry.lowered
+
+
+def _keyed_by_definitions(
+    held: weakref.ref[_Placing], target: QuantumSystem, values: tuple[Any, ...]
+) -> Any:
+    """``_Placing._key`` of a kernel that calls definitions: with the
+    system's definitions, which its programs run. The dispatcher is held
+    weakly: its own ``_key`` would otherwise keep it alive in a cycle."""
+    # Alive: it is the dispatcher looking itself up.
+    dispatcher = cast("_Placing", held())
+    return (type(dispatcher)._key(dispatcher, target, values), target._definitions_key)
 
 
 def _relocate(

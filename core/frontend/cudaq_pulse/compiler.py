@@ -1801,8 +1801,14 @@ def _cause_in_program(
     tables = target._tables
     if tables[0] < count:
         tables = target._frequency_tables(count)
+    building = PulseModuleBuilder()
+    if builder.definition_calls:
+        # A trace that called definitions: the numbers they name are values
+        # after the kernel's own (kernel/_definition_calls.py).
+        building.allow_definition_calls()
+        parameters = (*parameters, *vars(builder).get("call_parameters", ()))
     try:
-        PulseModuleBuilder().build_from_packed(
+        building.build_from_packed(
             builder.get_buffer(),
             target.clock_ghz,
             count,
@@ -1867,6 +1873,35 @@ def build(
             gc.enable()
 
 
+def _with_definition_calls(
+    fn: Any,
+    trace_args: Sequence[Any],
+    builder: Any,
+    target: QuantumSystem,
+    parameters: tuple[str, ...],
+    name: str,
+    slots: int,
+    freq: Any,
+    readout_freqs: Any,
+) -> tuple[Any, tuple[str, ...]]:
+    """The module of a trace that calls definitions by name and its float
+    parameters (``kernel._definition_calls.built``), its failures reported
+    as a build's are."""
+    from .kernel._definition_calls import built
+
+    try:
+        return built(
+            builder, builder.get_buffer(), target, parameters, name, slots, freq, readout_freqs
+        )
+    except PackedValueError as error:
+        raise _rejected_literal(fn, trace_args, builder, error) from None
+    except CompilationError as failed:
+        cause = _cause_in_program(fn, trace_args, builder, target, parameters, slots, failed)
+        if cause is None:
+            raise
+        raise cause from None
+
+
 def _build(
     fn: Any,
     trace_args: Sequence[Any],
@@ -1907,8 +1942,10 @@ def _build(
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args, checked)
         else:
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args)
-        needed = tuple(sorted(builder.structural & set(parameters)))
-        if needed:
+        # builder.locate_structural is frozenset(parameters), made above.
+        found = builder.structural & builder.locate_structural
+        if found:
+            needed = tuple(sorted(found))
             error = SymbolicValueError(
                 f"{name}(): {', '.join(needed)} must be known while the kernel compiles",
                 needed,
@@ -1918,6 +1955,9 @@ def _build(
             if frames:
                 error.pulse_source = frames[0]  # type: ignore[attr-defined]
                 error.pulse_callers = frames[1:]  # type: ignore[attr-defined]
+            # Lengths a call of a definition takes keep their names
+            # (kernel/_definition_calls.py): compiled for them quietly.
+            error.quiet = set(needed) <= vars(builder).get("call_lengths", set())  # type: ignore[attr-defined]
             raise error
         check_root_schedule(options.schedule, builder)
         qudits = builder.qudits
@@ -1948,18 +1988,7 @@ def _build(
         metrics.op_count = builder._op_count
 
         t0 = time.perf_counter()
-        if builder.definition_calls:
-            # Calls of the quantum system's definitions by name: the numbers
-            # they name are values of the module after the kernel's own, and
-            # the schedule makes each definition's callee
-            # (kernel/_definition_calls.py).
-            from .kernel._definition_calls import built
-
-            own = parameters
-            module, parameters = built(
-                builder, buf, target, parameters, name, slots, freq, readout_freqs
-            )
-        elif slots:
+        if slots:
             module = PulseModuleBuilder().build_from_packed(
                 buf,
                 target.clock_ghz,
@@ -1992,11 +2021,23 @@ def _build(
                 readout_freqs=readout_freqs,
             )
     except PackedValueError as error:
-        raise _rejected_literal(fn, trace_args, builder, error) from None
+        if not builder.definition_calls:
+            raise _rejected_literal(fn, trace_args, builder, error) from None
+        # A trace that calls the quantum system's definitions by name, which
+        # the build above refuses (a kernel without a call checks nothing
+        # for them): the numbers they name are values of the module after
+        # the kernel's own, and the schedule makes each definition's callee
+        # (kernel/_definition_calls.py).
+        own = parameters
+        module, parameters = _with_definition_calls(
+            fn, trace_args, builder, target, parameters, name, slots, freq, readout_freqs
+        )
     except CompilationError as failed:
         # The failure may be the late sign of something traced earlier.
         cause = None
         if failed.__class__ is CompilationError:
+            # *parameters* are the kernel's own here: a module that calls
+            # definitions takes its other names only once it is built.
             cause = _cause_in_program(fn, trace_args, builder, target, parameters, slots, failed)
         if cause is None:
             raise
@@ -2117,7 +2158,7 @@ def _build(
                         declared,
                         fn,
                         trace_args,
-                        parameters,
+                        own if builder.definition_calls else parameters,
                         target,
                         options,
                         slots,
@@ -2132,9 +2173,17 @@ def _build(
             refused = refused_error(text, name, fn, trace_args, builder)
             if refused is not None:
                 raise refused from None
+        # Calls of definitions written out where they cannot be (placed
+        # past what a call may state, say): placed with every wait at its
+        # lowest length, so with any values too.
+        if builder.definition_calls and text.startswith("the kernel calls "):
+            raise CompilationError(f"{name}(): {text}") from None
         # A timing budget counts every wait at its highest length, so it
-        # fails the same way with any values.
-        if not parameters or any(name in text for name in _BUDGETS):
+        # fails the same way with any values. The numbers calls name are
+        # fixed: only the kernel's own values may change the schedule.
+        if not (own if builder.definition_calls else parameters) or any(
+            name in text for name in _BUDGETS
+        ):
             raise
         scheduled = False
     else:
@@ -2206,17 +2255,13 @@ def _build(
             from ._kept_lengths import keep
 
             lowered = keep(lowered)
-    if builder.definition_calls:
-        from .kernel._definition_calls import finished
-
-        lowered = finished(
-            lowered, builder, fn, trace_args, own, target, options, max_duration_cycles
-        )
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
         called.routes = builder.routes  # type: ignore[assignment]
-    lowered.runtime_selects = runtime_selects
+    if runtime_selects:
+        # False until then (ScheduledKernel.__init__).
+        lowered.runtime_selects = True
     if role is not None:
         role.slots = slots
         role.lines = builder.used_slots
@@ -2229,7 +2274,15 @@ def _build(
         except CompilationError as error:
             # A try statement costs a bytecode where the check passes.
             return _placed_by_limits(
-                error, fn, trace_args, parameters, target, options, slots, role, max_duration_cycles
+                error,
+                fn,
+                trace_args,
+                own if builder.definition_calls else parameters,
+                target,
+                options,
+                slots,
+                role,
+                max_duration_cycles,
             )
         except NotImplementedError as refused:
             # The walks of the check refuse a program that holds a coupling
@@ -2246,7 +2299,7 @@ def _build(
                     error,
                     fn,
                     trace_args,
-                    parameters,
+                    own if builder.definition_calls else parameters,
                     target,
                     options,
                     slots,
@@ -2256,6 +2309,13 @@ def _build(
         if scheduled and module is not unspaced and fine_delays is not None and role is None:
             # Kept for a compile with only other line delays.
             lowered._unspaced = unspaced
+    if builder.definition_calls:
+        # The program, checked, as one that holds the numbers its calls name.
+        from .kernel._definition_calls import finished
+
+        lowered = finished(
+            lowered, builder, fn, trace_args, own, target, options, max_duration_cycles
+        )
     return lowered, builder
 
 
@@ -2779,8 +2839,10 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     scheduled again from its module before spacing and spaced again, as a
     fresh compile spaces it. ``None`` when scheduling it again fails, for a
     full compile to report, and for a module with list or qudit parameters,
-    whose calls share what its own schedule gives them."""
-    if lowered._role is not None:
+    whose calls share what its own schedule gives them, and for a kernel
+    that calls a definition, whose calls are placed as units and written
+    out (kernel/_definition_calls.py)."""
+    if lowered._role is not None or getattr(type(lowered.generic), "_definition_calls", False):
         return None
     target = lowered.quantum_system
     clocks = lowered.clocks

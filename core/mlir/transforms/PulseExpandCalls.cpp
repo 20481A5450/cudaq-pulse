@@ -152,19 +152,44 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   };
   // A kernel's call of a definition numbers the readouts it writes out
   // among the kernel's (pulse.readout_numbers), in the callee's order.
-  auto numbers =
-      call->getAttrOfType<mlir::DenseI64ArrayAttr>("pulse.readout_numbers");
+  // A discardable attribute: read without the op's inherent ones, which a
+  // call that states none never holds.
+  auto numbers = mlir::dyn_cast_or_null<mlir::DenseI64ArrayAttr>(
+      call->getDiscardableAttr("pulse.readout_numbers"));
+  // The loop iterations the kernel gave the call, where the passes copied
+  // it out of or within a loop: its readouts take them.
+  mlir::Attribute iterations =
+      numbers ? call->getDiscardableAttr(pulse::kReadoutIterationAttr)
+              : mlir::Attribute();
   size_t numbered = 0;
+  // Spacing for an update bus numbers the operations a call writes out
+  // from the call's first number (pulse.op_id), each by its place in the
+  // function (pulse.op_local).
+  auto firstId = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
+      call->getDiscardableAttr("pulse.op_id"));
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *copy = builder.clone(op, mapping);
     copy->walk(shift);
+    if (firstId) [[unlikely]]
+      copy->walk([&](mlir::Operation *inner) {
+        if (auto local = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
+                inner->getDiscardableAttr("pulse.op_local"))) {
+          inner->setAttr("pulse.op_id", mlir::IntegerAttr::get(
+                                            firstId.getType(),
+                                            firstId.getInt() + local.getInt()));
+          inner->removeAttr("pulse.op_local");
+        }
+      });
     if (numbers) [[unlikely]]
       copy->walk([&](pulse::ReadoutOp readout) {
-        if (numbered < static_cast<size_t>(numbers.size()))
+        if (numbered < static_cast<size_t>(numbers.size())) {
           readout->setAttr(pulse::kReadoutNumberAttr,
                            mlir::IntegerAttr::get(
                                mlir::IntegerType::get(call.getContext(), 64),
                                numbers[numbered++]));
+          if (iterations)
+            readout->setAttr(pulse::kReadoutIterationAttr, iterations);
+        }
       });
     if (callSites)
       copy->walk([&](mlir::Operation *inner) {
