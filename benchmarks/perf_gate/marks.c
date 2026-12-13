@@ -97,6 +97,7 @@ int perf_gate_settle_pymalloc(void) {
       held[n_held++] = block;
     }
     struct pg_pool *pool = pool_of(first);
+    pool_blocks[((uintptr_t)first - (uintptr_t)pool) / size] = first;
     while (pool->freeblock != NULL || pool->nextoffset <= pool->maxnextoffset) {
       void *block = PyObject_Malloc(size);
       if (block == NULL)
@@ -105,17 +106,22 @@ int perf_gate_settle_pymalloc(void) {
         return -1;
       pool_blocks[((uintptr_t)block - (uintptr_t)pool) / size] = block;
     }
-    // Every block of the pool is in use. Free all but the first, highest
-    // address first, so that the free list is in address order.
-    for (size_t k = PG_POOL_SIZE / size; k-- > 0;) {
+    // Every block of the pool is in use. Keep the lowest (the first block a
+    // new pool gives; a pool used before may give another) and free the
+    // others, highest address first, so that the free list is in address
+    // order.
+    void *lowest = NULL;
+    for (size_t k = 0; k < PG_POOL_SIZE / PG_ALIGNMENT && lowest == NULL; k++)
+      lowest = pool_blocks[k];
+    for (size_t k = PG_POOL_SIZE / PG_ALIGNMENT; k-- > 0;) {
       void *block = pool_blocks[k];
       pool_blocks[k] = NULL;
-      if (block != NULL && block != first)
+      if (block != NULL && block != lowest)
         PyObject_Free(block);
     }
     if (n_held == PG_HELD)
       return -3;
-    held[n_held++] = first;
+    held[n_held++] = lowest;
   }
   return 0;
 }

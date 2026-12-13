@@ -2684,6 +2684,108 @@ def test_settling_pymalloc_starts_every_size_class_in_a_pool_of_its_own(tmp_path
             free(block)
 
 
+# The marks library, with every call of the small-object allocator (pymalloc's
+# domain, PYMEM_DOMAIN_OBJ) counted from the end of perf_gate_settle_pymalloc
+# to perf_gate_start.
+_GAP_PROBE = """\
+#define perf_gate_settle_pymalloc perf_gate_settle_pymalloc_measured
+#define perf_gate_start perf_gate_start_measured
+#include MARKS
+#undef perf_gate_settle_pymalloc
+#undef perf_gate_start
+
+typedef struct {
+  void *ctx;
+  void *(*malloc)(void *, size_t);
+  void *(*calloc)(void *, size_t, size_t);
+  void *(*realloc)(void *, void *, size_t);
+  void (*free)(void *, void *);
+} probe_allocator;
+void PyMem_GetAllocator(int domain, probe_allocator *allocator);
+void PyMem_SetAllocator(int domain, probe_allocator *allocator);
+
+static probe_allocator outer;
+static int hooked, counting;
+static long calls, gap;
+
+static void *p_malloc(void *c, size_t n) {
+  calls += counting;
+  return outer.malloc(outer.ctx, n);
+}
+static void *p_calloc(void *c, size_t n, size_t m) {
+  calls += counting;
+  return outer.calloc(outer.ctx, n, m);
+}
+static void *p_realloc(void *c, void *p, size_t n) {
+  calls += counting;
+  return outer.realloc(outer.ctx, p, n);
+}
+static void p_free(void *c, void *p) {
+  calls += counting;
+  outer.free(outer.ctx, p);
+}
+
+int perf_gate_settle_pymalloc(void) {
+  if (!hooked) {
+    probe_allocator hook = {NULL, p_malloc, p_calloc, p_realloc, p_free};
+    PyMem_GetAllocator(2, &outer);
+    PyMem_SetAllocator(2, &hook);
+    hooked = 1;
+  }
+  counting = 0;
+  int status = perf_gate_settle_pymalloc_measured();
+  calls = 0;
+  counting = 1;
+  return status;
+}
+
+void perf_gate_start(void) {
+  counting = 0;
+  gap = calls;
+  perf_gate_start_measured();
+}
+
+long probe_gap(void) { return gap; }
+
+void probe_unhook(void) {
+  if (hooked)
+    PyMem_SetAllocator(2, &outer);
+  hooked = 0;
+}
+"""
+
+
+def test_nothing_is_allocated_or_freed_between_settling_and_counting(tmp_path):
+    """From the end of the small-object allocator's settling to the start of
+    the count, the measuring loop allocates and frees nothing there: not
+    the case before's settling (freed with it), not the lookup of the
+    start request (bound before the loop)."""
+    _settled_pymalloc(tmp_path)  # skips where the marks library is not built
+    cases = _cases()
+    probe_c = tmp_path / "probe.c"
+    probe_c.write_text(_GAP_PROBE)
+    library = tmp_path / "libprobe.so"
+    compiler = os.environ.get("CC") or gate.shutil.which("cc") or "gcc"
+    subprocess.run(
+        [compiler, "-O2", "-shared", "-fPIC", f'-DMARKS="{gate.MARKS}"', "-o", library, probe_c],
+        check=True,
+    )
+    pymalloc = cases._pymalloc(str(library))
+    probe = ctypes.PyDLL(str(library))
+    probe.probe_gap.restype = ctypes.c_long
+    probe.perf_gate_stop.argtypes = [ctypes.c_char_p]
+    start, stop = probe.perf_gate_start, probe.perf_gate_stop
+    case = cases.Case("probe", "allocates", lambda: lambda i: [str(i)] * 40, reps=3)
+    gaps = []
+    try:
+        for _ in range(4):
+            cases._measured(case, case.setup(), pymalloc, start, stop)
+            gaps.append(probe.probe_gap())
+    finally:
+        probe.probe_unhook()
+    assert gaps == [0, 0, 0, 0]
+
+
 def test_aligned_arenas_start_on_1_mib_boundaries(tmp_path):
     """After perf_gate_align_arenas, an arena mapped for new small blocks
     starts on a 1 MiB boundary, so each 1 MiB range holds pools (16 KiB) of

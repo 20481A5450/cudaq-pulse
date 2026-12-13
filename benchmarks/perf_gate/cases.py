@@ -58,7 +58,8 @@ if str(_ROOT) not in sys.path:
 def _pymalloc(library: str) -> Any:
     """The marks library (marks.c), loaded to call its pymalloc functions
     with the GIL held (ctypes.PyDLL), when this interpreter allocates small
-    objects with pymalloc's 64-bit layout; None otherwise."""
+    objects with pymalloc's 64-bit layout, not handing them to the system
+    allocator under Valgrind (WITH_VALGRIND); None otherwise."""
     import ctypes
     import os
     import sysconfig
@@ -69,6 +70,7 @@ def _pymalloc(library: str) -> Any:
         or config("Py_GIL_DISABLED")
         or config("Py_DEBUG")
         or sys.maxsize < 2**32
+        or config("WITH_VALGRIND")
         or os.environ.get("PYTHONMALLOC")
         or sys.flags.dev_mode
     ):
@@ -1233,11 +1235,30 @@ def _ready(case: Case, warmup: int) -> Op:
     return op
 
 
+def _measured(case: Case, op: Op, pymalloc: Any, start: Any, stop: Any) -> None:
+    """Counts *case*'s repetitions between *start* and *stop* (marks.c),
+    from settled allocators. Between the end of the settling and *start*,
+    nothing is allocated or freed in the small-object allocator: the blocks
+    the settling of the case before took are freed (by its ``release``,
+    which goes with this call) before this one settles, and *start* is
+    bound before."""
+    gc.collect()
+    release = _settle_heap(pymalloc)
+    gc.disable()
+    start()
+    for i in range(case.reps):
+        op(i)
+    stop(case.name.encode())
+    gc.enable()
+    release()
+
+
 def _measure(library: str, only: set[str] | None, warmup: int = STEADY_WARMUP) -> dict[str, int]:
     import ctypes
 
     marks = ctypes.CDLL(library)
     marks.perf_gate_stop.argtypes = [ctypes.c_char_p]
+    start, stop = marks.perf_gate_start, marks.perf_gate_stop
     pymalloc = _pymalloc(library)
     _steady_counters()
     reps = {}
@@ -1245,15 +1266,7 @@ def _measure(library: str, only: set[str] | None, warmup: int = STEADY_WARMUP) -
         if only is not None and case.name not in only and case.name != "first_compile":
             continue
         op = _ready(case, warmup)
-        gc.collect()
-        release = _settle_heap(pymalloc)
-        gc.disable()
-        marks.perf_gate_start()
-        for i in range(case.reps):
-            op(i)
-        marks.perf_gate_stop(case.name.encode())
-        gc.enable()
-        release()
+        _measured(case, op, pymalloc, start, stop)
         reps[case.name] = case.reps
     return reps
 
