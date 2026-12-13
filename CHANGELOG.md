@@ -2073,6 +2073,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   duration it works out.** It printed the expected and the scheduled length of
   the Hahn and CPMG-4 echoes side by side and checked neither, so a scheduler
   change that added a gap still passed `tests/test_examples.py` (#901).
+- **`compile()` and `@pulse.kernel` raise `InvalidTypeError` for an option of
+  the wrong type.** A `passes` entry that is not a `str`, a non-`int` or
+  `bool` `unroll_threshold` or `max_traced_operations`, a `loop_exit` that is
+  not a `str`, and a `flatten_schedules` or `unit_warnings` that is not a
+  `bool` were an `InvalidValueError` or, for the last two, accepted (`"no"`
+  counted as `True`). A value of the right type out of range is still an
+  `InvalidValueError`, and the messages are unchanged.
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
