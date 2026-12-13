@@ -254,7 +254,7 @@ For people who tune up and characterize qubits. Run first:
 
    .. grid-item-card:: ``transmon/transmon_surface17_flux_cz.py``
 
-      A flux CZ of one ``transmon_surface17`` pair as one calibration definition: a net-zero pulse on the data qubit's coupling line and a park on the auxiliary's, called by name from a shot; its simulated conditional phase and leakage, and a sweep of its named values with ``rebind``
+      A flux CZ of one ``transmon_surface17`` pair as one calibration definition: a net-zero pulse on the data qubit's coupling line and a park on the auxiliary's, called by name from a shot; its phase corrections, its simulated error as a CZ, and a sweep of its named values with ``rebind``
 
       Source: :example:`transmon/transmon_surface17_flux_cz.py <transmon/transmon_surface17_flux_cz.py>`
 

@@ -35,6 +35,6 @@
        it. Such a program compiles for a control system, which checks its
        coupling lines' limits, and is not exported yet. The calibrated CZ still holds its duration in a
        schedule and sends no pulse, so a program does not entangle qudits
-       through it. A CZ kept as a calibration definition, which drives the
-       pair's coupling lines, does:
+       through it. A CZ kept as a calibration definition, which drives each
+       qudit's own coupling line, does:
        :doc:`/targets/transmons/tutorials/flux_cz`.

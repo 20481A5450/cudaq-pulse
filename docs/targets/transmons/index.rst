@@ -114,7 +114,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
       :link-type: doc
       :link-alt: A Flux CZ in the Calibration Database
 
-      Write a transmon pair's flux CZ as one definition, call it by name, and read its conditional phase and leakage
+      Write a transmon pair's flux CZ as one definition, call it by name, and read its error as a CZ from the simulator
 
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

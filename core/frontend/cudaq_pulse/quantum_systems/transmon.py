@@ -298,20 +298,27 @@ def transmon_surface17_flux_cz() -> str:
     system's ``mlir_definitions`` keeps and a shot calls by name.
 
     The chip's CZ (Krinner et al., App. C1): the data qubit's coupling line
-    (its flux line) plays a sudden net-zero pulse (Negirneac et al., PRL 126,
-    220502 (2021)), a plateau at ``amplitude``, transition sections at
-    ``transition`` and its negative, and a plateau at ``-amplitude``, which
-    puts it at the pair's interaction frequency twice since its frequency is
-    even in flux; the auxiliary's coupling line parks it at ``park`` and
-    ``-park`` for the plateaus, so that its 1-2 transition is there too;
-    both drive lines are held for the gate, and each drive tone turns by its
-    correction after it. The function takes the values ``amplitude``,
-    ``transition``, ``park``, ``phase_aux`` and ``phase_data`` (f64, flux
-    quanta and radians), the lengths ``plateau``, ``edge`` and ``buffer``
-    (i64, program cycles), then the auxiliary and the data qudit. A call
-    passes each qudit's drive line and tone, then the auxiliary's coupling
-    line and the data qudit's. Every amplitude, length and phase is a value
-    the call passes, so one definition serves every pair.
+    (its flux line) drives a net-zero pulse (Negirneac et al., PRL 126,
+    220502 (2021)): a smooth ramp up to ``amplitude``, a plateau there,
+    transition sections at ``transition`` and its negative, a plateau at
+    ``-amplitude`` one cycle shorter (the ramp down starts at the top) and
+    a smooth ramp back to 0, so that it integrates to zero. The qubit's
+    frequency is even in flux, so both plateaus put it at the pair's
+    interaction frequency. The auxiliary's coupling line ramps it to
+    ``park``, holds it there and at ``-park`` for the two halves and ramps
+    it back, so that its 1-2 transition is at the same frequency. Each ramp
+    is a tanh over ``ramp`` cycles (8 of its sigmas), slow enough that the
+    qubits' 0-1 states follow the flux and do not swap. Both drive lines
+    are held for the gate, and each drive tone turns by its correction
+    after it: minus the phase its qubit gathers in the gate.
+
+    The function takes the values ``amplitude``, ``transition``, ``park``,
+    ``phase_aux`` and ``phase_data`` (f64, flux quanta and radians), the
+    lengths ``plateau``, ``step``, ``ramp`` and ``buffer`` (i64, program
+    cycles), then the auxiliary and the data qudit. A call passes each
+    qudit's drive line and tone, then the auxiliary's coupling line and the
+    data qudit's. Every amplitude, length and phase is a value the call
+    passes, so one definition serves every pair.
 
     Example::
 

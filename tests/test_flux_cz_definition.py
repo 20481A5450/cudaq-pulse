@@ -6,10 +6,15 @@ definition that drives the coupling line of each of its two qudits, every
 number of it a named value. Its text is read only when the function is
 called.
 
-It is kept by a system file, a shot calls it by name, ``rebind`` of a value
-or a length gives what a fresh load with that value gives, and simulated it
-is a CZ: a conditional phase of 180 degrees, with the leakage of |11> below
-2e-3. With no flux it leaves the qubits as they idle.
+It is kept by a system file, a shot calls it by name, and ``rebind`` of a
+value or a length gives what a fresh load with that value gives. Its pulses
+are net-zero, change sign once, start and end at 0 and move smoothly; both
+drive lines are held for the whole gate. Simulated it is a CZ: a conditional
+phase of 180 degrees, little leakage, no swap of |01> and |10>, and the
+phase corrections, set to minus the phases each qubit gathers, leave no
+phase. With ramps of one cycle the qubits swap. Each of eight wrong
+definitions fails one of these checks. The map of the gate without decay is
+a CZ to 1e-3, and not the identity.
 """
 
 from __future__ import annotations
@@ -22,7 +27,9 @@ from pathlib import Path
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
+from cudaq_pulse import backends
 from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
+from cudaq_pulse.runtime._map import _end_tones
 
 _EXAMPLE = (
     Path(__file__).resolve().parents[1] / "examples" / "transmon" / "transmon_surface17_flux_cz.py"
@@ -40,6 +47,14 @@ def _definitions() -> dict:
 EX = _definitions()
 PAIR = EX["PAIR"]
 LEVELS = 3
+I01, I10, I11 = 1, LEVELS, LEVELS + 1
+
+
+class _FluxBackend:
+    """A backend that drives coupling lines, to read their samples."""
+
+    name = "flux"
+    coupling_lines = True
 
 
 @pytest.fixture(scope="module")
@@ -52,21 +67,24 @@ def system():
 
 @pytest.fixture(scope="module")
 def values(system):
+    """The example's values: the auxiliary's 1-2 transition 1.125 MHz below
+    the interaction frequency, the transition at 0.99 of the amplitude."""
     aux, data = system.physical_qudits[EX["AUX"]], system.physical_qudits[EX["DATA"]]
     coupling = system.coupling(system.qudits[EX["AUX"]], system.qudits[EX["DATA"]])
     interaction = coupling.get_calibration(pulse.gates.CZ).interaction_frequency_hz
     amplitude = float(data.tuning.amplitude_for(interaction))
     park = 0.0
     for _ in range(4):
-        park = float(aux.tuning.amplitude_for(interaction - aux.tuning(park)[1]))
+        park = float(aux.tuning.amplitude_for(interaction - 1.125e6 - aux.tuning(park)[1]))
     return {
         f"{PAIR}.cz.amplitude": amplitude,
-        f"{PAIR}.cz.transition": 0.948 * amplitude,
+        f"{PAIR}.cz.transition": 0.99 * amplitude,
         f"{PAIR}.cz.park": park,
-        f"{PAIR}.cz.phase_aux": 0.1,
-        f"{PAIR}.cz.phase_data": -0.2,
-        f"{PAIR}.cz.plateau": 62,
-        f"{PAIR}.cz.edge": 2,
+        f"{PAIR}.cz.phase_aux": 0.0,
+        f"{PAIR}.cz.phase_data": 0.0,
+        f"{PAIR}.cz.plateau": 51,
+        f"{PAIR}.cz.step": 2,
+        f"{PAIR}.cz.ramp": 32,
         f"{PAIR}.cz.buffer": 8,
     }
 
@@ -106,11 +124,26 @@ def test_a_shot_calls_the_cz_by_name_and_its_numbers_are_named_values(system, va
     floats = tuple(f"{PAIR}.cz.{name}" for name in EX["FLOATS"])
     assert program.generic.parameters == floats
     assert program.arguments == tuple(values[name] for name in floats)
-    # The data qubit's net-zero pulse (two plateaus, two transition
-    # sections), the auxiliary's park and the gate's two drive lines held.
-    drives = sorted((s, n) for kind, s, n in _rows(program) if kind == "drive")
-    assert drives == [(8, 62), (8, 62), (70, 2), (72, 2), (74, 62), (74, 62)]
-    assert float(program.duration) == 72.0
+    by_line = {}
+    for event in program.schedule:
+        by_line.setdefault(event.qudit, []).append(_rows_of(event))
+    # The data qubit: buffer, ramp, plateau, two transition sections, the
+    # second plateau one cycle shorter, ramp, buffer. The auxiliary: ramp,
+    # +park and -park, ramp. Both drive lines held for the 185 cycles.
+    assert sorted(by_line[EX["DATA"]]) == sorted(
+        [("wait", 0, 8), ("drive", 8, 32), ("drive", 40, 51), ("drive", 91, 2)]
+        + [("drive", 93, 2), ("drive", 95, 50), ("drive", 145, 32), ("wait", 177, 8)]
+        + [("wait", 0, 185)]
+    )
+    assert sorted(by_line[EX["AUX"]]) == sorted(
+        [("wait", 0, 8), ("drive", 8, 32), ("drive", 40, 53), ("drive", 93, 52)]
+        + [("drive", 145, 32), ("wait", 177, 8), ("wait", 0, 185)]
+    )
+    assert float(program.duration) == 92.5
+
+
+def _rows_of(event):
+    return (event.kind, event.start_cycles, event.duration_cycles)
 
 
 def test_rebind_of_a_value_keeps_the_schedule_and_equals_a_fresh_load(system, values):
@@ -122,7 +155,7 @@ def test_rebind_of_a_value_keeps_the_schedule_and_equals_a_fresh_load(system, va
     assert rebound.arguments == fresh.arguments
 
 
-@pytest.mark.parametrize("length", ["plateau", "edge", "buffer"])
+@pytest.mark.parametrize("length", ["plateau", "step", "ramp", "buffer"])
 def test_rebind_of_a_length_schedules_again_as_a_fresh_load(system, values, length):
     program = _load(system, values)
     name = f"{PAIR}.cz.{length}"
@@ -133,34 +166,190 @@ def test_rebind_of_a_length_schedules_again_as_a_fresh_load(system, values, leng
     assert rebound.mlir() == fresh.mlir()
 
 
+# ── What the gate must be ────────────────────────────────────────────────────
+
+
 def _state(aux_level, data_level):
     psi = np.zeros(LEVELS * LEVELS, dtype=complex)
     psi[data_level + LEVELS * aux_level] = 1.0
     return psi
 
 
-def _phase_and_leakage(program):
+def _numbers(program):
+    """The conditional phase, the leakage of |11>, the phase each qubit
+    gathers alone (data, auxiliary; degrees in (-180, 180]) and the
+    population |01> sends to |10>."""
     plus = (_state(0, 0) + _state(0, 1) + _state(1, 0) + _state(1, 1)) / 2
     rho = pulse.simulate(program, levels=LEVELS, initial_state=plus).density_matrix
-    i01, i10, i11 = 1, LEVELS, LEVELS + 1
-    phase = np.angle(rho[i11, 0]) - np.angle(rho[i01, 0]) - np.angle(rho[i10, 0])
+    data, aux = np.angle(rho[I01, 0]), np.angle(rho[I10, 0])
+    phase = math.degrees(np.angle(rho[I11, 0]) - data - aux) % 360.0
     rho = pulse.simulate(program, levels=LEVELS, initial_state=_state(1, 1)).density_matrix
-    leakage = 1.0 - sum(rho[i, i].real for i in (0, i01, i10, i11))
-    return math.degrees(phase) % 360.0, leakage
+    leakage = 1.0 - sum(rho[i, i].real for i in (0, I01, I10, I11))
+    rho = pulse.simulate(program, levels=LEVELS, initial_state=_state(0, 1)).density_matrix
+    return phase, leakage, math.degrees(data), math.degrees(aux), float(rho[I10, I10].real)
 
 
-def test_simulated_it_is_a_cz_with_little_leakage(system, values):
-    phase, leakage = _phase_and_leakage(_load(system, values))
-    assert phase == pytest.approx(180.0, abs=1.0)
-    assert 0.0 < leakage < 2e-3
+def _pulses(program):
+    """The samples of each coupling line, by qudit, its pulses joined."""
+    lines, pulses = backends._coupling_pulses(_FluxBackend(), program)
+    joined: dict = {}
+    for line, _, samples, *_ in sorted(pulses, key=lambda p: (p[0], p[1])):
+        joined.setdefault(lines[line].qudits[0], []).append(np.asarray(samples))
+    return {qudit: np.concatenate(parts) for qudit, parts in joined.items()}
 
 
-def test_with_no_flux_it_leaves_the_qubits_alone(system, values):
-    still = {**values, f"{PAIR}.cz.amplitude": 0.0, f"{PAIR}.cz.transition": 0.0}
-    still[f"{PAIR}.cz.park"] = 0.0
-    phase, leakage = _phase_and_leakage(_load(system, still))
-    # The idle ZZ of the pair, a few kHz, over 72 ns: well under a degree;
-    # and what the idle pair leaves outside the qubits' states, a tenth of the
-    # CZ's leakage.
-    assert min(phase, 360.0 - phase) < 0.5
-    assert leakage < 2e-4
+def _shape_faults(program, values):
+    """What is wrong with the pulses and the drive lines of *program*."""
+    faults = []
+    peaks = {EX["DATA"]: values[f"{PAIR}.cz.amplitude"], EX["AUX"]: values[f"{PAIR}.cz.park"]}
+    for qudit, samples in _pulses(program).items():
+        peak = abs(peaks[qudit])
+        if abs(samples.sum()) > 1e-3 * peak:
+            faults.append(f"qudit {qudit}: not net-zero ({samples.sum():.2e})")
+        signs = np.sign(samples)
+        if signs[0] != np.sign(peaks[qudit]) or np.count_nonzero(np.diff(signs)) != 1:
+            faults.append(f"qudit {qudit}: not one half on each side of its idle point")
+        # The frequency follows |flux|: a sign change at the middle moves
+        # nothing, a jump of |flux| does.
+        jumps = np.abs(np.diff(np.abs(np.concatenate([[0.0], samples, [0.0]]))))
+        if jumps.max() > 0.15 * peak:
+            faults.append(f"qudit {qudit}: a jump of {jumps.max():.3f} flux quanta")
+    whole = round(float(program.duration) * 2.0)  # cycles of 0.5 ns
+    held = sorted(
+        (e.start_cycles, e.duration_cycles)
+        for e in program.schedule
+        if e.kind == "wait" and e.line in (0, 1)
+    )
+    if held != [(0, whole)] * 2:
+        faults.append(f"drive lines held for {held}, not the whole gate")
+    return faults
+
+
+def _physics_faults(program, values):
+    """What is wrong with *program* as a CZ, simulated; its corrections set
+    to minus the phases each qubit gathers without them."""
+    phase, leakage, data, aux, swap = _numbers(program)
+    faults = []
+    if abs(phase - 180.0) > 1.0:
+        faults.append(f"conditional phase {phase:.1f}")
+    if leakage > 1e-3:
+        faults.append(f"leakage {leakage:.1e}")
+    if swap > 1e-4:
+        faults.append(f"|01> to |10> {swap:.1e}")
+    corrected = program.rebind(
+        {f"{PAIR}.cz.phase_data": -math.radians(data), f"{PAIR}.cz.phase_aux": -math.radians(aux)}
+    )
+    # What a later pulse sees of each qubit: the phase it gathered, plus the
+    # phase its drive tone ends at (simulate_map's view, runtime._map).
+    tones = _end_tones(corrected, float(corrected.duration))
+    left = [
+        math.degrees(math.remainder(math.radians(gathered) + tones[qudit][1], 2 * math.pi))
+        for qudit, gathered in ((EX["DATA"], data), (EX["AUX"], aux))
+    ]
+    if max(map(abs, left)) > 1.0:
+        faults.append(f"phases left after the corrections: {left[0]:.1f}, {left[1]:.1f}")
+    return faults
+
+
+def test_the_pulses_are_net_zero_smooth_and_the_drive_lines_held(system, values):
+    program = _load(system, values)
+    assert _shape_faults(program, values) == []
+    samples = _pulses(program)
+    for qudit in (EX["DATA"], EX["AUX"]):
+        assert abs(samples[qudit][0]) < 1e-3 and abs(samples[qudit][-1]) < 1e-3
+
+
+def test_simulated_it_is_a_cz_and_its_corrections_leave_no_phase(system, values):
+    assert _physics_faults(_load(system, values), values) == []
+
+
+def test_with_ramps_of_one_cycle_the_qubits_swap(system, values):
+    program = _load(system, values)
+    sudden = program.rebind({f"{PAIR}.cz.ramp": 1, f"{PAIR}.cz.plateau": 82})
+    assert float(sudden.duration) == float(program.duration)
+    assert _numbers(sudden)[4] > 1e-3
+    assert _shape_faults(sudden, values) != []
+
+
+# Wrong definitions: each a change of the text, and each must fail a check.
+_MUTANTS = {
+    "transition sign swapped": [
+        (
+            "%mid_up = pulse.square %step, %transition,",
+            "%mid_up = pulse.square %step, %minus_transition,",
+        ),
+        (
+            "%mid_down = pulse.square %step, %minus_transition,",
+            "%mid_down = pulse.square %step, %transition,",
+        ),
+    ],
+    "second transition not negated": [
+        (
+            "%mid_down = pulse.square %step, %minus_transition,",
+            "%mid_down = pulse.square %step, %transition,",
+        ),
+    ],
+    "second plateau not negated": [
+        (
+            "%down = pulse.square %second, %minus_amplitude,",
+            "%down = pulse.square %second, %amplitude,",
+        ),
+    ],
+    "park not negated": [
+        (
+            "%park_down = pulse.square %held_second, %minus_park,",
+            "%park_down = pulse.square %held_second, %park,",
+        ),
+    ],
+    "corrections swapped between tones": [
+        ("pulse.shift_phase %ta, %phase_aux", "pulse.shift_phase %ta, %phase_data"),
+        ("pulse.shift_phase %td, %phase_data", "pulse.shift_phase %td, %phase_aux"),
+    ],
+    "correction negated": [
+        (
+            "%ta1 = pulse.shift_phase %ta, %phase_aux",
+            "%minus_phase_aux = arith.negf %phase_aux : f64\n"
+            "    %ta1 = pulse.shift_phase %ta, %minus_phase_aux",
+        ),
+    ],
+    "drive lines held for half the gate": [
+        ("%dd1 = pulse.wait %dd, %whole_time", "%dd1 = pulse.wait %dd, %half_time"),
+        ("%da1 = pulse.wait %da, %whole_time", "%da1 = pulse.wait %da, %half_time"),
+        (
+            "%whole_time = pulse.duration_from_int %whole : (i64) -> !pulse.duration",
+            "%whole_time = pulse.duration_from_int %whole : (i64) -> !pulse.duration\n"
+            "    %half_time = pulse.duration_from_int %half : (i64) -> !pulse.duration",
+        ),
+    ],
+    "ramps of squares": [
+        ("pulse.tanh_ramp %ramp, %amplitude, %sigma", "pulse.square %ramp, %amplitude, %zero"),
+        ("pulse.tanh_ramp %ramp, %park, %sigma", "pulse.square %ramp, %park, %zero"),
+    ],
+}
+
+
+@pytest.mark.parametrize("mutant", sorted(_MUTANTS))
+def test_a_wrong_definition_fails_a_check(system, values, mutant):
+    text = transmon_surface17_flux_cz()
+    for old, new in _MUTANTS[mutant]:
+        assert text.count(old) == 1, old
+        text = text.replace(old, new)
+    program = _load(system, values).rebind_definitions({"cz": text})
+    assert _shape_faults(program, values) or _physics_faults(program, values)
+
+
+def test_without_decay_the_map_is_a_cz_to_1e_3(system, values):
+    lasting = {
+        index: qudit.replace(t1_us=1e9, t2_star_us=2e9, t2_echo_us=None, tuning=qudit.tuning)
+        for index, qudit in system.physical_qudits.items()
+    }
+    still = system.replace(qudits=lasting)
+    program = _load(still, values)
+    _, _, data, aux, _ = _numbers(program)
+    corrected = program.rebind(
+        {f"{PAIR}.cz.phase_data": -math.radians(data), f"{PAIR}.cz.phase_aux": -math.radians(aux)}
+    )
+    cz_map = pulse.simulate_map(corrected, levels=LEVELS)
+    assert cz_map.error(pulse.gates.CZ) < 1e-3
+    assert cz_map.error(np.eye(4)) > 0.3
+    assert cz_map.error(np.diag([1, 1, 1, 1j])) > 0.1  # a CPHASE of 90 degrees

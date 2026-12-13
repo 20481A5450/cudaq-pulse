@@ -178,32 +178,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Pauli errors and how they relate, two maps composed, a map applied to a
   state, and what a map costs and refuses. `tests/test_simulation_page.py`
   runs the section and checks what it prints (#868).
-- **A flux CZ kept in the calibration database, on a shipped system.** The
-  example `examples/transmon/transmon_surface17_flux_cz.py` and the transmon
-  tutorial "A Flux CZ in the Calibration Database" write the CZ of the
-  `transmon_surface17` pair X2-D4 as one Pulse MLIR definition: a sudden
-  net-zero flux pulse on the data qubit's coupling line, a park of the
-  auxiliary on its own, both drive lines held, and a phase correction of
-  each drive tone. Every number of it is a named value: the amplitudes, the
-  plateau, transition and buffer lengths, and the phase corrections. A shot
-  calls it by name with `pulse.load`, `rebind` gives it new values or
-  lengths, and the CPU simulation gives its conditional phase and leakage.
-  The system's calibrated `FluxCZ` is unchanged.
 - **A flux CZ for `transmon_surface17`, kept in the calibration database:
   `cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz()`.** It
-  returns the Pulse MLIR text of one definition `@cz`: a sudden net-zero
-  flux pulse on the data qubit's coupling line, a park of the auxiliary on
-  its own, both drive lines held, and a phase correction of each drive tone.
-  Every amplitude, length and phase is a value the call passes. A quantum
-  system has it only when given it,
-  `qs.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})`, and the
-  text is read only when the function is called. The example
+  returns the Pulse MLIR text of one definition `@cz`: a net-zero flux pulse
+  on the data qubit's coupling line and a park of the auxiliary on its own,
+  each ramped up and down smoothly, both drive lines held, and a phase
+  correction of each drive tone. Every amplitude, length and phase is a
+  value the call passes. A quantum system has it only when given it,
+  `qs.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})`, and
+  the text is read only when the function is called. The example
   `examples/transmon/transmon_surface17_flux_cz.py` and the transmon tutorial
   "A Flux CZ in the Calibration Database" call it by name on X2 and D4 from a
-  shot loaded with `pulse.load`, with values named `X2__D4.cz.<name>`;
-  `rebind` gives it new values or lengths, and the CPU simulation gives its
-  conditional phase and leakage. The system's calibrated `FluxCZ` is
-  unchanged.
+  shot loaded with `pulse.load`, with values named `X2__D4.cz.<name>`, set
+  its phase corrections, and assert its error as a CZ from
+  `pulse.simulate_map`: below 1e-3 without the qubits' decay, and what the
+  qubits' coherence leaves with it. `rebind` gives it new values or lengths.
+  The transmon target page lists the lines a kernel takes, the flux line as
+  a coupling line among them. The system's calibrated `FluxCZ` is unchanged.
 
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
