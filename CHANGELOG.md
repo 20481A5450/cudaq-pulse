@@ -155,6 +155,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a tone. `Program.tree(values)` refuses values of another count than the
   main function's arguments it binds them to. The other nodes, the first
   eight elements of a tone change and the controller export are unchanged.
+- **Unit-aware `gaussian_square` width and `Time` `sigma` error messages.**
+  When `gaussian_square` width/duration or `gaussian`, `drag`, `tanh_ramp`,
+  or `gaussian_square` `sigma` is given as a `Time`, compilation errors now
+  name the value as written alongside its cycle count.
 - **`python -m cudaq_pulse.doctor --json` prints the installation report as
   one JSON object.** It has a key for each line of the text report (version,
   Python, wheel tags, compiler, MLIR context limits, quantum systems,

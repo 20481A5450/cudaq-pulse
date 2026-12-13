@@ -1802,6 +1802,12 @@ def _rejected_literal(
         return located
     if arms:
         located = _different_lines(message, finder.labels)
+    elif finder.written is not None:
+        from .kernel._shape_errors import sigma_message
+
+        written = sigma_message(message, finder.written)
+        if written is not message:
+            located = CompilationError(written, code="wrong_argument")
     if finder.frames:
         frames, heading = finder.frames, None
     elif finder.host_frames:
