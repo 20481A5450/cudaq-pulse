@@ -193,8 +193,9 @@ def test_a_frame_only_one_arm_touches_is_unchanged_in_the_other():
     last = _program(tone_in_one_arm)["events"][-1]
     assert last["frequency_hz"] == pytest.approx(5.0e9)
     assert last["phase_rad"] == 0.0
+    # Only the phase depends on the arm: the frequency stays known.
     last = _program(phase_in_one_arm)["events"][-1]
-    assert last["frequency_hz"] is None and last["phase_rad"] is None
+    assert last["frequency_hz"] == pytest.approx(5.0e9) and last["phase_rad"] is None
 
 
 @pulse.kernel

@@ -1244,11 +1244,12 @@ def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any],
 
 def _walk_structured(
     lowered: ScheduledKernel, table: _Waveforms, slots: list[int] | None = None
-) -> tuple[list[Any], list[dict[str, Any]], dict[str, Any], tuple[()], list[str]]:
+) -> tuple[list[Any], list[dict[str, Any]], dict[str, Any], Any, list[str]]:
     """``_walk`` for format /2, on the program clock: the lines as (role,
     qudit), loops whose iterations repeat stay loops, and events give their
     waveform's index in *table*. *slots* gets each line's runtime-qudit
-    slot (-1 for none)."""
+    slot (-1 for none). Fourth, the first drive or readout on a tone not
+    known before the program runs (kind, line, cycle), or None."""
     if lowered.parameters:
         raise InvalidValueError(
             "the module has float parameters "
@@ -1268,7 +1269,10 @@ def _walk_structured(
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
-    return lines, events, frames, (), []
+    # The first event on a tone not known before the program runs, kept out
+    # of the export.
+    unknown = frames.pop("first_unknown_tone", None)
+    return lines, events, frames, unknown, []
 
 
 def _computes_at_run_time(lowered: ScheduledKernel) -> bool:
@@ -1409,13 +1413,19 @@ def _export(
                 )
             if controller is not None:
                 _controller_index(controller, 1)
-            program = _export_structured(lowered, sample_rate_ghz, emulation, role)
+            program, unknown = _export_structured(lowered, sample_rate_ghz, emulation, role)
+            if system.controllers and unknown is not None:
+                bare = getattr(system._machine, "_bare", False)
+                _refuse_unknown_tones(lowered, unknown, system.controllers[0], bare)
             if not system._shares:
                 return program
             return system._shares.structured(program, system, lowered)  # type: ignore[no-any-return]
         if controller is not None:
             _controller_index(controller, 1)
-        return _export_structured(lowered, sample_rate_ghz, emulation, role)
+        program, unknown = _export_structured(lowered, sample_rate_ghz, emulation, role)
+        if limits is not None and unknown is not None:
+            _refuse_unknown_tones(lowered, unknown, limits, True)
+        return program
     plan: _ExportPlan | None = None
     slots: list[int] | None = None
     if system is not None or role is not None or controller is not None:
@@ -1548,6 +1558,38 @@ def _slot_names(events: Sequence[Mapping[str, Any]], role: Any) -> dict[int, str
     }
 
 
+def _refuse_unknown_tones(
+    lowered: ScheduledKernel, unknown: tuple[str, int, int | None], limits: Controller, bare: bool
+) -> None:
+    """Raises ``ControllerLimitError`` when a format /2 program plays a tone
+    whose frequency or phase it does not know (``null``: known only while
+    the program runs) and its one controller *limits* lacks
+    ``runtime_frame_update``, as format /1 refuses such a drive. *unknown*:
+    the first such drive or readout (its kind, line and cycle, a loop body's
+    of its first iteration), as the native walk found it. *bare*: the
+    controller is the one compile() was given, not a whole system's."""
+    if limits.supports is None or "runtime_frame_update" in limits.supports:
+        return
+    from ._system import _DESCRIBE
+
+    kind, line, at = unknown
+    where = f"the {kind} on line {line}"
+    if at is not None:
+        where += f" at cycle {at}"
+    needs = f"controllers[0]: {where} needs 'runtime_frame_update'"
+    if bare:
+        text = (
+            f"{needs}, which the one Controller compile() was given does not support; write "
+            f"that part of the program without 'runtime_frame_update', or {_DESCRIBE}"
+        )
+    else:
+        text = (
+            f"{needs}, which the controller does not support; run that part of the program on "
+            "a controller that supports it, or write it without 'runtime_frame_update'"
+        )
+    raise _limit_error(lowered, [text])
+
+
 def _check_at_export(
     lowered: ScheduledKernel,
     limits: Controller,
@@ -1569,10 +1611,11 @@ def _check_at_export(
 
 def _export_structured(
     lowered: ScheduledKernel, sample_rate_ghz: float | None, emulation: Any, role: Any = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Any]:
     """``export`` in format ``cudaq-pulse.controller/2``; with the *role* of
     a module of list or qudit parameters, its symbols as format /1 gives
-    them."""
+    them. Second, the first drive or readout on a tone not known before the
+    program runs (kind, line, cycle), or None."""
     from . import _clocks
 
     waveforms = _Waveforms()
@@ -1587,7 +1630,7 @@ def _export_structured(
             "delays; export version 1 for this machine"
         )
     slots: list[int] | None = None if role is None else []
-    raw_lines, events, frames, _, _ = _walk_structured(lowered, waveforms, slots)
+    raw_lines, events, frames, unknown, _ = _walk_structured(lowered, waveforms, slots)
     if limits is not None:
         _check_at_export(lowered, limits, clocks, None)
     own = None if clocks is None else clocks.controllers[0]
@@ -1658,7 +1701,7 @@ def _export_structured(
     }
     program["programs"] = {}
     program["bindings"] = {}
-    return program
+    return program, unknown
 
 
 def _on_timesteps(

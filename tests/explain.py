@@ -335,22 +335,23 @@ class _Walk:
 
     def merge(self, a: _Tone, b: _Tone) -> _Tone:
         """The state after a branch whose arms leave `a` and `b`."""
-        if self.rule == "placed" and self.frequency(a) == a.start == self.frequency(b):
-            # Not detuned: the phase does not turn, so the times may differ.
+        if self.rule == "placed" and self.frequency(a) == self.frequency(b):
+            # At one frequency both arms are on one phase line, whenever
+            # each last drove the tone: compared at the later time.
             at = max(a.at, b.at)
             self.advance(a, at)
             self.advance(b, at)
             a.reach = b.reach = max(a.reach, b.reach)
         turns = (a.turns - b.turns) * 2 * math.pi + (a.values - b.values)
-        if (
-            a.hertz != b.hertz
-            or a.units != b.units
-            or a.pending != b.pending
-            or not (a.known and b.known)
+        if a.hertz != b.hertz or a.units != b.units or a.pending != b.pending:
+            a.hertz = a.units = None
+            a.known = False
+        elif (
+            not (a.known and b.known)
             or a.at != b.at
             or a.reach != b.reach
             or abs(math.remainder(float(turns), 2 * math.pi)) > 1e-12
         ):
-            a.hertz = a.units = None
+            # At one frequency only the phase depends on the arm.
             a.known = False
         return a

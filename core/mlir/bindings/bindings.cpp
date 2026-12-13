@@ -64,6 +64,7 @@
 #include "mlir/Transforms/Passes.h"
 
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
@@ -1833,11 +1834,19 @@ struct ControllerEventWalk : ControllerExpressions {
   /// frequency its phase is counted from gains phase from there on. The
   /// export walk (ControllerWalk) counts in the same turns on the same grid,
   /// so both list the same phases.
+  /// Frame::low when every path leaves the tone at `cycles`.
+  static constexpr int64_t kSameCycles = std::numeric_limits<int64_t>::min();
   struct Frame {
     double frequencyHz = 0.0;
     double frameFrequencyHz = 0.0;
     pulse::Turns phase;
     int64_t cycles = 0;
+    /// After the arms of a branch that leave the tone held at different
+    /// cycles: the earlier of them, `cycles` being the later (kSameCycles:
+    /// none).
+    int64_t low = kSameCycles;
+
+    int64_t lowest() const { return low == kSameCycles ? cycles : low; }
   };
   /// The module, and the arithmetic of its phases (turnGridOf), made when
   /// a phase is first changed or read: a walk that meets none never makes
@@ -1934,19 +1943,43 @@ struct ControllerEventWalk : ControllerExpressions {
         duration);
   }
   /// The tone at a change at `start` cycles, if that is later: it runs at
-  /// its old frequency until then.
+  /// its old frequency until then. From `cycles` on, the change takes
+  /// effect at its start on every path.
   void advanceTo(Frame &tone, std::optional<int64_t> start) const {
-    if (start && *start > tone.cycles) {
-      tone.phase = phaseAt(tone, *start);
-      tone.cycles = *start;
+    if (start && *start >= tone.cycles) {
+      if (*start > tone.cycles) {
+        tone.phase = phaseAt(tone, *start);
+        tone.cycles = *start;
+      }
+      tone.low = kSameCycles;
     }
   }
-  /// Whether two arms leave a tone the same: without a detuning, the time
-  /// of the last drive does not matter.
-  static bool sameTone(const Frame &a, const Frame &b) {
-    return same(a.frequencyHz, b.frequencyHz) &&
-           same(a.frameFrequencyHz, b.frameFrequencyHz) && a.phase == b.phase &&
-           (a.cycles == b.cycles || a.frequencyHz == a.frameFrequencyHz);
+  /// Whether a change `name` of `tone` does the same whenever it takes
+  /// effect: a phase shift, or a phase set on a tone at the frequency its
+  /// phase is counted from. Any other, starting before the later cycle the
+  /// arms of a branch left the tone at, takes effect at a cycle that
+  /// depends on the arm.
+  static bool independentOfTime(const Frame &tone, llvm::StringRef name) {
+    return name == "pulse.shift_phase" ||
+           (name == "pulse.set_phase" &&
+            tone.frequencyHz == tone.frameFrequencyHz);
+  }
+  /// Whether two arms leave a tone the same: at one frequency, the same
+  /// phase at the later of the cycles they hold it at. A drive changes no
+  /// tone, so an arm that drives a detuned tone and one that does not
+  /// leave it alike.
+  bool sameTone(const Frame &a, const Frame &b) const {
+    if (!same(a.frequencyHz, b.frequencyHz) ||
+        !same(a.frameFrequencyHz, b.frameFrequencyHz))
+      return false;
+    // Two unknown phases need not be one.
+    if (!a.phase.known() || !b.phase.known())
+      return false;
+    if (a.cycles == b.cycles || a.frequencyHz == a.frameFrequencyHz)
+      return a.phase == b.phase;
+    int64_t at = std::max(a.cycles, b.cycles);
+    pulse::Turns one = phaseAt(a, at);
+    return one.known() && one == phaseAt(b, at);
   }
 
   ControllerEventWalk(mlir::MLIRContext *context, mlir::Operation *module,
@@ -2235,10 +2268,28 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours))
+      if (!same(ours.frameFrequencyHz, other.frameFrequencyHz)) {
         ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
-      else
-        ours.cycles = std::max(ours.cycles, other.cycles);
+      } else {
+        // Arms that leave the tone at different frequencies leave its
+        // frequency and phase unknown, at one frequency only its phase: the
+        // frequency its phase is counted from no arm changes.
+        bool alike =
+            same(ours.frequencyHz, other.frequencyHz) && sameTone(other, ours);
+        if (!same(ours.frequencyHz, other.frequencyHz))
+          ours.frequencyHz = kUnknown;
+        // A change before the later cycle would take effect at a cycle that
+        // depends on the arm (advanceTo): the earlier is kept.
+        int64_t low = std::min(ours.lowest(), other.lowest());
+        if (other.cycles > ours.cycles) {
+          // Held at the later cycle, where a detuned tone has moved on.
+          ours.phase = phaseAt(ours, other.cycles);
+          ours.cycles = other.cycles;
+        }
+        if (!alike)
+          ours.phase = pulse::Turns::unknown();
+        ours.low = low < ours.cycles ? low : kSameCycles;
+      }
       if (!has)
         return setFrame(theirs.root, ours);
       if (ifDepth > 0)
@@ -2661,6 +2712,7 @@ struct ControllerEventWalk : ControllerExpressions {
           if (frame.frequencyHz != frame.frameFrequencyHz) [[unlikely]]
             frame.phase = detunedAt(frame, end);
           frame.cycles = end;
+          frame.low = kSameCycles;
         } else {
           frame = {kUnknown, kUnknown, pulse::Turns::unknown(), frame.cycles};
         }
@@ -2922,7 +2974,24 @@ struct ControllerEventWalk : ControllerExpressions {
       if constexpr (RunTime)
         if (!tracked.empty())
           frameChange(op, name.drop_front(6));
-      advanceTo(frame, pulse::scheduledStart(op, iteration));
+      std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+      if (summarizing && start && *start < frame.cycles) [[unlikely]]
+        heldBack.push_back(
+            {op, std::vector<int64_t>(iteration.begin(), iteration.end()),
+             *start, frame.cycles});
+      // A change some arm's drive may still hold back: its cycle depends on
+      // the arm (`low`). That leaves the phase unknown; the frequency is the
+      // same whenever the change takes effect.
+      if (frame.low != kSameCycles && start && *start < frame.cycles &&
+          !independentOfTime(frame, name)) [[unlikely]] {
+        frame.phase = pulse::Turns::unknown();
+        if (name == "pulse.shift_frequency")
+          frame.frequencyHz += value;
+        else if (name == "pulse.set_frequency")
+          frame.frequencyHz = value;
+        return;
+      }
+      advanceTo(frame, start);
       if (name == "pulse.shift_phase")
         frame.phase = turns().plus(frame.phase, turns().value(value));
       else if (name == "pulse.set_phase")
@@ -3053,23 +3122,136 @@ struct ControllerEventWalk : ControllerExpressions {
     return {result.size(), repeats.size(), nextBranch, known.size()};
   }
 
+  /// A tone change that took effect later than its start, in a loop being
+  /// summarized: the change, the iteration of each loop around it, its
+  /// start and the cycle it took effect at.
+  struct HeldBack {
+    mlir::Operation *op;
+    std::vector<int64_t> iteration;
+    int64_t start;
+    int64_t cycles;
+  };
+  int32_t summarizing = 0;
+  std::vector<HeldBack> heldBack;
+
+  /// The changes held back since `mark` in iterations `base + 1` and
+  /// `base + 2` of the loop at `depth`, by change, each in its order.
+  struct HeldPair {
+    llvm::SmallVector<const HeldBack *, 2> one, two;
+  };
+  llvm::MapVector<mlir::Operation *, HeldPair>
+  heldBackByOp(size_t mark, size_t depth, int64_t base) const {
+    llvm::MapVector<mlir::Operation *, HeldPair> byOp;
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      const HeldBack &held = heldBack[i];
+      if (held.iteration[depth] == base + 1)
+        byOp[held.op].one.push_back(&held);
+      else if (held.iteration[depth] == base + 2)
+        byOp[held.op].two.push_back(&held);
+    }
+    return byOp;
+  }
+
+  /// Whether the changes held back since `mark` in iterations `base + 1`
+  /// and `base + 2` of the loop at `depth` are held back alike in the
+  /// `more` iterations after them, which a summary moves on as the second
+  /// moved from the first: each held back by as many cycles in both, or to
+  /// one cycle that stays ahead of its start in the last.
+  bool heldBackAlike(size_t mark, size_t depth, int64_t base,
+                     int64_t more) const {
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, base)) {
+      if (pair.one.size() != pair.two.size())
+        return false;
+      for (size_t k = 0; k < pair.one.size(); ++k) {
+        const HeldBack &a = *pair.one[k], &b = *pair.two[k];
+        int64_t step = b.start - a.start, span = 0;
+        // Held to one cycle: only where a loop inside does not move the
+        // change on past the iterations walked.
+        bool oneCycle = b.cycles == a.cycles && step >= 0 &&
+                        b.iteration.size() == depth + 1;
+        if (__builtin_mul_overflow(more, step, &span))
+          oneCycle = false;
+        if (b.cycles - b.start != a.cycles - a.start &&
+            !(oneCycle && b.cycles - b.start > span))
+          return false;
+      }
+    }
+    return true;
+  }
+
+  /// The first iteration of the loop at `depth`, past `base + 2`, in which a
+  /// change held back in iteration `base + 1` or `base + 2` (since `mark`)
+  /// is held back otherwise: `base + 3` where one held back in `base + 1`
+  /// is not in `base + 2`; else the first in which one, held to one cycle
+  /// that its start moves on to by as much per iteration, is no longer
+  /// held. None (nullopt) where one is held back otherwise.
+  std::optional<int64_t> heldBackChanges(size_t mark, size_t depth,
+                                         int64_t base) const {
+    std::optional<int64_t> first;
+    auto earlier = [&](int64_t round) {
+      first = first ? std::min(*first, round) : round;
+    };
+    // Each change held back in base + 2 against the same change, as often
+    // before it, in base + 1.
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, base)) {
+      // Held back in base + 2 and not in base + 1.
+      if (pair.two.size() > pair.one.size())
+        return std::nullopt;
+      // Held back in base + 1 alone: from base + 2 on it is not.
+      if (pair.one.size() > pair.two.size())
+        earlier(base + 3);
+      for (size_t k = 0; k < pair.two.size(); ++k) {
+        const HeldBack &held = *pair.two[k], &twin = *pair.one[k];
+        int64_t step = held.start - twin.start;
+        if (twin.cycles != held.cycles || step <= 0 ||
+            held.iteration.size() != depth + 1)
+          return std::nullopt;
+        // Held back until its start reaches the cycle it is held to.
+        int64_t rounds = (held.cycles - held.start + step - 1) / step;
+        earlier(base + 2 + rounds);
+      }
+    }
+    return first;
+  }
+
   template <bool RunTime>
   LLVM_ATTRIBUTE_NOINLINE void summarizeLoop(mlir::Block &body, int64_t trips) {
+    ++summarizing;
+    struct Done {
+      ControllerEventWalk &walk;
+      ~Done() {
+        if (--walk.summarizing == 0)
+          walk.heldBack.clear();
+      }
+    } done{*this};
+    // The iterations summarized: from `base` to `end`. A change held back in
+    // some of them and not in the rest splits the loop: the iterations
+    // until it changes are summarized (or walked out), and the summary
+    // starts again there.
+    int64_t base = 0, end = trips;
+    // A change held to one cycle its start moves on to stops being held
+    // back once: the summary starts again at most once per change held back
+    // in the body, and once more.
+    std::optional<size_t> restartsLeft;
+    const size_t depth = iteration.size() - 1;
+  again:
+    // The changes held back from here on, in the iterations walked now.
+    const size_t passMark = heldBack.size();
     Mark zero = mark();
     std::array<SegmentWalk::Mark, 4> segmentStates;
     segmentStates[0] = segmentsNow();
-    iteration.back() = 0;
+    iteration.back() = base;
     block<RunTime>(body);
     Mark one = mark();
     segmentStates[1] = segmentsNow();
-    iteration.back() = 1;
+    iteration.back() = base + 1;
     block<RunTime>(body);
     Mark two = mark();
     segmentStates[2] = segmentsNow();
     auto framesOne = frames;
     auto reachedOne = reached;
     auto latestOne = latest;
-    iteration.back() = 2;
+    iteration.back() = base + 2;
     block<RunTime>(body);
     Mark three = mark();
     segmentStates[3] = segmentsNow();
@@ -3081,18 +3263,48 @@ struct ControllerEventWalk : ControllerExpressions {
         period.reset();
     if (period && segmentWalk && !SegmentWalk::steady(segmentStates))
       period.reset();
+    // A change held back otherwise in one iteration than in the next moves
+    // its tone otherwise than the copies would. Where each is held to one
+    // cycle its start moves on to, the iterations until that changes are
+    // summarized, or walked out, and the summary starts again there; else
+    // the loop is played out.
+    if (period && heldBack.size() > passMark &&
+        !heldBackAlike(passMark, depth, base, end - base - 3)) [[unlikely]] {
+      std::optional<int64_t> changes = heldBackChanges(passMark, depth, base);
+      if (!restartsLeft) {
+        llvm::SmallPtrSet<mlir::Operation *, 16> ops;
+        for (size_t i = passMark; i < heldBack.size(); ++i)
+          ops.insert(heldBack[i].op);
+        restartsLeft = ops.size() + 1;
+      }
+      bool restart = changes && *changes < trips && *restartsLeft > 0;
+      if (restart)
+        --*restartsLeft;
+      if (!restart) {
+        period.reset();
+      } else if (*changes <= base + 3) {
+        // Iterations base to base + 2 are walked out.
+        base += 3;
+        if (trips - base < 3)
+          period.reset();
+        else
+          goto again;
+      } else if (heldBackAlike(passMark, depth, base, *changes - base - 3)) {
+        end = *changes;
+      } else {
+        period.reset();
+      }
+    }
     // The segments the copies after the first open, as if visited.
     if (period && segmentWalk &&
-        !segmentWalk->skip(trips - 3, segmentStates[2]))
+        !segmentWalk->skip(end - base - 3, segmentStates[2]))
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
     if (period)
-      advanceTones(framesOne, trips - 3);
+      advanceTones(framesOne, end - base - 3);
     if (period && *period < 0) {
-      summarizeUnsynced(two, three, trips, reachedOne, periods);
-      return;
-    }
-    if (period) {
-      int64_t copies = trips - 2;
+      summarizeUnsynced(two, three, end - base, reachedOne, periods);
+    } else if (period) {
+      int64_t copies = end - base - 2;
       int64_t stride = three.branch - two.branch;
       auto overflowed = [] {
         return std::overflow_error("a rolled loop runs past 2**63 cycles or "
@@ -3117,9 +3329,22 @@ struct ControllerEventWalk : ControllerExpressions {
                          static_cast<int64_t>(three.event), copies, *period,
                          static_cast<int64_t>(iteration.size() - 1), two.branch,
                          stride});
+    }
+    if (period) {
+      if (end == trips)
+        return;
+      // The iterations after the summarized ones.
+      base = end;
+      end = trips;
+      if (trips - base >= 3)
+        goto again;
+      for (int64_t k = base; k < trips; ++k) {
+        iteration.back() = k;
+        block<RunTime>(body);
+      }
       return;
     }
-    for (int64_t k = 3; k < trips; ++k) {
+    for (int64_t k = base + 3; k < trips; ++k) {
       // A walk at run time plays out a loop that does not repeat, as the
       // walk of every iteration does.
       if (!RunTime && result.size() > kMaxEvents)
@@ -3203,6 +3428,8 @@ struct ControllerEventWalk : ControllerExpressions {
       if (!cycles)
         throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
                                   "branches");
+      if (after.low != kSameCycles)
+        after.low += *cycles - after.cycles;
       after.cycles = *cycles;
       moved.emplace_back(root, after);
     }
@@ -6400,6 +6627,13 @@ public:
     nb::dict frames;
     if (!finals.empty())
       frames["frame_state"] = program.frameState(finals);
+    // Format /2: the first event that plays a tone not known before the
+    // program runs, which a controller without runtime_frame_update refuses.
+    if (program.firstUnknown) [[unlikely]] {
+      const auto &[kind, line, start] = *program.firstUnknown;
+      frames["first_unknown_tone"] = nb::make_tuple(
+          nb::str(kind), line, start ? nb::cast(*start) : nb::none());
+    }
     if (!walk.toneIds.empty()) {
       auto number = [](double x) -> nb::object {
         return std::isnan(x) ? nb::none() : nb::cast(x);

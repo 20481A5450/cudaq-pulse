@@ -497,9 +497,12 @@ length; for one on its own clock, or with line delays, export
     ``period_cycles`` apart, its ``start_cycles`` and ``duration_cycles``
     spanning them, and its ``body``, the events of its first iteration. An
     event in the body of loops starts ``start_cycles`` plus, for each loop
-    around it, the iterations since its first times its period. A first
-    iteration that differs from the rest is exported before its loop; a
-    loop that does not repeat is exported once per iteration, as in ``/1``.
+    around it, the iterations since its first times its period. The first
+    iterations that differ from the rest are exported before its loop; a
+    loop whose iterations differ from some iteration on is exported in
+    parts: a loop up to that iteration, then the rest as another loop from
+    its ``first_iteration`` (a few: once per iteration); a loop that does
+    not repeat is exported once per iteration, as in ``/1``.
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``

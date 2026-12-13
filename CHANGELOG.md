@@ -3271,6 +3271,47 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Before, it started before the outcome, except after a loop whose rounds
   the pass skipped.
 
+- **A drive in a measured if no longer makes a detuned tone unknown.** A
+  tone whose frequency a float parameter shifts (`shift_frequency(d.tone,
+  f)`), followed by a measured if whose arm drives that tone (a conditional
+  reset), lost its frequency and phase after the if. Each later drive on it
+  then needed `runtime_frame_update`, so `lower` and `generic.bind` refused
+  the program on a controller without that capability. A kept loop of such
+  rounds was also exported with its first round peeled off and null tones.
+  Both arms leave the tone at one frequency on one phase line: a drive plays
+  on its tone and changes nothing about it. The phase after the if is now
+  known, and a kept loop of conditional resets stays one loop with each
+  drive's phase and its step per round. Other kept loops whose phases become
+  known but do not step alike from round to round are written out in the
+  `version=2` export, so a controller with `runtime_frame_update` and a
+  `max_pulses` limit counts more pulses for them than before. A tone change
+  that starts while one arm may still be driving its tone takes effect at a
+  cycle that depends on the outcome, so its tone's phase stays unknown
+  (except after a phase shift, or a phase set on a tone at its own
+  frequency) while its frequency stays known, as does a tone change inside a
+  measured if: both still need `runtime_frame_update`. Arms that leave a
+  tone at one frequency but at different phases likewise keep its
+  frequency, so a later phase set after both arms makes it known again.
+  This also applies to a tone at its own frequency, whose later phase was
+  listed for one outcome only. In the `version=2` export, a kept loop moves
+  every round on as its rounds the export walks do; where a tone change in
+  them takes effect after its start (round 0's change starts inside a
+  drive) unlike in the next round, the loop moved that tone on wrongly. Such
+  a loop is now split where its rounds start being held back alike: a round
+  held back alone is listed before the loop, and a loop whose rounds are
+  held back until their start passes a drive's end is listed in two parts,
+  the second from its `first_iteration` (a few rounds: one by one). Each keeps its phases, at a cost that
+  does not grow with the number of rounds; the check `lower` runs splits
+  such a loop the same way instead of playing it out, so a loop of 10**8
+  rounds lowers and exports in milliseconds. Each split ends the holding of
+  one change, so a loop splits at most once per change in its body, however
+  many rounds it has. A loop whose changes are held back otherwise is
+  written out up to 4096 rounds, and past that leaves the tone's phase
+  null. A kept loop that sets a tone's phase and then retunes
+  it lists its first two rounds before the loop, since round 1 reads the
+  frequency round 0 started at. On a controller without
+  `runtime_frame_update`, the `version=2` export now refuses a drive whose
+  tone it does not know, as `version=1` does.
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets
