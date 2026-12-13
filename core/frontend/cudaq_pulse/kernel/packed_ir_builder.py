@@ -698,18 +698,10 @@ class PackedIRBuilder:
                     else:
                         width_raw = _as_i64(width_raw, "gaussian_square flat-top width")
                 if not is_symbolic(dur) and not is_symbolic(width_raw):
-                    if width_raw < 0 or width_raw >= dur:
-                        raise CompilationError(
-                            "gaussian_square width must satisfy "
-                            f"0 <= width < duration, got {width_raw} and {dur}",
-                            code="invalid_waveform",
-                        )
-                    if (dur - width_raw) % 2:
-                        raise CompilationError(
-                            "gaussian_square requires duration - width to be "
-                            "even so its two edges have equal integer length",
-                            code="invalid_waveform",
-                        )
+                    if width_raw < 0 or width_raw >= dur or (dur - width_raw) % 2:
+                        from ._shape_errors import gaussian_square_error
+
+                        raise gaussian_square_error(dur, width_raw)
                 rf_raw = (dur - width_raw) // 2
                 vals = [dur, amp_raw, sig_raw, rf_raw]
                 self._emit_wf(_WF_GAUSS_SQUARE, rv, vals, ["i64", "f64", "t64", "i64"])
@@ -1607,14 +1599,10 @@ class PackedIRBuilder:
     # *value*, a waveform's shape time (sigma or beta) in operand *slot*,
     # in program cycles.
     def _shape_time(self, wf_code: int, slot: int, value: Any) -> Any:
-        from ._durations import check_sigma_time, cycles
+        from ._durations import cycles
 
-        wf_name = _WF_NAMES[wf_code]
         what = ("duration", "amplitude", "sigma", "beta")[slot]
-        n = cycles(wf_name, what, value, False, "", self.clock_ghz)
-        if what == "sigma":
-            check_sigma_time(wf_name, value, n)
-        return n
+        return cycles(_WF_NAMES[wf_code], what, value, False, "", self.clock_ghz)
 
     # The decoder uses the parameter mask to tell value ids from literals.
     def _emit_wf(self, wf_code: int, rv: int, vals: list[Any], dtypes: list[str]) -> None:
@@ -1816,6 +1804,9 @@ class _RecordFinder(PackedIRBuilder):
     # When the record at ``word`` ends an if: what each of its results is
     # carried by, a name or a list place, in the order of the results.
     labels: list[str] | None = None
+    # The op at ``word`` and its attributes as the kernel wrote them
+    # (_shape_errors.written_call), when an emitter called it.
+    written: tuple[str, dict[str, Any]] | None = None
 
     @property
     def impure(self) -> bool:
@@ -1841,8 +1832,10 @@ class _RecordFinder(PackedIRBuilder):
     def _ensure(self, n: int) -> None:
         if self._cur == self.word:
             from ._emitter import PulseIREmitter, tracing_frames
+            from ._shape_errors import written_call
 
             self.frames = tracing_frames()
+            self.written = written_call()
             rolling = PulseIREmitter._roll.__code__
             frame: Any = sys._getframe(1)
             while frame is not None and frame.f_code is not rolling:
