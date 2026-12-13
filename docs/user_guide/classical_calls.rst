@@ -388,7 +388,8 @@ it.
   in time, with the probability of the latency model; with ``shots_count`` that
   outcome is sampled.
 - ``readout="model"`` reports outcomes through each qudit's confusion
-  matrix, and ``"model_with_decay"`` adds relaxation during the readout.
+  matrix; ``"model_with_decay"`` reports the same, and differs in the IQ
+  points below.
   Calls and branches see the reported outcome; the state is projected on the
   true one, which ``result.true_records`` holds for each shot.
 - A function that takes IQ points (``complex`` or ``list[complex]``) gets

@@ -2952,11 +2952,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **IQ points of a simulated readout count the relaxation in its window
-  once.** A simulation takes a readout's true level at the end of its
-  window, relaxation in it included, and IQ points were drawn at that level:
-  under `readout="model"` a qubit that relaxed in the window gave the point
-  of `|0>`, and `"model_with_decay"` then relaxed the remaining `|1>` shots
+- **A simulated readout counts the relaxation in its window once.** A
+  simulation takes a readout's true level at the end of its window,
+  relaxation in it included, and IQ points were drawn at that level: under
+  `readout="model"` a qubit that relaxed in the window gave the point of
+  `|0>`, and `"model_with_decay"` then relaxed the remaining `|1>` shots
   again. With T1 = 3 us and a 300 ns readout the measured `|1>` mean (20,000
   shots) sat 0.29 below the `|1>` point under `"model"` and 0.28 below one
   decay under `"model_with_decay"`, out of a separation of 3.2. Points are
@@ -2966,9 +2966,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   relaxed in it integrates the point of `|1>` until it relaxed and of `|0>`
   after, so the mean is the single decay `IQModel` documents. With
   per-transition decay the excitation rate is the `(0, 1)` entry of `t1_us`.
-  The rules for records and `true_records` are unchanged, and so are their
-  distributions up to the first call that takes IQ points; a seeded run
-  draws other numbers from there on.
+  Reported levels under `"model_with_decay"` no longer add a second
+  relaxation (a `|1>` read as 0 with probability 1 - exp(-t / (2 T1)), t the
+  `READOUT` calibration's duration) on top of the true level, which already
+  holds the relaxation over the readout. `"model_with_decay"` now reports as
+  `"model"` does and differs only in IQ points; `true_records` are
+  unchanged, and the assignment errors of `transmon_surface17`, fitted under
+  `"model"`, keep their values. A seeded run draws other numbers from the
+  first call that takes IQ points on.
 
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional

@@ -335,7 +335,6 @@ def _simulated(
             target,
             qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
 

@@ -523,8 +523,9 @@ def simulate(
         probability that true level ``k`` is reported ``r``; a level past its
         last row, or a qudit without one, is reported as itself) or its
         ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
-        ``"model_with_decay"`` also reads a ``|1>`` as 0 by relaxation
-        during the readout window. A
+        ``"model_with_decay"`` reports as ``"model"`` does (the true level
+        is taken at the end of the readout's window, relaxation in it
+        included) and changes only the IQ points, below. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
@@ -1767,7 +1768,6 @@ def _simulate_tree(
             target,
             compiled.qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
     )
