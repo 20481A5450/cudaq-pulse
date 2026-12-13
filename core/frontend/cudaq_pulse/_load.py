@@ -28,6 +28,7 @@ class _NoTrace:
     wait_grids: Any = None
     sample_rate: Any = None
     sample_rate_of: Any = None
+    tracer: Any = None
 
     def limit_cycles(self, count: int) -> None:
         pass

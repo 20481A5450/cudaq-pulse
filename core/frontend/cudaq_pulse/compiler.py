@@ -959,7 +959,8 @@ class ScheduledKernel:
         "__weakref__",
         # A program split into the programs its controller runs one after
         # another (``programs``): them, and the cycle each starts at in this
-        # one; unset for a program that is not split.
+        # one; unset for a program that is not split (a copy takes it apart
+        # from the other slots: _named_values._NOT_COPIED).
         "_programs",
         # What a loaded module was loaded from (``load``'s arguments, or
         # their ``_load._Read`` with the state its rebinds share); unset for
@@ -1281,20 +1282,14 @@ class ScheduledKernel:
         simulated and printed as any) that starts at cycle 0. Program k
         plays what this one plays from its cycle ``program_starts[k]``;
         the controller waits ``Shot.program_gap`` between them."""
-        try:
-            pieces: tuple[ScheduledKernel, ...] = self._programs[0]
-        except AttributeError:
-            return (self,)
-        return pieces
+        split = getattr(self, "_programs", None)
+        return (self,) if split is None else split[0]
 
     @property
     def program_starts(self) -> tuple[int, ...]:
         """The cycle of this program each of ``programs`` starts at."""
-        try:
-            starts: tuple[int, ...] = self._programs[1]
-        except AttributeError:
-            return (0,)
-        return starts
+        split = getattr(self, "_programs", None)
+        return (0,) if split is None else split[1]
 
     @property
     def duration(self) -> Time:
@@ -2486,6 +2481,8 @@ def _clocked_builder(
             builder.wait_grids = []
     if controller is not None:
         builder.sample_rate = _clocks.sample_rate(controller, target.clock_ghz)
+        if controller.coupling_lines:
+            _coupling_rates(builder, (controller,), (builder.sample_rate,), target.clock_ghz)
         if controller.max_program_duration is not None:
             builder.limit_cycles(
                 max(1, math.floor(controller.max_program_duration * target.clock_ghz + 1e-9))
@@ -2502,7 +2499,41 @@ def _clocked_builder(
                 None if (owner := owners.get((role, qudit))) is None else rates[owner]
             )
             builder.tracer = MixedRates
+        if any(c.coupling_lines for c in system.controllers):
+            _coupling_rates(builder, system.controllers, rates, target.clock_ghz)
     return clocks
+
+
+def _coupling_rates(builder: Any, controllers: Any, rates: Any, program_ghz: float) -> None:
+    """Where a coupling line of *controllers* (whose lines run at *rates*)
+    states a sample rate of its own (``CouplingLine.sample_rate_ghz``), or
+    the controllers run at different ones: give *builder* each coupling
+    line's rate, by the qudits it reaches, and the tracer that makes a
+    waveform's samples again for the line that drives it."""
+    from . import _clocks
+
+    found: dict[tuple[int, ...], tuple[int, int] | None] = {}
+    differ = builder.sample_rate_of is not None
+    for controller, rate in zip(controllers, rates, strict=True):
+        for line in controller.coupling_lines:
+            own = rate
+            if line.sample_rate_ghz is not None:
+                try:
+                    n, d = _clocks.made_for(line.sample_rate_ghz, program_ghz)
+                except ValueError:
+                    # get_coupling_line refuses it, naming the line.
+                    continue
+                own = None if n == d else (n, d)
+            differ = differ or own != rate
+            found[line.qudits] = own
+    if differ:
+        # Read with getattr (kernel/_coupling.py, kernel/_durations.py): a
+        # builder has it only here, the sample rate of each coupling line.
+        builder.coupling_rates = found
+        if builder.tracer is None:
+            from .kernel._mixed_rates import MixedRates
+
+            builder.tracer = MixedRates
 
 
 # Give *module* its control system (``pulse.control_system``): the

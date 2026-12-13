@@ -438,6 +438,45 @@ def test_counting_counts_only_while_entered_and_puts_everything_back():
     assert (iw._Spans.meeting, iw._overlap, _idle_windows._starts) == (meeting, overlap, starts)
 
 
+def test_counting_counts_the_tests_of_a_fill_that_drives_another_line_and_puts_them_back():
+    # A fill that drives another qudit's line is checked by
+    # _idle_reaching.reaching, whose exact tests are counted with the rest.
+    from cudaq_pulse import _idle_reaching
+
+    from tests.test_idle_fill_other_lines import _held, middle
+
+    real = _idle_windows._overlap
+    reached = []
+
+    def compiled_with(spied):
+        # The kernel compiled inside a Counting, the tests reaching makes
+        # going to *spied*'s answer: those it counted, or none.
+        with iw.Counting() as work:
+            counted = _idle_reaching._overlap
+
+            def spy(a, b):
+                reached.append(1)
+                return (counted if spied else real)(a, b)
+
+            _idle_reaching._overlap = spy
+            try:
+                _held(middle, Q[0], Q[1], Q[2])
+            finally:
+                _idle_reaching._overlap = counted
+        return work
+
+    whole = compiled_with(True)
+    from_reaching = len(reached)
+    rest = compiled_with(False)
+    assert from_reaching > 0 and len(reached) == 2 * from_reaching
+    assert whole.exact == rest.exact + from_reaching
+    # Nothing is left counting.
+    assert _idle_reaching._overlap is real and _idle_windows._overlap is real
+    assert iw._overlap is real
+    _held(middle, Q[0], Q[1], Q[2])
+    assert (whole.exact, rest.exact) == (rest.exact + from_reaching, rest.exact)
+
+
 def test_laying_readouts_over_a_gap_counts_one_test_per_readout():
     # A readout in two nested loops: the test asks itself about each loop.
     readout = _Event(7, "readout", 1, 1, 100, 300, (1000, 5000), ((1, 0, 4), (2, 0, 3)), ())

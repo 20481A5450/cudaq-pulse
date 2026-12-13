@@ -3005,6 +3005,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A waveform on a coupling line is sampled at the line's own rate.** A
+  `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
+  0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
+  for its timestep and its waveform memory only: `custom(12, f)` on it was
+  sampled at the controller's rate (193 samples where the line outputs 12),
+  so a backend sent a staircase of that waveform to the line, and
+  `custom_samples(samples, 0.5)` made for the line was refused as made for
+  another rate. `custom()`, and any waveform made of it, is now sampled
+  again for the coupling line that drives it, as it is for a drive line of
+  a controller of another rate; samples given with `custom_samples` are
+  driven on a coupling line of the rate they were made for, and samples
+  made for another rate are a `CompilationError` that names the line and
+  its rate. On a control system of several controllers of different rates,
+  a coupling line that states no rate takes its own controller's.
+  `backends._coupling_pulses`, the waveform memory check and simulation
+  read the samples the line outputs. The drive and readout lines beside it
+  are unchanged.
+
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
   arguments, use the API's words.** They said "play" for the drive and
