@@ -3051,6 +3051,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameter (`gaussian() got an unexpected keyword argument 'sgima'; did you
   mean 'sigma'?`). This covers `gaussian`, `square`, `drag`, `cosine`,
   `tanh_ramp` and `gaussian_square`; the code stays `wrong_argument` (#778).
+- **Qudit key errors in system files are reported once.** Misspelled keys
+  suggest the correct spelling, and missing required keys say what value
+  to give. A layout reference to a qudit rejected for a key error no
+  longer adds a second error for that qudit.
 - **`ControlSystem(reference_clock_ghz=...)` checks its value as
   `Controller(clock_ghz=...)` does.** A bool or a non-number is an
   `InvalidTypeError`, and zero, a negative number, NaN or infinity an
