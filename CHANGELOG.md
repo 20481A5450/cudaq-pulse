@@ -155,6 +155,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a tone. `Program.tree(values)` refuses values of another count than the
   main function's arguments it binds them to. The other nodes, the first
   eight elements of a tone change and the controller export are unchanged.
+- **Unit-aware `gaussian_square` width and `Time` `sigma` error messages.**
+  When `gaussian_square` width/duration or `gaussian`, `drag`, `tanh_ramp`,
+  or `gaussian_square` `sigma` is given as a `Time`, compilation errors now
+  name the value as written alongside its cycle count.
 - **`python -m cudaq_pulse.doctor --json` prints the installation report as
   one JSON object.** It has a key for each line of the text report (version,
   Python, wheel tags, compiler, MLIR context limits, quantum systems,
@@ -167,6 +171,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `--system`.
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
+- **Maps of a program on the Simulation page, and Examples for `simulate`,
+  `simulate_map` and `KernelMap`.** A new section of
+  `docs/simulation/index.rst` takes the calibrated X of
+  `transmon_surface17` through `pulse.simulate_map`: its error, leakage and
+  Pauli errors and how they relate, two maps composed, a map applied to a
+  state, and what a map costs and refuses. `tests/test_simulation_page.py`
+  runs the section and checks what it prints (#868).
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
@@ -2073,6 +2084,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   duration it works out.** It printed the expected and the scheduled length of
   the Hahn and CPMG-4 echoes side by side and checked neither, so a scheduler
   change that added a gap still passed `tests/test_examples.py` (#901).
+- **`compile()` and `@pulse.kernel` raise `InvalidTypeError` for an option of
+  the wrong type.** A `passes` entry that is not a `str`, a non-`int` or
+  `bool` `unroll_threshold` or `max_traced_operations`, a `loop_exit` that is
+  not a `str`, and a `flatten_schedules` or `unit_warnings` that is not a
+  `bool` were an `InvalidValueError` or, for the last two, accepted (`"no"`
+  counted as `True`). A value of the right type out of range is still an
+  `InvalidValueError`, and the messages are unchanged.
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
@@ -3043,6 +3061,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameter (`gaussian() got an unexpected keyword argument 'sgima'; did you
   mean 'sigma'?`). This covers `gaussian`, `square`, `drag`, `cosine`,
   `tanh_ramp` and `gaussian_square`; the code stays `wrong_argument` (#778).
+- **Qudit key errors in system files are reported once.** Misspelled keys
+  suggest the correct spelling, and missing required keys say what value
+  to give. A layout reference to a qudit rejected for a key error no
+  longer adds a second error for that qudit.
 - **`ControlSystem(reference_clock_ghz=...)` checks its value as
   `Controller(clock_ghz=...)` does.** A bool or a non-number is an
   `InvalidTypeError`, and zero, a negative number, NaN or infinity an

@@ -99,6 +99,10 @@ plt.rcParams.update(
         "font.size": 11,
         "svg.fonttype": "none",
         "svg.hashsalt": "cudaq-pulse",
+        # contourpy's default algorithm (mpl2014) closes a traced line or leaves
+        # it open by the last bits of its values, which differ between machines;
+        # "serial" closes every line that comes back to where it started.
+        "contour.algorithm": "serial",
     }
 )
 
