@@ -1088,7 +1088,7 @@ def _filled(
             raise _EmptyFillError(frozenset(filling.nothing))
         reaches = any(filling.reached.values())
         if reaches:
-            from ._idle_windows import reaching
+            from ._idle_reaching import reaching
 
             left = reaching(lines, items, windows, filling.reached, f"{rule.fill.__name__}()")
             if left:
