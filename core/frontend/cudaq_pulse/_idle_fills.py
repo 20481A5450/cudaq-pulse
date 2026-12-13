@@ -1077,7 +1077,9 @@ class Counting:
     operations, ``_starts`` of a readout over a gap), with or without an
     index. Nothing is counted, and nothing costs, outside of it. Several
     may be nested, left in the reverse order they were entered in; one is
-    not entered twice; the count is the process's, not one thread's."""
+    not entered twice; the count is the process's, not one thread's.
+    Entering loads ``_idle_reaching`` (the check of fills that drive other
+    lines), so that its exact tests are counted too."""
 
     __slots__ = ("queries", "ends", "candidates", "exact", "_real", "_inside", "_mine")
 
@@ -1091,6 +1093,9 @@ class Counting:
         global _overlap
         if self._real:
             raise InternalError("Counting is entered already; nest another Counting()")
+        # Loaded here, before _overlap is swapped, so that it binds the real one.
+        from . import _idle_reaching
+
         meeting, overlap, starts = self._real = (_Spans.meeting, _overlap, _windows._starts)
 
         def counted_meeting(spans: _Spans, bottom: int, top: int) -> list[int]:
@@ -1118,7 +1123,7 @@ class Counting:
                 self._inside = False
 
         _Spans.meeting = counted_meeting  # type: ignore[method-assign,assignment]
-        _overlap = _windows._overlap = counted_overlap
+        _overlap = _windows._overlap = _idle_reaching._overlap = counted_overlap
         for scope in _SCOPES:
             scope["_overlap"] = counted_overlap
         _windows._starts = counted_starts  # type: ignore[assignment]
@@ -1130,7 +1135,9 @@ class Counting:
         if _overlap is not self._mine:
             raise InternalError("a Counting entered after this one is still entered")
         _Spans.meeting, _overlap, _windows._starts = self._real  # type: ignore[method-assign]
-        _windows._overlap = _overlap
+        from . import _idle_reaching
+
+        _windows._overlap = _idle_reaching._overlap = _overlap
         for scope in _SCOPES:
             scope["_overlap"] = _overlap
         self._real = ()

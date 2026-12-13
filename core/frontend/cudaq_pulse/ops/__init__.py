@@ -800,7 +800,8 @@ def custom_samples(samples: Sequence[float], sample_rate_ghz: float | None = Non
     kernel compiles. Use consecutive drives for a longer envelope. The samples are made
     for one rate, and play only on lines at that rate: by default one per clock cycle of
     the quantum system (``QuantumSystem.clock_ghz``), or *sample_rate_ghz*. A line plays its
-    controller's rate, its ``sample_rate_ghz``; samples made for another rate are a
+    controller's rate, its ``sample_rate_ghz`` (a coupling line its own, where it states
+    one: ``CouplingLine.sample_rate_ghz``); samples made for another rate are a
     ``CompilationError``, never a change in how long they last. Resample
     them for the line, or use ``custom``, which samples at the line's rate.
 

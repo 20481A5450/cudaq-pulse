@@ -509,13 +509,14 @@ def _placed(view: ScheduledKernel) -> ScheduledKernel:
         # Placed already (a first bind checks its call twice).
         return view
     made = object.__new__(type(view))
-    from ._named_values import _copied
+    from ._named_values import _copied, copy_programs
 
     for name in _copied(type(view)):
         try:
             setattr(made, name, getattr(view, name))
         except AttributeError:
             pass
+    copy_programs(view, made)
     made._text = None
     made._concrete_module = None
     made.options = dataclasses.replace(view.options, schedule=policy)

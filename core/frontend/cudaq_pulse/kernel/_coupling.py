@@ -744,6 +744,9 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     if chan is not None and chan.value is not line:
         line = chan.value
     b = emitter.b
+    rates = getattr(b, "coupling_rates", None)
+    if rates is not None:
+        waveform = _at_line_rate(emitter, line, waveform, rates)
     if tone is not None:
         return _toned(emitter, fname, line, waveform, tone)
     if isinstance(b, PackedIRBuilder):
@@ -771,6 +774,49 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     # Through the channels, which note the move for an open if.
     emitter._lines.rebind_linear(emitter, fname, [line, waveform], results)
     return results
+
+
+def _at_line_rate(
+    emitter: Any,
+    line: IRValue,
+    waveform: IRValue,
+    rates: Mapping[tuple[int, ...], tuple[int, int] | None],
+) -> IRValue:
+    """*waveform* with its samples made for the sample rate of the
+    coupling line *line* (*rates*, by the qudits each line reaches): what
+    custom() made is sampled again for it, and samples given for another
+    rate fail."""
+    from ._durations import _rate_ghz, _rate_text, _resampled
+
+    sampled = getattr(emitter, "_sampled", None)
+    record = None if sampled is None else sampled.get(waveform.vid)
+    if record is None or line.chan is None:
+        return waveform
+    _, reached = _line_qudits(emitter, line)
+    acts_on = tuple(sorted(q for q in reached if q is not None and q >= 0))
+    if len(acts_on) != len(reached) or acts_on not in rates:
+        # A qudit a call binds: its line states no rate of its own
+        # (_scheduled_on refuses one that does).
+        return waveform
+    rate = rates[acts_on]
+    again = _resampled(emitter, waveform, rate)
+    if again is None:
+        from .._coupling_lines import _and
+
+        program = float(getattr(emitter.b, "clock_ghz", 2.0))
+        shown = " and ".join(sorted(f"{_rate_ghz(m, program):g} GHz" for m in record[0]))
+        line_ghz = _rate_ghz(rate, program)
+        many = len(acts_on) > 1
+        raise CompilationError(
+            f"drive(): the waveform on the coupling line of qudit{'s' if many else ''} "
+            f"{_and(acts_on)} holds samples made for {shown}, and the line's sample rate "
+            f"is {line_ghz:g} GHz ({_rate_text(rate or (1, 1))}), which would change how "
+            f"long they last; make them for it with sample_rate_ghz={line_ghz:g}, or build "
+            "the waveform with custom(duration, f), which samples it at the rate of the "
+            "line it drives",
+            code="invalid_waveform",
+        )
+    return again
 
 
 def _toned(

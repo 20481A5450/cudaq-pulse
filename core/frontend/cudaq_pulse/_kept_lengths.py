@@ -21,7 +21,7 @@ from collections.abc import Sequence
 from operator import itemgetter
 from typing import Any
 
-from ._named_values import _COPIED, _copied
+from ._named_values import _COPIED, _copied, copy_programs
 from ._programs import _CheckedPerCall, _schedule_args
 from .compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _View
 
@@ -165,6 +165,7 @@ def keep(lowered: ScheduledKernel) -> ScheduledKernel:
             setattr(kept, name, getattr(lowered, name))
         except AttributeError:
             pass
+    copy_programs(lowered, kept)
     keep_module(kept)
     return kept
 
@@ -264,7 +265,9 @@ class _KeptLowered(ScheduledKernel):
 
 # The fields of a controller known to read no value of a program: its
 # clocks, the times and counts of its ops and lines, its wiring and its
-# names. Its lines' own limits are read by _analog. Any other field it states
+# names. Its lines' own limits are read by _analog, and the instructions
+# a line holds (``max_instructions``) by _limits_read_values when the
+# controller names a backend. Any other field it states
 # (not at its default), whether a limit known to read values
 # (``max_amplitude``, ``max_slew_per_ns``, ``update_buses``) or one this
 # module does not know, is taken to read them.
@@ -286,6 +289,10 @@ _VALUE_FREE = frozenset(
         "max_program_duration",
         "waveform_memory",
         "blocks_on_calls",
+        # The readouts a measured branch reads are the program's, whatever
+        # its values (max_line_instructions is not: a backend counts the
+        # instructions from the export, which holds them).
+        "max_condition_readouts",
         "drive_lines",
         "readout_lines",
         "peer_latency_cycles",
@@ -321,6 +328,14 @@ def _limits_read_values(controller: Any) -> bool:
         # It or one of its lines states a limit of the lines' output, or it
         # has coupling lines, whose own limits (max_volts,
         # max_volts_per_ns) read the values (not a field of it).
+        return True
+    if controller.backend is not None and any(
+        getattr(line, "max_instructions", None) is not None
+        for line in (*controller.drive_lines, *controller.readout_lines)
+    ):
+        # A line states the instructions it holds, and the backend may
+        # count them (count_instructions) from the export, which holds the
+        # values: its wiring reads them then.
         return True
     global _STATED
     if _STATED is None:
