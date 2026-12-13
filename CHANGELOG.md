@@ -345,6 +345,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   operations of one tone that the schedule starts out of program order, nor
   where a tone's phase depends on a measured `if`'s outcome. Without a
   fact a split needs, the program is refused, naming it. No export key changes.
+- **A backend says when each readout's result is ready.** A controller
+  backend may have `result_ready_cycles(program)`. Once a program is
+  scheduled for a controller that names that backend (`backend=`), the
+  compiler gives it the controller's part, as `emit` takes it (`/2` when
+  the backend reads it, so a kept loop's readout is one event). It returns
+  `{(readout event index, line index): cycle}`, the cycle on the program's
+  clock from which that line may start a branch on that readout. A branch
+  that starts earlier is moved to that cycle: the readout waits for that
+  line alone, the program is scheduled again, and this repeats until every
+  branch starts at its result. The controller's `feedback_latency_cycles`
+  stays the least wait. A backend whose instrument returns some results
+  later than others, such as readouts that share an acquisition trigger with
+  a longer one, gives exact times this way instead of a latency that covers
+  the worst case. A call scheduled again for its values or qudits is asked
+  again. A program without such a backend is scheduled as before.
+- **A controller holds its backend object.** `Controller(backend=...)` takes
+  the backend itself, bound to what it emits for (such as a station), as
+  well as an installed backend's name (a backend with no state of its own).
+  Compiling asks the object the controller holds, so it answers for its own
+  station; `backends.of(controller)` gives it. An object compares and
+  hashes by its `name` and optional `backend_id` (by identity without one)
+  and pickles with the controller; one without a `backend_id` is neither
+  pickled nor written to a system file. A system file writes one with a
+  `backend_id` as `{"name": ..., "id": ...}`, format
+  `cudaq-pulse.system/3`, and `QuantumSystem.load(path, backends=[...])`
+  (and `from_dict`) gives the object back, refusing a file that names one
+  not given, at its path. An export's `limits.backend` is the backend's
+  name.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
