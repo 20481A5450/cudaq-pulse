@@ -3013,6 +3013,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   raise an `InvalidTypeError` (still a `TypeError`) that names the decorator
   and the fix, or the unknown option, the closest option name and the
   options there are (#780).
+- **Every option of the benchmark scripts has a help line and shows its
+  default.** `--help` of the scripts under `benchmarks/classical/`,
+  `benchmarks/compiler/` and `benchmarks/simulation/` says what each option
+  sets and what its default is, and the description of `classical_calls.py` is
+  a whole sentence instead of stopping mid-sentence.
+  `tests/test_benchmark_scripts.py` checks this for every script (#903).
 
 ### Fixed
 
