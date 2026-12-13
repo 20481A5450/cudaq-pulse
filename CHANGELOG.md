@@ -171,6 +171,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `--system`.
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
+- **Maps of a program on the Simulation page, and Examples for `simulate`,
+  `simulate_map` and `KernelMap`.** A new section of
+  `docs/simulation/index.rst` takes the calibrated X of
+  `transmon_surface17` through `pulse.simulate_map`: its error, leakage and
+  Pauli errors and how they relate, two maps composed, a map applied to a
+  state, and what a map costs and refuses. `tests/test_simulation_page.py`
+  runs the section and checks what it prints (#868).
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
