@@ -316,9 +316,9 @@ ends outside the four states of the qubits; and the swap from a start in
    conditional phase 179.9 degrees, leakage 8.7e-04, |01> to |10> 1.2e-05
    phase gathered alone: data 116.4 degrees, auxiliary -20.2 degrees
 
-The qubits decay as they do on the chip, towards a small thermal
-population, so some of the leakage is ``|11>`` that decays into a level
-outside the qubits' states.
+The qubits relax as they do on the chip, towards a small thermal
+population, so most of that leakage is thermal excitation into the second
+level; the pulses alone leak 3.9e-5.
 
 The phase corrections and the gate's error
 ------------------------------------------
@@ -452,6 +452,10 @@ What this gate does not model
   shorter than these.
 - **Flux noise.** Away from its sweet spot a qubit dephases faster; the
   simulator dephases it at its T2* wherever it is.
+- **The auxiliary's change of sign.** The coupling line takes one sample
+  per cycle, so the change from ``%park`` to ``-%park`` at the middle of
+  the gate is a one-sample jump that moves no frequency here; on hardware
+  the filtered line passes it through the auxiliary's sweet spot.
 - **The calibrated ``FluxCZ`` of the system is unchanged.** It still holds
   the chip's slot and sends no pulse; this gate is the definition the shot
   calls.
