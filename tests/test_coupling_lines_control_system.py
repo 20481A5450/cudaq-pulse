@@ -9,9 +9,13 @@ from __future__ import annotations
 import json
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
+from cudaq_pulse import backends
 from cudaq_pulse.controller import CouplingLine, DriveLine
 from cudaq_pulse.ops import (
+    custom,
+    custom_samples,
     drive,
     expectation,
     gaussian,
@@ -22,6 +26,7 @@ from cudaq_pulse.ops import (
     square,
     sync,
     wait,
+    wf_scale,
 )
 from cudaq_pulse.quantum_systems import Coupling, PhysicalQudit
 from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
@@ -704,3 +709,131 @@ def test_a_check_for_another_controller_holds_its_drive_lines_analog_limits(wher
     lowered = _lower(rounds, box(None), **options)
     assert pulse.controller.check(lowered) == []
     assert list(pulse.controller.check(lowered, box(0.05))) == expected
+
+
+# ── Samples at a coupling line's own rate ────────────────────────────────────
+
+
+class _FluxBackend:
+    name = "flux"
+    coupling_lines = True
+
+
+def _ramp(t):
+    return -0.2 + 0.5 * t / 12
+
+
+@pulse.kernel
+def shaped(a, b):
+    envelope = custom(12, _ramp)
+    drive(get_drive_line(b), envelope)
+    drive(get_coupling_line(a), envelope)
+
+
+def _fast_box(line):
+    """A controller whose lines output 4 samples per 1 GHz cycle, and
+    *line*, a coupling line of qudit 0."""
+    return _box(line, sample_rate_ghz=4.0)
+
+
+def _coupling_samples(lowered):
+    (pulse_on_line,) = backends._coupling_pulses(_FluxBackend(), lowered)[1]
+    return pulse_on_line[2]
+
+
+# The ramp sampled at the middle of each 2 ns sample of a 0.5 GHz line, each
+# held for two program cycles.
+_HELD = np.repeat([_ramp(2 * k + 1) for k in range(6)], 2)
+
+
+def test_custom_on_a_coupling_line_is_sampled_at_the_lines_own_rate():
+    lowered = _lower(shaped, _fast_box(CouplingLine(0, sample_rate_ghz=0.5)))
+    text = lowered.mlir()
+    # The drive line takes the controller's 4 per cycle; the coupling line its own 0.5 GHz.
+    assert "rate = array<i64: 4, 1>" in text and "rate = array<i64: 1, 2>" in text
+    assert sorted((e.line, e.duration_cycles) for e in lowered.schedule if e.kind == "drive") == [
+        (0, 12),
+        (1, 12),
+    ]
+    np.testing.assert_allclose(_coupling_samples(lowered), _HELD, atol=1e-12)
+    assert pulse.controller.check(lowered) == []
+
+
+def test_a_coupling_line_without_a_rate_of_its_own_takes_its_controllers():
+    lowered = _lower(shaped, _fast_box(CouplingLine(0)))
+    assert "rate = array<i64: 1, 2>" not in lowered.mlir()
+    # One sample per program cycle, the first of the four the line outputs in it.
+    at_four = [_ramp(k + 0.125) for k in range(12)]
+    np.testing.assert_allclose(_coupling_samples(lowered), at_four, atol=1e-12)
+
+
+@pulse.kernel
+def given(a, b):
+    drive(get_coupling_line(a), custom_samples([_ramp(2 * k + 1) for k in range(6)], 0.5))
+
+
+@pulse.kernel
+def given_scaled(a, b):
+    drive(get_coupling_line(a), wf_scale(custom(12, _ramp), 1.0))
+
+
+def test_samples_made_for_a_coupling_lines_rate_are_driven_on_it():
+    box = _fast_box(CouplingLine(0, sample_rate_ghz=0.5))
+    made = _lower(given, box)
+    np.testing.assert_allclose(_coupling_samples(made), _HELD, atol=1e-12)
+    # A waveform made of custom() is made again at the line's rate.
+    scaled = _lower(given_scaled, box)
+    np.testing.assert_allclose(_coupling_samples(scaled), _HELD, atol=1e-12)
+
+    # Simulated as the same samples held for two cycles each on a line of one per cycle.
+    @pulse.kernel
+    def held(a, b):
+        drive(get_coupling_line(a), custom_samples([float(v) for v in _HELD]))
+
+    expected = pulse.simulate(_lower(held, _box(CouplingLine(0)))).density_matrix
+    for program in (made, scaled):
+        np.testing.assert_allclose(pulse.simulate(program).density_matrix, expected, atol=1e-12)
+
+
+def test_samples_made_for_another_rate_are_refused_on_a_coupling_line():
+    @pulse.kernel
+    def at_four(a, b):
+        drive(get_coupling_line(a), custom_samples([0.1] * 48, 4.0))
+
+    with pytest.raises(pulse.CompilationError) as caught:
+        _lower(at_four, _fast_box(CouplingLine(0, sample_rate_ghz=0.5)))
+    assert str(caught.value).startswith(
+        "drive(): the waveform on the coupling line of qudit 0 holds samples made for 4 GHz, "
+        "and the line's sample rate is 0.5 GHz (one sample every 2 clock cycles)"
+    )
+
+    # The same samples on the drive line, at 4 GHz.
+    @pulse.kernel
+    def on_the_drive_line(a, b):
+        drive(get_coupling_line(a), square(12, 0.1))
+        drive(get_drive_line(b), custom_samples([0.1] * 48, 4.0))
+
+    _lower(on_the_drive_line, _fast_box(CouplingLine(0, sample_rate_ghz=0.5)))
+
+
+def test_a_coupling_lines_waveform_memory_counts_the_samples_it_outputs():
+    @pulse.kernel
+    def ramped(a, b):
+        drive(get_coupling_line(a), custom(12, _ramp))
+
+    _lower(ramped, _fast_box(CouplingLine(0, sample_rate_ghz=0.5, waveform_memory_samples=6)))
+    assert _refused(
+        ramped, _fast_box(CouplingLine(0, sample_rate_ghz=0.5, waveform_memory_samples=5))
+    ) == [
+        "line 0 (coupling of qudit 0): its waveforms take 6 samples; the line's waveform "
+        "memory holds 5"
+    ]
+
+
+def test_a_coupling_line_takes_its_controllers_rate_among_controllers_of_several():
+    fast = pulse.Controller(drive_lines=[1], sample_rate_ghz=4.0)
+    slow = pulse.Controller(drive_lines=[0], sample_rate_ghz=0.5).with_coupling_lines(
+        [CouplingLine(0)]
+    )
+    lowered = _lower(shaped, fast, slow)
+    np.testing.assert_allclose(_coupling_samples(lowered), _HELD, atol=1e-12)

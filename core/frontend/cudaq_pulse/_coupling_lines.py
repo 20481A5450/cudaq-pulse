@@ -273,7 +273,8 @@ class CouplingLine:
     @property
     def sample_rate_ghz(self) -> float | None:
         """The rate its output plays samples at, in place of its
-        controller's (``Controller.sample_rate_ghz``), or ``None``."""
+        controller's (``Controller.sample_rate_ghz``), or ``None``. A
+        waveform driven on the line is sampled at it."""
         return self._own[0]
 
     @property
