@@ -2641,6 +2641,81 @@ def test_settling_the_heap_merges_the_free_chunks_and_empties_the_cache():
     release()
 
 
+def _settled_pymalloc(tmp_path):
+    if gate.shutil.which("valgrind") is None or gate.platform.system() != "Linux":
+        pytest.skip("the marks library is built with Valgrind's headers, on Linux")
+    pymalloc = _cases()._pymalloc(str(gate._build_marks(tmp_path)))
+    if pymalloc is None:
+        pytest.skip("CPython's small-object allocator with its 64-bit layout only")
+    return pymalloc
+
+
+def test_settling_pymalloc_starts_every_size_class_in_a_pool_of_its_own(tmp_path):
+    """Whatever blocks were freed before, a case's first small blocks come
+    from one pool per size class that holds one other block in use, and
+    the next ones from the same pool, in address order."""
+    pymalloc = _settled_pymalloc(tmp_path)
+    malloc = ctypes.pythonapi.PyObject_Malloc
+    malloc.restype = ctypes.c_void_p
+    malloc.argtypes = [ctypes.c_size_t]
+    free = ctypes.pythonapi.PyObject_Free
+    free.argtypes = [ctypes.c_void_p]
+    pool_size = 1 << 14
+
+    def in_use(block):
+        return ctypes.c_uint.from_address(block & ~(pool_size - 1)).value
+
+    for size in (16, 256, 512):
+        # Earlier code freed every other block of a few pools' worth.
+        earlier = [malloc(size) for _ in range(3 * pool_size // size)]
+        for block in earlier[::2]:
+            free(block)
+        assert pymalloc.perf_gate_settle_pymalloc() == 0
+        try:
+            first, second = malloc(size), malloc(size)
+            assert first >> 14 == second >> 14
+            assert first < second
+            assert (in_use(first), in_use(second)) == (3, 3)
+            free(second)
+            free(first)
+        finally:
+            pymalloc.perf_gate_release_pymalloc()
+        for block in earlier[1::2]:
+            free(block)
+
+
+def test_aligned_arenas_start_on_1_mib_boundaries(tmp_path):
+    """After perf_gate_align_arenas, an arena mapped for new small blocks
+    starts on a 1 MiB boundary, so each 1 MiB range holds pools (16 KiB) of
+    one arena only (the header's arenaindex), where an arena mapped
+    anywhere shares its two ranges with its neighbours."""
+    pymalloc = _settled_pymalloc(tmp_path)
+    malloc = ctypes.pythonapi.PyObject_Malloc
+    malloc.restype = ctypes.c_void_p
+    malloc.argtypes = [ctypes.c_size_t]
+    free = ctypes.pythonapi.PyObject_Free
+    free.argtypes = [ctypes.c_void_p]
+    pymalloc.perf_gate_align_arenas()
+    # 32 arenas' worth of 512-byte blocks (their addresses kept out of the
+    # small-object allocator), the last three in arenas mapped for them,
+    # after the free pools of the arenas mapped before.
+    blocks = (ctypes.c_void_p * (32 * (1 << 20) // 512))()
+    for i in range(len(blocks)):
+        blocks[i] = malloc(512)
+    try:
+        ranges: dict[int, set[int]] = {}
+        for pool in {block >> 14 for block in blocks[-3 * (1 << 20) // 512 :]}:
+            ranges.setdefault(pool >> 6, set()).add(pool)
+        assert sum(len(pools) >= 32 for pools in ranges.values()) >= 2
+        for pools in ranges.values():
+            # The header's arenaindex follows its count and three pointers.
+            arenas = {ctypes.c_uint.from_address((pool << 14) + 32).value for pool in pools}
+            assert len(arenas) == 1
+    finally:
+        for block in blocks:
+            free(block)
+
+
 # Run in a new process per state, as the gate runs them: cases.py's state
 # code alone (without the package), and how far it moved the heap-type tag
 # counter and array.array's tag, read from the type objects (their tag is the

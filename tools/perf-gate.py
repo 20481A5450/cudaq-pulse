@@ -77,9 +77,12 @@ the package is imported, as Stabilizer does), and its count is their
 median; the base is measured the same way. Every case but first_compile
 and first_idle_replacement (which count a first time, never warmed) runs
 at least ``STEADY_WARMUP`` times before it is counted, so that the
-interpreter's specializations have settled, and starts from an allocator
-whose free memory is merged, sorted and not cached, so that what earlier
-cases freed does not move it.
+interpreter's specializations have settled; every case starts from a glibc
+heap whose free memory is merged, sorted and not cached, and from a
+small-object allocator (pymalloc) whose size classes each start in one pool
+of their own and whose arenas are mapped on 1 MiB boundaries (``cases.py``,
+``_settle_heap``), so that what earlier code allocated, freed and mapped
+does not move it.
 The evidence that judges a row against its base (the calls, the
 address-keyed functions, what carried a shift) is compared run by run, each
 run against the base's run from the same state, and decided on most runs or
