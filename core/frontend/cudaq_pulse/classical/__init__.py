@@ -828,6 +828,9 @@ class ClassicalFunction[**P, R]:
         if timeout_ns is not None and not timeout_ns > 0:
             raise InvalidValueError(f"{name}: timeout_ns must be positive, got {timeout_ns!r}")
         self.latency_mode = latency_mode
+        # What submit() outside a kernel answers with, chosen here so that
+        # the call itself tests nothing.
+        self._answer: type[Answer] = _TimedAnswer if latency_mode == "timeout" else Answer
         self.timeout_ns = None if timeout_ns is None else float(timeout_ns)
         if submit not in _SUBMIT_POLICIES:
             raise InvalidValueError(f"{name}: submit must be 'eager' or 'lazy', got {submit!r}")
@@ -932,7 +935,7 @@ class ClassicalFunction[**P, R]:
         """Call the function; outside a kernel this runs it at once."""
         if kwargs:
             self(*args, **kwargs)
-        return Answer(self(*args), self.latency_mode == "timeout")  # type: ignore[call-arg]
+        return self._answer(self(*args))  # type: ignore[call-arg]
 
     def specialize(self, **lengths: int) -> ClassicalFunction[P, R]:
         """The version of this function for list parameters of *lengths*
@@ -1120,6 +1123,7 @@ _COPIED = (
     "nominal_latency_ns",
     "max_latency_ns",
     "latency_mode",
+    "_answer",
     "timeout_ns",
     "submit_policy",
     "deadline_ns",
@@ -1305,11 +1309,10 @@ class Answer:
     """The answer of a classical function called outside a kernel; its
     ``submit`` types it as a ``Pending``."""
 
-    __slots__ = ("_value", "_timed")
+    __slots__ = ("_value",)
 
-    def __init__(self, value: Any, timed: bool) -> None:
+    def __init__(self, value: Any) -> None:
         self._value = value
-        self._timed = timed
 
     def done(self) -> bool:
         """Always true; ``submit`` ran the body before it made this answer."""
@@ -1317,10 +1320,9 @@ class Answer:
 
     def result(self, timeout: float | Time | None = None) -> Any:
         """The declared results; with ``timeout`` (a time, or a number of
-        nanoseconds), or of a function declared with ``latency_mode="timeout"``,
-        ``(in_time, *results)``, whose ``in_time`` is always
+        nanoseconds) ``(in_time, *results)``, whose ``in_time`` is always
         true, the body having already run."""
-        if timeout is not None or self._timed:
+        if timeout is not None:
             if isinstance(self._value, tuple):
                 return (True, *self._value)
             return (True, self._value)
@@ -1328,6 +1330,20 @@ class Answer:
 
     def __repr__(self) -> str:
         return f"<Answer {self._value!r}>"
+
+
+class _TimedAnswer(Answer):
+    """The answer of a function declared with ``latency_mode="timeout"``
+    called outside a kernel: ``(in_time, *results)`` with or without
+    ``timeout``, as in a kernel; ``in_time`` is always true."""
+
+    __slots__ = ()
+
+    def result(self, timeout: float | Time | None = None) -> Any:
+        value = self._value
+        if isinstance(value, tuple):
+            return (True, *value)
+        return (True, value)
 
 
 class _Options(TypedDict, total=False):
