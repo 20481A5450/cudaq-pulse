@@ -3062,6 +3062,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The `cudaq_pulse.classical.loop` module example waits the nanoseconds
+  it stores.** It kept `wait_ns=2000.0` and passed the reader's answer to
+  `wait()` as clock cycles, a 1 µs wait at 2 GHz. It now multiplies the
+  answer by `pulse.ns`, as the user guide's closed loop does.
 - **A waveform on a coupling line is sampled at the line's own rate.** A
   `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
   0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
