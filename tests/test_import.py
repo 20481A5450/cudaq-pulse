@@ -64,6 +64,51 @@ def test_exposure_and_idle_windows_load_when_first_read(tmp_path):
     assert loaded == "[] ['cudaq_pulse._exposure', 'cudaq_pulse._idle_windows']"
 
 
+# Compiles middle (tests/test_idle_fill_other_lines.py) with a fill of
+# qudit 0's windows: held(hold) drives qudit 1's line too, held(own) only
+# its own.
+_HELD = (
+    "import sys\n"
+    f"sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})\n"
+    "import cudaq_pulse as p\n"
+    "from tests._handles import Q\n"
+    "from tests.test_idle_fill_other_lines import _held, hold, middle\n"
+    "@p.kernel\n"
+    "def own(q, window):\n"
+    "    drive(get_drive_line(q), square(100, 0.05))\n"
+    "def held(fill):\n"
+    "    return _held(middle, Q[0], Q[1], Q[2], fill=fill)\n"
+)
+
+
+def test_the_check_of_fills_that_drive_other_lines_loads_when_one_does(tmp_path):
+    loaded = _run(
+        _HELD + "held(own)\n"
+        "print('cudaq_pulse._idle_reaching' in sys.modules)\n"
+        "held(hold)\n"
+        "print('cudaq_pulse._idle_reaching' in sys.modules)",
+        tmp_path,
+    )
+    assert loaded.split() == ["False", "True"]
+
+
+def test_counting_loads_the_check_of_fills_that_drive_other_lines_before_it_counts(tmp_path):
+    # Entered before the module is loaded, a Counting still counts its
+    # tests and leaves it with the real _overlap.
+    out = _run(
+        _HELD + "from cudaq_pulse import _idle_fills, _idle_windows\n"
+        "real = _idle_windows._overlap\n"
+        "with _idle_fills.Counting() as work:\n"
+        "    held(hold)\n"
+        "r = sys.modules['cudaq_pulse._idle_reaching']\n"
+        "n = work.exact\n"
+        "held(hold)\n"
+        "print(r._overlap is real, work.exact == n, n > 0)",
+        tmp_path,
+    )
+    assert out == "True True True"
+
+
 def test_viz_loads_matplotlib_only_when_it_plots(tmp_path):
     loaded = _run(
         "import sys, cudaq_pulse as p\n"

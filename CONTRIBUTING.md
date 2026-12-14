@@ -517,9 +517,9 @@ case with
   own (the type version tag counters moved on and memory allocated before
   the package is imported, `starting_state` in `cases.py`). Every case but
   `first_compile` and `first_idle_replacement`, which count a first time,
-  runs at least 60 times first and starts from settled
-  allocator state, so that a change elsewhere in the package does not move
-  a case it does not touch. A case fails at more than 0.4% above its baseline. It
+  runs at least 60 times first; every case starts from settled allocator
+  state (glibc's heap and CPython's small-object allocator), so that a
+  change elsewhere in the package does not move a case it does not touch. A case fails at more than 0.4% above its baseline. It
   also fails at more than 1% below, so that a speedup is recorded in the
   baseline instead of hiding a later regression. A failure says whether it
   is a regression, a gain or layout only (below). A failing row that is
@@ -1067,7 +1067,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,
   `cudaq_pulse.classical.wire`, `cudaq_pulse.classical.emulation`,
   `cudaq_pulse.classical.calibration`, `cudaq_pulse.classical.loop`,
-  `cudaq_pulse.quantum_systems.drift`,
+  `cudaq_pulse.quantum_systems.drift`, `cudaq_pulse.quantum_systems.cat`,
   `cudaq_pulse.quantum_systems.neutral_atom` and `cudaq_pulse.summary`), their
   documented behavior, the `cudaq_pulse.backends` entry-point group, the
   controller export format (whose version is `cudaq_pulse.controller.FORMAT`),

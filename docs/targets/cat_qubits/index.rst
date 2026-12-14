@@ -24,7 +24,8 @@ says what is planned.
        round of a repetition code, how it is simulated, and how it maps onto
        the library, with the table of what runs today.
    * - :doc:`cat_chain`
-     - The shipped system, when there is one (planned).
+     - The shipped system ``cat_chain:N``: its qudits, the exchange and the
+       pump, a held cat, the buffer left out and a control system.
    * - Tutorials, below
      - The tutorials that run on this target, under their use cases.
    * - Examples, below
@@ -133,6 +134,9 @@ run today and each checking its results against closed forms or numpy:
 - :example:`cat/photon_number_parity.py`: the photon-number parity of even
   and odd cats read through an ancilla, and ``X`` as a phase change of the
   storage tone.
+- :example:`cat/stabilized_cat.py`: a cat held by the two-photon exchange
+  on ``cat_chain:1``, brought from vacuum to ``|alpha|^2 = eps_d / g2``
+  photons, and two cats of ``cat_chain:2`` kept held by ``pump_fill``.
 
 .. toctree::
    :hidden:
