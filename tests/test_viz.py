@@ -169,8 +169,35 @@ def test_save_schedule_writes_the_image_and_closes_its_figure(lowered, tmp_path)
     svg = tmp_path / "schedule.svg"
     viz.save_schedule(lowered, str(svg))
     assert "<svg" in svg.read_text()
+    pdf = tmp_path / "schedule.pdf"
+    viz.save_schedule(lowered, pdf)
+    assert pdf.read_bytes().startswith(b"%PDF-")
+    extensionless = tmp_path / "schedule"
+    viz.save_schedule(lowered, extensionless)
+    assert (tmp_path / "schedule.png").is_file()
     with pytest.raises(TypeError):
         viz.save_schedule(lowered, path, dpi=300)  # type: ignore[call-arg]
+
+
+def test_save_schedule_refuses_an_unsupported_extension_before_drawing(
+    lowered, tmp_path, monkeypatch
+):
+    path = tmp_path / "schedule.pgn"
+    before = plt.get_fignums()
+
+    def unexpected_draw(*args, **kwargs):
+        pytest.fail("save_schedule() drew the figure before checking the path extension")
+
+    monkeypatch.setattr(plt, "subplots", unexpected_draw)
+    with pytest.raises(
+        InvalidValueError,
+        match=r"save_schedule\(\):.*extension \.pgn, which is no format matplotlib writes",
+    ) as raised:
+        viz.save_schedule(lowered, path)
+
+    assert str(path) in str(raised.value)
+    assert not path.exists()
+    assert plt.get_fignums() == before
 
 
 def test_save_schedule_closes_its_figure_when_savefig_fails(lowered, tmp_path):
