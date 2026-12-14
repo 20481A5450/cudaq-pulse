@@ -245,6 +245,9 @@ The examples of ``examples/transmon/``, each run on ``transmon_surface17``:
   surface-code memory experiment as three pulse gadgets, each gate
   described once and given its pulses by a calibration passed as a kernel
   argument.
+- :example:`transmon/transmon_surface17_flux_cz.py`: a flux CZ kept as
+  Pulse MLIR in the system's calibrations, with net-zero flux pulses on the
+  coupling lines and a phase correction of each drive tone.
 
 The numbered examples of :doc:`../../examples` use ``transmon_surface17``
 too, where they need a device.
