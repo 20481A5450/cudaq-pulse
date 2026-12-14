@@ -875,8 +875,25 @@ struct ControllerWalk : ControllerExpressions {
     mlir::Operation *op;
     int64_t start;
     int64_t reach;
+    /// Noted in a loop inside that was exported rolled: it stands for
+    /// rounds that were not walked.
+    bool rolledOver = false;
   };
   int32_t rolling = 0;
+
+  /// Whether `a` and `b`, the same change noted in two rounds of the loop
+  /// at `depth`, are each walked, in the same round of every loop inside
+  /// it: then the rounds between move it on as one walked change, at any
+  /// depth.
+  static bool sameInnerRound(const HeldBack &a, const HeldBack &b,
+                             size_t depth) {
+    return !a.rolledOver && !b.rolledOver &&
+           a.iteration.size() == b.iteration.size() &&
+           std::equal(
+               a.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1,
+               a.iteration.end(),
+               b.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1);
+  }
   std::vector<HeldBack> heldBackTones;
 
   /// With `persistent`, the line each tone last played on.
@@ -2408,7 +2425,7 @@ struct ControllerWalk : ControllerExpressions {
         // Held to one reach: only where a loop inside does not move the
         // change on past the rounds walked.
         bool oneReach =
-            b.reach == a.reach && step >= 0 && b.iteration.size() == depth + 1;
+            b.reach == a.reach && step >= 0 && sameInnerRound(a, b, depth);
         if (__builtin_mul_overflow(more, step, &span))
           oneReach = false;
         alike = b.reach - b.start == a.reach - a.start ||
@@ -2497,7 +2514,7 @@ struct ControllerWalk : ControllerExpressions {
           continue;
         int64_t step = held.start - twin.start;
         if (twin.reach != held.reach || step <= 0 ||
-            held.iteration.size() != depth + 1)
+            !sameInnerRound(twin, held, depth))
           return std::nullopt;
         // Held back until its start reaches the reach it is held to.
         earlier(round + 1 + (held.reach - held.start + step - 1) / step);
@@ -2718,6 +2735,11 @@ struct ControllerWalk : ControllerExpressions {
         }
       }
     }
+    // The changes noted in the rounds walked stand for those of the rounds
+    // moved on too: a loop around this one cannot pair them by round.
+    if (more > 0)
+      for (size_t i = heldBackMark; i < heldBackTones.size(); ++i)
+        heldBackTones[i].rolledOver = true;
     auto framesAfter = frames;
     llvm::SmallPtrSet<mlir::Operation *, 8> movedTones;
     if (heldBackTones.size() > heldBackMark) [[unlikely]]

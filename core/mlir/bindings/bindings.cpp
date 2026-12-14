@@ -3130,9 +3130,26 @@ struct ControllerEventWalk : ControllerExpressions {
     std::vector<int64_t> iteration;
     int64_t start;
     int64_t cycles;
+    /// Noted in a loop inside that was summarized: it stands for copies
+    /// that were not walked.
+    bool rolledOver = false;
   };
   int32_t summarizing = 0;
   std::vector<HeldBack> heldBack;
+
+  /// Whether `a` and `b`, the same change held back in two iterations of
+  /// the loop at `depth`, are each walked, in the same round of every loop
+  /// inside it: then the iterations between move it on as one walked
+  /// change, at any depth.
+  static bool sameInnerRound(const HeldBack &a, const HeldBack &b,
+                             size_t depth) {
+    return !a.rolledOver && !b.rolledOver &&
+           a.iteration.size() == b.iteration.size() &&
+           std::equal(
+               a.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1,
+               a.iteration.end(),
+               b.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1);
+  }
 
   /// The changes held back since `mark` in iterations `base + 1` and
   /// `base + 2` of the loop at `depth`, by change, each in its order.
@@ -3167,8 +3184,8 @@ struct ControllerEventWalk : ControllerExpressions {
         int64_t step = b.start - a.start, span = 0;
         // Held to one cycle: only where a loop inside does not move the
         // change on past the iterations walked.
-        bool oneCycle = b.cycles == a.cycles && step >= 0 &&
-                        b.iteration.size() == depth + 1;
+        bool oneCycle =
+            b.cycles == a.cycles && step >= 0 && sameInnerRound(a, b, depth);
         if (__builtin_mul_overflow(more, step, &span))
           oneCycle = false;
         if (b.cycles - b.start != a.cycles - a.start &&
@@ -3204,7 +3221,7 @@ struct ControllerEventWalk : ControllerExpressions {
         const HeldBack &held = *pair.two[k], &twin = *pair.one[k];
         int64_t step = held.start - twin.start;
         if (twin.cycles != held.cycles || step <= 0 ||
-            held.iteration.size() != depth + 1)
+            !sameInnerRound(twin, held, depth))
           return std::nullopt;
         // Held back until its start reaches the cycle it is held to.
         int64_t rounds = (held.cycles - held.start + step - 1) / step;
@@ -3301,6 +3318,11 @@ struct ControllerEventWalk : ControllerExpressions {
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
     if (period)
       advanceTones(framesOne, end - base - 3);
+    // The changes held back in the walked iterations stand for those of
+    // the copies too: a loop around this one cannot pair them by round.
+    if (period && end - base > 3)
+      for (size_t i = passMark; i < heldBack.size(); ++i)
+        heldBack[i].rolledOver = true;
     if (period && *period < 0) {
       summarizeUnsynced(two, three, end - base, reachedOne, periods);
     } else if (period) {

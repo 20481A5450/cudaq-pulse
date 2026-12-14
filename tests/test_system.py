@@ -1351,7 +1351,38 @@ def _held_back_one_by_one(tones, rounds, outer=None):
     return scope["k"]
 
 
-def _held_back_lowered(kernel, tones, supports=None):
+def _held_back_inside(rounds, inner, tones=2):
+    """A kept loop of *rounds* rounds, each a loop of 2 rounds (*inner*
+    deep, each in the one before) that waits 7 cycles and sets the phase of
+    *tones* detuned tones, the i-th driven for 12 + 65 i cycles before it:
+    the changes are held back in the first rounds of the outer loop, inside
+    its inner loops. Each tone then drives 5 + 3 i cycles after the loop."""
+    lines = [
+        "def k(qs):",
+        f"    d = [get_drive_line(qs[i]) for i in range({tones + 1})]",
+        *(f"    shift_frequency(d[{i}].tone, {1e5 + 1e3 * i})" for i in range(tones)),
+        *(f"    drive(d[{i}], square({12 + 65 * i}, 0.05))" for i in range(tones)),
+        f"    for _ in range({rounds}):",
+    ]
+    pad = "        "
+    for _ in range(inner):
+        lines.append(f"{pad}for _ in range(2):")
+        pad += "    "
+    lines += [
+        f"{pad}wait(d[{tones}], 7)",
+        *(f"{pad}set_phase(d[{i}].tone, 0.654)" for i in range(tones)),
+        "    sync(*d)",
+        *(
+            f"    wait(d[{i}], {5 + 3 * i})\n    drive(d[{i}], square(4, 0.1))"
+            for i in range(tones)
+        ),
+    ]
+    scope = {}
+    exec("\n".join(lines) + "\n", scope)  # noqa: S102
+    return scope["k"]
+
+
+def _held_back_lowered(kernel, tones, supports=None, schedule="asap"):
     from cudaq_pulse.compiler import DEFAULT_PASSES
 
     from tests._handles import ladder_target
@@ -1365,7 +1396,7 @@ def _held_back_lowered(kernel, tones, supports=None):
         ),
         quantum_system=target,
         passes=[p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES],
-        schedule="asap",
+        schedule=schedule,
     ).lower(target.qudits[: tones + 1])
 
 
@@ -1395,6 +1426,27 @@ def test_a_loop_of_1e8_rounds_that_stops_holding_back_many_changes_lowers_and_ex
         two = lowered.export_to_controller(version=2)["events"]
         assert len(_plays(two, [])) < 20 * tones
         assert _last_phases(lowered, tones, 2) == pytest.approx(expected, abs=1e-6)
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize("inner", [1, 2], ids=["two_deep", "three_deep"])
+def test_changes_held_back_inside_an_inner_loop_split_the_outer_loop_at_any_depth(inner, schedule):
+    # The changes are held back in the first rounds of the outer loop, in
+    # every round of the loops inside it: the outer loop splits where they
+    # stop being held, at 4097 and 1e8 rounds as at 37, on a controller that
+    # changes tones while running and on one that does not, and lowers
+    # without walking its rounds out.
+    walked = _held_back_lowered(_held_back_inside(37, inner), 2, schedule=schedule)
+    expected = _last_phases(walked, 2, 1)
+    assert None not in expected
+    for rounds in (37, 4097, 100_000_000):
+        kernel = _held_back_inside(rounds, inner)
+        for supports in (None, _NO_TONE_CHANGES):
+            lowered = _held_back_lowered(kernel, 2, supports, schedule)
+            assert len(_plays(lowered.export_to_controller(version=2)["events"], [])) < 40
+            assert _last_phases(lowered, 2, 2) == pytest.approx(expected, abs=1e-6)
+            if rounds < 5000:
+                assert _last_phases(lowered, 2, 1) == pytest.approx(expected, abs=1e-6)
 
 
 def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports():
