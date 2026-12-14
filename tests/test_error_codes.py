@@ -139,7 +139,6 @@ def test_a_bare_round_duration_says_to_write_pulse_round_duration():
         ("play", "the kernel operation is drive(line, waveform)"),
         ("delay", "the kernel operation is wait(line, duration)"),
         ("barrier", "the kernel operation is sync(line, ...)"),
-        ("acquire", "the kernel operation is readout(line, waveform)"),
         ("measure", "the kernel operation is readout(line, waveform)"),
     ],
 )

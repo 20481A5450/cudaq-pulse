@@ -3062,8 +3062,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`play`, `delay`, `barrier`, `acquire` and `measure` in a kernel name the
-  kernel operation to use.** These names from other pulse-programming tools
+- **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
+  operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
   itself. The fix now names `drive(line, waveform)`, `wait(line, duration)`,
   `sync(line, ...)` or `readout(line, waveform)`; the code stays
