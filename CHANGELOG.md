@@ -2096,6 +2096,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`Link` and `Processor` print only what is not a default.** A `Link` with
+  one field set printed all seven, and a `Processor` with two fields set
+  printed all fifteen, again inside every `controller.usage(...)`. A `Link`
+  now reads `Link(fixed_ns=4)` and a `Processor`
+  `Processor(links=('controller',), clock_ghz=0.25)`: the fields whose value
+  differs from the default (or from what the field's `default_factory`
+  makes), in field order, and for a `Processor` always `links`. It is built
+  from the dataclass fields when called, as the `Controller` and
+  `ControlSystem` reprs are, so a field added later is covered, and
+  `eval(repr(x)) == x` holds where the fields' own reprs allow. Equality,
+  hashing and pickling are unchanged (#892).
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.
