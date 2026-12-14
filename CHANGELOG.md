@@ -3062,6 +3062,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A system file's missing or misspelled qudit key is one problem.** The
+  reader leaves such a qudit out, and each coupling, residual ZZ entry, and
+  drive or readout line or detector of the control system that named it was
+  reported as naming no qudit of the system, so one missing `t1_us` of a
+  qudit with four couplings gave five problems. `QuantumSystem.from_dict`
+  and the file readers now report only the qudit's key; an entry or line
+  that names a qudit the file never declares is reported as before.
+
 - **A waveform on a coupling line is sampled at the line's own rate.** A
   `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
   0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
