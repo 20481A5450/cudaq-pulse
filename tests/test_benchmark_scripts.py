@@ -79,6 +79,7 @@ def test_benchmark_script_refuses_invalid_counts(script: str, option: str, bad_v
     assert option in result.stderr
     assert "must be at least" in result.stderr
 
+
 # benchmarks/simulation/simulate_scaling.py: the script runs at its smallest
 # sizes, prints one table per sweep, and its ``--json`` report describes every
 # row of them.
