@@ -178,6 +178,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Pauli errors and how they relate, two maps composed, a map applied to a
   state, and what a map costs and refuses. `tests/test_simulation_page.py`
   runs the section and checks what it prints (#868).
+- **A flux CZ for `transmon_surface17`, kept in the calibration database:
+  `cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz()`.** It
+  returns the Pulse MLIR text of one definition `@cz`: a net-zero flux pulse
+  on the data qubit's coupling line and a park of the auxiliary on its own,
+  each ramped up and down smoothly, both drive lines held, and a phase
+  correction of each drive tone. Every amplitude, length and phase is a
+  value the call passes. A quantum system has it only when given it,
+  `qs.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})`, and
+  the text is read only when the function is called. The example
+  `examples/transmon/transmon_surface17_flux_cz.py` and the transmon tutorial
+  "A Flux CZ in the Calibration Database" call it by name on X2 and D4 from a
+  shot loaded with `pulse.load`, with values named `X2__D4.cz.<name>`, set
+  its phase corrections, and assert its error as a CZ from
+  `pulse.simulate_map`: below 1e-3 without the qubits' decay, and what the
+  qubits' coherence leaves with it. `rebind` gives it new values or lengths.
+  The transmon target page lists the lines a kernel takes, the flux line as
+  a coupling line among them. The system's calibrated `FluxCZ` is unchanged.
+
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
@@ -345,6 +363,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   operations of one tone that the schedule starts out of program order, nor
   where a tone's phase depends on a measured `if`'s outcome. Without a
   fact a split needs, the program is refused, naming it. No export key changes.
+- **A backend says when each readout's result is ready.** A controller
+  backend may have `result_ready_cycles(program)`. Once a program is
+  scheduled for a controller that names that backend (`backend=`), the
+  compiler gives it the controller's part, as `emit` takes it (`/2` when
+  the backend reads it, so a kept loop's readout is one event). It returns
+  `{(readout event index, line index): cycle}`, the cycle on the program's
+  clock from which that line may start a branch on that readout. A branch
+  that starts earlier is moved to that cycle: the readout waits for that
+  line alone, the program is scheduled again, and this repeats until every
+  branch starts at its result. The controller's `feedback_latency_cycles`
+  stays the least wait. A backend whose instrument returns some results
+  later than others, such as readouts that share an acquisition trigger with
+  a longer one, gives exact times this way instead of a latency that covers
+  the worst case. A call scheduled again for its values or qudits is asked
+  again. A program without such a backend is scheduled as before.
+- **A controller holds its backend object.** `Controller(backend=...)` takes
+  the backend itself, bound to what it emits for (such as a station), as
+  well as an installed backend's name (a backend with no state of its own).
+  Compiling asks the object the controller holds, so it answers for its own
+  station; `backends.of(controller)` gives it. An object compares and
+  hashes by its `name` and optional `backend_id` (by identity without one)
+  and pickles with the controller; one without a `backend_id` is neither
+  pickled nor written to a system file. A system file writes one with a
+  `backend_id` as `{"name": ..., "id": ...}`, format
+  `cudaq-pulse.system/3`, and `QuantumSystem.load(path, backends=[...])`
+  (and `from_dict`) gives the object back, refusing a file that names one
+  not given, at its path. An export's `limits.backend` is the backend's
+  name.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
@@ -3033,6 +3079,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `backends._coupling_pulses`, the waveform memory check and simulation
   read the samples the line outputs. The drive and readout lines beside it
   are unchanged.
+- **An idle-replacement fill that fetches a coupling line no longer crashes
+  the compile.** A fill that fetched its coupling line a second time stopped
+  with a plain-Python `TypeError` ("Cannot create a consistent method
+  resolution order"). A fill that took a coupling line or its tone before
+  the kernel did, where the kernel took it first in a loop, gave an
+  `InternalError` ("the program traced differently the second time"): the
+  loop was unrolled in the trace the windows were planned from but kept
+  rolled with the fills written. Both now compile, with the kernel's loops
+  as they are without fills; a fill that does something refused gets the
+  `CompilationError` that names it.
 
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
