@@ -6428,16 +6428,17 @@ private:
     int64_t start = floorOf(t);
     if constexpr (InRound)
       start = std::max(start, roundFloorOf(block));
+    // A call held back whole keeps each of its lines idle that long before
+    // it uses it, as a pulse held back keeps its line.
+    const int64_t hold = holdOf(block);
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
-        start = std::max(start, ready(input) - offset);
+        const int64_t idle = isLineType(input.getType()) ? hold : 0;
+        start = std::max(start, ready(input) + idle - offset);
         // An outcome reaches the block's other controllers later.
         for (auto [measurement, extra] : carriedOutcomes(block, input))
           start = std::max(start, ready(measurement) + extra - offset);
       }
-    // A call held back whole starts that long after it could: also where a
-    // line's delay, not what came before on it, places it.
-    start += holdOf(block);
     // A block placed whole is held on every controller.
     if (holding())
       start = std::max(start, *llvm::max_element(heldFloors));
@@ -7849,7 +7850,7 @@ private:
     const int64_t hold = holdOf(block);
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
-        bound(input, start + offset - hold);
+        bound(input, start + offset - (isLineType(input.getType()) ? hold : 0));
         for (auto [measurement, extra] : carriedOutcomes(block, input))
           bound(measurement, start + offset - extra);
       }

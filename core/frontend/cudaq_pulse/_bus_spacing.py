@@ -41,8 +41,10 @@ def spaced(
     """*module*, scheduled, with the updates on the buses of *controllers*
     spaced (``_held_back``). Under a late schedule a program that cannot be
     spaced by holding updates back is spaced from its end (``_from_the_end``),
-    unless a call or a simulation schedules it again unchecked; one that
-    neither way settles raises the error of the first. *checked_per_call* is true
+    unless a call or a simulation schedules it again unchecked (a program of
+    calls of definitions keeps the moves, ``_keeps_moves``, and is spaced
+    from its end too); one that neither way settles raises the error of the
+    first. *checked_per_call* is true
     when each call of the program is checked against the controller limits
     (it has a float wait length). *module* is never one spacing returned: compiling
     again for other line delays spaces again the module from before
@@ -52,7 +54,7 @@ def spaced(
     except CompilationError as error:
         if schedule_args[0] not in _LATE:
             raise
-        if _scheduled_again(module, checked_per_call):
+        if _scheduled_again(module, checked_per_call) and not _keeps_moves(module):
             if "classical.submit" in module.print():
                 raise
             # A call of the program schedules it again from its ops, which
@@ -83,6 +85,15 @@ def _scheduled_again(module: Any, checked_per_call: Any) -> bool:
     if "classical.submit" in text:
         return True
     return not checked_per_call and "func.func @main()" not in text
+
+
+def _keeps_moves(module: Any) -> bool:
+    """Whether a later schedule of *module* keeps the moves of
+    ``_from_the_end``: a program of calls of definitions is scheduled again
+    from the module its calls are written out of, which keeps the waits
+    that place them (``PulseModule.with_holds``). Not one that also
+    simulates its classical calls."""
+    return bool(module.keeps_calls()) and "classical.submit" not in module.print()
 
 
 def _bus_cycles(controllers: Sequence[Controller], clock: float) -> list[list[int]]:

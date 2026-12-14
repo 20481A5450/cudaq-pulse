@@ -1180,10 +1180,10 @@ def bus_calls(a, b):
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_calls_on_a_spaced_update_bus(lengths, policy):
-    """asap and rcp hold updates back until they settle; a late schedule of
-    a program that takes values is refused, naming the schedules that
-    space it."""
-    from cudaq_pulse.controller import UpdateBus
+    """Spacing holds the calls back whole under each schedule: asap and rcp
+    hold b's calls after a's, alap and alap_rcp move a's ahead; gap keeps
+    its 24 cycles between drives."""
+    from cudaq_pulse.controller import UpdateBus, check
 
     bus = UpdateBus(drive_lines=[0, 1], cycles_per_update=8)
     machine = pulse.ControlSystem(
@@ -1191,19 +1191,15 @@ def test_calls_on_a_spaced_update_bus(lengths, policy):
     )
     compiled = pulse.compile(bus_calls, schedule=policy, control_system=machine)
     a, b = lengths.qudits[0], lengths.qudits[1]
-    if policy in ("alap", "alap_rcp"):
-        with pytest.raises(
-            CompilationError, match=r"takes values or qudits when called .*schedule='asap'"
-        ):
-            compiled.lower(a, b)
-        return
     program = compiled.lower(a, b)
     drives = [
         (e["line"], e["start_cycles"])
         for e in program.export_to_controller()["events"]
         if e["kind"] == "drive"
     ]
-    assert drives == [(0, 0), (1, 0), (0, 40), (0, 64), (1, 48), (1, 72)]
+    first = 0 if policy in ("asap", "rcp") else 8
+    assert drives == [(0, 0), (1, first), (0, 40), (0, 64), (1, 48), (1, 72)]
+    assert check(program, machine.controllers[0]) == []
 
 
 def test_a_pickle_states_the_schedule_of_its_calls_only_while_it_holds(lengths):
@@ -1738,12 +1734,7 @@ def test_spacing_refuses_to_pull_a_call_apart(lengths, policy):
     from the other, so spacing says so instead."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     compiled = pulse.compile(bus_mix, schedule=policy, control_system=_spaced(8))
-    match = (
-        r"schedule='asap'"
-        if policy in ("alap", "alap_rcp")
-        else r"did not settle: .* moves with the drive"
-    )
-    with pytest.raises(CompilationError, match=match):
+    with pytest.raises(CompilationError, match=r"did not settle: .* moves with the drive"):
         compiled.lower(a, b)
 
 
@@ -1777,6 +1768,76 @@ def test_calls_spaced_on_a_bus_as_the_program_written_out_by_hand(lengths, polic
     for line in (0, 1):
         gap = [e[2] for e in ours if e[0] == "drive" and e[1] == line and e[3] == 16]
         assert gap[1] - gap[0] == 24
+
+
+@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
+def test_calls_spaced_late_on_a_bus_as_the_program_written_out_by_hand(lengths, policy):
+    """A late schedule spaces bus_calls by moving a's calls ahead whole, as
+    it moves the program written out by hand: the same drives, but for the
+    second drive of a's gap, which the call keeps 24 cycles after the first
+    where the program by hand moves its first drive ahead alone."""
+    from cudaq_pulse.controller import check
+
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    machine = _spaced(8)
+    program = pulse.compile(bus_calls, schedule=policy, control_system=machine).lower(a, b)
+    ours = [e for e in events(program) if e[0] == "drive"]
+    theirs = [
+        e
+        for e in events(
+            pulse.compile(bus_by_hand, schedule=policy, control_system=machine).lower(a, b)
+        )
+        if e[0] == "drive"
+    ]
+    moved = [(o, t) for o, t in zip(ours, theirs, strict=True) if o != t]
+    assert moved == [(("drive", 0, 64, 16), ("drive", 0, 72, 16))]
+    assert check(program, machine.controllers[0]) == []
+
+
+@pulse.kernel
+def bus_calls_valued(a, b, g: float, amp: float):
+    call("x", a, amp=amp)
+    call("x", b, amp=0.2)
+    call("rz", a, phi=0.5)
+    call("rz", b, phi=0.5)
+    call("gap", a, g=g, amp=0.2)
+    call("gap", b, g=8.0, amp=amp)
+
+
+def _bus_calls_with(g, amp):
+    @pulse.kernel
+    def fixed(a, b):
+        call("x", a, amp=amp)
+        call("x", b, amp=0.2)
+        call("rz", a, phi=0.5)
+        call("rz", b, phi=0.5)
+        call("gap", a, g=g, amp=0.2)
+        call("gap", b, g=8.0, amp=amp)
+
+    return fixed
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_spaced_on_a_bus_keep_their_places_when_values_change(lengths, policy):
+    """A program of calls that takes values is spaced under each schedule,
+    and a change of its values places the calls as a compile with the new
+    numbers does, spaced."""
+    from cudaq_pulse.controller import check
+
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    machine = _spaced(8)
+    program = pulse.compile(bus_calls_valued, schedule=policy, control_system=machine).lower(
+        a, b, 8.0, 0.2
+    )
+    for g, amp, view in (
+        (8.0, 0.2, program),
+        (24.0, 0.3, program.rebind({"g": 24.0, "amp": 0.3})),
+    ):
+        fresh = pulse.compile(
+            _bus_calls_with(g, amp), schedule=policy, control_system=machine
+        ).lower(a, b)
+        assert events(view) == events(fresh)
+        assert check(view, machine.controllers[0]) == []
 
 
 @pulse.kernel
