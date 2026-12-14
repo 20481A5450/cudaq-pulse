@@ -7282,6 +7282,63 @@ public:
     return result;
   }
 
+  /// This module scheduled again from its module before scheduling, each
+  /// drive, readout and tone change numbered as with_holds numbers them,
+  /// and each readout `waits` gives by number held to its result's waits
+  /// by line (`pulse.result_waits`: line kind, qudit and the cycles after
+  /// the readout ends a branch's ops on that line start no earlier than;
+  /// see ScheduleAlap), every other readout's removed. Holds stay as they
+  /// are. The module is marked when any readout has waits, so a schedule
+  /// without them looks for none.
+  PulseModule
+  with_result_waits(const std::map<int64_t, std::vector<int64_t>> &waits,
+                    const std::string &policy, int64_t maxDrives,
+                    int64_t maxReadouts, int64_t readoutLatency,
+                    int64_t switchPenalty) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
+    auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    int64_t next = 0;
+    bool any = false;
+    copy->walk([&](mlir::Operation *op) {
+      if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::ShiftPhaseOp,
+                     pulse::SetPhaseOp, pulse::ShiftFrequencyOp,
+                     pulse::SetFrequencyOp>(op))
+        return;
+      int64_t id = next++;
+      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      if (!mlir::isa<pulse::ReadoutOp>(op))
+        return;
+      auto found = waits.find(id);
+      if (found != waits.end() && !found->second.empty()) {
+        if (found->second.size() % 3 != 0)
+          throw std::invalid_argument(
+              "with_result_waits: each readout's waits are (kind, qudit, "
+              "cycles) triples");
+        op->setAttr("pulse.result_waits",
+                    mlir::DenseI64ArrayAttr::get(ctx_.get(), found->second));
+        any = true;
+      } else {
+        op->removeAttr("pulse.result_waits");
+      }
+    });
+    if (any) {
+      pulse::noteResultWaits();
+      (*copy)->setAttr("pulse.result_waits", mlir::UnitAttr::get(ctx_.get()));
+    } else
+      (*copy)->removeAttr("pulse.result_waits");
+    PulseModule result(ctx_, std::move(copy));
+    result.shape_ = shape_;
+    result.saysCouplingLines_ = saysCouplingLines_;
+    result.rewrites_ = rewrites_;
+    result.runTime_ = runTime_;
+    result.keepSource();
+    runSchedule(*result.module_, true, policy, maxDrives, maxReadouts,
+                readoutLatency, switchPenalty, "pulse scheduling failed");
+    result.verified();
+    return result;
+  }
+
   /// Each tone's detuning where the program is cut at `start` and the last
   /// cycle before it a set_phase sets it at (-1: none), by the tone's number
   /// (pulse::toneStatesAt). A ValueError says why the state is not known.
@@ -12971,6 +13028,9 @@ public:
                    bool runTime, const std::vector<std::string> &rewrites) {
     PulseModule result(context, parseModule(module, context.get(),
                                             "cannot read a pickled module"));
+    // Its readouts may hold result waits, which its schedule reads.
+    if ((*result.module_)->hasAttr("pulse.result_waits")) [[unlikely]]
+      pulse::noteResultWaits();
     if (!source.empty())
       result.source_ =
           parseModule(source, context.get(), "cannot read a pickled module");
@@ -14599,6 +14659,13 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::call_guard<nb::gil_scoped_release>(),
            "This module with other line delays, scheduled again",
            nb::arg("lines"), nb::arg("policy"), nb::arg("max_drives") = 4,
+           nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
+           nb::arg("switch_penalty") = 0)
+      .def("with_result_waits", &PulseModule::with_result_waits,
+           nb::call_guard<nb::gil_scoped_release>(),
+           "This module with each readout `waits` gives by op number held to "
+           "its result's waits by line, scheduled again",
+           nb::arg("waits"), nb::arg("policy"), nb::arg("max_drives") = 4,
            nb::arg("max_readouts") = 2, nb::arg("readout_latency") = 0,
            nb::arg("switch_penalty") = 0)
       .def("with_holds", &PulseModule::with_holds,
