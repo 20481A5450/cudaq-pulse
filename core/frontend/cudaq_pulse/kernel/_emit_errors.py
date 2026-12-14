@@ -28,6 +28,16 @@ from ._emitter import (
 )
 from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
 
+# Names of operations in other pulse-programming tools, and the kernel
+# operation each one is written as here. ``unknown`` is only reached when
+# nothing in the kernel's scope defines the name.
+_OTHER_TOOLS_OPS = {
+    "play": "the kernel operation is drive(line, waveform)",
+    "delay": "the kernel operation is wait(line, duration)",
+    "barrier": "the kernel operation is sync(line, ...)",
+    "measure": "the kernel operation is readout(line, waveform)",
+}
+
 
 def unknown(
     message: str, code: str, name: str, candidates: Any, call: bool = False
@@ -41,6 +51,8 @@ def unknown(
             f"{message}: expectation() is imported, as in from cudaq_pulse.ops import expectation",
             code=code,
         )
+    if call and name in _OTHER_TOOLS_OPS:
+        return CompilationError(message, code=code, fix=_OTHER_TOOLS_OPS[name])
     if call and name == "round_duration":
         return CompilationError(
             message,
