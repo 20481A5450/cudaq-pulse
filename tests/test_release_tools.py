@@ -31,7 +31,18 @@ def _load(name):
     return module
 
 
-@pytest.mark.parametrize("name", ["release-meta", "release-notes"])
+# The pre-commit checks under tools/, with a file name each one would check.
+_PRE_COMMIT_FILES = {
+    "check-removed-names": "nope.rst",
+    "check-classical-remnants": "nope.rst",
+    "check-release-hygiene": "nope.rst",
+    "check-workflow-pins": "nope.yml",
+    "check-license-headers": "nope.py",
+}
+_PRE_COMMIT_CHECKS = list(_PRE_COMMIT_FILES)
+
+
+@pytest.mark.parametrize("name", ["release-meta", "release-notes", *_PRE_COMMIT_CHECKS])
 @pytest.mark.parametrize("flag", ["--help", "-h"])
 def test_release_tools_print_help(name, flag, monkeypatch, capsys):
     tool = _load(name)
@@ -42,7 +53,7 @@ def test_release_tools_print_help(name, flag, monkeypatch, capsys):
     assert output.err == ""
 
 
-@pytest.mark.parametrize("name", ["release-meta", "release-notes"])
+@pytest.mark.parametrize("name", ["release-meta", "release-notes", *_PRE_COMMIT_CHECKS])
 @pytest.mark.parametrize("args", [["-x"], ["0.1.0", "-x"]])
 def test_release_tools_reject_unknown_options(name, args, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [f"{name}.py", *args])
@@ -50,6 +61,30 @@ def test_release_tools_reject_unknown_options(name, args, monkeypatch, capsys):
     output = capsys.readouterr()
     assert output.out == ""
     assert len(output.err.splitlines()) == 1 and "-x" in output.err
+
+
+@pytest.mark.parametrize("name", _PRE_COMMIT_CHECKS)
+def test_pre_commit_checks_refuse_a_path_that_does_not_exist(name, tmp_path, monkeypatch, capsys):
+    present = tmp_path / f"present{Path(_PRE_COMMIT_FILES[name]).suffix}"
+    present.write_text("")
+    missing = tmp_path / _PRE_COMMIT_FILES[name]
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", str(present), str(missing)])
+    assert _load(name).main() == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.splitlines() == [f"error: {missing}: no such file"]
+
+
+@pytest.mark.parametrize("name", _PRE_COMMIT_CHECKS)
+def test_pre_commit_checks_skip_a_listed_file_deleted_from_the_tree(name, tmp_path):
+    # With no arguments a check lists the files itself (git ls-files), and a
+    # file deleted in the working tree is still skipped quietly.
+    tool = _load(name)
+    missing = tmp_path / _PRE_COMMIT_FILES[name]
+    if name == "check-license-headers":
+        assert tool.problem(missing) is None
+    else:
+        assert tool.check(missing) == []
 
 
 @pytest.mark.parametrize(
@@ -703,6 +738,47 @@ def test_tool_pins_agree():
     assert revs["ruff-pre-commit"] == _locked("ruff")
     assert set(re.findall(r"zizmor==(\S+)", ci)) == {revs["zizmor-pre-commit"]}
     assert set(re.findall(r"pyright==(\S+)", ci)) == {_locked("pyright")}
+
+
+_PERF_GATE = _TOOLS.parent / ".github" / "perf-gate"
+
+
+def _perf_gate_fetch():
+    path = _PERF_GATE / "fetch-debs.py"
+    spec = importlib.util.spec_from_file_location("perf_gate_fetch_debs", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_perf_gate_image_recipe_is_pinned():
+    """The perf gate image's base is pinned by digest and its packages by
+    version and hash, with the toolchain the counts depend on."""
+    dockerfile = (_PERF_GATE / "Dockerfile").read_text()
+    assert re.search(r"^FROM ubuntu:24\.04@sha256:[0-9a-f]{64}$", dockerfile, re.M)
+    snapshot, packages = _perf_gate_fetch().read_lock()
+    assert re.fullmatch(r"\d{8}T\d{6}Z", snapshot)
+    names = [p["name"] for p in packages]
+    assert len(names) == len(set(names))
+    assert {"gcc-13", "g++-13", "valgrind", "git", "gh", "python3", "ca-certificates"} <= set(names)
+
+
+def test_perf_gate_job_runs_in_the_image():
+    """The perf gate runs in the image built from .github/perf-gate, pinned
+    by digest, and installs no package."""
+    ci = (_TOOLS.parent / ".github" / "workflows" / "ci.yml").read_text()
+    job = ci.split("\n  perf-gate:\n", 1)[1].split("\n  test-free-threaded:", 1)[0]
+    assert re.search(
+        r"^      image: ghcr\.io/nvidia/cudaq-pulse/perf-gate@sha256:[0-9a-f]{64}$", job, re.M
+    )
+    assert "apt-get" not in job
+
+
+def test_perf_gate_lock_rejects_a_malformed_line(tmp_path):
+    lock = tmp_path / "packages.lock"
+    lock.write_text("# snapshot: 20261020T000000Z\nvalgrind 1:3.22.0 amd64 pool/v.deb 10\n")
+    with pytest.raises(SystemExit, match="expected 'name version arch"):
+        _perf_gate_fetch().read_lock(lock)
 
 
 @pytest.fixture

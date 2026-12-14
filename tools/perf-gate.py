@@ -75,10 +75,14 @@ STATES Callgrind runs, run k starting from state k (``cases.py``,
 ``starting_state``: the type tag counters moved on, blocks allocated, before
 the package is imported, as Stabilizer does), and its count is their
 median; the base is measured the same way. Every case but first_compile
-runs at least ``STEADY_WARMUP`` times before it is counted, so that the
-interpreter's specializations have settled, and starts from an allocator
-whose free memory is merged, sorted and not cached, so that what earlier
-cases freed does not move it.
+and first_idle_replacement (which count a first time, never warmed) runs
+at least ``STEADY_WARMUP`` times before it is counted, so that the
+interpreter's specializations have settled; every case starts from a glibc
+heap whose free memory is merged, sorted and not cached, and from a
+small-object allocator (pymalloc) whose size classes each start in one pool
+of their own and whose arenas are mapped on 1 MiB boundaries (``cases.py``,
+``_settle_heap``), so that what earlier code allocated, freed and mapped
+does not move it.
 The evidence that judges a row against its base (the calls, the
 address-keyed functions, what carried a shift) is compared run by run, each
 run against the base's run from the same state, and decided on most runs or
@@ -804,7 +808,7 @@ def implausible(measured: dict[str, Measured], cases: set[str]) -> list[str]:
     case measuring less than twice a lighter one. Empty if plausible."""
     problems = [f"{name}: no instruction count measured" for name in sorted(cases - set(measured))]
     for name, m in sorted(measured.items()):
-        heavy = name.startswith(("compile_", "first_compile", "load_"))
+        heavy = name.startswith(("compile_", "first_", "load_"))
         least = MINIMUM_COMPILE if heavy else MINIMUM
         if not m.instructions or not all(x >= least for x in m.instructions):
             problems.append(

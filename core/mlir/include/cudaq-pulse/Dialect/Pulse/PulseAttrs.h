@@ -10,6 +10,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/Operation.h"
+#include "mlir/IR/SymbolTable.h"
 
 #include <algorithm>
 #include <optional>
@@ -101,6 +102,45 @@ inline constexpr llvm::StringLiteral kLengthCyclesAttr = "pulse.length_cycles";
 /// itself stays as it is written.
 inline constexpr llvm::StringLiteral kScheduledFromAttr =
     "pulse.scheduled_from";
+
+/// On a pulse.drive_baseband the loader wrote out of a call of the loaded
+/// function: [name, index], the definition the call runs (a string, so that
+/// it holds no use of a function the loader then takes away) and the call's
+/// rank among that function's calls of the definition, in program order.
+/// What backends._coupling_pulses gives as a pulse's call.
+inline constexpr llvm::StringLiteral kFromCallAttr = "pulse.from_call";
+
+/// On the function a pulse.call runs that was made of another (a callee
+/// makeCallee made of a calibration definition, @cz.6bf13eb2; a copy the
+/// loader made of a callee for the numbers its calls give it): the name of
+/// the definition or function it was made of, a string. What
+/// pulse.from_call names such a call by.
+inline constexpr llvm::StringLiteral kMadeFromAttr = "pulse.made_from";
+
+/// The definition a call of `name` runs, as the program wrote it: through
+/// the copies the schedule passes made (pulse.scheduled_from) and the
+/// functions made of a definition or of another function
+/// (pulse.made_from).
+inline llvm::StringRef definitionName(mlir::Operation *symbols,
+                                      llvm::StringRef name) {
+  for (int depth = 0; depth < 8; ++depth) {
+    mlir::Operation *function =
+        mlir::SymbolTable::lookupSymbolIn(symbols, name);
+    if (!function)
+      break;
+    if (auto from = function->getAttrOfType<mlir::FlatSymbolRefAttr>(
+            kScheduledFromAttr)) {
+      name = from.getValue();
+      continue;
+    }
+    if (auto from = function->getAttrOfType<mlir::StringAttr>(kMadeFromAttr)) {
+      name = from.getValue();
+      continue;
+    }
+    break;
+  }
+  return name;
+}
 
 /// On a copy scheduled under resource limits: (drives, readouts, switch
 /// penalty in cycles), the most drives and readouts that may run at once

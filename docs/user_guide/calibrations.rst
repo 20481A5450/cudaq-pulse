@@ -223,6 +223,87 @@ as written in place, and a definition whose order cannot be kept so is
 refused by name. A definition that drives such a qudit is refused,
 naming the line it lacks.
 
+Swap a gate's definition
+------------------------
+
+A recalibration gives a gate a new definition. ``rebind_definitions`` gives
+the program with it, by the name the module calls, as a new program, with
+its values as they are and its policy: what a fresh ``pulse.load`` with the
+new definition in the block gives. Here ``x`` takes 64 cycles, and the
+readout follows it:
+
+.. code-block:: python
+
+   X64 = X.replace("40 : i64", "64 : i64")
+   swapped = program.rebind_definitions({"x": X64})
+   for event in swapped.schedule:
+       print(event.kind, event.start_cycles, event.duration_cycles)
+   assert program.schedule[1].start_cycles == 40
+
+.. code-block:: text
+   :class: output
+
+   drive 0 64
+   readout 64 64
+
+The module is not read again. The first swap of a program reads it once,
+as ``load`` reads it, and the program and the programs its swaps and
+rebinds give keep that read: a swap makes the functions of the changed
+definitions alone. A new definition with the timing of the one it replaces
+(the same operations on the same lines, at the same starts and lengths,
+whatever they play and at whatever phase or frequency) leaves every call
+where it is, and nothing is scheduled again once a swap of the program has
+kept its schedule; one that changes a length schedules the program again,
+as ``rebind`` does for a value that sets a length.
+
+The program it is called on keeps its definitions. A swap is taken by a
+program loaded with ``schedule=``, for a name its calls run as a
+definition: a function the module holds itself is not swapped, as ``load``
+runs a module function of a definition's name only where it is the
+function the definition makes. The result is exactly a fresh ``load``:
+a loop that states its period (:ref:`scheduling-stated-period`) keeps it,
+a shorter round padded to it and a longer one refused, naming the loop.
+Every other loop's rounds, and what follows them on every line, take the
+time the new definitions need, as a fresh ``load`` places them, and a swap
+back to the old definitions gives the program again. A name the
+module does not call, and a definition that is not one or that takes other
+values than its calls pass, are refused too.
+
+A swap replaces every call of the name. To recalibrate one qudit's gate,
+give that qudit's gate its own definition, under its own name, which the
+program calls on that qudit, and swap that name: here ``x_q1`` is the
+``x`` of qudit 1, and a longer ``x_q1`` leaves qudit 0's ``x`` as it was.
+
+.. code-block:: python
+
+   X_Q1 = X.replace("@x(", "@x_q1(")
+   per_qudit = system.as_dict()
+   per_qudit["calibrations"] = {
+       "format": "cudaq-pulse.calibrations/1",
+       "definitions": {"x": X, "x_q1": X_Q1},
+   }
+   pair = pulse.QuantumSystem.from_dict(per_qudit)
+   TWO = f"""module {{
+     func.func @shot(%q0: !pulse.qudit, %q1: !pulse.qudit) {{
+       %amp = arith.constant 0.25 : f64
+       %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({DRIVE})
+       %d1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({DRIVE})
+       %a0, %b0 = pulse.call @x(%amp, %d0, %t0) : (f64, {DRIVE}) -> ({DRIVE})
+       %a1, %b1 = pulse.call @x_q1(%amp, %d1, %t1) : (f64, {DRIVE}) -> ({DRIVE})
+       return
+     }}
+   }}"""
+   both = pulse.load(TWO, entry="shot", qudits=pair.qudits[:2], schedule="asap")
+   one = both.rebind_definitions({"x_q1": X_Q1.replace("40 : i64", "48 : i64")})
+   for event in sorted(one.schedule, key=lambda event: event.qudit):
+       print(event.qudit, event.start_cycles, event.duration_cycles)
+
+.. code-block:: text
+   :class: output
+
+   0 0 40
+   1 0 48
+
 The function a call runs
 ------------------------
 

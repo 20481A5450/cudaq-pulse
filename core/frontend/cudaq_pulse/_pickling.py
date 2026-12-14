@@ -321,7 +321,7 @@ def rebuilt_compiled(kernel: Any, options: Any, quantum_system: Any, general: An
 # What a program holds of the native module, which pickles as bytecode or is
 # made again, and its module before spacing, which only compiling the same
 # kernel for other line delays reads: an unpickled program is compiled anew.
-_NATIVE = frozenset({"_module", "_text", "_lock", "_concrete_module", "_unspaced"})
+_NATIVE = frozenset({"_module", "_text", "_lock", "_concrete_module", "_unspaced", "__weakref__"})
 # What a program keeps between its exports, which it builds again.
 _KEPT = frozenset({"_export_parts", "_kept_last"})
 _slots: dict[type, tuple[str, ...]] = {}
@@ -349,12 +349,17 @@ def program_reduce(lowered: Any) -> tuple[Any, ...]:
             fields[name] = getattr(lowered, name)
         except AttributeError:
             pass
-    if type(fields.get("_reload")) is tuple:
-        # What a loaded program keeps for a rebind of a length: pickled as
-        # its record does, the module compressed.
-        from ._load import _Read
+    # What a loaded program keeps for a rebind of a length and for
+    # rebind_definitions, one record where it is the same: pickled as its
+    # record does, the module compressed.
+    shared = fields.get("_loaded_from") is fields.get("_reload")
+    for kept in ("_reload", "_loaded_from"):
+        if type(fields.get(kept)) is tuple:
+            from ._load import _Read
 
-        fields["_reload"] = _Read(fields["_reload"])
+            fields[kept] = _Read(fields[kept])
+    if shared and "_reload" in fields:
+        fields["_loaded_from"] = fields["_reload"]
     proxies = tuple(name for name, value in fields.items() if type(value) is MappingProxyType)
     for name in proxies:
         fields[name] = dict(fields[name])

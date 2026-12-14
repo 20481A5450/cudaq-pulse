@@ -855,3 +855,99 @@ def test_compile_schedule_that_is_not_a_str_is_a_type_error(schedule):
         pulse.InvalidTypeError, match=r"compile\(schedule=\) takes a policy name as a str"
     ):
         pulse.compile(_bell, schedule=schedule).lower(Q[0], Q[1])
+
+
+def test_compile_metrics_repr_is_short_and_preserves_equality_and_pickling():
+    m = pulse.compile(_bell).lower(Q[0], Q[1]).metrics
+    assert len(repr(m)) < 200
+    assert pickle.loads(pickle.dumps(m)) == m
+
+
+@pytest.mark.level3
+def test_compile_metrics_repr_exact_text():
+    from cudaq_pulse.compiler import CompileMetrics
+
+    m = CompileMetrics(
+        trace_ms=6.24154,
+        ffi_ms=0.512,
+        passes_ms=0.143,
+        schedule_ms=0.084,
+        total_ms=6.98054,
+        op_count=7,
+        quantum_system="transmon_surface17",
+    )
+    assert (
+        repr(m) == "<CompileMetrics 7 ops on transmon_surface17, 6.98 ms: "
+        "trace 6.24, ffi 0.51, passes 0.14, schedule 0.08>"
+    )
+    one = CompileMetrics(op_count=1)
+    assert (
+        repr(one)
+        == "<CompileMetrics 1 op, 0.00 ms: trace 0.00, ffi 0.00, passes 0.00, schedule 0.00>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "error", "message"),
+    [
+        ({"passes": [1]}, pulse.InvalidTypeError, "takes pass names as str or Pass, got int 1"),
+        ({"passes": ["nope"]}, pulse.InvalidValueError, "Unknown pass 'nope'"),
+        (
+            {"unroll_threshold": "4"},
+            pulse.InvalidTypeError,
+            "unroll_threshold must be a non-negative int",
+        ),
+        (
+            {"unroll_threshold": True},
+            pulse.InvalidTypeError,
+            "unroll_threshold must be a non-negative int",
+        ),
+        (
+            {"unroll_threshold": -1},
+            pulse.InvalidValueError,
+            "unroll_threshold must be a non-negative int",
+        ),
+        (
+            {"max_traced_operations": 1.5},
+            pulse.InvalidTypeError,
+            "max_traced_operations must be a positive int",
+        ),
+        (
+            {"max_traced_operations": 0},
+            pulse.InvalidValueError,
+            "max_traced_operations must be a positive int",
+        ),
+        ({"loop_exit": 3}, pulse.InvalidTypeError, "loop_exit must be one of 'run_out', 'host'"),
+        (
+            {"loop_exit": "wait"},
+            pulse.InvalidValueError,
+            "loop_exit must be one of 'run_out', 'host'",
+        ),
+        (
+            {"flatten_schedules": "no"},
+            pulse.InvalidTypeError,
+            r"compile\(flatten_schedules=\) takes a bool, got str 'no'",
+        ),
+        (
+            {"unit_warnings": "no"},
+            pulse.InvalidTypeError,
+            r"compile\(unit_warnings=\) takes a bool, got str 'no'",
+        ),
+    ],
+)
+def test_an_option_of_the_wrong_type_is_a_type_error(options, error, message):
+    @pulse.kernel
+    def k(qudit):
+        wait(get_drive_line(qudit), 4)
+
+    with pytest.raises(error, match=message):
+        pulse.compile(k, **options)
+
+
+@pytest.mark.parametrize("options", [{"unroll_threshold": "4"}, {"loop_exit": 3}])
+def test_the_kernel_decorator_checks_the_same_options(options):
+    def k(qudit):
+        wait(get_drive_line(qudit), 4)
+
+    with pytest.raises(pulse.InvalidTypeError):
+        pulse.kernel(k, **options)

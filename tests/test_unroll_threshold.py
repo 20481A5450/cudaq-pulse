@@ -70,12 +70,19 @@ def test_the_kernel_option_and_compile_override():
     assert not _rolled(pulse.compile(k).lower(Q[0]))
     assert _rolled(pulse.compile(k, unroll_threshold=0).lower(Q[0]))
     message = r"must be a non-negative int \(0 means never unroll\), got "
-    for bad in (-1, 1.5, "8", True, np.int64(8)):
-        with pytest.raises(ValueError, match=message):
+    # A negative int is a wrong value; any other type is a wrong type.
+    for bad, error in (
+        (-1, ValueError),
+        (1.5, TypeError),
+        ("8", TypeError),
+        (True, TypeError),
+        (np.int64(8), TypeError),
+    ):
+        with pytest.raises(error, match=message):
             pulse.compile(k, unroll_threshold=bad)
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(error, match=message):
             pulse.kernel(unroll_threshold=bad)
-        with pytest.raises(ValueError, match=message):
+        with pytest.raises(error, match=message):
             compile_kernel_bytecode(k.__wrapped__, unroll_threshold=bad)
 
 
@@ -329,7 +336,8 @@ def test_a_loop_variable_keeps_its_python_value_across_rolled_loops():
 
     rolled = pulse.compile(kernel(30), unroll_threshold=0, passes=()).lower(Q[0], Q[1])
     unrolled = pulse.compile(kernel(30), unroll_threshold=10**6, passes=()).lower(Q[0], Q[1])
-    assert rolled.mlir().count("scf.for ") == 4
+    # The loop of no rounds is none.
+    assert rolled.mlir().count("scf.for ") == 3
     assert _events(rolled) == _events(unrolled)
     after = [e.duration_cycles for e in unrolled.schedule if e.kind == "drive" and e.line == 0]
     assert after[30] == after[-2] == after[0] + 29

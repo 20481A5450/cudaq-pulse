@@ -118,7 +118,7 @@ against closed forms or the limits it states:
   fast its output may change.
 - :example:`neutral_atom/control_electronics.py`: the global laser, a
   deflector's spots, moving tweezers and the camera as lines of one
-  controller, and the schedule they execute.
+  controller, the schedule they execute and what a backend reads.
 
 .. toctree::
    :hidden:

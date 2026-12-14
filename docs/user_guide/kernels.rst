@@ -244,7 +244,11 @@ A loop whose induction variable is never read, like the one above, is
 captured once as a structured ``scf.for`` in the kernel IR, so the IR size
 does not depend on the trip count, unless it is small: when the trip count
 times the number of calls in the body is at most the unroll threshold, the
-loop is unrolled while tracing (see below). Loops that read the induction variable,
+loop is unrolled while tracing (see below). A loop of no rounds, such as
+``range(0)``, is no loop at any threshold: its body is not traced, nothing
+of it is in the program, and every name the body binds holds after it what
+it held before it (an ``else:`` block of the loop runs, as in Python).
+Loops that read the induction variable,
 or that carry Python state from one iteration to the next, are unrolled
 exactly at trace time. A name the body binds before reading it, such as an
 inner loop's variable, carries nothing, even if the kernel used the name
@@ -438,7 +442,7 @@ read as if a compiler had made them.
 
 **The unroll threshold** is ``pulse.compile(k, unroll_threshold=n)``, else
 ``@pulse.kernel(unroll_threshold=n)``, else 8. It is a non-negative ``int``;
-0 never unrolls, so every such loop stays rolled. Both forms are the same program: without passes their
+0 never unrolls, so every such loop of one round or more stays rolled. Both forms are the same program: without passes their
 schedules are identical, and with the default passes ``fuse_pulses`` may merge
 back-to-back pulses of the unrolled form, with the same evolution. A kernel
 or compiled kernel keeps the threshold it was given; compile it again for
@@ -587,7 +591,11 @@ The number is one value the measurement selects. On a quantum system that takes 
 at run time (an amplitude, a phase or a frequency), every op given it, or a
 waveform made from it, reads that value. Otherwise, and always for a
 duration or a waveform's shape, each such op runs in each branch with that
-branch's value, as if it were written in both. No quantum system takes a selected
+branch's value, as if it were written in both.
+A classical call given the value takes its answer in each branch too,
+with the ops after it up to the last that uses the answer; an op written
+between them that does not use the call runs once, before the branch.
+No quantum system takes a selected
 value at run time yet. Either way the op waits for the measurement, and
 the program schedules and simulates the same. A name assigned in only one branch, with no value
 before the ``if``, has none after it: reading it raises a

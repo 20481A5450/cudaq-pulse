@@ -153,23 +153,21 @@ def test_simulate_preserves_a_normalized_initial_state(initial_state):
 
 
 @pytest.mark.parametrize(
-    "seed",
+    ("seed", "error"),
     [
-        -1,
-        np.int64(-1),
-        1.5,
-        np.float32(1.5),
-        True,
-        np.bool_(True),
-        "4",
-        np.str_("4"),
-        [4, 5],
+        (-1, pulse.InvalidValueError),
+        (np.int64(-1), pulse.InvalidValueError),
+        (1.5, pulse.InvalidTypeError),
+        (np.float32(1.5), pulse.InvalidTypeError),
+        (True, pulse.InvalidTypeError),
+        (np.bool_(True), pulse.InvalidTypeError),
+        ("4", pulse.InvalidTypeError),
+        (np.str_("4"), pulse.InvalidTypeError),
+        ([4, 5], pulse.InvalidTypeError),
     ],
 )
-def test_simulate_rejects_invalid_seeds(seed):
-    with pytest.raises(
-        pulse.InvalidTypeError, match=re.escape(f"seed must be a non-negative int, got {seed!r}")
-    ):
+def test_simulate_rejects_invalid_seeds(seed, error):
+    with pytest.raises(error, match=re.escape(f"seed must be a non-negative int, got {seed!r}")):
         _run(measure, shots_count=2, seed=seed)
 
 
@@ -178,8 +176,81 @@ def test_simulate_rejects_an_invalid_seed_before_lowering(monkeypatch):
         pytest.fail("simulate lowered the kernel before checking the seed")
 
     monkeypatch.setattr(type(measure), "lower", unexpected_lower)
-    with pytest.raises(pulse.InvalidTypeError, match="seed must be a non-negative int, got -1"):
+    with pytest.raises(pulse.InvalidValueError, match="seed must be a non-negative int, got -1"):
         pulse.simulate(measure, Q[0], seed=-1)
+
+
+# An option of the wrong type or value, refused before the kernel is
+# lowered: the class and a fragment of the message.
+_WRONG_OPTIONS = {
+    "integrator-on-cpu": (
+        {"integrator": "magnus"},
+        pulse.InvalidValueError,
+        "integrator='magnus' is for backend='gpu': the CPU backend integrates with RK4",
+    ),
+    "integrator-not-a-string": (
+        {"integrator": 4},
+        pulse.InvalidTypeError,
+        "integrator must be 'crank_nicolson', 'magnus', 'rk1', 'rk2' or 'rk4', got 4",
+    ),
+    "backend-not-a-string": (
+        {"backend": 3},
+        pulse.InvalidTypeError,
+        "backend must be 'cpu' or 'gpu', got 3",
+    ),
+    "dephasing-not-a-string": (
+        {"dephasing": 1},
+        pulse.InvalidTypeError,
+        "dephasing must be 't2_star' or 't2_echo', got 1",
+    ),
+    "branches-not-a-string": (
+        {"branches": 2},
+        pulse.InvalidTypeError,
+        "branches must be 'all' or 'sampled', got 2",
+    ),
+    "handlers-not-a-mapping": (
+        {"handlers": [1]},
+        pulse.InvalidTypeError,
+        "handlers must be a mapping from classical function names to callables, got [1]",
+    ),
+    "latency_branching-not-a-bool": (
+        {"latency_branching": "no"},
+        pulse.InvalidTypeError,
+        "latency_branching must be a bool, got 'no'",
+    ),
+    "seed-negative": (
+        {"shots_count": 3, "seed": -1},
+        pulse.InvalidValueError,
+        "seed must be a non-negative int, got -1",
+    ),
+}
+
+
+@pytest.mark.parametrize("option", list(_WRONG_OPTIONS))
+def test_simulate_checks_each_option_before_lowering(option, monkeypatch):
+    options, error, message = _WRONG_OPTIONS[option]
+
+    def unexpected_lower(*args, **kwargs):
+        pytest.fail(f"simulate lowered the kernel before checking {option}")
+
+    monkeypatch.setattr(type(measure), "lower", unexpected_lower)
+    with pytest.raises(error, match=re.escape(message)):
+        pulse.simulate(measure, Q[0], **options)
+
+
+def test_simulate_takes_the_default_and_numpy_forms_of_its_options():
+    lowered = on(_target(), measure, Q[0])
+    pulse.simulate(lowered, levels=2, integrator="rk4", handlers={}, latency_branching=False)
+    pulse.simulate(
+        lowered,
+        levels=2,
+        backend=np.str_("cpu"),
+        dephasing=np.str_("t2_star"),
+        latency_branching=np.bool_(True),
+        shots_count=2,
+        seed=np.int64(3),
+        branches=pulse.BranchCoverage.SAMPLED,
+    )
 
 
 def test_a_plain_seed_adds_no_call_and_a_compiled_program_names_no_kernel_class(monkeypatch):
@@ -410,6 +481,45 @@ def test_levels_that_are_ints_are_accepted(levels, dims):
     assert pulse.simulate(lowered, levels=levels).dims == dims
 
 
+def test_a_qudit_handle_as_a_levels_key_sets_that_qudit_s_levels():
+    lowered = on(_target(2), conditional_flip, Q[0], Q[1])
+    q1 = lowered.quantum_system.qudits[1]
+    by_handle = pulse.simulate(lowered, levels={q1: 4})
+    by_index = pulse.simulate(lowered, levels={1: 4})
+    assert by_handle.dims == (3, 4)
+    np.testing.assert_array_equal(by_handle.density_matrix, by_index.density_matrix)
+
+
+@pytest.mark.parametrize(
+    ("key", "error", "message"),
+    [
+        ("D1", pulse.InvalidTypeError, "levels takes qudit indices or handles as keys, got 'D1'"),
+        (0.0, pulse.InvalidTypeError, "levels takes qudit indices or handles as keys, got 0.0"),
+        (99, pulse.InvalidValueError, "levels names qudit 99, which quantum system"),
+        (-1, pulse.InvalidValueError, "levels names qudit -1, which quantum system"),
+        (_target(3).qudits[0], pulse.InvalidValueError, "levels names <Qudit 0"),
+    ],
+    ids=["str", "float", "out-of-range", "negative", "other-system"],
+)
+def test_a_levels_key_that_names_no_qudit_of_the_system_is_refused(key, error, message):
+    lowered = on(_target(2), conditional_flip, Q[0], Q[1])
+    with pytest.raises(error, match=rf"^{re.escape(message)}.* has qudits 0\.\.1$"):
+        pulse.simulate(lowered, levels={key: 3})
+
+
+def test_a_levels_key_of_a_qudit_the_program_does_not_use_is_ignored():
+    lowered = on(_target(3), conditional_flip, Q[0], Q[1])
+    assert pulse.simulate(lowered, levels={2: 4}).dims == (3, 3)
+
+
+def test_simulate_map_takes_a_qudit_handle_and_refuses_an_unknown_qudit():
+    lowered = on(_target(1), measure, Q[0])
+    q0 = lowered.quantum_system.qudits[0]
+    assert pulse.simulate_map(lowered, levels={q0: 2}).levels == (2,)
+    with pytest.raises(pulse.InvalidValueError, match="^levels names qudit 99, "):
+        pulse.simulate_map(lowered, levels={99: 2})
+
+
 def test_levels_below_two_are_still_refused_as_values():
     with pytest.raises(
         pulse.InvalidValueError, match="^qudit 0 has 1 level; every qudit needs at least two$"
@@ -445,11 +555,9 @@ def test_level_populations_take_numpy_integers_for_the_qudit_and_the_level():
 @pytest.mark.parametrize(
     ("call", "message"),
     [
-        (lambda r: r.level_populations(True), r"^qudit True is not in the result; it models "),
-        (lambda r: r.level_population(1.0, qudit=1), r"; got level 1\.0$"),
         (lambda r: r.level_population(np.int64(3), qudit=1), r"; got level np\.int64\(3\)$"),
     ],
-    ids=["bool-qudit", "float-level", "numpy-level-out-of-range"],
+    ids=["numpy-level-out-of-range"],
 )
 def test_bools_floats_and_out_of_range_numpy_levels_are_still_refused(call, message):
     result = _run(conditional_flip, 2, levels={0: 2, 1: 3})
@@ -465,14 +573,76 @@ def test_bools_floats_and_out_of_range_numpy_levels_are_still_refused(call, mess
         (lambda r: r.level_population(1, qudit=5), r"qudit 5 is not in the result; it models "),
         (lambda r: r.level_population(2, qudit=0), r"qudit 0 has levels 0 to 1 .*got level 2"),
         (lambda r: r.level_population(-1, qudit=1), r"qudit 1 has levels 0 to 2 .*got level -1"),
-        (lambda r: r.level_population(True, qudit=1), r"got level True"),
-        (lambda r: r.level_populations(qudit="q1"), r"qudit 'q1' is not in the result"),
     ],
 )
 def test_level_population_names_the_qudits_and_levels_it_has(call, message):
     result = _run(conditional_flip, 2, levels={0: 2, 1: 3})
     with pytest.raises(pulse.InvalidValueError, match=message):
         call(result)
+
+
+_NOT_A_QUDIT = r"^a qudit is a quantum system index or a qudit handle, got "
+_NOT_A_LEVEL = r"^a level is an integer, got "
+
+
+@pytest.mark.parametrize(
+    ("call", "error", "message"),
+    [
+        # A value of the wrong type names no qudit or level: a type error that
+        # still names what the result has.
+        (
+            lambda r: r.level_populations(True),
+            pulse.InvalidTypeError,
+            _NOT_A_QUDIT + r"bool True; ",
+        ),
+        (
+            lambda r: r.level_populations(qudit="q1"),
+            pulse.InvalidTypeError,
+            _NOT_A_QUDIT + "str 'q1'; ",
+        ),
+        (
+            lambda r: r.level_population(1.0, qudit=1),
+            pulse.InvalidTypeError,
+            _NOT_A_LEVEL + "float 1.0; ",
+        ),
+        (
+            lambda r: r.level_population(True, qudit=1),
+            pulse.InvalidTypeError,
+            _NOT_A_LEVEL + "bool True; ",
+        ),
+    ],
+    ids=["bool-qudit", "str-qudit", "float-level", "bool-level"],
+)
+def test_a_qudit_or_level_of_the_wrong_type_is_a_type_error(call, error, message):
+    result = _run(conditional_flip, 2, levels={0: 2, 1: 3})
+    with pytest.raises(error, match=message) as caught:
+        call(result)
+    assert "the result models qudits [0, 1]" in str(caught.value) or "qudit 1 has levels" in str(
+        caught.value
+    )
+
+
+@pytest.mark.parametrize(
+    ("call", "error"),
+    [
+        (lambda r: r.level_populations("D1"), pulse.InvalidTypeError),
+        (lambda r: r.level_populations(1.5), pulse.InvalidTypeError),
+        (lambda r: r.level_populations(Q[1]), pulse.InvalidValueError),
+        (lambda r: r.level_population("1"), pulse.InvalidTypeError),
+        (lambda r: r.level_population(1.0), pulse.InvalidTypeError),
+        (lambda r: r.level_population(5), pulse.InvalidValueError),
+    ],
+    ids=["str-qudit", "float-qudit", "handle-not-modelled", "str-level", "float-level", "level-5"],
+)
+def test_the_accessors_tell_a_wrong_type_from_a_wrong_value(call, error):
+    # The six calls of #886, on a result of one qudit: a value of the wrong
+    # type is a type error, a qudit or level of the right type that the
+    # result does not have is a value error, and each names what it has.
+    result = _run(_rabi(_HALF_PI), levels=3)
+    with pytest.raises(error) as caught:
+        call(result)
+    assert type(caught.value) is error
+    assert "qudits [0]" in str(caught.value) or "qudit 0 has levels 0 to 2" in str(caught.value)
 
 
 @pulse.kernel
@@ -797,3 +967,70 @@ def test_a_numpy_t_end_or_dt_ns_simulates_as_a_python_float_without_warning(nump
         warnings.simplefilter("error")
         result = pulse.simulate(_x90_beside_readout, d5, z2, **numpy_floats)
     assert np.array_equal(result.density_matrix, expected.density_matrix)
+
+
+def test_branch_calls_are_call_records():
+    from cudaq_pulse import classical
+    from cudaq_pulse.runtime.simulate import CallRecord
+
+    coin = classical.random_index(2)
+
+    @pulse.kernel
+    def flip(q):
+        if coin.submit().result() == 1:  # noqa: F821
+            drive(get_drive_line(q), square(20 * pulse.ns, 0.1))  # noqa: F821
+
+    qs = pulse.quantum_system("transmon_surface17")
+    result = pulse.simulate(flip, qs.qudits[0])
+    assert len(result.branches) == 2
+    for expected_answer, branch in enumerate(result.branches):
+        assert len(branch.calls) == 1
+        call = branch.calls[0]
+        assert isinstance(call, CallRecord)
+        assert call.function == "random_index"
+        assert call.compiled_name == "random_index"
+        assert call.start_ns == 0.0
+        assert call.inputs == ()
+        assert call.answer == expected_answer
+        assert call.in_time is True
+
+
+def test_simulation_result_and_branch_answers_docstring_examples():
+    from cudaq_pulse import classical
+
+    qs = pulse.quantum_system("transmon_surface17")
+
+    @pulse.kernel
+    def half_pi(q):
+        d = get_drive_line(q)  # noqa: F821
+        drive(d, d.get_calibration(pulse.gates.X90))  # noqa: F821
+        r = get_readout_line(q)  # noqa: F821
+        readout(r, r.get_calibration(pulse.gates.READOUT))  # noqa: F821
+
+    @pulse.kernel
+    def two_qudit(q0, q1):
+        d0 = get_drive_line(q0)  # noqa: F821
+        drive(d0, d0.get_calibration(pulse.gates.X90))  # noqa: F821
+        r1 = get_readout_line(q1)  # noqa: F821
+        readout(r1, r1.get_calibration(pulse.gates.READOUT))  # noqa: F821
+
+    one = pulse.simulate(half_pi, qs.qudits[0])
+    assert [round(p, 3) for p in one.level_populations()] == [0.5, 0.499, 0.0]
+    assert round(one.level_population(1), 3) == 0.499
+
+    two = pulse.simulate(two_qudit, qs.qudits[0], qs.qudits[1])
+    assert [round(p, 3) for p in two.level_populations(qudit=0)] == [0.5, 0.499, 0.0]
+
+    kept = one.postselect(lambda b: b.levels[0] == 0)
+    assert round(kept.acceptance, 3) == 0.5
+    assert [round(p, 3) for p in kept.level_populations()] == [1.0, 0.0, 0.0]
+
+    coin = classical.random_index(2)
+
+    @pulse.kernel
+    def flip(q):
+        if coin.submit().result() == 1:  # noqa: F821
+            drive(get_drive_line(q), square(20 * pulse.ns, 0.1))  # noqa: F821
+
+    result = pulse.simulate(flip, qs.qudits[0])
+    assert result.branches[1].answers("random_index") == [1]

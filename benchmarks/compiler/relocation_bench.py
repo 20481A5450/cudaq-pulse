@@ -61,10 +61,29 @@ def _sweep(count: int, relocatable: bool) -> None:
         compiled.lower(q, 0.1).export_to_controller()
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--iterations", type=int, default=10)
-    parser.add_argument("--min-speedup", type=float, default=2.0)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--iterations",
+        type=_positive_int,
+        default=10,
+        help="Number of timed iterations of each measurement.",
+    )
+    parser.add_argument(
+        "--min-speedup",
+        type=float,
+        default=2.0,
+        help="Smallest speedup of a runtime qudit sweep over a static one; the script exits 1 if any drive count falls below it.",
+    )
     options = parser.parse_args()
 
     n = len(_HANDLES)

@@ -12,11 +12,20 @@
 // a call's operands to its function's arguments, so that a drive in a
 // function a kept call runs is given in the caller's numbers.
 //
+// DriveTonesCoupled.cpp compiles this source again with PULSE_COUPLED 1
+// (cudaq-pulse/Analysis/Variant.h), for a module that holds a coupling
+// line: its lines are numbered as Program.tree() numbers them, coupling
+// lines included, and a pulse on a coupling line with no tone
+// (pulse.drive_baseband) is a drive of tone -1. That variant also gives
+// PulseModule::coupling_pulses: each such pulse with its waveform and the
+// call it came from. What only it has is under `#if PULSE_COUPLED`.
+//
 //===----------------------------------------------------------------------===//
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringMap.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
@@ -47,6 +56,9 @@
 
 #include "cudaq-pulse/Analysis/LineTrace.h"
 #include "cudaq-pulse/Analysis/Timing.h"
+#if PULSE_COUPLED
+#include "cudaq-pulse/Analysis/Execution.h"
+#endif
 // clang-format on
 
 #include <cstdint>
@@ -60,7 +72,12 @@ namespace {
 using Cycles = std::optional<int64_t>;
 
 bool isLine(mlir::Type type) {
+#if PULSE_COUPLED
+  return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::CouplingLineType>(type);
+#else
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(type);
+#endif
 }
 bool isTone(mlir::Type type) { return mlir::isa<pulse::ToneType>(type); }
 
@@ -73,6 +90,13 @@ public:
   explicit Reader(mlir::ModuleOp module)
       : module(module), variable(mlir::StringAttr::get(module->getContext(),
                                                        "classical.variable")) {}
+#if PULSE_COUPLED
+  /// The reader of PulseModule::coupling_pulses: it lists the pulses on a
+  /// coupling line with no tone, not the drives off their line's tone.
+  Reader(mlir::ModuleOp module, bool pulses) : Reader(module) {
+    this->pulses = pulses;
+  }
+#endif
 
   nb::tuple read(bool calls) {
     if (calls) {
@@ -95,6 +119,18 @@ public:
     for (mlir::Operation &top : *module.getBody())
       if (!called.contains(&top))
         top.walk([&](mlir::Operation *op) {
+#if PULSE_COUPLED
+          // A coupling line is named by every qudit it acts on, in the
+          // order its fetch gives them, as Program.tree() names it.
+          if (mlir::isa<pulse::GetCouplingLineOp>(op)) {
+            lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
+            nb::list qudits;
+            for (int64_t qudit : pulse::couplingQudits(op))
+              qudits.append(qudit);
+            lines.append(nb::make_tuple("coupling", nb::tuple(qudits)));
+            return;
+          }
+#endif
           if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
             return;
           lineIndex.try_emplace(op, static_cast<int64_t>(lineIndex.size()));
@@ -121,6 +157,10 @@ private:
     mlir::Operation *op = nullptr;
     /// The function a call runs; null for a drive.
     Definition *callee = nullptr;
+#if PULSE_COUPLED
+    /// A pulse on a coupling line with no tone (its tone is -1).
+    bool baseband = false;
+#endif
     llvm::SmallVector<int64_t, 4> lines, tones;
     Cycles start;
     /// A drive: its shift per round of each loop around it. A call: its
@@ -207,11 +247,22 @@ private:
 
   void read(mlir::Block &block, Inside &in) {
     for (mlir::Operation &op : block) {
+#if PULSE_COUPLED
+      bool baseband = mlir::isa<pulse::DriveBasebandOp>(op);
+      if (baseband || (!pulses && mlir::isa<pulse::DriveOp>(op))) {
+#else
       if (mlir::isa<pulse::DriveOp>(op)) {
+#endif
         Item item;
         item.op = &op;
         item.lines.push_back(placeOf(op.getOperand(0), in.function));
+#if PULSE_COUPLED
+        item.baseband = baseband;
+        item.tones.push_back(baseband ? -1
+                                      : placeOf(op.getOperand(2), in.function));
+#else
         item.tones.push_back(placeOf(op.getOperand(2), in.function));
+#endif
         item.start = pulse::scheduledStart(&op, in.iteration);
         if (item.start)
           for (int64_t &k : in.iteration) {
@@ -278,6 +329,28 @@ private:
   /// The program's own ops.
   void build(mlir::Block &block) {
     for (mlir::Operation &op : block) {
+#if PULSE_COUPLED
+      if (mlir::isa<pulse::DriveBasebandOp>(op)) [[unlikely]] {
+        int64_t line = indexOf(op.getOperand(0));
+        Cycles start = pulse::scheduledStart(&op, iteration);
+        if (pulses) {
+          basebandPulse(op, line, start, {}, {}, markOf(op));
+          continue;
+        }
+        llvm::SmallVector<Cycles, 2> shifts;
+        if (start)
+          for (int64_t &k : iteration) {
+            k = 1;
+            Cycles next = pulse::scheduledStart(&op, iteration);
+            k = 0;
+            shifts.push_back(next ? Cycles(*next - *start) : std::nullopt);
+          }
+        add(op, line, -1, start, shifts, {}, {});
+        continue;
+      }
+      if (pulses && mlir::isa<pulse::DriveOp>(op))
+        continue;
+#endif
       if (mlir::isa<pulse::DriveOp>(op)) {
         int64_t line = indexOf(op.getOperand(0));
         int64_t tone = indexOf(op.getOperand(2));
@@ -322,7 +395,21 @@ private:
         if (auto at = call.getStartCycles())
           base = static_cast<int64_t>(*at);
         llvm::SmallVector<Cycles, 2> outer = periodsOf(call, iteration.size());
+#if PULSE_COUPLED
+        // The call the pulses of the function it runs came from: the
+        // definition it names (a copy the schedule passes made names the
+        // one it was made of), and its rank among the program's calls of it.
+        if (pulses) {
+          llvm::StringRef name =
+              pulse::definitionName(module, call.getCallee());
+          int64_t rank = ranks[name]++;
+          current = nb::make_tuple(nb::str(name.data(), name.size()), rank);
+        }
+#endif
         expand(*definitionOf(target), Given{lines, tones, base, outer});
+#if PULSE_COUPLED
+        current = nb::none();
+#endif
       } else {
         for (mlir::Region &region : op.getRegions())
           for (mlir::Block &nested : region)
@@ -346,6 +433,23 @@ private:
       return;
     ++depth;
     for (const Item &item : definition.items) {
+#if PULSE_COUPLED
+      if (item.baseband) [[unlikely]] {
+        int64_t line = given(item.lines[0], with.lines);
+        Cycles start;
+        llvm::SmallVector<Cycles, 4> shifts;
+        if (item.start && with.base) {
+          start = *with.base + *item.start;
+          shifts.append(with.outerShifts.begin(), with.outerShifts.end());
+          shifts.append(item.shifts.begin(), item.shifts.end());
+        }
+        if (pulses)
+          basebandPulse(*item.op, line, start, item.trips, item.arms, current);
+        else
+          add(*item.op, line, -1, start, shifts, item.trips, item.arms);
+        continue;
+      }
+#endif
       if (!item.callee) {
         int64_t line = given(item.lines[0], with.lines);
         int64_t tone = given(item.tones[0], with.tones);
@@ -412,6 +516,94 @@ private:
     found.append(nb::make_tuple(node, nb::tuple(round), nb::tuple(branch)));
   }
 
+#if PULSE_COUPLED
+  /// The call a pulse written out of one names (pulse.from_call), as
+  /// (name, index); None for a pulse the program wrote.
+  static nb::object markOf(mlir::Operation &op) {
+    auto mark = op.getAttrOfType<mlir::ArrayAttr>(pulse::kFromCallAttr);
+    if (!mark || mark.size() != 2)
+      return nb::none();
+    auto name = mlir::dyn_cast<mlir::StringAttr>(mark[0]);
+    auto index = mlir::dyn_cast<mlir::IntegerAttr>(mark[1]);
+    if (!name || !index)
+      return nb::none();
+    llvm::StringRef text = name.getValue();
+    return nb::make_tuple(nb::str(text.data(), text.size()), index.getInt());
+  }
+
+  /// The waveform expression of `value` as nodes `(name, numbers,
+  /// children)`, children before their parent, as the controller walk
+  /// gives them (ControllerWalk::waveform); false where a number is not a
+  /// constant (a value a call passes, or one the program takes at run
+  /// time).
+  static bool waveformOf(mlir::Value value, nb::list &nodes, int64_t &at) {
+    mlir::Operation *def = value.getDefiningOp();
+    if (!def)
+      return false;
+    nb::list numbers, children;
+    for (mlir::Value operand : def->getOperands()) {
+      if (mlir::isa<pulse::WaveformType>(operand.getType())) {
+        int64_t child = 0;
+        if (!waveformOf(operand, nodes, child))
+          return false;
+        children.append(child);
+        continue;
+      }
+      std::optional<double> number = pulse::constantNumber(operand);
+      if (!number)
+        if (auto affine = pulse::affineNumber(operand);
+            affine && affine->isConstant())
+          number = affine->evaluate({});
+      if (!number)
+        return false;
+      numbers.append(*number);
+    }
+    if (auto samples = def->getAttrOfType<mlir::ArrayAttr>("samples"))
+      for (mlir::Attribute sample : samples)
+        if (auto number = mlir::dyn_cast<mlir::FloatAttr>(sample))
+          numbers.append(number.getValueAsDouble());
+    std::string name = def->getName().stripDialect().str();
+    if (auto custom = def->getAttrOfType<mlir::FlatSymbolRefAttr>("callee"))
+      name += ":" + custom.getValue().str();
+    nodes.append(nb::make_tuple(nb::str(name.data(), name.size()),
+                                nb::tuple(numbers), nb::tuple(children)));
+    at = static_cast<int64_t>(nodes.size()) - 1;
+    return true;
+  }
+
+  /// A pulse on a coupling line with no tone, as coupling_pulses lists it:
+  /// (line, start, duration, nodes, trips, arms, call), `nodes` the
+  /// waveform's (None where it is not known when the program is emitted).
+  void basebandPulse(mlir::Operation &op, int64_t line, Cycles start,
+                     llvm::ArrayRef<Cycles> ownTrips,
+                     llvm::ArrayRef<bool> ownArms, nb::object call) {
+    nb::list nodes;
+    int64_t root = 0;
+    nb::object waveform = nb::none();
+    if (!op.getDiscardableAttr(variable) &&
+        waveformOf(op.getOperand(1), nodes, root))
+      waveform = nb::tuple(nodes);
+    nb::list round, branch;
+    for (const Cycles &t : trips)
+      round.append(number(t));
+    for (const Cycles &t : ownTrips)
+      round.append(number(t));
+    for (bool arm : arms)
+      branch.append(arm);
+    for (bool arm : ownArms)
+      branch.append(arm);
+    found.append(nb::make_tuple(line, number(start),
+                                number(pulse::scheduledDuration(&op)), waveform,
+                                nb::tuple(round), nb::tuple(branch), call));
+  }
+
+  bool pulses = false;
+  /// The call of the program whose function is being expanded, as
+  /// markOf gives it; the ranks of the program's calls of each function.
+  nb::object current = nb::none();
+  llvm::StringMap<int64_t> ranks;
+#endif
+
   mlir::ModuleOp module;
   mlir::StringAttr variable;
   llvm::SmallPtrSet<mlir::Operation *, 8> called;
@@ -431,7 +623,16 @@ private:
 } // namespace
 
 namespace cudaq_pulse {
+#if PULSE_COUPLED
+nb::tuple coupledDriveTones(mlir::ModuleOp module, bool calls) {
+  return Reader(module).read(calls);
+}
+nb::tuple couplingPulses(mlir::ModuleOp module, bool calls) {
+  return Reader(module, /*pulses=*/true).read(calls);
+}
+#else
 nb::tuple driveTones(mlir::ModuleOp module, bool calls) {
   return Reader(module).read(calls);
 }
+#endif
 } // namespace cudaq_pulse
