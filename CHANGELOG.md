@@ -3079,6 +3079,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A system file's missing or misspelled qudit key is one problem.** The
+  reader leaves such a qudit out, and each coupling, residual ZZ entry, and
+  drive or readout line or detector of the control system that named it was
+  reported as naming no qudit of the system, so one missing `t1_us` of a
+  qudit with four couplings gave five problems. `QuantumSystem.from_dict`
+  and the file readers now report only the qudit's key; an entry or line
+  that names a qudit the file never declares is reported as before.
+
 - **`result()` outside a kernel gives the in-time flag of a function
   declared with `latency_mode="timeout"`.** In a kernel,
   `fn.submit(...).result()` of such a function gives `(in_time, *answer)`;

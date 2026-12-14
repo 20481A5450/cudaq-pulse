@@ -4212,7 +4212,14 @@ def _config_systems(
         control = None
     problems.extend(reader.problems)
     if control is not None and target is not None:
-        problems.extend(_wiring_problems(control, target))
+        # A line or detector of a qudit the reader left out for a problem of
+        # its own is not a second problem.
+        rejected = reader.rejected_qudit_indices
+        problems.extend(
+            p
+            for p in _wiring_problems(control, target)
+            if not (p.value.__class__ is int and p.value in rejected)
+        )
     return target, control, reader.rejected_qudit_indices
 
 
@@ -4423,6 +4430,21 @@ class _Reader:
                     return entry_path
                 return f"{kind}[{entries[kind][int(index)][0]}]{tail}"
 
+            # An entry that names a qudit left out for a problem of its own
+            # is not a second problem: that qudit's is the one.
+            rejected = self.rejected_qudit_indices
+
+            def left_out(problem: Problem) -> bool:
+                kind, _, rest = problem.path.partition("[")
+                value = problem.value
+                return (
+                    kind in entries
+                    and rest.partition("].")[2].startswith("qudits[")
+                    and value.__class__ is int
+                    and value in rejected
+                    and value not in qudits
+                )
+
             self.problems.extend(
                 Problem(
                     p.message,
@@ -4431,6 +4453,7 @@ class _Reader:
                     fix=p.fix,
                 )
                 for p in error.problems
+                if not left_out(p)
             )
         except (TypeError, ValueError) as error:
             self.problem("name", str(error))
