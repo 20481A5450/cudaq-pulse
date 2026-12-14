@@ -2978,7 +2978,7 @@ struct ControllerEventWalk : ControllerExpressions {
       if (summarizing && start && *start < frame.cycles) [[unlikely]]
         heldBack.push_back(
             {op, std::vector<int64_t>(iteration.begin(), iteration.end()),
-             *start, frame.cycles});
+             *start, frame.cycles, *start});
       // A change some arm's drive may still hold back: its cycle depends on
       // the arm (`low`). That leaves the phase unknown; the frequency is the
       // same whenever the change takes effect.
@@ -3130,25 +3130,98 @@ struct ControllerEventWalk : ControllerExpressions {
     std::vector<int64_t> iteration;
     int64_t start;
     int64_t cycles;
-    /// Noted in a loop inside that was summarized: it stands for copies
-    /// that were not walked.
-    bool rolledOver = false;
+    /// Where it was held back in a loop inside that was summarized, it
+    /// stands for copies that were not walked too: the last of them starts
+    /// it at `lastStart` (`start` where it stands for its own iteration
+    /// alone).
+    int64_t lastStart = 0;
   };
   int32_t summarizing = 0;
   std::vector<HeldBack> heldBack;
 
   /// Whether `a` and `b`, the same change held back in two iterations of
-  /// the loop at `depth`, are each walked, in the same round of every loop
-  /// inside it: then the iterations between move it on as one walked
-  /// change, at any depth.
-  static bool sameInnerRound(const HeldBack &a, const HeldBack &b,
-                             size_t depth) {
-    return !a.rolledOver && !b.rolledOver &&
-           a.iteration.size() == b.iteration.size() &&
+  /// the loop at `depth`, were held back in the same iteration of every
+  /// loop inside it.
+  static bool sameRoundInside(const HeldBack &a, const HeldBack &b,
+                              size_t depth) {
+    return a.iteration.size() == b.iteration.size() &&
            std::equal(
                a.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1,
                a.iteration.end(),
                b.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1);
+  }
+
+  /// The changes held back since `mark` in iteration `last` of the loop at
+  /// `depth`, whose copies move `more` iterations on after it as `last`
+  /// moved from the one before: each stands for the copies too, the last
+  /// starting it `more` steps later.
+  void rollOverHeldBack(size_t mark, size_t depth, int64_t last, int64_t more) {
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      HeldBack &held = heldBack[i];
+      if (held.iteration[depth] != last)
+        continue;
+      for (size_t j = mark; j < heldBack.size(); ++j) {
+        const HeldBack &twin = heldBack[j];
+        if (twin.op == held.op && twin.iteration[depth] == last - 1 &&
+            sameRoundInside(twin, held, depth)) {
+          int64_t step = held.lastStart - twin.lastStart, moved = 0;
+          if (__builtin_mul_overflow(more, step, &moved))
+            break;
+          if (__builtin_add_overflow(held.lastStart, moved, &moved))
+            break;
+          held.lastStart = moved;
+          break;
+        }
+      }
+    }
+  }
+
+  /// The most iterations of a summarized loop walked out until no change
+  /// in them is held back any more (heldBackUntil), as the export walks
+  /// them out.
+  static constexpr int64_t kWalkHeldIterations = 1 << 12;
+
+  /// The first iteration of the loop at `depth`, whose last iteration
+  /// walked is `last`, from which no change held back since `mark` is held
+  /// back any more, for the iterations until then walked out: a change held
+  /// back in an iteration and not in the next, in the same iteration of
+  /// every loop inside, is no longer held from that next one on; one held
+  /// back in two iterations in a row, to one cycle its start moves on to,
+  /// once its start reaches it. None (nullopt) where one stays held back or
+  /// is held back first in the last iteration walked. A loop inside that
+  /// was summarized holds back its iterations after the ones walked no
+  /// longer than those: its first iteration starts first.
+  std::optional<int64_t> heldBackUntil(size_t mark, size_t depth,
+                                       int64_t last) const {
+    std::optional<int64_t> until;
+    auto later = [&](int64_t at) { until = until ? std::max(*until, at) : at; };
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      const HeldBack &held = heldBack[i];
+      int64_t round = held.iteration[depth];
+      const HeldBack *before = nullptr, *after = nullptr;
+      for (size_t j = mark; j < heldBack.size(); ++j) {
+        const HeldBack &other = heldBack[j];
+        if (other.op != held.op || !sameRoundInside(other, held, depth))
+          continue;
+        if (other.iteration[depth] == round - 1)
+          before = &other;
+        else if (other.iteration[depth] == round + 1)
+          after = &other;
+      }
+      if (after)
+        continue;
+      if (round < last) {
+        later(round + 1);
+        continue;
+      }
+      if (!before)
+        return std::nullopt;
+      int64_t step = held.start - before->start;
+      if (before->cycles != held.cycles || step <= 0)
+        return std::nullopt;
+      later(round + 1 + (held.cycles - held.start + step - 1) / step);
+    }
+    return until;
   }
 
   /// The changes held back since `mark` in iterations `base + 1` and
@@ -3182,14 +3255,14 @@ struct ControllerEventWalk : ControllerExpressions {
       for (size_t k = 0; k < pair.one.size(); ++k) {
         const HeldBack &a = *pair.one[k], &b = *pair.two[k];
         int64_t step = b.start - a.start, span = 0;
-        // Held to one cycle: only where a loop inside does not move the
-        // change on past the iterations walked.
+        // Held to one cycle while the last copy it stands for, in a loop
+        // inside, starts before it.
         bool oneCycle =
-            b.cycles == a.cycles && step >= 0 && sameInnerRound(a, b, depth);
+            b.cycles == a.cycles && step >= 0 && sameRoundInside(a, b, depth);
         if (__builtin_mul_overflow(more, step, &span))
           oneCycle = false;
         if (b.cycles - b.start != a.cycles - a.start &&
-            !(oneCycle && b.cycles - b.start > span))
+            !(oneCycle && b.cycles - b.lastStart > span))
           return false;
       }
     }
@@ -3211,20 +3284,28 @@ struct ControllerEventWalk : ControllerExpressions {
     // Each change held back in base + 2 against the same change, as often
     // before it, in base + 1.
     for (const auto &[op, pair] : heldBackByOp(mark, depth, base)) {
-      // Held back in base + 2 and not in base + 1.
-      if (pair.two.size() > pair.one.size())
-        return std::nullopt;
-      // Held back in base + 1 alone: from base + 2 on it is not.
-      if (pair.one.size() > pair.two.size())
+      // Held back in base + 1 alone, in an iteration of the loops inside:
+      // from base + 2 on it is not.
+      if (llvm::any_of(pair.one, [&](const HeldBack *one) {
+            return llvm::none_of(pair.two, [&](const HeldBack *two) {
+              return sameRoundInside(*one, *two, depth);
+            });
+          }))
         earlier(base + 3);
-      for (size_t k = 0; k < pair.two.size(); ++k) {
-        const HeldBack &held = *pair.two[k], &twin = *pair.one[k];
-        int64_t step = held.start - twin.start;
-        if (twin.cycles != held.cycles || step <= 0 ||
-            !sameInnerRound(twin, held, depth))
+      for (const HeldBack *two : pair.two) {
+        const HeldBack &held = *two;
+        auto twin = llvm::find_if(pair.one, [&](const HeldBack *one) {
+          return sameRoundInside(*one, held, depth);
+        });
+        // Held back in base + 2 and not in base + 1.
+        if (twin == pair.one.end())
           return std::nullopt;
-        // Held back until its start reaches the cycle it is held to.
-        int64_t rounds = (held.cycles - held.start + step - 1) / step;
+        int64_t step = held.start - (*twin)->start;
+        if ((*twin)->cycles != held.cycles || step <= 0)
+          return std::nullopt;
+        // Held back until the start of the last copy it stands for reaches
+        // the cycle it is held to.
+        int64_t rounds = (held.cycles - held.lastStart + step - 1) / step;
         earlier(base + 2 + rounds);
       }
     }
@@ -3285,27 +3366,54 @@ struct ControllerEventWalk : ControllerExpressions {
     // cycle its start moves on to, the iterations until that changes are
     // summarized, or walked out, and the summary starts again there; else
     // the loop is played out.
-    if (period && heldBack.size() > passMark &&
-        !heldBackAlike(passMark, depth, base, end - base - 3)) [[unlikely]] {
-      std::optional<int64_t> changes = heldBackChanges(passMark, depth, base);
+    //
+    // A change held back in a loop inside that was summarized stands for
+    // iterations of it held back until other iterations of this one; so
+    // does one in iterations that do not repeat: the iterations until none
+    // is held back are walked out, and the summary starts again there.
+    if (heldBack.size() > passMark &&
+        (!period || !heldBackAlike(passMark, depth, base, end - base - 3)))
+        [[unlikely]] {
+      std::optional<int64_t> changes;
+      if (period)
+        changes = heldBackChanges(passMark, depth, base);
+      bool walk =
+          !period ||
+          ((!changes || *changes == base + 3) &&
+           std::any_of(heldBack.begin() + static_cast<std::ptrdiff_t>(passMark),
+                       heldBack.end(), [&](const HeldBack &held) {
+                         return held.iteration.size() > depth + 1;
+                       }));
+      if (walk)
+        changes = heldBackUntil(passMark, depth, base + 2);
       if (!restartsLeft) {
         llvm::SmallPtrSet<mlir::Operation *, 16> ops;
         for (size_t i = passMark; i < heldBack.size(); ++i)
           ops.insert(heldBack[i].op);
         restartsLeft = ops.size() + 1;
       }
-      bool restart = changes && *changes < trips && *restartsLeft > 0;
+      bool restart = changes && *changes < trips && *restartsLeft > 0 &&
+                     (!walk || *changes - base <= kWalkHeldIterations);
       if (restart)
         --*restartsLeft;
       if (!restart) {
         period.reset();
-      } else if (*changes <= base + 3) {
-        // Iterations base to base + 2 are walked out.
-        base += 3;
-        if (trips - base < 3)
-          period.reset();
-        else
+      } else if (walk || *changes <= base + 3) {
+        // Iterations base to base + 2 are walked; those after them until
+        // `changes` are walked out.
+        int64_t from = base + 3;
+        base = std::max(*changes, from);
+        for (int64_t k = from; k < base; ++k) {
+          iteration.back() = k;
+          block<RunTime>(body);
+        }
+        if (trips - base >= 3)
           goto again;
+        for (int64_t k = base; k < trips; ++k) {
+          iteration.back() = k;
+          block<RunTime>(body);
+        }
+        return;
       } else if (heldBackAlike(passMark, depth, base, *changes - base - 3)) {
         end = *changes;
       } else {
@@ -3318,11 +3426,11 @@ struct ControllerEventWalk : ControllerExpressions {
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
     if (period)
       advanceTones(framesOne, end - base - 3);
-    // The changes held back in the walked iterations stand for those of
-    // the copies too: a loop around this one cannot pair them by round.
-    if (period && end - base > 3)
-      for (size_t i = passMark; i < heldBack.size(); ++i)
-        heldBack[i].rolledOver = true;
+    // The changes held back in the last iteration walked stand for those
+    // of the copies too: a loop around this one holds them back until the
+    // last of those starts.
+    if (period && end - base > 3 && heldBack.size() > passMark) [[unlikely]]
+      rollOverHeldBack(passMark, depth, base + 2, end - base - 3);
     if (period && *period < 0) {
       summarizeUnsynced(two, three, end - base, reachedOne, periods);
     } else if (period) {

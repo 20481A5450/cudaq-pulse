@@ -1351,22 +1351,25 @@ def _held_back_one_by_one(tones, rounds, outer=None):
     return scope["k"]
 
 
-def _held_back_inside(rounds, inner, tones=2):
+def _held_back_inside(rounds, inner, tones=2, holds=None):
     """A kept loop of *rounds* rounds, each a loop of 2 rounds (*inner*
-    deep, each in the one before) that waits 7 cycles and sets the phase of
-    *tones* detuned tones, the i-th driven for 12 + 65 i cycles before it:
-    the changes are held back in the first rounds of the outer loop, inside
-    its inner loops. Each tone then drives 5 + 3 i cycles after the loop."""
+    deep, each in the one before; or a list of the rounds of each) that
+    waits 7 cycles and sets the phase of *tones* detuned tones, the i-th
+    driven for 12 + 65 i cycles (or *holds*) before it: the changes are held
+    back in the first rounds of the outer loop, inside its inner loops. Each
+    tone then drives 5 + 3 i cycles after the loop."""
+    inner = [2] * inner if isinstance(inner, int) else inner
+    holds = holds or [12 + 65 * i for i in range(tones)]
     lines = [
         "def k(qs):",
         f"    d = [get_drive_line(qs[i]) for i in range({tones + 1})]",
         *(f"    shift_frequency(d[{i}].tone, {1e5 + 1e3 * i})" for i in range(tones)),
-        *(f"    drive(d[{i}], square({12 + 65 * i}, 0.05))" for i in range(tones)),
+        *(f"    drive(d[{i}], square({holds[i]}, 0.05))" for i in range(tones)),
         f"    for _ in range({rounds}):",
     ]
     pad = "        "
-    for _ in range(inner):
-        lines.append(f"{pad}for _ in range(2):")
+    for trips in inner:
+        lines.append(f"{pad}for _ in range({trips}):")
         pad += "    "
     lines += [
         f"{pad}wait(d[{tones}], 7)",
@@ -1447,6 +1450,68 @@ def test_changes_held_back_inside_an_inner_loop_split_the_outer_loop_at_any_dept
             assert _last_phases(lowered, 2, 2) == pytest.approx(expected, abs=1e-6)
             if rounds < 5000:
                 assert _last_phases(lowered, 2, 1) == pytest.approx(expected, abs=1e-6)
+
+
+def _all_phases(lowered, version):
+    """Each drive's (start, line, phase), every round of every loop written
+    out: version=2 loops rolled are walked here by their period and steps."""
+    events = lowered.export_to_controller(version=version)["events"]
+    if version == 1:
+        return sorted(
+            (e["start_cycles"], e["line"], e["phase_rad"]) for e in events if e["kind"] == "drive"
+        )
+    out = []
+
+    def walk(events, offset, rounds):
+        for e in events:
+            if e["kind"] == "loop":
+                for k in range(e["trips"]):
+                    walk(e["body"], offset + k * e["period_cycles"], (*rounds, k))
+            elif e["kind"] == "play":
+                tone = e["tones"][0]
+                phase = tone["phase_rad"]
+                for k, step in zip(rounds, tone.get("phase_step_rad") or (), strict=False):
+                    phase = None if phase is None or step is None else phase + k * step
+                out.append((e["start_cycles"] + offset, e["line"], phase))
+
+    walk(events, 0, ())
+    return sorted(out, key=lambda x: x[:2])
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize(
+    "inner", [[3], [4], [70], [3, 4]], ids=["of_3", "of_4", "of_70", "of_3_of_4"]
+)
+def test_changes_held_back_for_several_outer_rounds_inside_a_rolled_loop_are_walked_until_they_stop(
+    inner, schedule
+):
+    # The inner loops are themselves exported rolled, and the changes in them
+    # are held back until well into the outer loop (the second tone's drive
+    # lasts 1500 cycles): the outer rounds until none is held back are
+    # walked, the rest rolled. Every drive plays at the phase version=1 gives
+    # it, on a controller that changes tones while running and on one that
+    # does not; at 1e8 rounds neither lower() nor version=2 walks the loop
+    # out, and the final drives play as they do after 4097 rounds.
+    holds = [200, 1500]
+    final = None
+    for rounds in (37, 4097, 100_000_000):
+        kernel = _held_back_inside(rounds, inner, holds=holds)
+        for supports in (None, _NO_TONE_CHANGES):
+            lowered = _held_back_lowered(kernel, 2, supports, schedule)
+            if rounds < 5000:
+                v2 = _all_phases(lowered, 2)
+                v1 = _all_phases(lowered, 1)
+                assert [x[:2] for x in v2] == [x[:2] for x in v1]
+                for (_, _, got), (_, _, want) in zip(v2, v1, strict=True):
+                    assert got is not None
+                    assert math.remainder(got - want, 2 * math.pi) == pytest.approx(0, abs=1e-6)
+            assert len(_plays(lowered.export_to_controller(version=2)["events"], [])) < 200
+            phases = _last_phases(lowered, 2, 2)
+            assert None not in phases
+            if rounds == 4097:
+                final = _last_phases(lowered, 2, 1)
+            if rounds > 5000:
+                assert phases == pytest.approx(final, abs=1e-6)
 
 
 def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports():

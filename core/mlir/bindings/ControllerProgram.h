@@ -875,20 +875,18 @@ struct ControllerWalk : ControllerExpressions {
     mlir::Operation *op;
     int64_t start;
     int64_t reach;
-    /// Noted in a loop inside that was exported rolled: it stands for
-    /// rounds that were not walked.
-    bool rolledOver = false;
+    /// Where it was noted in a loop inside that was exported rolled, it
+    /// stands for rounds that were not walked too: the last of them starts
+    /// it at `lastStart` (`start` where it stands for its own round alone).
+    int64_t lastStart = 0;
   };
   int32_t rolling = 0;
 
   /// Whether `a` and `b`, the same change noted in two rounds of the loop
-  /// at `depth`, are each walked, in the same round of every loop inside
-  /// it: then the rounds between move it on as one walked change, at any
-  /// depth.
-  static bool sameInnerRound(const HeldBack &a, const HeldBack &b,
-                             size_t depth) {
-    return !a.rolledOver && !b.rolledOver &&
-           a.iteration.size() == b.iteration.size() &&
+  /// at `depth`, were noted in the same round of every loop inside it.
+  static bool sameRoundInside(const HeldBack &a, const HeldBack &b,
+                              size_t depth) {
+    return a.iteration.size() == b.iteration.size() &&
            std::equal(
                a.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1,
                a.iteration.end(),
@@ -1897,7 +1895,7 @@ struct ControllerWalk : ControllerExpressions {
       heldBackTones.push_back(
           {toneRoots(op->getOperand(0)), timed, false,
            std::vector<int64_t>(iteration.begin(), iteration.end()), op, start,
-           tone.reach});
+           tone.reach, start});
     if (tone.low == kSameReach || !timed)
       return false;
     // A change starts the count of phases, as the walk of any other does.
@@ -2422,14 +2420,14 @@ struct ControllerWalk : ControllerExpressions {
       for (size_t k = 0; alike && k < pair.one.size(); ++k) {
         const HeldBack &a = *pair.one[k], &b = *pair.two[k];
         int64_t step = b.start - a.start, span = 0;
-        // Held to one reach: only where a loop inside does not move the
-        // change on past the rounds walked.
+        // Held to one reach while the last round it stands for, in a loop
+        // inside, starts before it.
         bool oneReach =
-            b.reach == a.reach && step >= 0 && sameInnerRound(a, b, depth);
+            b.reach == a.reach && step >= 0 && sameRoundInside(a, b, depth);
         if (__builtin_mul_overflow(more, step, &span))
           oneReach = false;
         alike = b.reach - b.start == a.reach - a.start ||
-                (oneReach && b.reach - b.start > span);
+                (oneReach && b.reach - b.lastStart > span);
       }
       if (alike)
         continue;
@@ -2502,25 +2500,111 @@ struct ControllerWalk : ControllerExpressions {
     // Each change held back in `round + 1` against the same change, as
     // often before it, in `round`.
     for (const auto &[op, pair] : heldBackByOp(mark, depth, round)) {
-      // Held back in `round + 1` and not in `round`.
-      if (pair.two.size() > pair.one.size())
-        return std::nullopt;
-      // Held back in `round` alone: from the next on it is not.
-      if (pair.one.size() > pair.two.size())
+      // Held back in `round` alone, in a round of the loops inside: from the
+      // next on it is not.
+      if (llvm::any_of(pair.one, [&](const HeldBack *one) {
+            return llvm::none_of(pair.two, [&](const HeldBack *two) {
+              return sameRoundInside(*one, *two, depth);
+            });
+          }))
         earlier(round + 1);
-      for (size_t k = 0; k < pair.two.size(); ++k) {
-        const HeldBack &held = *pair.two[k], &twin = *pair.one[k];
-        if (held.reach - held.start == twin.reach - twin.start)
-          continue;
-        int64_t step = held.start - twin.start;
-        if (twin.reach != held.reach || step <= 0 ||
-            !sameInnerRound(twin, held, depth))
+      for (const HeldBack *two : pair.two) {
+        const HeldBack &held = *two;
+        auto twin = llvm::find_if(pair.one, [&](const HeldBack *one) {
+          return sameRoundInside(*one, held, depth);
+        });
+        // Held back in `round + 1` and not in `round`.
+        if (twin == pair.one.end())
           return std::nullopt;
-        // Held back until its start reaches the reach it is held to.
-        earlier(round + 1 + (held.reach - held.start + step - 1) / step);
+        if (held.reach - held.start == (*twin)->reach - (*twin)->start)
+          continue;
+        int64_t step = held.start - (*twin)->start;
+        if ((*twin)->reach != held.reach || step <= 0)
+          return std::nullopt;
+        // Held back until the start of the last round it stands for reaches
+        // the reach it is held to.
+        earlier(round + 1 + (held.reach - held.lastStart + step - 1) / step);
       }
     }
     return first;
+  }
+
+  /// The first round of the loop at `depth`, whose last round walked is
+  /// `last`, from which no change noted
+  /// since `mark` is held back any more, for rounds walked one by one until
+  /// then: a change noted in a round and not in the next, in the same round
+  /// of every loop inside, is no longer held from that next round on; one
+  /// noted in two rounds in a row, to one reach its start moves on to, once
+  /// its start reaches it. None (nullopt) where one stays held back or is
+  /// held back first in the last round walked. A loop inside that was
+  /// exported rolled holds back its rounds after the first ones walked no
+  /// longer than those: its first round starts first.
+  std::optional<int64_t> heldBackUntil(size_t mark, size_t depth,
+                                       int64_t last) const {
+    std::optional<int64_t> until;
+    auto later = [&](int64_t at) { until = until ? std::max(*until, at) : at; };
+    for (size_t i = mark; i < heldBackTones.size(); ++i) {
+      const HeldBack &held = heldBackTones[i];
+      int64_t round = held.iteration[depth];
+      const HeldBack *before = nullptr, *after = nullptr;
+      for (size_t j = mark; j < heldBackTones.size(); ++j) {
+        const HeldBack &other = heldBackTones[j];
+        if (other.op != held.op || !sameRoundInside(other, held, depth))
+          continue;
+        if (other.iteration[depth] == round - 1)
+          before = &other;
+        else if (other.iteration[depth] == round + 1)
+          after = &other;
+      }
+      if (after)
+        continue;
+      if (round < last) {
+        later(round + 1);
+        continue;
+      }
+      if (!before)
+        return std::nullopt;
+      int64_t step = held.start - before->start;
+      if (before->reach != held.reach || step <= 0)
+        return std::nullopt;
+      later(round + 1 + (held.reach - held.start + step - 1) / step);
+    }
+    return until;
+  }
+
+  /// The changes noted since `mark` in round `last` of the loop at `depth`,
+  /// which moves `more` rounds on after it as `last` moved from the round
+  /// before: each stands for those rounds too, the last starting it `more`
+  /// steps later.
+  void rollOverHeldBack(size_t mark, size_t depth, int64_t last, int64_t more) {
+    for (size_t i = mark; i < heldBackTones.size(); ++i) {
+      HeldBack &held = heldBackTones[i];
+      if (held.iteration[depth] != last)
+        continue;
+      for (size_t j = mark; j < heldBackTones.size(); ++j) {
+        const HeldBack &twin = heldBackTones[j];
+        if (twin.op == held.op && twin.iteration[depth] == last - 1 &&
+            sameRoundInside(twin, held, depth)) {
+          int64_t step = held.lastStart - twin.lastStart, moved = 0;
+          if (__builtin_mul_overflow(more, step, &moved))
+            break;
+          if (__builtin_add_overflow(held.lastStart, moved, &moved))
+            break;
+          held.lastStart = moved;
+          break;
+        }
+      }
+    }
+  }
+
+  /// Whether a change noted since `mark` was noted in a loop inside the
+  /// loop at `depth`.
+  bool heldBackInside(size_t mark, size_t depth) const {
+    return std::any_of(heldBackTones.begin() +
+                           static_cast<std::ptrdiff_t>(mark),
+                       heldBackTones.end(), [&](const HeldBack &held) {
+                         return held.iteration.size() > depth + 1;
+                       });
   }
 
   /// `loop` of `trips` rounds exported rolled. A change held to one reach
@@ -2684,11 +2768,27 @@ struct ControllerWalk : ControllerExpressions {
         stepTurns.push_back(step);
     }
     if (!period) {
+      // Rounds that differ while a change in them is held back: those
+      // until none is are exported as walked, and the loop again from there.
+      std::optional<int64_t> until;
+      if (heldBackTones.size() > heldBackMark && next) [[unlikely]] {
+        until = heldBackUntil(heldBackMark, depth, iteration.back());
+        if (!*splitsLeft)
+          *splitsLeft = heldBackOps(heldBackMark) + 1;
+        if (!until || *until >= trips || *until - base > kWalkHeldTrips ||
+            **splitsLeft == 0)
+          until.reset();
+      }
       iteration.pop_back();
       restore(entry);
       --rolling;
       heldBackTones.resize(heldBackMark);
-      return everyIteration(loop, trips, base);
+      if (!until)
+        return everyIteration(loop, trips, base);
+      --**splitsLeft;
+      everyIteration(loop, *until, base);
+      *next = *until;
+      return;
     }
     --rolling;
     // The state after the last iteration: every number moves by the same
@@ -2713,12 +2813,20 @@ struct ControllerWalk : ControllerExpressions {
       // has few rounds; one of many leaves the tone's phase unknown
       // (unknownHeldBack).
       if (movedCount(heldBackMark) != movedBefore) {
+        // A change noted in a loop inside, held back in fewer of its rounds
+        // from one round of this loop to the next: the rounds until none
+        // is held back are exported as walked.
         std::optional<int64_t> changes =
             heldBackChanges(heldBackMark, depth, base + first);
+        bool walk = (!changes || *changes == base + first + 1) &&
+                    heldBackInside(heldBackMark, depth);
+        if (walk)
+          changes = heldBackUntil(heldBackMark, depth, iteration.back());
         if (splitsLeft && !*splitsLeft)
           *splitsLeft = heldBackOps(heldBackMark) + 1;
-        bool split =
-            changes && *changes < trips && splitsLeft && **splitsLeft > 0;
+        bool split = changes && *changes < trips && splitsLeft &&
+                     **splitsLeft > 0 &&
+                     (!walk || *changes - base <= kWalkHeldTrips);
         if (split || trips <= kWalkHeldTrips) {
           iteration.pop_back();
           restore(entry);
@@ -2726,7 +2834,7 @@ struct ControllerWalk : ControllerExpressions {
           if (!split)
             return everyIteration(loop, trips, base);
           --**splitsLeft;
-          if (*changes == base + first + 1)
+          if (walk || *changes == base + first + 1)
             everyIteration(loop, *changes, base);
           else
             rolledFrom(loop, *changes, base, nullptr, nullptr);
@@ -2735,11 +2843,11 @@ struct ControllerWalk : ControllerExpressions {
         }
       }
     }
-    // The changes noted in the rounds walked stand for those of the rounds
-    // moved on too: a loop around this one cannot pair them by round.
-    if (more > 0)
-      for (size_t i = heldBackMark; i < heldBackTones.size(); ++i)
-        heldBackTones[i].rolledOver = true;
+    // The changes noted in the last round walked stand for those of the
+    // rounds moved on too: a loop around this one holds them back until
+    // the last of those starts.
+    if (more > 0 && heldBackTones.size() > heldBackMark) [[unlikely]]
+      rollOverHeldBack(heldBackMark, depth, base + first + 1, more);
     auto framesAfter = frames;
     llvm::SmallPtrSet<mlir::Operation *, 8> movedTones;
     if (heldBackTones.size() > heldBackMark) [[unlikely]]
