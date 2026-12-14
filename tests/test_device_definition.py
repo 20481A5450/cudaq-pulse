@@ -3,9 +3,12 @@
 """``pulse.quantum_system()``, ``QuantumSystem.load`` and ``QuantumSystem.from_dict`` report every
 problem of a definition at once."""
 
+import functools
+import inspect
 import json
 import pickle
 import re
+import textwrap
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -148,6 +151,23 @@ def test_a_built_quantum_system_is_checked_like_a_registered_one():
     with pytest.raises(pulse.QuantumSystemDefinitionError) as info:
         _pair(layout=[2])
     assert [p.path for p in info.value.problems] == ["layout[0]"]
+
+
+@pytest.mark.level1
+def test_a_rejected_qudit_does_not_hide_an_unknown_layout_carrier():
+    data = _pair().as_dict()
+    qudit = data["qudits"][0]
+    qudit["index"] = 7
+    del qudit["t1_us"]
+    data["layout"] = [7, 99, 1, 7]
+
+    problems = _problems(data).problems
+
+    assert [(p.path, p.value) for p in problems if p.path.startswith("layout")] == [
+        ("layout[1]", 99),
+        ("layout[3]", 7),
+    ]
+    assert "already named by layout[0]" in problems[-1].message
 
 
 def test_a_quantum_system_is_built_from_its_keywords_and_reads_back_from_its_data():
@@ -525,3 +545,101 @@ def test_register_quantum_system_still_takes_a_valid_name_and_refuses_an_invalid
             _registry.register_quantum_system(bad, lambda arg: None)
     _registry.register_quantum_system("register-check-test", lambda arg: None)
     assert "register-check-test" in available_quantum_systems()
+
+
+def _no_argument():
+    return None
+
+
+def _two_arguments(arg, other):
+    return None
+
+
+def _keyword_only(*, arg):
+    return None
+
+
+@pytest.mark.parametrize(
+    ("factory", "got"),
+    [
+        (_no_argument, "a function of no arguments"),
+        (lambda: None, "a function of no arguments"),
+        (_two_arguments, "a function with signature (arg, other)"),
+        (_keyword_only, "a function with signature (*, arg)"),
+    ],
+    ids=["def-of-no-arguments", "lambda-of-no-arguments", "two-arguments", "keyword-only"],
+)
+def test_register_quantum_system_refuses_a_factory_that_cannot_take_the_argument(
+    monkeypatch, factory, got
+):
+    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    message = (
+        "the factory of quantum system 'register-check-test' takes the text after the colon, "
+        f"or None; got {got}"
+    )
+    with pytest.raises(pulse.InvalidTypeError, match=f"^{re.escape(message)}$"):
+        _registry.register_quantum_system("register-check-test", factory)
+    assert "register-check-test" not in available_quantum_systems()
+
+
+class _FactoryClass:
+    def __init__(self, arg):
+        self.arg = arg
+
+
+class _UnreadableSignature:
+    # inspect.signature refuses an object whose __signature__ is not a Signature,
+    # as it refuses some builtins: such a factory is taken as it is.
+    __signature__ = "not a signature"
+
+    def __call__(self, arg):
+        return None
+
+
+@pytest.mark.parametrize(
+    "factory",
+    [
+        lambda arg: None,
+        lambda arg=None: None,
+        lambda *args: None,
+        functools.partial(_two_arguments, other=None),
+        _FactoryClass,
+        _UnreadableSignature(),
+    ],
+    ids=["one-argument", "defaulted", "varargs", "partial", "class", "unreadable-signature"],
+)
+def test_register_quantum_system_takes_a_factory_that_can_take_the_argument(monkeypatch, factory):
+    from cudaq_pulse.quantum_systems import _registry, available_quantum_systems
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    _registry.register_quantum_system("register-check-test", factory)
+    assert "register-check-test" in available_quantum_systems()
+
+
+def test_a_type_error_of_a_factory_itself_is_not_rewrapped(monkeypatch):
+    from cudaq_pulse.quantum_systems import _registry
+
+    def factory(arg):
+        raise TypeError("the factory's own message")
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    _registry.register_quantum_system("register-check-test", factory)
+    with pytest.raises(TypeError, match="^the factory's own message$") as caught:
+        _registry.make_quantum_system("register-check-test")
+    assert type(caught.value) is TypeError
+
+
+def test_register_quantum_system_example_runs(monkeypatch, capsys):
+    from cudaq_pulse.quantum_systems import _registry
+
+    monkeypatch.setattr(_registry, "_factories", dict(_registry._registry()))
+    monkeypatch.setattr(_registry, "_resolved", {})
+    doc = inspect.getdoc(_registry.register_quantum_system)
+    example = textwrap.dedent(doc.split("Example::", 1)[1])
+    exec(compile(example, "register_quantum_system Example", "exec"), {})
+    assert capsys.readouterr().out == "pair 2\n"

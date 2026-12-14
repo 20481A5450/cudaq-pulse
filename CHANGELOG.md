@@ -13,6 +13,79 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Kernel ops for the derivative, complex factors and acquisitions, and
+  operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
+  `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,
+  `pulse.probe` and `pulse.acquire`; `wf_scale` takes a complex factor (a
+  complex number, a float argument or arithmetic of both), lowered to
+  `complex.create` and `pulse.scale`. `+`, `-`, `*`, `/` and unary `-` on
+  waveforms are the waveform functions, so a DRAG pulse of any shape is
+  `amp * w + 1j * beta * derivative(w)`. `acquire` takes its weights as one
+  complex waveform or a pair `(weights_i, weights_q)`, and returns the
+  measurement result. A kernel and the same program written as an MLIR
+  definition compile to the same bytes. A derivative of a waveform without
+  an exact one, or an acquisition of a probe an `if` chose, is a
+  `CompilationError`. Example: `examples/33_drag_and_custom_readout.py`.
+- **`pulse.probe` and `pulse.acquire`: acquisition windows anchored to a
+  probe, with weights and a linear discriminator.** `pulse.probe` plays a
+  probe pulse on a readout line and gives a `!pulse.probe`;
+  `pulse.acquire %probe, %offset, %weights, levels(...)` makes a
+  measurement over a window `offset` cycles from the probe's start (a
+  negative offset starts it before the probe) as long as its weights,
+  discriminated by one row `(a, b, c)` of numbers per level (the level is
+  the row with the largest `a I + b Q + c`; a threshold `t` on `I` is
+  `(0, 0, t)` and `(1, 0, 0)`). A window sits on no line, so windows may
+  overlap one another, the probe and what the line plays next. The
+  measurement completes at the window's end: scheduling holds a
+  conditioned op past it and the feedback latency, keeps a probe late
+  enough that its windows start at or after cycle 0, and `pulse-verify`
+  refuses a window before it. A window's start and length are when the
+  acquisition records, not instructions of the line: they need not fall
+  on the line's timesteps. Every pass that knew `pulse.readout` makes a
+  measurement knows both, through the `MeasurementProducer` op interface.
+  The simulator measures at the window's end, ideally. A shot lasts past
+  the last window by the new `Controller.acquisition_stop_dead_cycles`
+  (default 0). `export_to_controller` refuses a program that acquires; a
+  backend reads it with the new `ScheduledKernel.detail()`, typed records
+  of every pulse, wait and tone change, with each window's weights and
+  levels. A controller that states `detectors` refuses such a program for
+  now: the checks do not count a window's detector lease yet.
+- **An Example for `classical.random_index`.** Its docstring shows a kernel
+  that drives a qudit when the index is 1, simulates it, and prints the two
+  branches, each with probability 1/2, and the value each drew; with
+  `shots_count=`, each shot draws one value instead. A test runs the Example
+  as written (#896).
+- **Waveform values: `load(values=)` and `rebind` take a list of floats for
+  a `!pulse.waveform` value argument.** One sample per cycle, put in as
+  `pulse.custom_samples`; a definition and a call take waveforms beside
+  f64 and i64. A rebind with a list of the same length is a rebind, not a
+  load; another length sets a length.
+- **`pulse.derivative`: the exact time derivative of a waveform, and
+  complex factors in Pulse MLIR.** `pulse.derivative %w` is d/dt, per
+  cycle, of a square, Gaussian, flat-topped Gaussian, raised cosine or tanh
+  ramp, or of sums, differences, multiples and negations of those; the
+  verifier refuses samples, products, `pulse.drag` and a second
+  derivative. The `complex` dialect is registered (loaded only by a module
+  that uses it), so `complex.create %re, %im` makes `pulse.scale`'s complex
+  factor from named values, and a definition writes a DRAG pulse of any
+  shape, `w + i beta dw/dt`, as three ops. The simulator plays both
+  exactly (a complex factor is two linear terms, a derivative its shape's
+  own derivative); the controller export writes a `derivative` node over
+  its waveform, and a complex factor as the `mul` of the waveform and a
+  `square` of the factor (no new key).
+- **Export and document `CallRecord` on `cudaq_pulse.runtime.simulate`.**
+  `CallRecord` (the entries of `Branch.calls`) is now exported from
+  `cudaq_pulse.runtime.simulate` and documented on the Simulation API page
+  with descriptions for every field (`function`, `compiled_name`,
+  `start_ns`, `inputs`, `answer`, and `in_time`).
+- **`sample_waveform(node, n, samples_per_cycle, at=...)`: where in its
+  period each sample is taken.** `at` is a fraction of the sample period,
+  0 (the period's start, as before and the default) to below 1; a backend
+  whose instrument samples at the middle of each period passes 0.5. A
+  `pulse.cosine` sampled at `at=0.5` is IQM's CosineRiseFall pulse (rise =
+  width / 2) to 3e-16, and its `pulse.derivative`, times n / pi, IQM's
+  CosineRiseFallDerivative.
+
 - **`CatModel` and the shipped cat-qubit system `cat_chain:N`.**
   `quantum_systems.cat.CatModel(cats={storage: buffer}, photons=...)`
   makes each coupling between a storage and its buffer the two-photon
@@ -45,7 +118,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module loads when a cat is first used: systems and files without cats
   are unchanged. A program with a coupling line, simulated, is checked once
   more for a model that keeps itself on its result, and the simulator gives
-  back its kept modules of such programs at exit.
+  back its kept modules of such programs at exit. A program that reaches
+  a storage but not its buffer simulates the storage alone: the exchange
+  has strength 0, and no line of the program reaches both its qudits, so
+  it is off.
+
+- **Examples in the `SimulationResult` and `Branch.answers` docstrings.**
+  `SimulationResult.level_populations`, `SimulationResult.level_population`,
+  `SimulationResult.postselect`, and `Branch.answers` now include runnable
+  `Example::` blocks on the Simulation API page.
+- **An idle fill may drive the coupling line of its qudit.** The fill of
+  `pulse.IdleReplacement` may drive a coupling line that reaches its own
+  qudit, at the line's tone (`tone=line.tone`), on the terms of a fill
+  that drives another qudit's drive line: the line, and so each qudit it
+  reaches, idles over the whole window, or the window is left alone and
+  says why. A cat's storage keeps its pump on this way while it waits,
+  with a drive of its buffer: `quantum_systems.cat.pump_fill(system,
+  pump=1.0)` is that fill, its buffer drive matched to the exchange the
+  pump adds (the coupling's control at `pump` less its value at 0) and to
+  the buffer's drive scale, from the system's values, so that the cat stays at the model's `photons`. A fill
+  that fetches another coupling line, or drives one at baseband, is a
+  `CompilationError` that says so, and so is a fill that reads out and
+  fetches any coupling line.
 
 - **Each tone change in the walk's tree carries its amount.** A change of a
   tone's phase or frequency (`shift_phase`, `set_phase`, `shift_frequency`,
@@ -61,8 +155,47 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a tone. `Program.tree(values)` refuses values of another count than the
   main function's arguments it binds them to. The other nodes, the first
   eight elements of a tone change and the controller export are unchanged.
+- **Unit-aware `gaussian_square` width and `Time` `sigma` error messages.**
+  When `gaussian_square` width/duration or `gaussian`, `drag`, `tanh_ramp`,
+  or `gaussian_square` `sigma` is given as a `Time`, compilation errors now
+  name the value as written alongside its cycle count.
+- **`python -m cudaq_pulse.doctor --json` prints the installation report as
+  one JSON object.** It has a key for each line of the text report (version,
+  Python, wheel tags, compiler, MLIR context limits, quantum systems,
+  controller backends, process quantum system, kernel cache, MLIR driver, CPU
+  simulation, GPU runtime, CUDA extra, GPU simulation with its error class
+  and advice, result) and the exit code, and nothing else goes to standard
+  output. The text and the JSON are made from the same values, and both exit
+  the same way, with `--allow-no-gpu` and `--expect-no-device` too. The
+  keys are listed on the Getting Started page. `--json` used to apply only to
+  `--system`.
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
+- **Maps of a program on the Simulation page, and Examples for `simulate`,
+  `simulate_map` and `KernelMap`.** A new section of
+  `docs/simulation/index.rst` takes the calibrated X of
+  `transmon_surface17` through `pulse.simulate_map`: its error, leakage and
+  Pauli errors and how they relate, two maps composed, a map applied to a
+  state, and what a map costs and refuses. `tests/test_simulation_page.py`
+  runs the section and checks what it prints (#868).
+- **A flux CZ for `transmon_surface17`, kept in the calibration database:
+  `cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz()`.** It
+  returns the Pulse MLIR text of one definition `@cz`: a net-zero flux pulse
+  on the data qubit's coupling line and a park of the auxiliary on its own,
+  each ramped up and down smoothly, both drive lines held, and a phase
+  correction of each drive tone. Every amplitude, length and phase is a
+  value the call passes. A quantum system has it only when given it,
+  `qs.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})`, and
+  the text is read only when the function is called. The example
+  `examples/transmon/transmon_surface17_flux_cz.py` and the transmon tutorial
+  "A Flux CZ in the Calibration Database" call it by name on X2 and D4 from a
+  shot loaded with `pulse.load`, with values named `X2__D4.cz.<name>`, set
+  its phase corrections, and assert its error as a CZ from
+  `pulse.simulate_map`: below 1e-3 without the qubits' decay, and what the
+  qubits' coherence leaves with it. `rebind` gives it new values or lengths.
+  The transmon target page lists the lines a kernel takes, the flux line as
+  a coupling line among them. The system's calibrated `FluxCZ` is unchanged.
+
 - **Staggered idle replacement: `pulse.IdleReplacement(fill, stagger=True)`.**
   Coupled qudits get different colours, and each window's fill is traced as
   `fill(qudit, window, colour)`, so one compile gives neighbouring qudits
@@ -88,6 +221,59 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   parameters, is centred (`align` other than `"center"` is an
   `InvalidValueError`), and the rule's equality, hash, repr and pickle
   carry the stagger.
+- **The launcher's `--help` lists the registered quantum systems.**
+  `python -m cudaq_pulse --help` ends with the names
+  `available_quantum_systems()` returns, so a quantum system a plugin
+  registers is there too, and with one example of a name that takes an
+  argument (`transmon_lattice:4`, `atom_array:16`). A name no longer has to
+  be found by giving a wrong one first (#893).
+- **Idle fills that read out, and fills over several qudits.** A fill of
+  `compiled.replace_idle(rule)` may now read its qudit out, `sync` its lines,
+  wait on its readout line and branch on what it read (an active reset is a
+  fill), where the kernel holds the qudit's readout line, and may send
+  requests to classical functions. It may also drive, read out and wait on
+  the lines other qudits have in the kernel, between a `sync` of its own
+  drive line with them and a last one, so that one qudit's window holds a
+  round over a patch (a syndrome extraction while a decoder answer is
+  pending). A fill's readout is a readout of the program: results list it
+  with the kernel's in the order readouts end, so a kernel readout after a
+  filled window is one column later; `result.returned` is unchanged.
+  Compiling reads such a fill's length from the schedule and checks that
+  every operation of the kernel keeps its time, that the fill lies in its
+  window, that its requests are sent there on their links, and that the
+  kernel's calls are sent, due and answered as before; a window where that
+  does not hold is left alone and says why, as is one where the schedule
+  makes the fill longer than its window. Above 64 pairs, the check that no
+  written pulse plays while its qudit is busy asks only the pairs that can
+  meet, for every fill. A fill that only drives and waits, whatever names its
+  code uses, compiles to the same program as before: a window next to an
+  arm of a branch is left alone for it, as it was. Whether a fill reads out
+  there is found by tracing it alone into such a window it could fill; the
+  answer is kept by the fill, the qudit, the window's length (where the
+  fill's code reads it), the colour, the alignment and the quantum system,
+  and is asked again once what that trace read changes, as a compiled
+  kernel's guard sees it (a global, a closure, an item or attribute it
+  read; a trace that called a function whose result can change is never
+  kept).
+- **Several idle-replacement rules at once: `compiled.replace_idle(rule_a,
+  rule_b)`.** Rules that each name their own qudits (`qudits=[...]`, no
+  qudit in two) fill one program: the windows are found once, each qudit's
+  are filled as its own rule says (threshold, fill, alignment, leading and
+  trailing), and the filled program is checked once. A rule without a fill
+  and a staggered rule are given alone.
+- **A scheduled program can be weakly referenced.** `ScheduledKernel`
+  and the programs that `lower`, `bind`, `rebind` and `load` give can be
+  weakly referenced (`weakref.ref`), so what a backend keeps of a program
+  (a cache of what it emitted) goes when the program goes. The copies the package makes of a
+  program (pickling, a drifting system's view, a loaded program's values)
+  have weak references of their own. A program is 16 bytes larger.
+- **Example: a surface-code memory experiment as three pulse gadgets.**
+  `examples/transmon/transmon_surface17_memory_gadgets.py` writes
+  `prepare_zero`, `syndrome_extraction` and `measure_z_with_syndrome` as
+  pulse kernels on `transmon_surface17`, each gate kind described once and
+  given each qudit's pulses by a calibration argument, and chains them into
+  a distance-3 memory experiment whose number of rounds (two or more) is an
+  argument of the kernel.
 - **A device's gates written as kernels.** `QuantumSystem.replace(
   mlir_definitions=...)` takes a `@pulse.kernel` wherever it takes a
   definition's text: `qs.replace(mlir_definitions={"x": x, "mz": mz})`. The
@@ -177,6 +363,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   operations of one tone that the schedule starts out of program order, nor
   where a tone's phase depends on a measured `if`'s outcome. Without a
   fact a split needs, the program is refused, naming it. No export key changes.
+- **A backend says when each readout's result is ready.** A controller
+  backend may have `result_ready_cycles(program)`. Once a program is
+  scheduled for a controller that names that backend (`backend=`), the
+  compiler gives it the controller's part, as `emit` takes it (`/2` when
+  the backend reads it, so a kept loop's readout is one event). It returns
+  `{(readout event index, line index): cycle}`, the cycle on the program's
+  clock from which that line may start a branch on that readout. A branch
+  that starts earlier is moved to that cycle: the readout waits for that
+  line alone, the program is scheduled again, and this repeats until every
+  branch starts at its result. The controller's `feedback_latency_cycles`
+  stays the least wait. A backend whose instrument returns some results
+  later than others, such as readouts that share an acquisition trigger with
+  a longer one, gives exact times this way instead of a latency that covers
+  the worst case. A call scheduled again for its values or qudits is asked
+  again. A program without such a backend is scheduled as before.
+- **A controller holds its backend object.** `Controller(backend=...)` takes
+  the backend itself, bound to what it emits for (such as a station), as
+  well as an installed backend's name (a backend with no state of its own).
+  Compiling asks the object the controller holds, so it answers for its own
+  station; `backends.of(controller)` gives it. An object compares and
+  hashes by its `name` and optional `backend_id` (by identity without one)
+  and pickles with the controller; one without a `backend_id` is neither
+  pickled nor written to a system file. A system file writes one with a
+  `backend_id` as `{"name": ..., "id": ...}`, format
+  `cudaq-pulse.system/3`, and `QuantumSystem.load(path, backends=[...])`
+  (and `from_dict`) gives the object back, refusing a file that names one
+  not given, at its path. An export's `limits.backend` is the backend's
+  name.
 
 - **`QuantumSystem.replace(mlir_definitions=...)`: a device's gate
   definitions built in Python.** The keyword gives a quantum system all its
@@ -1882,6 +2096,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
+  transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
+  number of qudits, in place of Python's default `object at` text.
 - **A small job's first run in a process does less work.** An idle
   replacement with no control system no longer imports the control
   systems' module. Each operation an idle replacement's trace records reads
@@ -1890,6 +2107,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   What every program, schedule, export and error says is unchanged. The perf
   gate counts a new case, `first_idle_replacement`: a small job's first
   idle replacement in a process, never warmed.
+- **`examples/03_t1_t2_dissipator.py` asserts what it prints.** Each T1
+  population is within 0.01 of the decay it prints beside it, the Ramsey
+  populations fall towards 0.5 without crossing it and the echo populations
+  rise towards it, so a change that broke the dissipator fails
+  `tests/test_examples.py` instead of only changing the numbers (#900).
 - **An idle replacement traces each fill once per qudit and window length.**
   A fill not aligned at its window's start was traced twice in each window,
   once to learn its length and once to write it, and a window of a length
@@ -1904,6 +2126,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before; and after the program calls a function of its own (which may
   rebind what a fill reads), every fill is traced again. Every program is
   the one tracing the fill each time gives.
+- **`examples/04_hahn_echo.py` asserts that each echo is scheduled for the
+  duration it works out.** It printed the expected and the scheduled length of
+  the Hahn and CPMG-4 echoes side by side and checked neither, so a scheduler
+  change that added a gap still passed `tests/test_examples.py` (#901).
+- **`compile()` and `@pulse.kernel` raise `InvalidTypeError` for an option of
+  the wrong type.** A `passes` entry that is not a `str`, a non-`int` or
+  `bool` `unroll_threshold` or `max_traced_operations`, a `loop_exit` that is
+  not a `str`, and a `flatten_schedules` or `unit_warnings` that is not a
+  `bool` were an `InvalidValueError` or, for the last two, accepted (`"no"`
+  counted as `True`). A value of the right type out of range is still an
+  `InvalidValueError`, and the messages are unchanged.
 - **Compiling costs the same on any machine from 4 hardware threads up.**
   Each MLIR context the compiler makes ran its passes on threads of its own,
   one per hardware thread, and its first compile copied the pass pipeline
@@ -1927,9 +2160,42 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   contexts' threads; a load now runs that work in order on the thread that
   calls it, so that it does the same work in every run. What `load` accepts,
   refuses and returns is unchanged.
+- **`SimulationResult.level_populations` and `level_population` raise
+  `pulse.InvalidTypeError` for a qudit or a level of the wrong type.** A
+  string, a float, a bool or any other value that is neither an integer
+  (Python or NumPy) nor a qudit handle was an `InvalidValueError`, like a
+  qudit the result does not model; code that catches `ValueError` for "this
+  qudit is not simulated" could not tell the two apart. A qudit or level of
+  the right type that the result does not have stays an `InvalidValueError`,
+  and every message still names the result's qudits or levels (#886).
+- **`register_quantum_system` refuses a factory that cannot take the text
+  after the colon, with `pulse.InvalidTypeError`.** A factory of no arguments
+  was accepted and failed only when the system was first asked for, with
+  Python's own `TypeError` naming neither the system nor the rule. A factory
+  whose signature cannot be read is still accepted, and a `TypeError` that a
+  factory raises itself is not rewrapped. Its docstring now says that
+  registering a taken name, a shipped one included, replaces it, and has an
+  Example (#872).
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
+- **`simulate` and `simulate_map` check each option before the program is
+  lowered.** An `integrator` other than `"rk4"` on the CPU backend, which
+  integrates with RK4 and ignored it, raises `InvalidValueError` that says
+  it applies to `backend="gpu"`. A `handlers` that is not a mapping and a
+  `latency_branching` that is not a bool, which ran, raise
+  `InvalidTypeError`, as does an `integrator`, `backend`, `dephasing` or
+  `branches` that is not a string, naming the choices. A negative `seed`
+  raises `InvalidValueError` (it raised `InvalidTypeError`). `simulate_map`
+  checks `backend`, `integrator` and `dephasing` the same way before it
+  lowers the program and runs its simulations (#867).
+- **`backends.get()` and `backends.register()` error messages include actionable
+  hints.** `BackendNotFoundError` suggests a close registered or installed
+  backend name (`did you mean ...?`) and mentions calling
+  `backends.register(name, factory)` in-process alongside entry-point
+  installation. Passing a non-callable instance to `backends.register()`
+  advises passing the backend's class or a factory function such as
+  `lambda: backend`.
 - **`DispersiveReadout(confusion=...)` replaces `error_1to0` and
   `error_0to1`.** The two assignment errors of a qubit are the matrix
   `[[1 - error_0to1, error_0to1], [error_1to0, 1 - error_1to0]]`; the
@@ -1942,6 +2208,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `model_with_decay` reads a `|1>` that decays during the window as 0, as
   before, now as a mixture of row 1 and a certain 0.
 
+- **`qs.qudit()` rejects non-string arguments with `InvalidTypeError`.** Passing
+  an integer index points to `qs.qudits[i]`, passing a `Qudit` handle notes that
+  it is already a handle, and any other non-`str` value names its type instead of
+  searching for it as a label.
 - **A `transmon_lattice` name with a qudit count that is not a whole number
   says what it got.** `pulse.quantum_system("transmon_lattice:-1")`, `:4.0`
   or `:four` said the system needs a qudit count; it now says
@@ -1968,6 +2238,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   number a helper's arms returned names it by the call: `the value pick()
   returns from the measurement-conditioned if at line 3`. Kernels without
   such arms trace as before, and do no more work.
+- **`Controller`, `ControlSystem`, and `CompileMetrics` print concise reprs.**
+  `Controller` and `ControlSystem` list only fields whose values differ from
+  their defaults (in field order, with `MappingProxyType` shown as `dict` so
+  plain instances round-trip through `eval`), and `CompileMetrics` prints a
+  single-line summary with two-decimal timings.
 - **A `SimulationResult` prints on one line.** Its `repr` printed the whole
   density matrix, every measurement, every branch and the records, 3,244
   characters over 45 lines for two qudits of three levels. It now prints
@@ -2777,9 +3052,115 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `done()` is always true outside a kernel, and `result()` gives the
   declared results, or `(in_time, *results)` with a timeout. What they
   return is unchanged (#786).
+- **`@pulse.classical` and `@pulse.classical.external` name themselves when
+  an option is missing or unknown.** Leaving out `max_latency_ns`, or
+  misspelling an option, raised Python's `TypeError` about
+  `ClassicalFunction.__init__()`, a constructor nobody called. They now
+  raise an `InvalidTypeError` (still a `TypeError`) that names the decorator
+  and the fix, or the unknown option, the closest option name and the
+  options there are (#780).
 
 ### Fixed
 
+- **A waveform on a coupling line is sampled at the line's own rate.** A
+  `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
+  0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
+  for its timestep and its waveform memory only: `custom(12, f)` on it was
+  sampled at the controller's rate (193 samples where the line outputs 12),
+  so a backend sent a staircase of that waveform to the line, and
+  `custom_samples(samples, 0.5)` made for the line was refused as made for
+  another rate. `custom()`, and any waveform made of it, is now sampled
+  again for the coupling line that drives it, as it is for a drive line of
+  a controller of another rate; samples given with `custom_samples` are
+  driven on a coupling line of the rate they were made for, and samples
+  made for another rate are a `CompilationError` that names the line and
+  its rate. On a control system of several controllers of different rates,
+  a coupling line that states no rate takes its own controller's.
+  `backends._coupling_pulses`, the waveform memory check and simulation
+  read the samples the line outputs. The drive and readout lines beside it
+  are unchanged.
+- **An idle-replacement fill that fetches a coupling line no longer crashes
+  the compile.** A fill that fetched its coupling line a second time stopped
+  with a plain-Python `TypeError` ("Cannot create a consistent method
+  resolution order"). A fill that took a coupling line or its tone before
+  the kernel did, where the kernel took it first in a loop, gave an
+  `InternalError` ("the program traced differently the second time"): the
+  loop was unrolled in the trace the windows were planned from but kept
+  rolled with the fills written. Both now compile, with the kernel's loops
+  as they are without fills; a fill that does something refused gets the
+  `CompilationError` that names it.
+
+- **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
+  the error for a `drive` or `readout` with the wrong number of positional
+  arguments, use the API's words.** They said "play" for the drive and
+  "frame phase" for the tone's phase; the error said the call "plays on the
+  line's own tone" and counted one argument as "1 positional arguments". It
+  now says the call "runs on the line's own tone" and "1 positional
+  argument" (#776).
+
+- **A waveform called with the wrong arguments in a kernel names its
+  parameters.** A wrong count gave only the counts (`gaussian: expected 3
+  args, got 2`), and a misspelled keyword was reported as the missing
+  parameter. A wrong count now gives the call form and what is missing or
+  extra (`gaussian(duration, amplitude, sigma) takes 3 arguments, got 2:
+  sigma is missing`), and an unknown keyword is named with a close
+  parameter (`gaussian() got an unexpected keyword argument 'sgima'; did you
+  mean 'sigma'?`). This covers `gaussian`, `square`, `drag`, `cosine`,
+  `tanh_ramp` and `gaussian_square`; the code stays `wrong_argument` (#778).
+- **Qudit key errors in system files are reported once.** Misspelled keys
+  suggest the correct spelling, and missing required keys say what value
+  to give. A layout reference to a qudit rejected for a key error no
+  longer adds a second error for that qudit.
+- **`ControlSystem(reference_clock_ghz=...)` checks its value as
+  `Controller(clock_ghz=...)` does.** A bool or a non-number is an
+  `InvalidTypeError`, and zero, a negative number, NaN or infinity an
+  `InvalidValueError`, each saying "must be a positive number or None" and
+  naming the value. A string or a list used to fail with Python's own
+  `TypeError`, and `True` and `inf` were accepted.
+- **`CompiledKernel.mlir()` and `.schedule` raise `InvalidTypeError` when
+  the compiled kernel has no single program.** They raised a bare
+  `TypeError`, so `except pulse.PulseError` missed it. The message is the
+  same, and `except TypeError` still catches it (#782).
+- **`serve_udp` keeps serving after a request it cannot answer.** A handler
+  that raised, a function with no handler, or a request at no served
+  dispatch key ended the server thread, and every later request timed out.
+  It now answers such a request with the wire's status for it
+  (`INTERNAL_ERROR`, with the handler's traceback on stderr, or
+  `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
+  on. A function without a handler is served by its body, as `emulate`
+  does, and one with neither is refused when the server starts.
+- **`controller.sample_waveform` raises `InvalidValueError`** (a `ValueError`
+  and a `PulseError`) for a waveform whose parameters are not numbers, as for
+  its other value errors; it raised a bare `ValueError`, which
+  `except pulse.PulseError` did not catch. Its docstring has an example that
+  exports a kernel and samples its drive.
+- **`Pass.MERGE_WAITS` keeps two waits apart when a tone change is made
+  between them.** It merged them, so the merged wait started from the line
+  before both and the change was made before it: a frequency shift meant
+  for the second wait acted during the first too, and every later pulse on
+  the tone had the wrong phase. The waits now stay as they are, and the
+  change is made after the first.
+- **`emulate()` binds each answer in a window of the program, as
+  `simulate()` does.** It bound every answer in the whole program and
+  scheduled that again, so an adaptive loop of calls cost more per call the
+  longer it ran, and its cost grew with the square of its rounds. A call
+  now costs the same at any number of rounds, and the calls, outcomes and
+  ends are as before.
+- **`simulate(levels={...})` takes a qudit handle and refuses a key that
+  names no qudit.** A key of the dict that was not an int index of the
+  quantum system was dropped without a word, so the qudit kept its default
+  levels: `levels={q0: 4}` simulated 3 levels. A handle now means its index,
+  as it does in `result.level_populations(q0)`. A key that is not a qudit
+  of the system (`99`, `-1`) or a handle of another system raises
+  `InvalidValueError`, and one that is neither an int nor a handle (`"D1"`,
+  `0.0`) raises `InvalidTypeError`, naming the key and the system's qudits.
+  An index of a qudit the program does not use is still allowed and
+  ignored. `simulate_map(levels=...)` takes its keys the same way.
+- **A loop of a few hundred rounds that measures and calls a classical
+  function simulates.** `simulate` walked a program with calls with two or
+  three nested Python calls per round, and raised `RecursionError` from
+  about 330 rounds on. The walk is now iterative; a seed draws the same
+  shots as before.
 - **A number a measured `if` chooses gets the answer of the classical call
   it is sent to.** The call ran in each arm of an `if` on the measurement,
   but its answer was taken after the `if`, where nothing that reads a call
@@ -2788,6 +3169,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and placed the answer at the function's `max_latency_ns`. The call now
   takes its answer in each arm, with the ops up to the last that uses it,
   as a kernel that writes the call in both arms does.
+- **The docs say how a T2* above 2 T1 is simulated.** A T2* (or T2 echo)
+  given as a number and longer than 2 T1 is accepted and simulated as 2 T1,
+  with no pure dephasing, while the same value given per transition is an
+  error. Only the per-transition rule was written down. `PhysicalQudit`'s
+  docstring and the Quantum Systems guide now state both; the simulation is
+  unchanged.
 - **A loop that states its period is no longer refused for a line it
   leaves on time.** The check that each line and tone leaves such a loop
   once its last round is done with it (in the schedule pass and in
@@ -2809,6 +3196,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   it now ends with `the line comes first: drive(line, waveform)`, and the
   same for `readout` (#779).
 
+- **`QuantumSystem.load` and `pulse.controller` raise `InvalidTypeError` for an
+  argument that is not a `str` or a path.** It names the function, what it
+  takes and the type it got; `QuantumSystem.load` given a mapping says to call
+  `QuantumSystem.from_dict`. They raised Python's bare `TypeError` from
+  `os.fspath`. A missing file still raises the error it raised before.
 - **`get_calibration` derives an unpublished amplitude at the Rabi rate the
   simulator drives with.** It left out the transition's matrix element, so
   a 1-2 `X` published without an amplitude on a transmon turned by sqrt(2)
@@ -2823,6 +3215,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `k f01 + k (k - 1) / 2 alpha`, and `TransmonModel`'s says which qudits
   have every level at 0 Hz and which raise `InvalidValueError`; the API
   reference lists both.
+- **`Link` and `Processor` raise `InvalidTypeError` for a field that is not a
+  number**, as `Controller` does: a bool, a string or `None` where `None` is
+  not allowed, with the message they had. A number out of range, or a float
+  where a whole count goes (`max_concurrent_calls=2.0`), is still an
+  `InvalidValueError`.
 - **`replace_idle` fills a rolled loop of one round.** A window bounded by
   syncs in a loop kept rolled (`unroll_threshold=0`) was left alone at one
   trip, "the program has no statement to write it before or after", while
@@ -2843,6 +3240,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   put drives where the module, `schedule` and the program tree did not. Such
   a call now keeps the module's schedule, as a call whose values reach only
   amplitudes, phases and frequencies does.
+- **Benchmark scripts reject non-positive counts at argument parsing time.**
+  Count flags (`--repeats`, `--iterations`, `--max-calls`, `--trajectories`,
+  `--rounds`, `--lines`, and negative `--warmup`) now validate through
+  `argparse` and exit with status 2 before running setup, instead of failing
+  later with `StatisticsError` or `ZeroDivisionError`.
 - **A kernel compiled again for other line delays is what a fresh compile
   is.** The compile scheduled the module it had scheduled for the earlier
   delays a second time, and a tone change after a measured branch could
@@ -2863,6 +3265,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line may start there earlier than before, as soon as its last pulse has
   ended as played. Programs whose lines have no delay, or whose tones play
   on one line each, are scheduled as before.
+- **A kernel's `unassigned_name` error keeps its fix in `CompilationError.fix`.**
+  The fix ("assign it on every path that reaches this line ...") was in the
+  message but `fix` was empty, as the private error it replaces had none.
 - **A time prints its exact value.** `repr` and `str` of a `pulse.Time`
   kept six significant digits, so two different times could print the
   same (`1234567 * pulse.ns` and `1234568 * pulse.ns` were both

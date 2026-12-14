@@ -30,7 +30,8 @@ import os
 import re
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, fields
+from contextvars import ContextVar
+from dataclasses import MISSING, dataclass, field, fields
 from functools import partial
 from itertools import repeat
 from operator import attrgetter, itemgetter, methodcaller
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from ._op_classes import OpClass
     from ._op_tables import OpCycles
     from ._shot_time import Shot
+    from .backends import Backend
     from .compiler import ScheduledKernel, _MachineModel
     from .controller import WaveformMemoryScope
     from .quantum_systems.base import _Description
@@ -83,6 +85,13 @@ __all__ = [
 ]
 
 SYSTEM_FORMAT = "cudaq-pulse.system/1"
+# The format of a system file that writes a controller's backend object as
+# {"name", "id"} (Controller.as_dict); QuantumSystem.load(path, backends=[...])
+# gives the object back.
+BACKEND_SYSTEM_FORMAT = "cudaq-pulse.system/3"
+# The backend objects QuantumSystem.load and from_dict are given, which the
+# controllers a file names by {"name", "id"} hold (_Reader.controller).
+_GIVEN_BACKENDS: ContextVar[tuple[Any, ...]] = ContextVar("given_backends", default=())
 
 
 _PLAYED = frozenset({"drive", "readout"})
@@ -983,15 +992,12 @@ class Processor:
             raise InvalidValueError(f"Processor.links lists a link twice: {list(links)}")
         object.__setattr__(self, "links", links)
         clock = self.clock_ghz
-        if clock is not None and (
-            isinstance(clock, bool)
-            or not isinstance(clock, (int, float))
-            or not math.isfinite(clock)
-            or not clock > 0
-        ):
-            raise InvalidValueError(
-                f"Processor.clock_ghz must be a positive number or None, got {clock!r}"
-            )
+        if clock is not None:
+            message = f"Processor.clock_ghz must be a positive number or None, got {clock!r}"
+            if isinstance(clock, bool) or not isinstance(clock, numbers.Real):
+                raise InvalidTypeError(message)
+            if not isinstance(clock, (int, float)) or not math.isfinite(clock) or not clock > 0:
+                raise InvalidValueError(message)
         from ._op_tables import OpCycles
 
         costs = self.cycles_per_op
@@ -1013,18 +1019,20 @@ class Processor:
             )
         object.__setattr__(self, "unsupported", unsupported)
         calls = self.max_concurrent_calls
-        if isinstance(calls, bool) or not isinstance(calls, int) or calls < 1:
-            raise InvalidValueError(
-                f"Processor.max_concurrent_calls is a whole number >= 1, got {calls!r}"
-            )
+        message = f"Processor.max_concurrent_calls is a whole number >= 1, got {calls!r}"
+        if isinstance(calls, bool) or not isinstance(calls, numbers.Real):
+            raise InvalidTypeError(message)
+        if not isinstance(calls, int) or calls < 1:
+            raise InvalidValueError(message)
         for name in _PROCESSOR_LIMITS:
             value = getattr(self, name)
-            if value is not None and (
-                isinstance(value, bool) or not isinstance(value, int) or value < 1
-            ):
-                raise InvalidValueError(
-                    f"Processor.{name} is a whole number >= 1 or None, got {value!r}"
-                )
+            if value is None:
+                continue
+            message = f"Processor.{name} is a whole number >= 1 or None, got {value!r}"
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise InvalidTypeError(message)
+            if not isinstance(value, int) or value < 1:
+                raise InvalidValueError(message)
         if not isinstance(self.fixed_cost_only, bool):
             raise InvalidTypeError(
                 f"Processor.fixed_cost_only is True or False, got {self.fixed_cost_only!r}"
@@ -1071,6 +1079,83 @@ class Processor:
         data["unsupported"] = [str(op) for op in self.unsupported]
         data["dispatch_keys"] = dict(self.dispatch_keys)
         return data
+
+
+def _non_default_repr(obj: Any, cls: type | None = None) -> str:
+    """Repr naming only fields whose values differ from their defaults, in field order:
+    the fields of *cls*, by default the class of *obj*."""
+    cls = type(obj) if cls is None else cls
+    parts: list[str] = []
+    for f in fields(cls):
+        if not f.repr:
+            continue
+        value = getattr(obj, f.name)
+        if f.default is not MISSING:
+            default = f.default
+            has_default = True
+        elif f.default_factory is not MISSING:
+            default = f.default_factory()
+            has_default = True
+        else:
+            has_default = False
+        if (
+            has_default
+            and isinstance(value, bool) == isinstance(default, bool)
+            and value == default
+        ):
+            continue
+        shown = dict(value) if isinstance(value, MappingProxyType) else value
+        parts.append(f"{f.name}={shown!r}")
+    return f"{cls.__name__}({', '.join(parts)})"
+
+
+def _backend_key(backend: Any) -> Any:
+    """What a controller's backend counts as for equality and hashing: a
+    name itself; a backend object by its name and ``backend_id`` (what it is
+    bound to, such as a station's calibration), or by its identity when it
+    has none."""
+    if backend is None or backend.__class__ is str:
+        return backend
+    ident = getattr(backend, "backend_id", None)
+    if ident is None:
+        return (backend.name, "object", id(backend))
+    return (backend.name, "id", str(ident))
+
+
+def _hold_backend(controller: Any, backend: Any) -> None:
+    """Check that *backend*, which *controller* holds and is no name, is a
+    backend object (a str ``name``), and have the controller's export name
+    it (``_as_limits``, written on this controller alone, so that one that
+    holds a name pays nothing)."""
+    if not isinstance(getattr(backend, "name", None), str):
+        raise InvalidTypeError(
+            "Controller.backend is an installed backend's name or a backend "
+            f"(an object with a str name, cudaq_pulse.backends.Backend), got {backend!r}"
+        )
+    object.__setattr__(controller, "_as_limits", partial(_limits_naming_backend, controller))
+
+
+def _limits_naming_backend(controller: Any) -> dict[str, Any]:
+    """``Controller._as_limits`` of a controller that holds a backend object:
+    the export names the backend."""
+    data: dict[str, Any] = type(controller)._as_limits(controller)
+    data["backend"] = controller.backend.name
+    return data
+
+
+def _backend_eq(made: Callable[[Any, Any], Any]) -> Callable[[Any, Any], Any]:
+    """A controller class's ``__eq__``: *made*, the dataclass's, which
+    leaves the backend out, and the backends by ``_backend_key``."""
+
+    def equal(self: Any, other: Any) -> Any:
+        same = made(self, other)
+        if same is True:
+            mine, theirs = self.backend, other.backend
+            if mine is not theirs and _backend_key(mine) != _backend_key(theirs):
+                return False
+        return same
+
+    return equal
 
 
 @_dataclass_when_used(frozen=True)
@@ -1132,6 +1217,10 @@ class Controller:
     the start of any operation that depends on its outcome (in a branch on
     it, on a tone whose frame a branch on it changed, computed from it, or a
     request that sends it); every schedule waits it.
+    ``acquisition_stop_dead_cycles``: how long the controller's acquisition
+    stays busy after each ``pulse.acquire`` window ends; a shot of a program
+    that acquires lasts to its last window's end and then this
+    (``ScheduledKernel.shot_duration``).
     ``supports_timeouts``: whether the controller can stop waiting for an
     answer after a timeout (``result(timeout=...)``, ``latency_mode=
     "timeout"``); without, only waits that block or are budgeted are
@@ -1148,18 +1237,19 @@ class Controller:
     with more is a ``ControllerLimitError``. Exports list it among the
     limits only when it is set.
     ``max_program_duration``: the longest program the controller runs, a
-    time or a number of ns (``None``: no limit). The scheduled program,
-    to the end of its last operation on the controller's lines (line delays
-    and the waits for feedback, lines and links included), is checked
-    against it, on one controller or several, so operations that play
-    together on different lines count once; a longer one is a compile error
-    giving its length (with a wait whose length floats set, an error at the
-    call). A wait whose length is known only when the program runs counts at
-    its highest length for the lines it holds back, and is a compile error
-    where it has no highest, as is a blocking classical call that an
-    operation on those lines follows. A call whose float wait lengths take
-    the program past it is an ``InvalidValueError`` at the call, in the
-    same words.
+    time or a number of ns (``None``: no limit). The scheduled program, to
+    the end of its last operation on the controller's lines (line delays and
+    the waits for feedback, lines and links included; not an acquisition
+    window, which sits on no line, nor the stop dead time after it, which
+    ``shot_duration`` counts), is checked against it, on one controller or
+    several, so operations that play together on different lines count once;
+    a longer one is a compile error giving its length (with a wait whose
+    length floats set, an error at the call). A wait whose length is known
+    only when the program runs counts at its highest length for the lines it
+    holds back, and is a compile error where it has no highest, as is a
+    blocking classical call that an operation on those lines follows. A call
+    whose float wait lengths take the program past it is an
+    ``InvalidValueError`` at the call, in the same words.
     Without the limit, a program may last up to 2**60 cycles.
     Exports list it only when it is set.
     ``max_fine_delay_ns``: the longest delay, below one grid step, each line
@@ -1221,7 +1311,15 @@ class Controller:
     ``clock_skew_cycles`` bounds how far its clock is from the system's.
     ``supports`` lists its capabilities (``None``: everything); a program
     that needs one it lacks fails to compile. ``backend`` is the controller
-    backend that lowers its programs, by entry-point name. ``model`` and
+    backend that lowers its programs: an installed backend's name (one with
+    no state of its own), or the backend object itself, bound to what it
+    emits for (such as a station), which compiling asks when results are
+    ready (``backends.of``). A backend object compares by its ``name`` and
+    ``backend_id`` (by identity without one); a system file writes one with
+    a ``backend_id`` as ``{"name": ..., "id": ...}``, which
+    ``QuantumSystem.load(path, backends=[...])`` gives back; one without
+    a ``backend_id`` is neither written to a file nor pickled, as neither
+    could give the same object back. ``model`` and
     ``version`` identify the description it was made from. ``processors``
     are its classical processors (``Processor``): the classical functions
     it computes itself, and their limits.
@@ -1279,6 +1377,7 @@ class Controller:
     detectors: Mapping[int, int] = field(default_factory=dict)
     detector_recovery_cycles: int = 0
     feedback_latency_cycles: int = 0
+    acquisition_stop_dead_cycles: int = 0
     max_pulses: int | None = None
     max_fine_delay_ns: float | Time = 0.0
     alignment_tolerance_cycles: float = 0
@@ -1295,7 +1394,7 @@ class Controller:
     peer_latency_cycles: int | Mapping[int, int] | None = None
     clock_skew_cycles: int = 0
     supports: Sequence[Capability | str] | None = None
-    backend: str | None = None
+    backend: str | Backend | None = field(default=None, compare=False)
     model: str | None = None
     version: str | None = None
     processors: Sequence[Processor] = ()
@@ -1312,6 +1411,7 @@ class Controller:
         # The fields the limits of a controller export list: all but the
         # limits of its lines' analog output, which no export carries.
         _exported: ClassVar[tuple[str, ...]]
+        _hashed: ClassVar[tuple[str, ...]]
         # Whether it or one of its drive lines states such a limit (set on
         # the instance by _line_limits.stated).
         _analog: ClassVar[bool]
@@ -1357,6 +1457,8 @@ class Controller:
             "version",
             "processors",
         )
+        # The fields __hash__ reads: all but the backend.
+        _hashed = tuple(name for name in _exported if name != "backend")
 
     # Not a field: a controller that has coupling lines is of a class made
     # from this one, which holds them (see with_coupling_lines), and
@@ -1382,6 +1484,8 @@ class Controller:
             import inspect
 
             from ._native._cudaq_pulse_native import take_coupling_lines_init
+
+            cls.__eq__ = _backend_eq(cls.__eq__)
 
             made_init = cls.__dict__["__init__"]
             take_coupling_lines_init(cls)
@@ -1468,6 +1572,7 @@ class Controller:
             "min_idle_cycles",
             "detector_recovery_cycles",
             "feedback_latency_cycles",
+            "acquisition_stop_dead_cycles",
         ):
             object.__setattr__(self, name, _cycles(getattr(self, name), name, whole_floats=True))
         if self.instruction_cycles < 1:
@@ -1586,6 +1691,9 @@ class Controller:
         for name in ("backend", "model", "version"):
             value = getattr(self, name)
             if value is not None and not isinstance(value, str):
+                if name == "backend":
+                    _hold_backend(self, value)
+                    continue
                 raise InvalidTypeError(f"Controller.{name} is a string, got {value!r}")
         if isinstance(self.processors, (str, bytes, Processor, Mapping)) or not isinstance(
             self.processors, Iterable
@@ -1632,18 +1740,51 @@ class Controller:
             programs_stated(self)
 
     def __hash__(self) -> int:
-        # The limits of its lines' output only tell equal controllers apart.
+        # The limits of its lines' output only tell equal controllers apart,
+        # and the backend, which equal controllers name alike, is left out.
         return hash(
             tuple(
                 tuple(sorted(value.items())) if isinstance(value, Mapping) else value
-                for value in (getattr(self, name) for name in self._exported)
+                for value in (getattr(self, name) for name in self._hashed)
             )
         )
 
     def __reduce__(self) -> tuple[Any, ...]:
         from ._pickling import frozen_reduce
 
+        backend = self.backend
+        if backend is not None and not isinstance(backend, str):
+            if getattr(backend, "backend_id", None) is None:
+                from ._errors import UnsupportedError
+
+                # Unpickled, it would be another object, and the controller,
+                # which compares its backend by identity, another controller.
+                raise UnsupportedError(
+                    f"a Controller that holds the backend object {backend.name!r}, which has "
+                    "no backend_id, cannot be pickled: give the backend a backend_id (what "
+                    "it is bound to, such as a station's calibration), or name an installed "
+                    "backend"
+                )
         return frozen_reduce(self)
+
+    def __copy__(self) -> Controller:
+        from ._pickling import frozen_reduce
+
+        cls, inputs = frozen_reduce(self)[1]
+        return cls(**inputs)  # type: ignore[no-any-return]
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> Controller:
+        import copy
+
+        from ._pickling import frozen_reduce
+
+        backend = self.backend
+        if backend is not None and backend.__class__ is not str:
+            # A backend object (bound to a station, say) is shared: a copy
+            # holds the same one, and so is equal to the controller.
+            memo[id(backend)] = backend
+        cls, inputs = frozen_reduce(self)[1]
+        return cls(**copy.deepcopy(inputs, memo))  # type: ignore[no-any-return]
 
     def as_dict(self) -> dict[str, Any]:
         """The controller as JSON-serializable data, which a system file
@@ -1658,6 +1799,20 @@ class Controller:
                 "(each a MoveLine subclass), which a system file cannot hold"
             )
         data = self._as_limits()
+        backend = self.backend
+        if backend is not None and not isinstance(backend, str):
+            ident = getattr(backend, "backend_id", None)
+            if ident is None:
+                from ._errors import UnsupportedError
+
+                # Its name alone would read back as that name: another
+                # controller, whose branches wait the latency only.
+                raise UnsupportedError(
+                    f"Controller.as_dict(): the controller holds the backend object "
+                    f"{backend.name!r}, which has no backend_id, so a system file cannot "
+                    "give it back: give the backend a backend_id, or name an installed backend"
+                )
+            data["backend"] = {"name": backend.name, "id": str(ident)}
         if self.peer_latency_cycles is None:
             del data["peer_latency_cycles"]
         if _Line._named and (self.drive_lines or self.readout_lines):
@@ -1757,6 +1912,11 @@ class Controller:
     def _runs_loops(self) -> bool:
         """Whether a rolled loop's body counts once against ``max_pulses``."""
         return self.supports is None or "loop" in self.supports
+
+    def __repr__(self) -> str:
+        # A controller with coupling lines (_coupling_lines.made_class) adds
+        # them after this repr; its own fields are those of its plain class.
+        return _non_default_repr(self, getattr(type(self), "_plain", type(self)))
 
 
 if not TYPE_CHECKING:
@@ -2039,6 +2199,9 @@ class ControlSystem:
         # line _broadcast_lines; set only then. Not a field.
         _shares = False
 
+    def __repr__(self) -> str:
+        return _non_default_repr(self)
+
     def __post_init__(self) -> None:
         from .compiler import _NO_DELAYS, _MachineModel
 
@@ -2089,10 +2252,14 @@ class ControlSystem:
                 )
         object.__setattr__(self, "links", MappingProxyType(dict(self.links)))
         ghz = self.reference_clock_ghz
-        if ghz is not None and not ghz > 0:
-            raise InvalidValueError(
-                f"ControlSystem.reference_clock_ghz must be positive, got {ghz}"
+        if ghz is not None:
+            message = (
+                f"ControlSystem.reference_clock_ghz must be a positive number or None, got {ghz!r}"
             )
+            if isinstance(ghz, bool) or not isinstance(ghz, numbers.Real):
+                raise InvalidTypeError(message)
+            if not (math.isfinite(ghz) and ghz > 0):
+                raise InvalidValueError(message)
         owners = {
             (role, carrier): index
             for index, controller in enumerate(controllers)
@@ -3628,6 +3795,11 @@ def load_controller(description: str | os.PathLike[str], /, **wiring: Any) -> Co
     ``Controller``: its lines, detectors and peers, and overrides of the
     description's values.
     """
+    if not isinstance(description, (str, os.PathLike)):
+        raise InvalidTypeError(
+            "pulse.controller takes the name of an installed description or the path of a "
+            f".toml file, got {type(description).__name__}"
+        )
     if isinstance(description, str) and not description.endswith(".toml"):
         installed = _installed()
         path = installed.get(description)
@@ -3696,10 +3868,19 @@ _QUDIT_FIELDS = (
 )
 # Written only when a qudit gives them.
 _QUDIT_EXTRAS = ("calibrations", "metadata", "site")
+_QUDIT_KEYS = (*_QUDIT_FIELDS, *_QUDIT_EXTRAS)
 _COUPLING_FIELDS = ("qudits", "strength_hz", "calibrations")
 _RESIDUAL_ZZ_FIELDS = ("qudits", "rate_hz")
 # The keys an entry must give, with the fix for each.
 _QUDITS_FIX = "give the indices of the two qudits, as [0, 1]"
+_QUDIT_REQUIRED = MappingProxyType(
+    {
+        "index": "give the qudit's index as an int, 0 or more",
+        "frequency_hz": "give the 0-1 frequency in Hz, or null for the qudit's own carrier",
+        "t1_us": "give T1 in microseconds, 0 or more (0 is no decay)",
+        "t2_star_us": "give T2* in microseconds, 0 or more (0 is no decay)",
+    }
+)
 _COUPLING_REQUIRED = MappingProxyType(
     {
         "qudits": _QUDITS_FIX,
@@ -3981,7 +4162,9 @@ def _device_data(quantum_system: QuantumSystem) -> dict[str, Any]:
         )
         data["measurement_run"] = calibration.measurement_run
     if quantum_system.control_system is not None:
-        data["control_system"] = quantum_system.control_system.as_dict()
+        data["control_system"] = control = quantum_system.control_system.as_dict()
+        if any(isinstance(c.get("backend"), Mapping) for c in control.get("controllers", ())):
+            data["format"] = BACKEND_SYSTEM_FORMAT
     return data
 
 
@@ -3990,10 +4173,11 @@ def _config_systems(
     source: str,
     problems: list[Problem],
     described: _Description | None = None,
-) -> tuple[_Description | None, ControlSystem | None]:
+) -> tuple[_Description | None, ControlSystem | None, set[int]]:
     """The quantum and control systems of a quantum system config that is a system
     file, builds its quantum system or gives a control system, each ``None``
-    with *problems* noted; *described* is one ``pulse.quantum_system`` built."""
+    with *problems* noted; *described* is one ``pulse.quantum_system`` built.
+    Also returns the indices of qudits rejected for invalid keys."""
     from ._device import _target
 
     problems.extend(_check_format(config))
@@ -4022,7 +4206,7 @@ def _config_systems(
     problems.extend(reader.problems)
     if control is not None and target is not None:
         problems.extend(_wiring_problems(control, target))
-    return target, control
+    return target, control, reader.rejected_qudit_indices
 
 
 def _two_level_confusion(
@@ -4062,6 +4246,7 @@ class _Reader:
 
     def __init__(self, file: str | None = None, every_peer_latency: bool = False) -> None:
         self.problems: list[Problem] = []
+        self.rejected_qudit_indices: set[int] = set()
         self.file = file
         # Whether the file's writer wrote a peer latency of 0 for a
         # controller that stated none (_wrote_every_peer_latency).
@@ -4070,14 +4255,16 @@ class _Reader:
     def problem(self, path: str, message: str, value: Any = Problem.UNSET, fix: str = "") -> None:
         self.problems.append(Problem(message, path=path, value=value, fix=fix))
 
-    def mapping(self, data: Any, path: str, known: Iterable[str]) -> Mapping[str, Any] | None:
+    def mapping(
+        self, data: Any, path: str, known: Iterable[str], *, coupling_lines: bool = True
+    ) -> Mapping[str, Any] | None:
         if not isinstance(data, Mapping):
             self.problem(path, f"must be a mapping, got {type(data).__name__}", data)
             return None
         known = tuple(known)
         for key in data:
             if key not in known:
-                if key == "coupling_lines":
+                if coupling_lines and key == "coupling_lines":
                     # A controller's coupling lines, read after the rest
                     # (_coupling_lines.declares): noted, not a problem.
                     from ._coupling_lines import declares
@@ -4139,20 +4326,33 @@ class _Reader:
             given = ()
         for i, item in enumerate(given):
             where = f"qudits[{i}]"
-            entry = self.mapping(item, where, (*_QUDIT_FIELDS, *_QUDIT_EXTRAS))
-            if entry is not None:
-                entry = {
-                    key: self.component(value, f"{where}.{key}", key)
-                    if key in ("drive", "readout") and value is not None
-                    else self.calibrations(value, f"{where}.{key}", "qudit")
-                    if key == "calibrations"
-                    else value
-                    for key, value in entry.items()
-                }
-                qudit = self.build(where, PhysicalQudit, **entry)
-                if qudit is not None:
-                    qudits[qudit.index] = qudit
-                    positions[qudit.index] = i
+            entry = self.mapping(item, where, _QUDIT_KEYS, coupling_lines=False)
+            if entry is None:
+                continue
+            unknown = entry.keys() - _QUDIT_KEYS
+            required: Mapping[str, str] = _QUDIT_REQUIRED
+            if unknown:
+                # A spelling suggestion already names the missing field it points to.
+                suggested = {_closest(str(key), _QUDIT_KEYS) for key in unknown}
+                required = {key: fix for key, fix in required.items() if key not in suggested}
+            missing = self.missing(entry, where, required)
+            fields = {
+                key: self.component(value, f"{where}.{key}", key)
+                if key in ("drive", "readout") and value is not None
+                else self.calibrations(value, f"{where}.{key}", "qudit")
+                if key == "calibrations"
+                else value
+                for key, value in entry.items()
+            }
+            if unknown or missing:
+                index = entry.get("index")
+                if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
+                    self.rejected_qudit_indices.add(index)
+                continue
+            qudit = self.build(where, PhysicalQudit, **fields)
+            if qudit is not None:
+                qudits[qudit.index] = qudit
+                positions[qudit.index] = i
         # The entries read, each with its index in the file.
         entries: dict[str, list[tuple[int, Any]]] = {"couplings": [], "residual_zz": []}
         for i, item in enumerate(system.get("couplings", ())):
@@ -4332,6 +4532,12 @@ class _Reader:
         if entry is None:
             return None
         given = _infinite_limits({k: v for k, v in entry.items() if k in known})
+        named = given.get("backend")
+        if isinstance(named, Mapping):
+            bound = self.backend(named, f"{path}.backend")
+            if bound is None:
+                return None
+            given["backend"] = bound
         for name in ("detectors", "peer_latency_cycles"):
             value = given.get(name)
             if isinstance(value, Mapping):
@@ -4351,6 +4557,25 @@ class _Reader:
         if controller is not None:
             _notice_version(controller, path if self.file is None else f"{self.file}: {path}")
         return controller
+
+    def backend(self, data: Mapping[str, Any], path: str) -> Any:
+        """The backend object a file names by {"name", "id"}: the one given
+        to load or from_dict (``backends=``) with that name and
+        ``backend_id``; else a problem naming it, and ``None``."""
+        name, ident = data.get("name"), data.get("id")
+        if not isinstance(name, str) or not isinstance(ident, str) or set(data) - {"name", "id"}:
+            self.problem(path, 'is a backend\'s name, or {"name": ..., "id": ...}', dict(data))
+            return None
+        for backend in _GIVEN_BACKENDS.get():
+            if backend.name == name and str(getattr(backend, "backend_id", None)) == ident:
+                return backend
+        self.problem(
+            path,
+            f"backend {name!r} of {ident} is not given",
+            dict(data),
+            fix=f"load(path, backends=[...]) with the {name!r} backend of {ident}",
+        )
+        return None
 
     def line(self, data: Any, path: str, cls: type[_Line]) -> Any:
         """A system file's line: a carrier index, ``{"qudit": 5,
@@ -4500,20 +4725,20 @@ def _check_format(config: Mapping[str, Any]) -> list[Problem]:
     kind, _, major = str(given).rpartition("/")
     # The newest format read: /2 is /1 with a "calibrations" block, which
     # only a quantum system that has one writes (_calibration_definitions).
-    current = "cudaq-pulse.system/2".rpartition("/")
+    current = BACKEND_SYSTEM_FORMAT.rpartition("/")
     if kind != current[0] or not major.isdigit():
         return [
             Problem(
                 "is not a system file format",
                 path="format",
                 value=given,
-                fix="this cudaq-pulse reads cudaq-pulse.system/2",
+                fix=f"this cudaq-pulse reads {BACKEND_SYSTEM_FORMAT}",
             )
         ]
     if int(major) > int(current[2]):
         return [
             Problem(
-                "is newer than this cudaq-pulse reads (cudaq-pulse.system/2)",
+                f"is newer than this cudaq-pulse reads ({BACKEND_SYSTEM_FORMAT})",
                 path="format",
                 value=given,
                 fix="upgrade cudaq-pulse to load it",

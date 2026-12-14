@@ -453,7 +453,8 @@ def test_a_far_term_is_not_a_pump_and_the_limit_itself_is_allowed():
 def test_the_buffer_left_out_refuses_another_integrator_and_honours_a_step():
     qs = _cat(buffer="eliminated", levels=(8, 3))
     c0, b0 = qs.qudit("C0"), qs.qudit("B0")
-    with pytest.raises(pulse.UnsupportedError, match="integrator='magnus'"):
+    # The CPU backend, the only one this model runs on, takes no other.
+    with pytest.raises(pulse.InvalidValueError, match="integrator='magnus' is for backend='gpu'"):
         pulse.simulate(_hold, c0, b0, 1.0, -0.2, 50 * pulse.ns, integrator="magnus")
     coarse = pulse.simulate(_gaussian_hold, c0, b0, 50 * pulse.ns)
     fine = pulse.simulate(_gaussian_hold, c0, b0, 50 * pulse.ns, dt_ns=0.01)
@@ -541,3 +542,27 @@ def test_the_cut_between_one_jump_and_several_is_continuous():
         )
         photons.append(_storage(_held(qs, 2.0, 300))[1])
     assert photons[0] == pytest.approx(photons[1], abs=0.01)
+
+
+@pulse.kernel
+def _displace(storage, amplitude: float):
+    drive(get_drive_line(storage), square(40 * pulse.ns, amplitude))  # noqa: F821
+
+
+@pytest.mark.parametrize("buffer", ["modeled", "eliminated"])
+def test_a_program_that_leaves_the_buffer_alone_simulates_the_storage_alone(buffer):
+    # The exchange is off (strength 0, no pump on its line), so the buffer
+    # the program never reaches is not simulated, with the model's buffer
+    # modeled or left out alike.
+    system = _cat(buffer=buffer)
+    scale = system.physical_qudits[0].drive.amplitude_scale_rad_per_ns
+    result = pulse.simulate(_displace, system.qudit("C0"), 0.5)
+    assert result.dims == (16,)
+    photons = float(np.dot(np.arange(16), result.level_populations(system.qudit("C0"))))
+    assert photons == pytest.approx((0.5 * scale * 40 / 2) ** 2, rel=1e-3)
+
+
+def test_a_coupling_on_all_the_time_needs_both_its_qudits_in_the_program():
+    system = _cat(strength_hz=1.0e5)
+    with pytest.raises(pulse.UnsupportedError, match="give qudit 1 a line in the program"):
+        pulse.simulate(_displace, system.qudit("C0"), 0.5)

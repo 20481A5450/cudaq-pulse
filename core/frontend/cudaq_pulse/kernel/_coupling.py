@@ -21,6 +21,7 @@ from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from .._errors import CompilationError, NotFoundError, UnsupportedError
+from ._acquire import _WF_SCALE_COMPLEX
 from .ir_builder import IRValue
 from .packed_ir_builder import (
     _MAX_PAYLOAD,
@@ -28,6 +29,7 @@ from .packed_ir_builder import (
     _WF_ADD,
     _WF_COSINE,
     _WF_CUSTOM_SAMPLES,
+    _WF_DERIVATIVE,
     _WF_DRAG,
     _WF_GAUSS_SQUARE,
     _WF_GAUSSIAN,
@@ -122,13 +124,14 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
             "its qudits once",
             code="wrong_argument",
         )
-    _refuse_in_a_fill(emitter)
+    _refuse_in_a_fill(emitter, qudits, indices)
     lines = emitter._lines
     key = ("_".join(str(q.vid) for q in qudits), _FETCH)
     held = lines.held.get(key)
     _watch_drives(emitter)
     if held is not None:
         lines.share(held)
+        _taken(emitter, key, held)
         return (held.cells[0].value,)
     reached = [indices.get(q.vid) for q in qudits]
     _require_declared(b, reached)
@@ -149,17 +152,40 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
             said["grid_cycles"] = grid
         results = b.emit("pulse.get_coupling_line", tuple(qudits), (_LINE,), said)
     lines.add(key, results)
+    _made(emitter, key)
     return results
 
 
-def _refuse_in_a_fill(emitter: Any) -> None:
-    """Refuses a coupling line fetched by the fill of an idle replacement:
-    a fill plays on its qudit's drive line only. The kernel's own coupling
+def _refuse_in_a_fill(emitter: Any, qudits: list[Any], indices: dict[int, int]) -> None:
+    """Refuses a coupling line fetched by the fill of an idle replacement
+    unless it reaches the fill's own qudit: a fill may drive that line at
+    its tone, as a cat's fill keeps its pump on. The kernel's own coupling
     lines are time on the qudits they reach, which idle replacement reads
     from the module. A trace that fills nothing has no record to ask."""
     sites = getattr(emitter.b, "_sites", None)
     if sites is not None and sites.filling is not None:
-        raise sites.filling.refuse("fetches a coupling line")
+        filling = sites.filling
+        # A fill that reads out (``_idle_fills``) plays on no coupling line;
+        # only a fill that drives and waits names its qudit.
+        if getattr(filling, "qudit", None) is None:
+            raise filling.refuse("fetches a coupling line")
+        if filling.qudit not in [indices.get(q.vid) for q in qudits]:
+            raise filling.refuse("fetches a coupling line that does not reach its qudit")
+        # The fill's tracer refuses a pulse on a coupling line at baseband:
+        # only a tracer that fetched a line in a fill checks, so a kernel's
+        # own drives pay nothing for it.
+        _watch_drives(emitter)
+        # A fill that fetches a second line, or whose tracer was made by
+        # one that fetched a line, already checks its drives.
+        if isinstance(emitter, _FillDrivesCouplingLines):
+            return
+        cls = emitter.__class__
+        checked = _FILLING.get(cls)
+        if checked is None:
+            checked = _FILLING[cls] = type(
+                f"Filling{cls.__name__}", (_FillDrivesCouplingLines, cls), {"__slots__": ()}
+            )
+        emitter.__class__ = checked
 
 
 class _DrivesCouplingLines:
@@ -185,6 +211,29 @@ class _DrivesCouplingLines:
                 return _LineTones(self, value)
             raise attribute_error(name)
         return super()._value_attribute(value, name)  # type: ignore[misc]
+
+
+class _FillDrivesCouplingLines(_DrivesCouplingLines):
+    """The tracer of a fill that has fetched a coupling line: a ``drive``
+    on a coupling line at baseband is refused (a fill drives one only at
+    its tone); every other call goes on as for any tracer of coupling
+    lines."""
+
+    __slots__ = ()
+
+    def _emit_pulse_call(self, fname: str, call_args: list[Any]) -> Any:
+        if fname == "drive" and call_args and (len(call_args) < 3 or call_args[2] is None):
+            line = call_args[0]
+            if line.__class__ is IRValue and line.vtype == _LINE:
+                sites = self.b._sites  # type: ignore[attr-defined]
+                if sites.filling is not None:
+                    raise sites.filling.refuse("drives a coupling line at baseband")
+        return super()._emit_pulse_call(fname, call_args)
+
+
+# The class of a fill's tracer that has fetched a coupling line, by the
+# class it had.
+_FILLING: dict[type, type] = {}
 
 
 class _LineTones(Mapping[tuple[int, int], IRValue]):
@@ -357,6 +406,7 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
     tone = lines.held.get(key)
     if tone is not None:
         lines.share(tone)
+        _taken(emitter, key, tone)
         return tone.cells[0].value  # type: ignore[no-any-return]
     pump = _pump(emitter, line)
     b = emitter.b
@@ -385,7 +435,124 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
     # makes one is unrolled.
     emitter._acquired[0] += 1
     lines.add(key, (value,))
+    _made(emitter, key)
     return value
+
+
+def _made(emitter: Any, key: tuple[Any, ...]) -> None:
+    """A coupling line or its tone made just now under *key*: one that a
+    fill made is noted, for the kernel's first take of it (``_taken``).
+    A trace that fills nothing, or whose fills make none, pays one lookup."""
+    b = emitter.b
+    sites = getattr(b, "_sites", None)
+    if sites is None or sites.filling is None:
+        return
+    made = _made_by_fills(b, sites)
+    made.held[key] = emitter._lines.held[key]
+    tile = _tile(sites.plan, sites.inserting)
+    if tile is not None and tile.scope and getattr(sites, "made_in_loop", None) is None:
+        # Made once for the whole program, so a loop of the kernel whose
+        # body makes one is unrolled, and the windows planned in it as one
+        # body are not written: ``Sites.finish`` raises this then.
+        filling = sites.filling
+        reached = sorted(filling.qudits.get(int(vid), -1) for vid in key[0].split("_"))
+        what = "the tone of the" if key[-1] == _PUMP else "the"
+        named = f"qudit{'s' if len(reached) > 1 else ''} {' and '.join(map(str, reached))}"
+        sites.made_in_loop = CompilationError(
+            f"idle replacement: fill {filling.name}() takes {what} coupling line of {named} "
+            "first in a loop of the kernel, where it fills a window in each round; a "
+            "coupling line and its tone are made once for the whole program, so that loop "
+            "cannot be kept as one body",
+            code="unsupported_construct",
+            fix="fetch the coupling line and take its tone (line.tone) in the kernel before "
+            "the loop",
+        )
+
+
+def _taken(emitter: Any, key: tuple[Any, ...], held: Any) -> None:
+    """The kernel takes the coupling line or tone *held*. If a fill made
+    it, the kernel's first take counts as making it, as it does in the
+    trace without fills from which the windows were planned: a rolled loop
+    body that takes it first is unrolled in both."""
+    b = emitter.b
+    made = getattr(b, "_made_by_fills", None)
+    if made is None or made.held.get(key) is not held or b._sites.filling is not None:
+        return
+    made.hook(b)
+    del made.held[key]
+    made.taken.append((key, held))
+    emitter._acquired[0] += 1
+
+
+class _MadeByFills:
+    """The coupling lines and tones the fills of one trace made, by their
+    key among its held lines, that the kernel has not taken yet; and the
+    kernel's first takes of such ones, in order. A rollback (a loop body
+    traced again) undoes the takes made since its checkpoint, so the next
+    one is the first again: ``marks`` has the number of takes at each
+    checkpoint, by the checkpoint's id, with its cursor and next value id."""
+
+    __slots__ = ("held", "taken", "marks", "rollback", "checkpoint")
+
+    def __init__(self) -> None:
+        self.held: dict[tuple[Any, ...], Any] = {}
+        self.taken: list[tuple[tuple[Any, ...], Any]] = []
+        self.marks: dict[int, tuple[int, int, int]] = {}
+        self.rollback: Any = None
+        self.checkpoint: Any = None
+
+    def hook(self, b: Any) -> None:
+        """Put the builder's checkpoint and rollback through this record,
+        again if a tracer put its own rollback back since (``_loop_bits.
+        _as_it_is``)."""
+        if self.rollback is None or b.__dict__.get("rollback") is not self.rollback:
+            rollback = b.rollback
+
+            def rolled_back(checkpoint: tuple[Any, ...]) -> None:
+                rollback(checkpoint)
+                mark = self.marks.get(id(checkpoint))
+                # A checkpoint from before this record has no takes after it.
+                count = 0
+                if mark is not None and mark[1:] == (checkpoint[0], checkpoint[1]):
+                    count = mark[0]
+                taken = self.taken
+                while len(taken) > count:
+                    key, held = taken.pop()
+                    self.held[key] = held
+
+            self.rollback = b.rollback = rolled_back
+        if self.checkpoint is None or b.__dict__.get("checkpoint") is not self.checkpoint:
+            checkpoint = b.checkpoint
+
+            def checkpointed() -> tuple[Any, ...]:
+                point: tuple[Any, ...] = checkpoint()
+                self.marks[id(point)] = (len(self.taken), point[0], point[1])
+                return point
+
+            self.checkpoint = b.checkpoint = checkpointed
+
+
+def _made_by_fills(b: Any, sites: Any) -> _MadeByFills:
+    """The record of *b*'s trace, made with its first fill's line or tone
+    (a trace again has a builder of its own: a refusal noted in the trace
+    before is dropped)."""
+    made: _MadeByFills | None = getattr(b, "_made_by_fills", None)
+    if made is None:
+        made = b._made_by_fills = _MadeByFills()
+        sites.made_in_loop = None
+    made.hook(b)
+    return made
+
+
+def _tile(plan: Any, number: int | None) -> Any:
+    """The tile *number* of *plan* (the one being written), or None."""
+    if plan is None or number is None:
+        return None
+    for tiles in (*plan.before.values(), *plan.after.values(), plan.end or ()):
+        for tile in tiles:
+            if tile.number == number:
+                return tile
+    return None
 
 
 # The class of a tracer that has fetched a coupling line, by the class it had.
@@ -658,9 +825,9 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     baseband, with no tone."""
     line = call_args[0]
     if len(call_args) < 2:
-        from ._emit_errors import play_arity_error
+        from ._emit_errors import line_op_arity_error
 
-        raise play_arity_error(fname, len(call_args))
+        raise line_op_arity_error(fname, len(call_args))
     if fname != "drive":
         raise CompilationError(
             f"{fname}() takes a readout line, got a coupling line; a coupling line plays "
@@ -701,6 +868,9 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     if chan is not None and chan.value is not line:
         line = chan.value
     b = emitter.b
+    rates = getattr(b, "coupling_rates", None)
+    if rates is not None:
+        waveform = _at_line_rate(emitter, line, waveform, rates)
     if tone is not None:
         return _toned(emitter, fname, line, waveform, tone)
     if isinstance(b, PackedIRBuilder):
@@ -730,6 +900,49 @@ def drive(emitter: PulseIREmitter, fname: str, call_args: list[Any]) -> tuple[An
     return results
 
 
+def _at_line_rate(
+    emitter: Any,
+    line: IRValue,
+    waveform: IRValue,
+    rates: Mapping[tuple[int, ...], tuple[int, int] | None],
+) -> IRValue:
+    """*waveform* with its samples made for the sample rate of the
+    coupling line *line* (*rates*, by the qudits each line reaches): what
+    custom() made is sampled again for it, and samples given for another
+    rate fail."""
+    from ._durations import _rate_ghz, _rate_text, _resampled
+
+    sampled = getattr(emitter, "_sampled", None)
+    record = None if sampled is None else sampled.get(waveform.vid)
+    if record is None or line.chan is None:
+        return waveform
+    _, reached = _line_qudits(emitter, line)
+    acts_on = tuple(sorted(q for q in reached if q is not None and q >= 0))
+    if len(acts_on) != len(reached) or acts_on not in rates:
+        # A qudit a call binds: its line states no rate of its own
+        # (_scheduled_on refuses one that does).
+        return waveform
+    rate = rates[acts_on]
+    again = _resampled(emitter, waveform, rate)
+    if again is None:
+        from .._coupling_lines import _and
+
+        program = float(getattr(emitter.b, "clock_ghz", 2.0))
+        shown = " and ".join(sorted(f"{_rate_ghz(m, program):g} GHz" for m in record[0]))
+        line_ghz = _rate_ghz(rate, program)
+        many = len(acts_on) > 1
+        raise CompilationError(
+            f"drive(): the waveform on the coupling line of qudit{'s' if many else ''} "
+            f"{_and(acts_on)} holds samples made for {shown}, and the line's sample rate "
+            f"is {line_ghz:g} GHz ({_rate_text(rate or (1, 1))}), which would change how "
+            f"long they last; make them for it with sample_rate_ghz={line_ghz:g}, or build "
+            "the waveform with custom(duration, f), which samples it at the rate of the "
+            "line it drives",
+            code="invalid_waveform",
+        )
+    return again
+
+
 def _toned(
     emitter: Any, fname: str, line: IRValue, waveform: IRValue, tone: IRValue
 ) -> tuple[Any, ...]:
@@ -738,6 +951,11 @@ def _toned(
     complex, as at any tone."""
     b = emitter.b
     current = tone.chan.value if tone.chan is not None else tone
+    # In the fill of an idle replacement, the pulse is one the fill writes.
+    sites = getattr(b, "_sites", None)
+    filling = None if sites is None else sites.filling
+    if filling is not None:
+        mark = b._cur
     results: tuple[IRValue, ...]
     if isinstance(b, PackedIRBuilder):
         vid = b._next_id
@@ -758,6 +976,8 @@ def _toned(
         results = (IRValue(vid, _LINE), IRValue(vid + 1, _TONE))
     else:
         results = b.emit("pulse.drive", (line, waveform, current), (_LINE, _TONE), {})
+    if sites is not None and filling is not None:
+        sites.written_coupling(b, mark, line, waveform, isinstance(b, PackedIRBuilder))
     emitter._lines.rebind_linear(emitter, fname, [line, waveform, current], results)
     return results
 
@@ -778,13 +998,16 @@ _REAL_SHAPES = frozenset(
     {_WF_GAUSSIAN, _WF_COSINE, _WF_TANH_RAMP, _WF_GAUSS_SQUARE, _WF_CUSTOM_SAMPLES}
 )
 _COMBINED = frozenset({_WF_ADD, _WF_SUB, _WF_MUL})
+# Those of one waveform: [result, waveform, ...].
+_UNARY = frozenset({_WF_NEG, _WF_SCALE, _WF_DERIVATIVE})
 
 
 def _complex_by(b: Any, vid: int) -> str | None:
     """What the waveform *vid* of the packed program is made from that has
     an imaginary part, where the program says: a square with an imaginary
-    amplitude, a DRAG pulse with a beta other than 0, or a sum, difference,
-    product, multiple or negation of one. None for a real waveform and for
+    amplitude, a DRAG pulse with a beta other than 0, a waveform times a
+    complex factor, or a sum, difference, product, multiple, negation or
+    derivative of one. None for a real waveform and for
     one the program does not decide (a beta that is a kernel argument, a
     waveform chosen at run time), which pulse-verify decides. The records
     are read once: each call reads those written since the last."""
@@ -825,8 +1048,10 @@ def _complex_by(b: Any, vid: int) -> str | None:
                 found[buf[start]] = f"drag() with beta {beta!r}" if beta != 0.0 else None
         elif opcode in _REAL_SHAPES:
             found[buf[start]] = None
-        elif opcode in _COMBINED or opcode == _WF_NEG or opcode == _WF_SCALE:
-            operands = buf[start + 1 : start + (2 if opcode == _WF_SCALE else length)]
+        elif opcode == _WF_SCALE_COMPLEX:
+            found[buf[start]] = "a waveform times a complex factor"
+        elif opcode in _COMBINED or opcode in _UNARY:
+            operands = buf[start + 1 : start + (2 if opcode in _UNARY else length)]
             reasons = [found.get(v, "") for v in operands]
             by = next((r for r in reasons if r), None)
             if by:

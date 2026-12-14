@@ -632,6 +632,18 @@ class Kernel[**P]:
     cloudpickle (Ray, Dask): pickle cannot send one defined inside a
     function. A process keeps the kernels it unpickles this way, so sending
     one again does not compile it again.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def excite(q):
+            drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
+
+        q = pulse.quantum_system("transmon_surface17").qudits[0]
+        program = excite.lower(q)  # Compile without simulating a shot.
+        print(program.schedule)
     """
 
     __name__: str
@@ -1031,6 +1043,20 @@ class CompiledKernel[**P]:
     its specializations, which compile again on first use where it is
     unpickled; pickle ``ck.lower(*args)`` to send a program that runs
     without compiling.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def rabi(q, amplitude: float):
+            drive(get_drive_line(q), square(40 * pulse.ns, amplitude))
+
+        q = pulse.quantum_system("transmon_surface17").qudits[0]
+        sweep = pulse.compile(rabi)
+        sweep(q, 0.1)
+        sweep(q, 0.3)
+        assert sweep.cache_info().compiled == 1
     """
 
     def __init__(self, kernel: Kernel[P], opts: CompileOptions, qs: QuantumSystem | None) -> None:
@@ -1073,7 +1099,7 @@ class CompiledKernel[**P]:
                     "has no quantum system until it is called; pin one with compile(k, "
                     "quantum_system=qs)"
                 )
-            raise TypeError(
+            raise InvalidTypeError(
                 f"{self.kernel.__name__}() {why}; inspect one specialization with .lower(...)"
             )
         return general
@@ -1111,17 +1137,22 @@ class CompiledKernel[**P]:
         d = self._dispatch
         return CacheInfo(len(d._entries), d.misses, d.evictions, None)
 
-    def replace_idle(self, rule: IdleReplacement) -> CompiledKernel[P]:
+    def replace_idle(self, rule: IdleReplacement, *rules: IdleReplacement) -> CompiledKernel[P]:
         """This kernel, compiled as it is, with each idle window of its
         programs replaced as *rule* (a ``pulse.IdleReplacement``) says: each
         stretch of at least the rule's threshold in which a qudit idles gets
         the rule's fill written in, and every operation of the kernel keeps
         its start, which compiling checks. ``lower(...)`` of the result gives
         programs whose ``idle_windows`` report each window and what was done
-        there; this one is unchanged."""
+        there; this one is unchanged.
+
+        Several rules, ``replace_idle(rule_a, rule_b)``, each name their own
+        qudits (``qudits=[...]``, no qudit in two): the windows are found
+        once, each qudit's are filled as its rule says, and the filled
+        program is checked once."""
         from .._idle import IdledKernel
 
-        return IdledKernel(self, rule)
+        return IdledKernel(self, rule, *rules)
 
     def __reduce__(self) -> tuple[Any, ...]:
         from .._pickling import rebuilt_compiled

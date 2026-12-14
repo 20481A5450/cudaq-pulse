@@ -108,7 +108,10 @@ limit is in its own clock cycles.
    * - ``max_program_duration``
      - ``None``
      - The longest program the controller runs, a time or a number of ns;
-       ``None`` is no limit.
+       ``None`` is no limit. It counts the program to its last operation on
+       a line: an acquisition window (``pulse.acquire``), which sits on no
+       line, and the stop dead time after it are not counted
+       (``shot_duration`` counts them).
    * - ``max_line_instructions``
      - ``{}``
      - The instructions one line holds of a program, by its role
@@ -166,8 +169,9 @@ limit is in its own clock cycles.
        it lacks fails to compile.
    * - ``backend``
      - ``None``
-     - The controller backend that lowers its programs, by entry-point
-       name.
+     - The controller backend that lowers its programs: an installed
+       backend's entry-point name, or the backend object itself, bound to
+       what it emits for (see :ref:`Using a backend <writing-backends-using>`).
    * - ``model``
      - ``None``
      - With ``version``, identifies the description it was made from.
