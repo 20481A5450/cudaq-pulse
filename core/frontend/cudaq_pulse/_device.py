@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import os
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence, Set
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Literal, overload
 
@@ -712,6 +712,17 @@ class QuantumSystem:
     def qudit(self, label: str) -> Qudit:
         """The handle of the qudit labelled *label* (``PhysicalQudit.label``), as in
         ``qs.qudit("D1")``; a ``NotFoundError`` names the labels there are."""
+        if isinstance(label, int) and not isinstance(label, bool):
+            raise InvalidTypeError(
+                f"qs.qudit() takes a label such as 'D1'; for the qudit at index {label} "
+                f"write qs.qudits[{label}]"
+            )
+        if isinstance(label, Qudit):
+            raise InvalidTypeError(
+                f"qs.qudit() takes a label such as 'D1'; {label!r} is already a qudit handle"
+            )
+        if not isinstance(label, str):
+            raise InvalidTypeError(f"qs.qudit() takes a label (str), got {type(label).__name__}")
         qudits = self._description.qudits
         # The empty label is that of a qudit made without one: it names none.
         if label:
@@ -783,13 +794,17 @@ class QuantumSystem:
         return pulse
 
     @staticmethod
-    def load(path: str | os.PathLike[str], /) -> QuantumSystem:
+    def load(path: str | os.PathLike[str], /, *, backends: Iterable[Any] = ()) -> QuantumSystem:
         """The quantum system of a system file, as ``as_dict`` writes one: JSON with
         its format (``cudaq-pulse.system/1``), its quantum system (a
         registered name, or every value inline), layout, calibration,
         measurement run, control system and program clock, each as data, and
         the gates' definitions (``mlir_definitions``) in a file of format
-        ``cudaq-pulse.system/2``. A file
+        ``cudaq-pulse.system/2``. A controller that holds a backend object
+        with a ``backend_id`` is written as ``{"name": ..., "id": ...}`` in a
+        file of format ``cudaq-pulse.system/3``, and *backends* gives the
+        objects back: the one of that name and ``backend_id`` (a file that
+        names one not given is refused, naming it). A file
         with problems raises ``QuantumSystemDefinitionError`` listing all of them,
         each with its path in the file, its line and its column; ``python -m
         cudaq_pulse.doctor --system FILE`` runs the same checks."""
@@ -803,13 +818,13 @@ class QuantumSystem:
                 f"QuantumSystem.load takes the path of a system file, got {type(path).__name__}"
                 + hint
             )
-        return _from_file(path)
+        return _with_backends(backends, _from_file, path)
 
     @staticmethod
-    def from_dict(data: Mapping[str, Any], /) -> QuantumSystem:
+    def from_dict(data: Mapping[str, Any], /, *, backends: Iterable[Any] = ()) -> QuantumSystem:
         """The quantum system of a system file's data, as ``as_dict`` returns it or
-        ``json.load`` reads it; see ``load``."""
-        return _from_data(data)
+        ``json.load`` reads it; see ``load``, and its *backends*."""
+        return _with_backends(backends, _from_data, data)
 
     if TYPE_CHECKING:
         # Read from the quantum system's description by __getattr__.
@@ -1130,7 +1145,12 @@ def _target(spec: Any, problems: list[Problem], key: str = "name") -> _Descripti
 
 # *layout* as carrier indices, checked against *target* when it is known.
 def _layout(
-    layout: Any, target: _Description | None, name: str, problems: list[Problem]
+    layout: Any,
+    target: _Description | None,
+    name: str,
+    problems: list[Problem],
+    *,
+    rejected_qudit_indices: Set[int] = frozenset(),
 ) -> tuple[int, ...] | None:
     if isinstance(layout, (str, bytes)) or not isinstance(layout, Sequence):
         problems.append(
@@ -1156,7 +1176,7 @@ def _layout(
             )
             continue
         carrier: int = index(entry)
-        if known is not None and carrier not in known:
+        if known is not None and carrier not in known and carrier not in rejected_qudit_indices:
             problems.append(
                 Problem(
                     f"carrier {carrier} is not in quantum system {name!r} (it has "
@@ -1319,6 +1339,7 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
     if built:
         spec = None
     control = config.get("control_system")
+    rejected_qudit_indices: Set[int] = frozenset()
     # A quantum system by name or built from keywords, without a format or a
     # control system, needs none of the system file machinery.
     if described is not None and control is None:
@@ -1326,13 +1347,17 @@ def _checked(config: Mapping[str, Any], source: str, problems: list[Problem]) ->
     elif "format" in config or built or control is not None:
         from ._system import _config_systems
 
-        target, control = _config_systems(config, source, problems, described)
+        target, control, rejected_qudit_indices = _config_systems(
+            config, source, problems, described
+        )
     else:
         target = _target(spec, problems)
     name = spec if isinstance(spec, str) else getattr(target, "name", "")
     layout = config.get("layout")
     if layout is not None:
-        layout = _layout(layout, target, name, problems)
+        layout = _layout(
+            layout, target, name, problems, rejected_qudit_indices=rejected_qudit_indices
+        )
     calibration = _calibration(config, problems)
     clock_ghz = config.get("clock_ghz")
     if clock_ghz is not None or (control is not None and control._needs_clock):
@@ -1494,6 +1519,21 @@ def quantum_system(
     the process quantum system, named by ``CUDAQ_PULSE_QUANTUM_SYSTEM`` (``python -m
     cudaq_pulse --quantum-system NAME`` sets it); without one it raises
     ``NoProcessQuantumSystemError``.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        surface = pulse.quantum_system("transmon_surface17")
+        lattice = pulse.quantum_system("transmon_lattice:4")
+        single = pulse.quantum_system(name="single", qudits={0: surface.physical_qudits[0]})
+
+        @pulse.kernel
+        def excite(q):
+            drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
+
+        for system in (surface, lattice, single):
+            program = excite.lower(system.qudits[0])
 
     ``quantum_system(name="chip", qudits={0: PhysicalQudit(...), ...})`` builds
     one: ``qudits`` are its ``PhysicalQudit`` carriers by index, ``couplings``
@@ -1763,6 +1803,30 @@ def _unknown_target(name: str) -> None:
 
 
 # ``QuantumSystem.from_dict``: the quantum system of a system file's data.
+def _with_backends(
+    backends: Iterable[Any], read: Callable[[Any], QuantumSystem], given: Any
+) -> QuantumSystem:
+    """``read(given)`` with *backends* the objects a file's controllers may
+    name by {"name", "id"} (``_system._Reader.backend``)."""
+    if isinstance(backends, (str, bytes)) or not isinstance(backends, Iterable):
+        raise InvalidTypeError(f"backends is a list of backend objects, got {backends!r}")
+    objects = tuple(backends)
+    if not objects:
+        return read(given)
+    for backend in objects:
+        if not isinstance(getattr(backend, "name", None), str):
+            raise InvalidTypeError(
+                f"backends holds backend objects (with a str name), got {backend!r}"
+            )
+    from ._system import _GIVEN_BACKENDS
+
+    token = _GIVEN_BACKENDS.set(objects)
+    try:
+        return read(given)
+    finally:
+        _GIVEN_BACKENDS.reset(token)
+
+
 def _from_data(data: Any) -> QuantumSystem:
     if not isinstance(data, Mapping):
         raise InvalidTypeError(f"quantum system data must be a mapping, got {type(data).__name__}")

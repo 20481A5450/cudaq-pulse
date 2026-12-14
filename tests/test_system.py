@@ -1220,6 +1220,103 @@ def test_a_system_file_refuses_an_unknown_component_kind_or_field():
     assert "did you mean 'amplitude_scale_rad_per_ns'" in message
 
 
+def _qudit_key_example():
+    system = pulse.quantum_system(
+        name="x",
+        qudits={
+            i: PhysicalQudit(i, (5.0 + i / 10) * 1e9, 30.0, 20.0, anharmonicity_hz=-3e8)
+            for i in (0, 1)
+        },
+    )
+    return json.loads(json.dumps(system.as_dict()))
+
+
+@pytest.mark.level1
+def test_a_system_file_reports_a_misspelled_qudit_key_once():
+    data = _qudit_key_example()
+    qudit = data["qudits"][0]
+    qudit["t1_uss"] = qudit.pop("t1_us")
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_uss"]
+    assert "did you mean 't1_us'" in found.value.problems[0].fix
+
+
+@pytest.mark.level1
+def test_a_system_file_reports_a_missing_qudit_key_once():
+    data = _qudit_key_example()
+    del data["qudits"][0]["t1_us"]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+    assert "is missing" in found.value.problems[0].message
+    assert "microseconds" in found.value.problems[0].fix
+
+
+def _coupled_key_example():
+    from cudaq_pulse.quantum_systems import ResidualZZ
+
+    system = pulse.quantum_system(
+        name="pair",
+        qudits={
+            i: PhysicalQudit(i, (5.0 + i / 10) * 1e9, 30.0, 20.0, anharmonicity_hz=-3e8)
+            for i in (0, 1)
+        },
+        couplings=[Coupling((0, 1), 3e6)],
+        residual_zz=[ResidualZZ((0, 1), 50e3)],
+    )
+    return json.loads(json.dumps(system.as_dict()))
+
+
+@pytest.mark.level1
+def test_a_missing_qudit_key_is_not_reported_again_for_its_couplings():
+    data = _coupled_key_example()
+    del data["qudits"][0]["t1_us"]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+    assert str(found.value).startswith("1 problem in the quantum system data:")
+
+
+@pytest.mark.level1
+def test_a_missing_qudit_key_is_not_reported_again_for_its_lines():
+    system = pulse.quantum_system(
+        name="wired",
+        qudits={
+            i: PhysicalQudit(i, (5.0 + i / 10) * 1e9, 30.0, 20.0, anharmonicity_hz=-3e8)
+            for i in (0, 1)
+        },
+        control_system=ControlSystem(controllers=[Controller(drive_lines=[0, 1])]),
+    )
+    data = json.loads(json.dumps(system.as_dict()))
+    del data["qudits"][0]["t1_us"]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+
+
+@pytest.mark.level1
+def test_a_coupling_of_a_qudit_the_file_never_declares_is_still_reported():
+    data = _coupled_key_example()
+    del data["qudits"][0]["t1_us"]
+    data["couplings"][0]["qudits"] = [1, 7]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    problems = found.value.problems
+    assert [p.path for p in problems] == ["qudits[0].t1_us", "couplings[0].qudits[1]"]
+    assert problems[1].value == 7 and "7 is not a qudit" in problems[1].message
+
+
 def test_line_delays_and_a_reference_clock_round_trip_through_the_system_file():
     a, b = _two_boxes()
     a = dataclasses.replace(a, drive_lines=[DriveLine(0, delay_ns=1.5), *a.drive_lines[1:]])
@@ -1288,7 +1385,7 @@ def test_a_system_file_reports_every_problem_with_its_line(tmp_path):
 def test_a_newer_system_file_format_is_refused():
     with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
         pulse.QuantumSystem.from_dict(
-            {"format": "cudaq-pulse.system/3", "name": TRANSMON_SURFACE17}
+            {"format": "cudaq-pulse.system/4", "name": TRANSMON_SURFACE17}
         )
     with pytest.raises(QuantumSystemDefinitionError, match="not a system file format"):
         pulse.QuantumSystem.from_dict({"format": "something/1", "name": TRANSMON_SURFACE17})
@@ -1520,3 +1617,38 @@ def test_a_system_file_names_a_model_it_cannot_hold():
     )
     with pytest.raises(InvalidValueError, match="Custom is none of them"):
         target.as_dict()
+
+
+def test_controller_and_control_system_repr_omit_defaults_and_keep_equality_and_pickling():
+    c = Controller(drive_lines=[DriveLine(0)], readout_lines=[ReadoutLine(0)])
+    cs = ControlSystem(controllers=[c])
+    assert len(repr(c)) < 200
+    assert len(repr(cs)) < 200
+    scope = {
+        "Controller": Controller,
+        "ControlSystem": ControlSystem,
+        "DriveLine": DriveLine,
+        "ReadoutLine": ReadoutLine,
+    }
+    assert eval(repr(c), scope) == c  # noqa: S307
+    assert eval(repr(cs), scope) == cs  # noqa: S307
+    assert hash(eval(repr(c), scope)) == hash(c)  # noqa: S307
+    assert pickle.loads(pickle.dumps(c)) == c
+    assert pickle.loads(pickle.dumps(cs)) == cs
+
+    c_det = Controller(detectors={0: 1}, clock_ghz=2.0)
+    assert eval(repr(c_det), scope) == c_det  # noqa: S307
+    assert pickle.loads(pickle.dumps(c_det)) == c_det
+
+
+@pytest.mark.level3
+def test_controller_and_control_system_repr_exact_text():
+    assert repr(Controller()) == "Controller()"
+    assert repr(ControlSystem()) == "ControlSystem()"
+    c = Controller(drive_lines=[DriveLine(0)], readout_lines=[ReadoutLine(0)])
+    assert repr(c) == "Controller(drive_lines=(DriveLine(0),), readout_lines=(ReadoutLine(0),))"
+    cs = ControlSystem(controllers=[c], max_concurrent_drives=2)
+    assert (
+        repr(cs) == "ControlSystem(controllers=(Controller(drive_lines=(DriveLine(0),), "
+        "readout_lines=(ReadoutLine(0),)),), max_concurrent_drives=2)"
+    )

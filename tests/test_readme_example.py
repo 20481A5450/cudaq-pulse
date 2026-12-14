@@ -89,7 +89,8 @@ def test_the_hello_world_blocks_run_and_print_what_the_pages_show():
     # Getting Started compiles the kernel and prints its schedule; the
     # simulation page defines the same kernel again and simulates it. They
     # run in one namespace, one page after the other, and each output block
-    # is what the block before it prints.
+    # is what the block before it prints: one on each page, and the four of
+    # the simulation page's section on maps.
     namespace: dict = {"__name__": "getting_started_hello_world"}
     checked = 0
     for page in (_GETTING_STARTED, _SIMULATION):
@@ -102,4 +103,4 @@ def test_the_hello_world_blocks_run_and_print_what_the_pages_show():
             if shown is not None:
                 assert printed.getvalue().rstrip("\n").splitlines() == shown, page.name
                 checked += 1
-    assert checked == 2, f"{checked} output blocks were checked, expected 2"
+    assert checked == 6, f"{checked} output blocks were checked, expected 6"

@@ -214,6 +214,11 @@ def _passes(passes: Sequence[str]) -> tuple[Pass, ...]:
         )
     members = []
     for name in passes:
+        if not isinstance(name, str):
+            raise InvalidTypeError(
+                f"compile(passes=) takes pass names as str or Pass, got {type(name).__name__} "
+                f"{name!r}"
+            )
         try:
             members.append(Pass(name))
         except ValueError:
@@ -304,6 +309,60 @@ _NO_DELAYS: Mapping[tuple[str, int], float] = MappingProxyType({})
 _NO_LINKS: Mapping[int | str, Link] = MappingProxyType({})
 
 
+# Whether a backend of this process says when results are ready
+# (result_ready_cycles): until one does, a call scheduled again asks no
+# backend, and its schedule runs as it would without them (_ask_backends).
+_ANY_BACKENDS = False
+_ASK_LOCK = threading.Lock()
+
+
+def _ask_backends() -> None:
+    """From now on, a call scheduled again (``_concrete``) is asked of its
+    controllers' backends when results are ready: each class's ``_concrete``
+    becomes one that asks, so that a process whose backends never say runs
+    the plain one. Once only, whichever threads get here at once."""
+    global _ANY_BACKENDS
+    with _ASK_LOCK:
+        if _ANY_BACKENDS:
+            return
+        _wrap_concrete()
+        _ANY_BACKENDS = True
+
+
+def _wrap_concrete() -> None:
+    from . import _programs
+
+    plain: Any = ScheduledKernel
+    plain._concrete = _asking(plain._concrete, lambda k: k.options.schedule_args())
+    general = _asking(
+        _programs._concrete_general, lambda k: _programs._schedule_args(k.options, k.clocks)
+    )
+    classes: tuple[Any, ...] = (
+        _programs._ClockedLowered,
+        _programs._Placed,
+        _programs._CheckedPerCall,
+    )
+    for cls in classes:
+        cls._concrete = general
+
+
+def _asking(
+    concrete: Callable[[Any], Any], schedule_args: Callable[[Any], Any]
+) -> Callable[[Any], Any]:
+    """*concrete*, and then, for a call it scheduled again, the backends of
+    the call's controllers asked when results are ready."""
+
+    def asking(kernel: Any) -> Any:
+        fresh = kernel._concrete_module is None
+        module = concrete(kernel)
+        if fresh and module is not kernel._module and kernel.options.machine._backends:
+            _results_ready(kernel, module, schedule_args(kernel), concrete=True)
+            module = kernel._concrete_module
+        return module
+
+    return asking
+
+
 @dataclass(frozen=True)
 class _MachineModel:
     """What compiling for a ``ControlSystem`` (``ControlSystem._machine``)
@@ -338,6 +397,9 @@ class _MachineModel:
     # program is held to them only then (load, _check_controller).
     _longest = False
     _counts_instructions = False
+    # Whether a controller names a backend: only then is a backend looked
+    # for that says when results are ready (_result_ready.hooks).
+    _backends = False
     if TYPE_CHECKING:
         # The drives and readouts the rcp schedules play at once: the limits
         # given, else _RCP_DRIVES and _RCP_READOUTS. Not fields, as _bare.
@@ -403,6 +465,8 @@ class _MachineModel:
                 object.__setattr__(self, "_longest", True)
             if controller.max_instructions is not None or controller._programs:
                 object.__setattr__(self, "_counts_instructions", True)
+            if controller.backend is not None:
+                object.__setattr__(self, "_backends", True)
         if isinstance(self.links, _Links):
             # Another model's links, as dataclasses.replace passes them: by
             # id, with their names beside them.
@@ -662,6 +726,15 @@ class CompileMetrics:
     #: The name of the quantum system the kernel was compiled for.
     quantum_system: str = ""
 
+    def __repr__(self) -> str:
+        ops = "1 op" if self.op_count == 1 else f"{self.op_count} ops"
+        target = f" on {self.quantum_system}" if self.quantum_system else ""
+        return (
+            f"<CompileMetrics {ops}{target}, {self.total_ms:.2f} ms: "
+            f"trace {self.trace_ms:.2f}, ffi {self.ffi_ms:.2f}, "
+            f"passes {self.passes_ms:.2f}, schedule {self.schedule_ms:.2f}>"
+        )
+
 
 @dataclass(frozen=True)
 class CompileOptions:
@@ -715,6 +788,14 @@ class CompileOptions:
                 f"Unknown schedule policy {schedule!r}.{hint} "
                 f"Choose from: {', '.join(sorted(_VALID_SCHEDULES))}"
             )
+        for option, flag in (
+            ("flatten_schedules", flatten_schedules),
+            ("unit_warnings", unit_warnings),
+        ):
+            if not isinstance(flag, bool):
+                raise InvalidTypeError(
+                    f"compile({option}=) takes a bool, got {type(flag).__name__} {flag!r}"
+                )
         passes = DEFAULT_PASSES if passes is None else _passes(passes)
         if control_system is None:
             machine = _DEFAULT_MACHINE
@@ -749,7 +830,7 @@ class CompileOptions:
             schedule,
             passes,
             machine,
-            bool(flatten_schedules),
+            flatten_schedules,
             resolve_unroll_threshold(unroll_threshold),
         )
         if unit_warnings:
@@ -896,6 +977,20 @@ class ScheduledKernel:
     with them once they recur, so exporting or lowering the same call again
     does not build it again; values seen once keep nothing. The latest few
     are kept per module, fewer for a large one.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def excite(q):
+            drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
+
+        q = pulse.quantum_system("transmon_surface17").qudits[0]
+        program = excite.lower(q)
+        print(program.schedule)
+        print(program.metrics.op_count)
+        print(program.export_to_controller()["events"])
     """
 
     __slots__ = (
@@ -923,7 +1018,8 @@ class ScheduledKernel:
         "__weakref__",
         # A program split into the programs its controller runs one after
         # another (``programs``): them, and the cycle each starts at in this
-        # one; unset for a program that is not split.
+        # one; unset for a program that is not split (a copy takes it apart
+        # from the other slots: _named_values._NOT_COPIED).
         "_programs",
         # What a loaded module was loaded from (``load``'s arguments, or
         # their ``_load._Read`` with the state its rebinds share); unset for
@@ -1245,20 +1341,14 @@ class ScheduledKernel:
         simulated and printed as any) that starts at cycle 0. Program k
         plays what this one plays from its cycle ``program_starts[k]``;
         the controller waits ``Shot.program_gap`` between them."""
-        try:
-            pieces: tuple[ScheduledKernel, ...] = self._programs[0]
-        except AttributeError:
-            return (self,)
-        return pieces
+        split = getattr(self, "_programs", None)
+        return (self,) if split is None else split[0]
 
     @property
     def program_starts(self) -> tuple[int, ...]:
         """The cycle of this program each of ``programs`` starts at."""
-        try:
-            starts: tuple[int, ...] = self._programs[1]
-        except AttributeError:
-            return (0,)
-        return starts
+        split = getattr(self, "_programs", None)
+        return (0,) if split is None else split[1]
 
     @property
     def duration(self) -> Time:
@@ -1771,6 +1861,12 @@ def _rejected_literal(
         return located
     if arms:
         located = _different_lines(message, finder.labels)
+    elif finder.written is not None:
+        from .kernel._shape_errors import sigma_message
+
+        written = sigma_message(message, finder.written)
+        if written is not message:
+            located = CompilationError(written, code="wrong_argument")
     if finder.frames:
         frames, heading = finder.frames, None
     elif finder.host_frames:
@@ -2278,6 +2374,8 @@ def _build(
         role.every = qudits
         role.program_id = role.identify(buf, name, parameters, target, options)
     if not plain:
+        if scheduled and machine._backends:
+            _results_ready(lowered, lowered._module, schedule_args)
         try:
             lowered = _check_controller(lowered)
         except CompilationError as error:
@@ -2450,6 +2548,8 @@ def _clocked_builder(
             builder.wait_grids = []
     if controller is not None:
         builder.sample_rate = _clocks.sample_rate(controller, target.clock_ghz)
+        if controller.coupling_lines:
+            _coupling_rates(builder, (controller,), (builder.sample_rate,), target.clock_ghz)
         if controller.max_program_duration is not None:
             builder.limit_cycles(
                 max(1, math.floor(controller.max_program_duration * target.clock_ghz + 1e-9))
@@ -2466,7 +2566,41 @@ def _clocked_builder(
                 None if (owner := owners.get((role, qudit))) is None else rates[owner]
             )
             builder.tracer = MixedRates
+        if any(c.coupling_lines for c in system.controllers):
+            _coupling_rates(builder, system.controllers, rates, target.clock_ghz)
     return clocks
+
+
+def _coupling_rates(builder: Any, controllers: Any, rates: Any, program_ghz: float) -> None:
+    """Where a coupling line of *controllers* (whose lines run at *rates*)
+    states a sample rate of its own (``CouplingLine.sample_rate_ghz``), or
+    the controllers run at different ones: give *builder* each coupling
+    line's rate, by the qudits it reaches, and the tracer that makes a
+    waveform's samples again for the line that drives it."""
+    from . import _clocks
+
+    found: dict[tuple[int, ...], tuple[int, int] | None] = {}
+    differ = builder.sample_rate_of is not None
+    for controller, rate in zip(controllers, rates, strict=True):
+        for line in controller.coupling_lines:
+            own = rate
+            if line.sample_rate_ghz is not None:
+                try:
+                    n, d = _clocks.made_for(line.sample_rate_ghz, program_ghz)
+                except ValueError:
+                    # get_coupling_line refuses it, naming the line.
+                    continue
+                own = None if n == d else (n, d)
+            differ = differ or own != rate
+            found[line.qudits] = own
+    if differ:
+        # Read with getattr (kernel/_coupling.py, kernel/_durations.py): a
+        # builder has it only here, the sample rate of each coupling line.
+        builder.coupling_rates = found
+        if builder.tracer is None:
+            from .kernel._mixed_rates import MixedRates
+
+            builder.tracer = MixedRates
 
 
 # Give *module* its control system (``pulse.control_system``): the
@@ -2768,6 +2902,37 @@ def _over_concurrency(lowered: ScheduledKernel) -> tuple[Sequence[str], bool]:
     return found, exact
 
 
+# *kernel*'s schedule *module* (its own, or with *concrete* a call's),
+# with each branch on a readout placed once the readout's result is ready
+# as its controller's backend says (``_result_ready``). A program that
+# cannot be exported yet (float values or runtime qudits not bound) is
+# asked when a call binds them.
+def _results_ready(
+    kernel: ScheduledKernel, module: Any, schedule_args: Any, concrete: bool = False
+) -> None:
+    from ._result_ready import hooks, settled
+
+    asked = hooks(kernel)
+    if not asked:
+        return
+    if not _ANY_BACKENDS:
+        _ask_backends()
+    if kernel.parameters or (kernel._role is not None and kernel._unbound()):
+        return
+
+    def use(found: Any) -> None:
+        if concrete:
+            kernel._concrete_module = found
+        else:
+            kernel._module = found
+            kernel._concrete_module = None
+        kernel._text = None
+        if hasattr(kernel, "_export_parts"):
+            del kernel._export_parts
+
+    use(settled(kernel, module, schedule_args, use, asked))
+
+
 # *lowered*, checked against its controller limits and the lanes of its
 # control system: those it exceeds whatever its float values fail now, and
 # when some values may exceed others, each call's values are checked when
@@ -2903,6 +3068,8 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     result.classical = lowered.classical
     result.runtime_selects = lowered.runtime_selects
     result._reused_trace = True
+    if options.machine._backends:
+        _results_ready(result, result._module, schedule_args)
     try:
         if options.schedule not in _PLACED_BY_LIMITS:
             checked = _check_controller(result)
@@ -3053,6 +3220,20 @@ def compile[**P](
     with new values never recompile. Parameters of any other type (qudits,
     ints) shape the program; each distinct value, on each quantum system, is
     compiled on first use and kept for the life of the compiled object.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def rabi(q, amplitude: float):
+            drive(get_drive_line(q), square(40 * pulse.ns, amplitude))
+
+        qs = pulse.quantum_system("transmon_surface17")
+        q = qs.qudits[0]
+        sweep = pulse.compile(rabi, quantum_system=qs, schedule="asap")
+        program = sweep.lower(q, 0.3)
+        print(sweep.cache_info())
 
     Parameters
     ----------

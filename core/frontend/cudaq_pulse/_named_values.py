@@ -194,10 +194,19 @@ class _LoadedChecked(_CheckedPerCall):
 # It leaves out what a program keeps for itself between calls
 # (``_pickling._KEPT``), what a program fresh from load never holds or keeps
 # elsewhere (``_arity``, set by a generic module's first bind;
-# ``_loaded_from``, which a program given values keeps in ``_reload``), and
-# the slots that are not attributes to copy (``__weakref__``, ``__dict__``).
+# ``_loaded_from``, which a program given values keeps in ``_reload``), the
+# programs a split program runs as (``_programs``, unset unless it is split:
+# a copy takes it apart, ``copy_programs``), and the slots that are not
+# attributes to copy (``__weakref__``, ``__dict__``).
 _COPIED: dict[type, tuple[str, ...]] = {}
-_NOT_COPIED = frozenset({"_arity", "_loaded_from", "__weakref__", "__dict__"})
+_NOT_COPIED = frozenset({"_arity", "_loaded_from", "_programs", "__weakref__", "__dict__"})
+
+
+def copy_programs(program: ScheduledKernel, copy: Any) -> None:
+    """Give *copy* the programs *program* was split into, if it was."""
+    split = getattr(program, "_programs", None)
+    if split is not None:
+        copy._programs = split
 
 
 def _copied(cls: type) -> tuple[str, ...]:
@@ -243,6 +252,7 @@ def loaded(
             setattr(generic, name, getattr(program, name))
         except AttributeError:
             pass
+    copy_programs(program, generic)
     generic._fixed = {name: number for name, number in given.items() if name not in kept}
     generic._reload = read
     if not kept:
