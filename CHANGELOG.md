@@ -2096,6 +2096,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`Link` and `Processor` print only what is not a default.** A `Link` with
+  one field set printed all seven, and a `Processor` with two fields set
+  printed all fifteen, again inside every `controller.usage(...)`. A `Link`
+  now reads `Link(fixed_ns=4)` and a `Processor`
+  `Processor(links=('controller',), clock_ghz=0.25)`: the fields whose value
+  differs from the default (or from what the field's `default_factory`
+  makes), in field order, and for a `Processor` always `links`. It is built
+  from the dataclass fields when called, as the `Controller` and
+  `ControlSystem` reprs are, so a field added later is covered, and
+  `eval(repr(x)) == x` holds where the fields' own reprs allow. Equality,
+  hashing and pickling are unchanged (#892).
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.
@@ -3059,6 +3070,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   raise an `InvalidTypeError` (still a `TypeError`) that names the decorator
   and the fix, or the unknown option, the closest option name and the
   options there are (#780).
+- **Every option of the benchmark scripts has a help line and shows its
+  default.** `--help` of the scripts under `benchmarks/classical/`,
+  `benchmarks/compiler/` and `benchmarks/simulation/` says what each option
+  sets and what its default is, and the description of `classical_calls.py` is
+  a whole sentence instead of stopping mid-sentence.
+  `tests/test_benchmark_scripts.py` checks this for every script (#903).
 
 ### Fixed
 
@@ -3072,6 +3089,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and how many it got; a value that is neither an expression nor a number is
   an `InvalidTypeError`.
 
+- **The `cudaq_pulse.classical.loop` module example waits the nanoseconds
+  it stores.** It kept `wait_ns=2000.0` and passed the reader's answer to
+  `wait()` as clock cycles, a 1 µs wait at 2 GHz. It now multiplies the
+  answer by `pulse.ns`, as the user guide's closed loop does.
 - **A waveform on a coupling line is sampled at the line's own rate.** A
   `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
   0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
