@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import pickle
 import re
 import textwrap
 import typing
@@ -436,6 +437,52 @@ def test_link_validation():
     for bad in ({"fixed_ns": "4"}, {"slots": "64"}, {"slot_bytes": None}, {"feedback_ns": True}):
         with pytest.raises(pulse.InvalidTypeError):
             Link(**bad)
+
+
+LINK_FIELDS = [
+    {},
+    {"fixed_ns": 4},
+    {"fixed_ns": 50, "bytes_per_ns": 1, "feedback_ns": 100},
+    {"slots": 8, "slot_bytes": 2048},
+    {"per_controller": True},
+    {"fixed_ns": 2.5, "bytes_per_ns": 0.5, "feedback_ns": 7.25, "slots": 1, "slot_bytes": 25},
+]
+
+
+@pytest.mark.parametrize("fields", LINK_FIELDS, ids=lambda fields: ",".join(fields) or "defaults")
+def test_a_links_repr_and_pickle_give_the_same_link_back(fields):
+    link = Link(**fields)
+    for same in (eval(repr(link), {"Link": Link}), pickle.loads(pickle.dumps(link))):
+        assert same == link and hash(same) == hash(link) and repr(same) == repr(link)
+
+
+def test_a_link_equals_and_hashes_by_its_fields_not_its_repr():
+    assert Link(fixed_ns=0) == Link() and hash(Link(fixed_ns=0)) == hash(Link())
+    assert Link(fixed_ns=4) != Link(fixed_ns=5) and Link(fixed_ns=4) != Link()
+    assert {Link(slots=64): 1}[Link()] == 1
+
+
+def test_a_link_with_controllers_names_them_in_its_repr():
+    box = pulse.Controller(model="vendor.fpga")
+    link = Link(controllers=[box], per_controller=True)
+    assert repr(link).startswith("Link(controllers=(Controller(") and repr(link).endswith(
+        "), per_controller=True)"
+    )
+    assert pickle.loads(pickle.dumps(link)) == link
+
+
+@pytest.mark.level3
+def test_the_repr_of_a_link_names_only_the_fields_that_are_not_defaults():
+    assert repr(Link()) == "Link()"
+    assert repr(Link(fixed_ns=4)) == "Link(fixed_ns=4)"
+    assert repr(Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)) == (
+        "Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)"
+    )
+    # In field order, whatever the order the keywords were given in.
+    assert repr(Link(per_controller=True, slots=8)) == "Link(slots=8, per_controller=True)"
+    # A field given its default is not named, and a time is its ns.
+    assert repr(Link(slots=64, fixed_ns=0.0, controllers=None)) == "Link()"
+    assert repr(Link(fixed_ns=100 * pulse.ns)) == "Link(fixed_ns=100.0)"
 
 
 # ── Calling outside a kernel ─────────────────────────────────────────────────
