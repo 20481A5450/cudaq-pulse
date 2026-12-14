@@ -34,6 +34,7 @@ import math
 import cudaq_pulse as pulse
 import numpy as np
 from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
+from cudaq_pulse.quantum_systems.tuning import FluxTuning
 
 # [end imports]
 # [start constants]
@@ -85,7 +86,8 @@ system = pulse.quantum_system("transmon_surface17").replace(mlir_definitions={"c
 system = pulse.QuantumSystem.from_dict(system.as_dict())  # as a system file keeps it
 aux, data = system.physical_qudits[AUX], system.physical_qudits[DATA]
 cz_slot = system.coupling(system.qudits[AUX], system.qudits[DATA]).get_calibration(pulse.gates.CZ)
-interaction_hz = cz_slot.interaction_frequency_hz
+assert cz_slot.interaction_frequency_hz is not None  # the chip's calibrated CZ states it
+interaction_hz: float = cz_slot.interaction_frequency_hz
 for qudit in (aux, data):
     print(f"{qudit.label} idles at {qudit.frequency_hz / 1e9:.3f} GHz")
 print(f"{aux.label}-{data.label}: interaction at {interaction_hz / 1e9:.3f} GHz")
@@ -97,7 +99,11 @@ print(f"program clock {system.clock_ghz} GHz; gates kept: {sorted(system.mlir_de
 # the auxiliary's that puts its 1-2 transition there, less a calibrated
 # offset that closes the swap at the plateaus' length.
 PARK_OFFSET_HZ = -1.125e6
-amplitude = float(data.tuning.amplitude_for(interaction_hz))
+# Both qudits carry a flux tuning in the shipped calibration.
+assert isinstance(aux.tuning, FluxTuning) and isinstance(data.tuning, FluxTuning)
+aux_tuning: FluxTuning = aux.tuning
+data_tuning: FluxTuning = data.tuning
+amplitude = float(data_tuning.amplitude_for(interaction_hz))
 
 
 def park_for(offset_hz: float) -> float:
@@ -105,14 +111,14 @@ def park_for(offset_hz: float) -> float:
     from the interaction frequency."""
     park = 0.0
     for _ in range(4):
-        _, anharmonicity = aux.tuning(park)
-        park = float(aux.tuning.amplitude_for(interaction_hz + offset_hz - anharmonicity))
+        _, anharmonicity = aux_tuning(park)
+        park = float(aux_tuning.amplitude_for(interaction_hz + offset_hz - anharmonicity))
     return park
 
 
 park = park_for(PARK_OFFSET_HZ)
 print(f"data {amplitude:+.4f} flux quanta, auxiliary {park:+.4f} flux quanta")
-print(f"auxiliary 1-2 transition at {sum(aux.tuning(park)) / 1e9:.4f} GHz")
+print(f"auxiliary 1-2 transition at {sum(aux_tuning(park)) / 1e9:.4f} GHz")
 # [end amplitudes]
 
 # [start values]
