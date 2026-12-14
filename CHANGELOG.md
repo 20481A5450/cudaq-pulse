@@ -2102,6 +2102,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A controller description reports every problem at once, each at its
+  key and line.** A bad value stopped the reading at the first one, without
+  its key or line, and only once every key was right, so a file with three
+  mistakes took three rounds to fix. `pulse.controller("path.toml", ...)`
+  now lists every unknown key and every bad value together, from the top of
+  the file down, each at its key and line (`min_idle_cycles: cannot be
+  negative, got -4`), and an unknown capability at its own line in
+  `supports` (`supports[3]`). A system file's controllers do the same, at
+  paths such as `control_system.controllers[0].min_idle_cycles`. The checks
+  of a `Controller`'s fields are one table that the constructor runs to its
+  first error and the two readers run to the end, so `Controller(...)`
+  raises the error it raised before, for the same first mistake. A key that
+  follows a blank line is located at its own line, not the blank one (#968).
 - **`Link` and `Processor` print only what is not a default.** A `Link` with
   one field set printed all seven, and a `Processor` with two fields set
   printed all fifteen, again inside every `controller.usage(...)`. A `Link`
