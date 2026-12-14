@@ -3062,6 +3062,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`controller.evaluate_expression` refuses a malformed leaf or term with
+  the documented error.** An answer leaf without `"result"`, a readout,
+  answer or result index that is not an int, or a term with the wrong number
+  of operands for its op (one for `add`, two for `select`) raised
+  `KeyError`, `TypeError` or `ValueError` from inside the evaluator, and a
+  readout index of `'0'` was reported as event `0`. Each is now an
+  `InvalidValueError` naming the leaf or the op, how many operands it takes
+  and how many it got; a value that is neither an expression nor a number is
+  an `InvalidTypeError`.
+
 - **A waveform on a coupling line is sampled at the line's own rate.** A
   `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
   0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
