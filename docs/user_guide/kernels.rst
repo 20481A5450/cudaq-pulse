@@ -244,7 +244,11 @@ A loop whose induction variable is never read, like the one above, is
 captured once as a structured ``scf.for`` in the kernel IR, so the IR size
 does not depend on the trip count, unless it is small: when the trip count
 times the number of calls in the body is at most the unroll threshold, the
-loop is unrolled while tracing (see below). Loops that read the induction variable,
+loop is unrolled while tracing (see below). A loop of no rounds, such as
+``range(0)``, is no loop at any threshold: its body is not traced, nothing
+of it is in the program, and every name the body binds holds after it what
+it held before it (an ``else:`` block of the loop runs, as in Python).
+Loops that read the induction variable,
 or that carry Python state from one iteration to the next, are unrolled
 exactly at trace time. A name the body binds before reading it, such as an
 inner loop's variable, carries nothing, even if the kernel used the name
@@ -438,7 +442,7 @@ read as if a compiler had made them.
 
 **The unroll threshold** is ``pulse.compile(k, unroll_threshold=n)``, else
 ``@pulse.kernel(unroll_threshold=n)``, else 8. It is a non-negative ``int``;
-0 never unrolls, so every such loop stays rolled. Both forms are the same program: without passes their
+0 never unrolls, so every such loop of one round or more stays rolled. Both forms are the same program: without passes their
 schedules are identical, and with the default passes ``fuse_pulses`` may merge
 back-to-back pulses of the unrolled form, with the same evolution. A kernel
 or compiled kernel keeps the threshold it was given; compile it again for
@@ -483,8 +487,10 @@ program lasts to the end of its last operation on the controller's lines,
 so operations that play at the same time on different lines count once,
 and a scheduled program longer than the limit is a ``CompilationError``
 that gives its length. A wait whose length a float sets counts at the
-length each call gives it; a call whose values make the scheduled program
-longer is a ``ValueError`` when it binds them. A wait whose length is known
+length each call gives it, as does a waveform's; a call whose values make
+the scheduled program longer is an ``InvalidValueError`` (a ``ValueError``)
+where the call is scheduled, in the words a compile with those lengths
+gives. A wait whose length is known
 only when the program runs (an answer of a classical call) is scheduled at
 its lowest length and counts at its highest, once for each time it runs,
 for the lines it holds back: those a ``sync`` or a value ties to it. A line
@@ -585,7 +591,11 @@ The number is one value the measurement selects. On a quantum system that takes 
 at run time (an amplitude, a phase or a frequency), every op given it, or a
 waveform made from it, reads that value. Otherwise, and always for a
 duration or a waveform's shape, each such op runs in each branch with that
-branch's value, as if it were written in both. No quantum system takes a selected
+branch's value, as if it were written in both.
+A classical call given the value takes its answer in each branch too,
+with the ops after it up to the last that uses the answer; an op written
+between them that does not use the call runs once, before the branch.
+No quantum system takes a selected
 value at run time yet. Either way the op waits for the measurement, and
 the program schedules and simulates the same. A name assigned in only one branch, with no value
 before the ``if``, has none after it: reading it raises a
@@ -769,10 +779,11 @@ Besides the control flow above, a kernel body may use:
 
 A ``float`` argument stays a runtime parameter, compiled once for every
 value, through ``+``, ``-``, ``*``, ``/`` and negation, including as the length
-of a ``wait`` (see :ref:`wait-lengths`). Any other use that needs its value
-while tracing, such as ``abs``, ``min``, ``math.sin``, ``//``, a comparison,
-a ``range`` bound or a waveform duration, makes it static, so each new value
-compiles the kernel again. The first such use warns once per kernel and
+of a ``wait`` or of a waveform (see :ref:`wait-lengths` and
+:ref:`waveform-lengths`). Any other use that needs its value while tracing,
+such as ``abs``, ``min``, ``math.sin``, ``//``, a comparison, a ``range``
+bound or the length of a ``custom`` waveform, makes it static, so each new
+value compiles the kernel again. The first such use warns once per kernel and
 argument with a ``cudaq_pulse.PulseWarning`` (also a ``RuntimeWarning``)
 that names the argument, the operation and the kernel line, and suggests
 computing the value on the host, annotating the argument as ``int``, or
@@ -828,9 +839,18 @@ runtime parameters, so a sweep over a delay compiles once:
   length: ``sync``, ALAP and ASAP placement, loops, branches and called
   kernels see the rounded length, and other lines are not held back by the
   wait. ``lower()`` only binds the values; the schedule, ``mlir()`` and the
-  simulation of a call come from the module with them bound and scheduled
-  again, which takes tens of microseconds, not a compile: such a call is
-  ``rescheduled``.
+  simulation of a call come from the module scheduled again with its
+  lengths, which takes tens of microseconds, not a compile: such a call is
+  ``rescheduled``. Its other values (amplitudes, phases, frequencies) never
+  change what the program holds -- its ops, its lines and its times depend
+  on the kernel's code and its lengths only (a value that could fold an op
+  away is put in once the program is scheduled): two drives whose amplitudes come out equal stay
+  two, and a phase change by 0 stays a change. The module scheduled for a
+  call's lengths is kept once a second call comes with them, for the latest
+  64 lengths (fewer for a large program): a later call with them that changes only other values takes
+  it and is not scheduled again; what
+  needs its values (an export, ``mlir()``, a simulation) puts them into the
+  kept module. A waveform's length is kept the same way.
 - ``wait(line, length, bounds=(lowest, highest))`` bounds the length, in
   cycles or as times; ``highest`` may be ``None``, and without ``bounds`` the length
   only has to be non-negative. A call whose length is not finite, is
@@ -845,6 +865,63 @@ runtime parameters, so a sweep over a delay compiles once:
   A literal or static length is not rounded: it must be an ``int`` or a
   time that is a whole number of cycles (see :ref:`durations`), and
   ``bounds`` checks it while tracing.
+
+.. _waveform-lengths:
+
+Waveform lengths
+~~~~~~~~~~~~~~~~
+
+A waveform whose length is computed from ``float`` arguments keeps them
+runtime parameters too: ``square``, ``gaussian``, ``drag``, ``cosine``,
+``tanh_ramp`` and ``gaussian_square`` (its length and its flat top). A sweep
+over a pulse's length compiles once, and each new length only schedules the
+program again, as a wait's does:
+
+.. code-block:: python
+
+   @pulse.kernel
+   def flux_step(q, length: float, amplitude: float):
+       d = get_drive_line(q)
+       c = get_coupling_line(q)
+       drive(d, drag(40, 0.3, 10, 0.0))
+       sync(d, c)
+       drive(c, square(length * pulse.ns, amplitude))
+       sync(d, c)
+       drive(d, drag(40, 0.3, 10, 0.0))
+
+   call = pulse.compile(flux_step).lower(q, 60.0, 0.1)
+   longer = call.rebind({"length": 68.0})
+   print([(e.start_cycles, e.duration_cycles) for e in longer.schedule])
+
+.. code-block:: text
+
+   [(0, 40), (40, 136), (176, 40)]
+
+- The call's program is the program of the kernel with that length written
+  in: the same schedule, export and simulation, under every schedule policy,
+  with loops kept as loops, pulses in the arms of an ``if`` on a
+  measurement and line delays. Under the limits of a control system each
+  call's program is checked against them with the call's values, as a
+  wait's is: ``lower``, ``rebind`` and ``generic.bind`` refuse the same
+  calls, with an error that names the limit.
+- Each call checks the length as a compile with it would: a whole number of
+  clock cycles (``60.25 * pulse.ns`` is 120.5 cycles at 2 GHz and is
+  refused), at least 1 cycle and at most 2**53; for ``gaussian_square``, a
+  flat top shorter than the length by an even number of cycles, so that its
+  two edges are equal. A call's length is computed in floats, so a length
+  within 1e-9 of a cycle of a whole number of cycles (and, past a million
+  cycles, within the float's own rounding) is that number, where a compile
+  with the length written in converts it exactly. A call that breaks one
+  raises ``InvalidValueError`` naming the kernel, the waveform and the
+  value, before anything runs.
+- A length that needs more than arithmetic (``length // 2``,
+  ``int(length)``) still makes the parameter static, with the warning; so
+  does the length of ``custom``, whose samples are made while tracing.
+- Under ``replace_idle``, whose idle windows are read from a schedule, and
+  on a controller that spaces the updates of its buses (``space_updates``),
+  whose compile spaces the schedule it makes, a float that sets a
+  waveform's length is static as before: each new value compiles the kernel
+  again, with the warning.
 
 A float argument of a call is a number: a NaN given to ``k(...)``,
 ``lower(...)`` or ``bind(...)`` raises ``InvalidValueError`` (a

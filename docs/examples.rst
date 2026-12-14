@@ -154,6 +154,12 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       Source: :example:`29_waveform_envelopes.py <29_waveform_envelopes.py>`
 
+   .. grid-item-card:: ``33_drag_and_custom_readout.py``
+
+      A DRAG x90 built from ``derivative()`` with the operators on waveforms, simulated with three levels: a pi/2 turn that leaves less in level 2 than without DRAG; and a readout built from ``probe()`` and an ``acquire()`` window with I and Q weights and a threshold, as a backend reads them from ``ScheduledKernel.detail()``
+
+      Source: :example:`33_drag_and_custom_readout.py <33_drag_and_custom_readout.py>`
+
    .. grid-item-card:: ``transmon/transmon_surface17_multiplexed_readout.py``
 
       One readout feedline shared by the four X-check ancillas: the tones it plays at once, and each readout's tone slot in the controller export
@@ -165,6 +171,12 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
       A drive line that limits how fast its output may change, as a laser's modulator does: a square pulse refused at compile time, naming the line, the step and the limit, and a Gaussian of the same area kept
 
       Source: :example:`neutral_atom/drive_line_slew.py <neutral_atom/drive_line_slew.py>`
+
+   .. grid-item-card:: ``neutral_atom/control_electronics.py``
+
+      The control electronics of an atom array as lines of one controller: the global Rydberg laser as a broadcast line, a deflector's spots as lines of their atoms, moving tweezers as a move line, the camera as one readout line, the schedule they execute and what a backend reads
+
+      Source: :example:`neutral_atom/control_electronics.py <neutral_atom/control_electronics.py>`
 
 See also :doc:`user_guide/control_systems`,
 :doc:`user_guide/writing_backends`, and
@@ -240,6 +252,12 @@ For people who tune up and characterize qubits. Run first:
 
       Source: :example:`26_drift_following.py <26_drift_following.py>`
 
+   .. grid-item-card:: ``transmon/transmon_surface17_flux_cz.py``
+
+      A flux CZ of one ``transmon_surface17`` pair as one calibration definition: a net-zero pulse on the data qubit's coupling line and a park on the auxiliary's, called by name from a shot; its phase corrections, its simulated error as a CZ, and a sweep of its named values with ``rebind``
+
+      Source: :example:`transmon/transmon_surface17_flux_cz.py <transmon/transmon_surface17_flux_cz.py>`
+
 Examples 24 to 26 send compiled programs between processes, which works
 because programs pickle; their worker processes use the ``spawn`` start
 method.
@@ -270,6 +288,12 @@ decoders and estimators. Run first: ``08_readout_and_branching.py``.
       Timeline of one error correction cycle from the 17-qubit lattice and CZ schedule
 
       Source: :example:`transmon/transmon_surface17_surface_code_cycle.py <transmon/transmon_surface17_surface_code_cycle.py>`
+
+   .. grid-item-card:: ``transmon/transmon_surface17_memory_gadgets.py``
+
+      A distance-3 surface-code memory experiment as three pulse gadgets; the number of rounds is a parameter
+
+      Source: :example:`transmon/transmon_surface17_memory_gadgets.py <transmon/transmon_surface17_memory_gadgets.py>`
 
    .. grid-item-card:: ``27_realtime_decoding.py``
 
@@ -342,6 +366,12 @@ For people who run programs without control electronics. Run first:
 
       Source: :example:`transmon/transmon_surface17_full_pipeline.py <transmon/transmon_surface17_full_pipeline.py>`
 
+   .. grid-item-card:: ``33_driven_oscillator_with_loss.py``
+
+      A linear mode of many levels (``OscillatorModel``) driven on resonance while it loses photons: its photon number and level populations against the closed form, and how many levels it needs
+
+      Source: :example:`33_driven_oscillator_with_loss.py <33_driven_oscillator_with_loss.py>`
+
    .. grid-item-card:: ``cat/storage_mode_displacement.py``
 
       A storage mode of 30 levels driven into a coherent state, and its photon number read out
@@ -365,6 +395,12 @@ For people who run programs without control electronics. Run first:
       The photon-number parity of even and odd cats read through an ancilla, and ``X`` as a phase change of the storage tone
 
       Source: :example:`cat/photon_number_parity.py <cat/photon_number_parity.py>`
+
+   .. grid-item-card:: ``cat/stabilized_cat.py``
+
+      A cat held by the pump and the buffer drive on the shipped ``cat_chain:1``, its code states, the same hold with the buffer left out, and ``pump_fill`` holding a waiting cat of ``cat_chain:2``
+
+      Source: :example:`cat/stabilized_cat.py <cat/stabilized_cat.py>`
 
    .. grid-item-card:: ``neutral_atom/transition_carriers.py``
 
@@ -394,8 +430,9 @@ The four ``cat/`` examples are the parts of the cat-qubit target that run
 today, a storage mode and its ancilla under ``OscillatorModel``; each
 checks its results against closed forms or numpy, and
 :doc:`targets/cat_qubits/tutorials/storage_mode` walks through them.
-The four ``neutral_atom/`` examples here and
-``neutral_atom/drive_line_slew.py`` are the parts of the neutral-atom target
+The four ``neutral_atom/`` examples here,
+``neutral_atom/drive_line_slew.py`` and
+``neutral_atom/control_electronics.py`` are the parts of the neutral-atom target
 that run today; :doc:`targets/neutral_atoms/target` walks through them.
 Each target's page lists its examples too: :doc:`targets/transmons/index`,
 :doc:`targets/cat_qubits/index` and :doc:`targets/neutral_atoms/index`.

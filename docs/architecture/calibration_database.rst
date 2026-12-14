@@ -24,6 +24,14 @@ with the native step that makes callees from them (below), with a drive
 line and a readout line for each of its qudits, and against the program
 clock its schedule counts in. A definition that fails is refused by its
 path in the file, ``calibrations.definitions.<name>``.
+``QuantumSystem.replace(mlir_definitions=...)`` gives a quantum system its
+definitions from Python and checks them the same way. A definition given as
+a ``@pulse.kernel`` is first compiled on that quantum system: its module,
+whose runtime qudits and float values are the function's arguments, goes
+through one native step, ``definition_of_kernel``, which names the function
+after the gate, makes the measurements the kernel returns its results, and
+keeps of the module's attributes only its program clock and the names of
+its values. The system keeps that text, as it keeps a text given.
 
 The quantum system keeps the texts, by name, in ``mlir_definitions``. They
 are part of what the system is: two systems with different definitions are

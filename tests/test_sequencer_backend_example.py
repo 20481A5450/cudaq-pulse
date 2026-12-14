@@ -127,6 +127,31 @@ def test_two_steps_at_once_on_a_channel_are_refused(example):
         example.lower(program, timestep=4)
 
 
+@pulse.kernel
+def _spot_then_laser(a, b):
+    spot = get_drive_line(a, line="spot0")
+    laser = get_drive_line(a, b, line="laser")
+    drive(spot, gaussian(800, 1.0, 100))
+    sync(spot, laser)
+    drive(laser, gaussian(800, 1.0, 100))
+
+
+def test_two_lines_of_one_role_on_one_qudit_are_refused(example):
+    from cudaq_pulse.controller import DriveLine
+
+    box = pulse.Controller(
+        clock_ghz=1.0,
+        cycles_per_timestep=4,
+        drive_lines=[DriveLine(range(2), broadcast=True, name="laser"), DriveLine(0, name="spot0")],
+    )
+    system = pulse.quantum_system("atom_array:2").replace(
+        control_system=pulse.ControlSystem(controllers=[box])
+    )
+    exported = _spot_then_laser.lower(*system.qudits[0:2]).export_to_controller()
+    with pytest.raises(IncompatibleBackendError, match="second drive line of qudit 0"):
+        example.read_program(exported)
+
+
 @pulse.classical(link="controller", max_latency_ns=100)
 def _pick_wait(outcome: pulse.Bits) -> float:
     return 400.0 if outcome[0] else 80.0

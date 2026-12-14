@@ -34,6 +34,7 @@ from typing import Any
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem
+from cudaq_pulse._native._cudaq_pulse_native import PulseModule
 from cudaq_pulse.kernel._bytecode_normalize import _decode
 from cudaq_pulse.kernel._emitter import PulseIREmitter
 from cudaq_pulse.kernel._unroll import DEFAULT_UNROLL_THRESHOLD
@@ -339,7 +340,9 @@ def test_drives_on_waveforms_scaled_from_each_other_are_scheduled_in_linear_time
 ):
     # A scaled waveform lasts what the one it scales lasts. Following the
     # scales back for every drive, each time a pass asks, is the square of
-    # the drives: 64 times the time for 8 times the drives.
+    # the drives: 64 times the time for 8 times the drives. CPU time on one
+    # thread: the wall-clock time of a pool of threads on a loaded machine
+    # stretched 8 times the drives to 27 times the time.
     opt = shutil.which("cudaq-pulse-opt", path=str(_BUILD_BIN)) or shutil.which("cudaq-pulse-opt")
     if opt is None:
         missing("cudaq-pulse-opt", "cudaq-pulse-opt is not built or on PATH")
@@ -348,12 +351,8 @@ def test_drives_on_waveforms_scaled_from_each_other_are_scheduled_in_linear_time
         module = tmp_path / f"scaled_chain_{n}.mlir"
         module.write_text(_scaled_chain(n))
         out = tmp_path / f"scheduled_{n}.mlir"
-        command = [opt, f"--pulse-schedule-{schedule}", str(module), "-o", str(out)]
-
-        def run(command=command):
-            subprocess.run(command, capture_output=True, check=True, timeout=300)
-
-        seconds[n] = _best(run, min_reps=3, budget_s=0.0)
+        command = [opt, "--mlir-disable-threading", f"--pulse-schedule-{schedule}"]
+        seconds[n] = _child_cpu_seconds([*command, str(module), "-o", str(out)])
         starts = [int(s) for s in re.findall(r"start_cycles = (\d+)", out.read_text())]
         assert starts == [40 * i for i in range(n)]
     assert seconds[16000] < seconds[2000] * 8 * TOLERANCE, seconds
@@ -1399,7 +1398,7 @@ def test_a_wait_length_sweep_compiles_once(monkeypatch):
 
 
 @pytest.mark.scaling
-def test_exporting_a_call_again_does_not_specialize_again():
+def test_exporting_a_call_again_does_not_specialize_again(monkeypatch):
     @pulse.kernel
     def pulses(q, amp: float):
         d = get_drive_line(q)
@@ -1407,20 +1406,42 @@ def test_exporting_a_call_again_does_not_specialize_again():
             drive(d, gaussian(40, amp, 10.0))
             shift_phase(d.tone, 0.1)
 
+    # Every specialization goes through PulseModule.specialize (or
+    # specialize_placed), which keeps the module it builds once the same
+    # values come a second time and returns that module from then on. A
+    # module it returns that no earlier call returned is one it built: the
+    # modules are counted rather than the exports timed, so a loaded runner
+    # can't fail this.
     compiled = pulse.compile(pulses, unroll_threshold=100_000)
-    values = iter(1e-3 * k for k in range(1, 10**6))
-    seconds = cpu_seconds_each(
-        {
-            "new": lambda: compiled.lower(Q[0], next(values)).export_to_controller(),
-            "again": lambda: compiled.lower(Q[0], 0.5).export_to_controller(),
-        },
-        repeats=20,
-        run_s=0.125,
-    )
-    new, again = seconds["new"], seconds["again"]
+    returned: list[object] = []
+
+    def kept(method: Callable[..., object]) -> Callable[..., object]:
+        def call(*args: object, **kwargs: object) -> object:
+            module = method(*args, **kwargs)
+            returned.append(module)
+            return module
+
+        return call
+
+    def built(amp: float) -> int:
+        before = len(returned)
+        compiled.lower(Q[0], amp).export_to_controller()
+        made = 0
+        for i in range(before, len(returned)):
+            made += all(returned[i] is not earlier for earlier in returned[:i])
+        return made
+
+    for name in ("specialize", "specialize_placed"):
+        monkeypatch.setattr(PulseModule, name, kept(getattr(PulseModule, name)))
+    exports = {"new": [built(0.1), built(0.2)], "again": [built(0.5) for _ in range(4)]}
+    monkeypatch.undo()
+
+    # Each export of new values specializes once, which shows the count sees
+    # it; once 0.5 has come twice its module is kept, and its later exports
+    # build none.
+    assert exports["new"] == [1, 1], exports
+    assert exports["again"][2:] == [0, 0], exports
     assert compiled.lower(Q[0], 0.5)._concrete() is compiled.lower(Q[0], 0.5)._concrete()
-    # Specializing is most of an export of new values: about 3x the time.
-    assert again < new / 1.5, (again, new)
 
 
 @pytest.mark.scaling
@@ -2223,6 +2244,78 @@ def test_a_function_that_holds_a_coupling_line_loads_in_linear_time():
     _assert_linear("load of coupling rounds", {n: loading(n) for n in (250, 2000)}, 16)
 
 
+def _calls_on_two_lines(calls: int, callees: int = 10) -> str:
+    """A function of two qudits that makes *calls* calls of *callees*
+    timed definitions, each on a line and its tone, by turns on qudit 0's
+    drive line and on qudit 1's."""
+    line = "!pulse.drive_line, !pulse.tone"
+    definitions = "".join(
+        f"  func.func private @f{i}(%d: !pulse.drive_line, %t: !pulse.tone) -> ({line})"
+        f" attributes {{pulse.length_cycles = {40 + i} : i64,"
+        f" pulse.schedule_state = #pulse.schedule_state<timed>}} {{\n"
+        f"    %n = arith.constant {40 + i} : i64\n"
+        f"    %amp = arith.constant 0.1 : f64\n"
+        f"    %zero = arith.constant 0.0 : f64\n"
+        f"    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform\n"
+        f"    %d1, %t1 = pulse.drive %d, %w, %t <{{duration_cycles = {40 + i} : i64,"
+        f" start_cycles = 0 : i64}}> : !pulse.drive_line, !pulse.waveform, !pulse.tone"
+        f" -> {line}\n"
+        f"    return %d1, %t1 : {line}\n  }}\n"
+        for i in range(callees)
+    )
+    calling = []
+    for k in range(calls):
+        side, n = "ab"[k % 2], k // 2
+        calling.append(
+            f"    %{side}d{n + 1}, %{side}t{n + 1} = pulse.call @f{k % callees}"
+            f"(%{side}d{n}, %{side}t{n}) : ({line}) -> ({line})\n"
+        )
+    body = "".join(calling)
+    return (
+        "module {\n" + definitions + "  func.func @main(%qa: !pulse.qudit, %qb: !pulse.qudit) {\n"
+        f"    %ad0, %at0 = pulse.get_drive_line %qa : (!pulse.qudit) -> ({line})\n"
+        f"    %bd0, %bt0 = pulse.get_drive_line %qb : (!pulse.qudit) -> ({line})\n"
+        + body
+        + "    return\n  }\n}\n"
+    )
+
+
+@pytest.mark.scaling
+def test_many_calls_load_on_delayed_lines_as_on_undelayed_ones():
+    # A call's footprint is as played on its own lines, so it is measured
+    # again for each delays of the lines a call is given, once: here twice
+    # per definition, on qudit 0's delayed line and on qudit 1's. Measured
+    # at every call whenever any line had a delay, the calls loaded many
+    # times slower on a delayed control system than on one without, and
+    # the more so the more calls.
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    def system(drive_ns: float, readout_ns: float) -> ControlSystem:
+        box = Controller(
+            drive_lines=[DriveLine(0, delay_ns=drive_ns), 1, 2, 3],
+            readout_lines=[0, 1, 2, ReadoutLine(3, delay_ns=readout_ns)],
+        )
+        return ControlSystem(controllers=[box])
+
+    text = _calls_on_two_lines(3200)
+
+    def loading(drive_ns: float, readout_ns: float) -> Callable[[], Any]:
+        machine = system(drive_ns, readout_ns)
+        return lambda: pulse.load(
+            text, entry="main", qudits=[Q[0], Q[1]], schedule="asap", control_system=machine
+        )
+
+    loads = {
+        "undelayed": loading(0.0, 0.0),
+        "a called line delayed": loading(3.5, 0.0),
+        "an unused line delayed": loading(0.0, 2.5),
+    }
+    assert "pulse.call" not in loads["a called line delayed"]().mlir()
+    seconds = cpu_seconds_each(loads, run_s=0.25)
+    for name in ("a called line delayed", "an unused line delayed"):
+        assert seconds[name] < seconds["undelayed"] * TOLERANCE, (name, seconds)
+
+
 @pytest.mark.scaling
 @pytest.mark.parametrize("program", ["line_tone", "own_tone", "coupling_line", "kept_loops"])
 def test_changes_of_a_tone_no_drive_plays_with_are_scheduled_in_linear_time(program):
@@ -2453,10 +2546,10 @@ def test_callees_of_many_definitions_are_made_in_linear_time(tmp_path):
     # lookup that walked the module for each would take the square of the
     # definitions. The time the pass adds to reading and printing the module,
     # on one thread, is compared at 2,000 and at 32,000 definitions: 16 times
-    # the definitions, about 17 times the time in one table, and hundreds of
-    # times with a walk for each lookup. On one thread, so that the CPU time
-    # of a pool of threads, which grows with the machine and its load, does
-    # not hide it.
+    # the definitions, 17 to 35 times the time in one table (35 on shared CI
+    # runners), and hundreds of times with a walk for each lookup. On one
+    # thread, so that the CPU time of a pool of threads, which grows with the
+    # machine and its load, does not hide it.
     opt = shutil.which("cudaq-pulse-opt", path=str(_BUILD_BIN)) or shutil.which("cudaq-pulse-opt")
     if opt is None:
         missing("cudaq-pulse-opt", "cudaq-pulse-opt is not built or on PATH")
@@ -2470,7 +2563,7 @@ def test_callees_of_many_definitions_are_made_in_linear_time(tmp_path):
         assert out.read_text().count("func.func private @g") == 2 * n
         read = _child_cpu_seconds([*one, "-o", str(tmp_path / f"read_{n}.mlir")])
         added[n] = max(made - read, 0.0)
-    assert added[32000] < max(added[2000], 0.01) * 32, added
+    assert added[32000] < max(added[2000], 0.01) * 16 * TOLERANCE, added
 
 
 def _calls_of_functions(n: int) -> str:

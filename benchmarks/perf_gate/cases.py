@@ -22,13 +22,16 @@ run ``reps`` times. ``tools/perf-gate.py`` runs this file in three modes:
 
 Caches are handled the same way in every run: ``first_compile`` is the first
 compile in the process (the MLIR context, lazy imports and the interpreter's
-specializations are created in it); every other case runs its operation at
+specializations are created in it), and ``first_idle_replacement``, measured
+last, a small job's first idle replacement (the modules and classes it loads
+and makes, its first traces of a fill); every other case runs its operation at
 least ``STEADY_WARMUP`` times (and at least its ``warmup``) before it is
 measured, so it measures the steady state: CPython 3.12 specializes an
 instruction again only after 52 misses. So that a case's count does not
 depend on the cases run before it, the package's counters are moved past
-the small ints first (``_steady_counters``) and the allocator's free
-memory is settled before each case (``_settle_heap``).
+the small ints first (``_steady_counters``) and the free memory of both
+allocators, glibc's and CPython's small-object allocator, is settled before
+each case (``_settle_heap``).
 The cyclic garbage collector is run before each case and is off while it is
 measured, so where a collection falls does not move counts between cases.
 """
@@ -51,6 +54,44 @@ _ROOT = Path(__file__).resolve().parents[2]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
+
+def _pymalloc(library: str) -> Any:
+    """The marks library (marks.c), loaded to call its pymalloc functions
+    with the GIL held (ctypes.PyDLL), when this interpreter allocates small
+    objects with pymalloc's 64-bit layout, not handing them to the system
+    allocator under Valgrind (WITH_VALGRIND); None otherwise."""
+    import ctypes
+    import os
+    import sysconfig
+
+    config = sysconfig.get_config_var
+    if (
+        config("WITH_PYMALLOC") != 1
+        or config("Py_GIL_DISABLED")
+        or config("Py_DEBUG")
+        or sys.maxsize < 2**32
+        or config("WITH_VALGRIND")
+        or os.environ.get("PYTHONMALLOC")
+        or sys.flags.dev_mode
+    ):
+        return None
+    pymalloc = ctypes.PyDLL(library)
+    pymalloc.perf_gate_settle_pymalloc.restype = ctypes.c_int
+    pymalloc.perf_gate_release_pymalloc.restype = None
+    pymalloc.perf_gate_align_arenas.restype = None
+    return pymalloc
+
+
+def _align_arenas(library: str) -> None:
+    """Has pymalloc map its arenas on 1 MiB boundaries from here on (marks.c,
+    perf_gate_align_arenas), when it is in use (``_pymalloc``)."""
+    pymalloc = _pymalloc(library)
+    if pymalloc is not None:
+        pymalloc.perf_gate_align_arenas()
+
+
+if __name__ == "__main__" and "--measure" in sys.argv:
+    _align_arenas(sys.argv[sys.argv.index("--measure") + 1])
 
 # Starting states. Below Python, the instructions a case runs also depend on
 # state its own code does not decide: CPython's method cache is indexed by a
@@ -220,6 +261,14 @@ def _amplitude(q, amp: float):
     drive(d, gaussian(44, amp, 10.0))
 
 
+@pulse.kernel
+def _length_and_amplitude(q, tau: float, amp: float):
+    d = get_drive_line(q)
+    drive(d, gaussian(40, amp, 10.0))
+    wait(d, tau * pulse.ns)
+    drive(d, square(tau * pulse.ns, amp))
+
+
 def _tone_list(iteration_count: int) -> Any:
     # tests/kernel/ir_corpus.py: tone_list_loop.
     @pulse.kernel
@@ -348,6 +397,15 @@ def _specialize_amplitude() -> Op:
     compiled = pulse.compile(_amplitude, quantum_system=_DEVICE)
     compiled.lower(Q[0], 0.1)
     return lambda i: compiled.lower(Q[0], 0.01 * (i + 1)).mlir()
+
+
+def _specialize_length_and_amplitude() -> Op:
+    compiled = pulse.compile(_length_and_amplitude, quantum_system=_DEVICE)
+    compiled.lower(Q[0], 8.0, 0.1)
+    compiled.lower(Q[0], 12.0, 0.1)
+    # Two lengths in turn, each call with a new amplitude: a call takes the
+    # module kept for its lengths and puts its amplitude in.
+    return lambda i: compiled.lower(Q[0], 8.0 + 4.0 * (i % 2), 0.01 * (i + 1)).mlir()
 
 
 def _submit() -> Op:
@@ -560,6 +618,38 @@ def _load_calls_rcp() -> Op:
     return _load_calls("rcp", machine)
 
 
+# 4 qudits, 16 rounds: 116 calls, on lines of other delays.
+_DELAYED_ROUNDS = 16
+
+
+def _load_calls_delayed() -> Op:
+    # The drive lines of qudits 1 and 3 play late, by other delays: a
+    # call's footprint is as played on its own lines, measured once for each
+    # definition and each delays of the lines a call is given.
+    from cudaq_pulse.controller import DriveLine
+
+    system = _calibrated()
+    machine = ControlSystem(
+        controllers=[
+            Controller(
+                clock_ghz=_DEVICE.clock_ghz,
+                drive_lines=[0, DriveLine(1, delay_ns=2.0), 2, DriveLine(3, delay_ns=5.0)],
+                readout_lines=[0, 1, 2, 3],
+            )
+        ]
+    )
+    text = _shot(_SHOT_QUDITS, _DELAYED_ROUNDS)
+    qudits = system.qudits[:_SHOT_QUDITS]
+    return lambda i: pulse.load(
+        text,
+        entry="shot",
+        qudits=qudits,
+        control_system=machine,
+        schedule="asap",
+        values=_SHOT_VALUES,
+    )
+
+
 def _kept_loop(trips: int) -> str:
     """A loop of *trips* rounds, kept as a loop: a drive on qudit 0, a
     readout of qudit 1 after it, and a drive on qudit 0 if the readout's
@@ -611,6 +701,139 @@ def _rebind_amplitude() -> Op:
     return lambda i: program.rebind({"x_amplitude": 0.001 * (i + 1)})
 
 
+class _Walker:
+    """A backend as the walk's tree takes it: one that plays no coupling or
+    move line."""
+
+    name = "perf-gate-walker"
+
+
+def _tree_nodes(tree: Any) -> dict[str, int]:
+    def count(nodes: Any) -> int:
+        total = 0
+        for node in nodes:
+            total += 1
+            if node[0] == "for":
+                total += count(node[2])
+            elif node[0] == "if":
+                total += count(node[1]) + count(node[2])
+        return total
+
+    return {"tree_nodes": count(tree[1])}
+
+
+def _walk_tree_tone_changes() -> Op:
+    # 64 qudits, 40 rounds each written out of a drive, a frequency shift
+    # computed from a bound value and a phase shift by one: the tree reads
+    # each change's amount (2 * 2,560 of them).
+    @pulse.kernel
+    def rounds(qs, detuning: float, phase: float):
+        for q in qs:
+            d = get_drive_line(q)
+            for k in range(40):
+                drive(d, square(16, 0.1))
+                shift_frequency(d.tone, detuning * 0.5 + k)
+                shift_phase(d.tone, phase)
+                wait(d, 8)
+
+    from cudaq_pulse import backends
+
+    lowered = pulse.compile(rounds, quantum_system=_DEVICE).lower(Q[0:64], 1.0e6, 0.1)
+    walker = _Walker()
+    return lambda i: backends._program_tree(walker, lowered)
+
+
+def _cx(shape: float, cycles: int = 96) -> str:
+    """cx of the database with the square pulse's third number *shape*,
+    which changes what it plays and not when, and of *cycles*."""
+    return _CAL_CX.replace("arith.constant 0.0 : f64", f"arith.constant {shape!r} : f64").replace(
+        "96 : i64", f"{cycles} : i64"
+    )
+
+
+def _rebind_definitions_same_timing() -> Op:
+    program = _load_calls_asap()(0)
+    # A new cx in every repetition, of cx's timing: every call stays where
+    # it is, and the calls are written out again.
+    return lambda i: program.rebind_definitions({"cx": _cx(0.001 * (i + 1))})
+
+
+def _rebind_definitions_length() -> Op:
+    program = _load_calls_asap()(0)
+    # A new cx in every repetition, 8 or 16 cycles longer: the shot is
+    # scheduled again from the read of its module.
+    return lambda i: program.rebind_definitions({"cx": _cx(0.001 * (i + 1), 104 + 8 * (i % 2))})
+
+
+def _without_coupling_lines(unroll_threshold: int = 10**6) -> Op:
+    # A shot of 32 flux CZs, as cz of tests/test_load_coupling_definitions
+    # plays one: a pulse on the coupler of qudits 0 and 1 and one on qudit
+    # 0's own tuning line, each qudit's phase correction, and an x on each
+    # side. The case reads it as a backend that plays coupling lines does:
+    # the program without them, for its export. Built here, after every
+    # other case has run: the first coupling line of the process registers
+    # their ops in every context.
+    from cudaq_pulse import backends
+    from cudaq_pulse.controller import CouplingLine
+    from cudaq_pulse.quantum_systems import Coupling
+    from cudaq_pulse.quantum_systems.tuning import ExchangeControl, FluxTuning
+
+    control = ControlSystem(
+        controllers=[
+            Controller(drive_lines=[0, 1], readout_lines=[0, 1]).with_coupling_lines(
+                [CouplingLine((0, 1), delay_ns=1.5), CouplingLine(0), CouplingLine(1)]
+            )
+        ]
+    )
+    tuning = FluxTuning(ec_hz=1.65e8, ej_max_hz=2.6e10, asymmetry=0.47, idle_flux=0.0)
+    exchange = ExchangeControl(
+        unit="flux_quantum", amplitudes=(-0.4, 0.0, 0.4), exchange_hz=(9.0e6, 4.0e6, 9.0e6)
+    )
+    system = pulse.quantum_system(
+        name="perf-gate-flux",
+        qudits={
+            i: PhysicalQudit(i, f, 40.0, 20.0, anharmonicity_hz=-2e8, tuning=tuning)
+            for i, f in ((0, 4.6e9), (1, 4.4e9))
+        },
+        couplings=[Coupling((0, 1), 4.0e6, control=exchange)],
+        control_system=control,
+    )
+
+    @pulse.kernel
+    def flux_czs(a, b):
+        da, db = get_drive_line(a), get_drive_line(b)
+        cab, ca = get_coupling_line(a, b), get_coupling_line(a)
+        for _ in range(32):
+            drive(da, square(16, 0.1))
+            sync(da, db, cab, ca)
+            drive(cab, square(24, 0.3))
+            drive(ca, square(24, -0.2))
+            shift_phase(da.tone, -0.1)
+            shift_phase(db.tone, -0.2)
+            wait(da, 24)
+            wait(db, 24)
+            drive(db, square(16, 0.1))
+
+    program = pulse.compile(
+        flux_czs, quantum_system=system, control_system=control, unroll_threshold=unroll_threshold
+    ).lower(*system.qudits)
+    return lambda i: backends._without_coupling_lines(program)
+
+
+def _without_coupling_lines_rolled() -> Op:
+    # The same 32 rounds kept as a loop: the erase rebuilds its scf.for.
+    return _without_coupling_lines(0)
+
+
+def _twin_size(program: Any) -> dict[str, int]:
+    events = program.schedule
+    return {
+        "schedule_events": len(events),
+        "schedule_cycles": max(e.start_cycles + e.duration_cycles for e in events),
+        "lines": len(program.lines),
+    }
+
+
 def _workload(name: str) -> Callable[[], Op]:
     kernel, n = _WORKLOADS[name]
     return _compile(kernel, tuple(Q[i] for i in range(n)))
@@ -621,7 +844,60 @@ def _surface_d5() -> Op:
     return _compile(kernel, (Q[0:n],))()
 
 
-# The order is the order of measurement: first_compile must stay first.
+def _first_idle_replacement() -> Op:
+    # A small job as a script runs it once, in the process's first idle
+    # replacement: a two-qudit system with a calibrated X, a kernel that
+    # holds both qudits idle, compiled with a fill of X gates, lowered and
+    # exported. Everything is made in the operation, which is never warmed:
+    # it counts what the first such job loads and makes (the idle
+    # replacement's and the gates' modules, its options and windows) and
+    # its first traces of a fill. Measured last, so that it changes nothing
+    # the other cases see; what they loaded before it (the controller
+    # export's modules) it finds loaded.
+    from cudaq_pulse.quantum_systems import DragPulse
+
+    def job(i: int) -> object:
+        x = DragPulse(duration_ns=32.0, sigma_ns=8.0, beta_ns=0.0)
+        system = pulse.quantum_system(
+            name="perf-gate-idle",
+            qudits={
+                k: PhysicalQudit(k, 5.0e9 + 1.0e8 * k, 50.0, 30.0, calibrations={"x": x})
+                for k in range(2)
+            },
+        )
+
+        @pulse.kernel
+        def held(a, b, cycles: int):
+            da = get_drive_line(a)
+            db = get_drive_line(b)
+            r = get_readout_line(a)
+            sync(da, db, r)
+            wait(r, cycles)
+            sync(da, db, r)
+
+        length = round(x.duration_ns * system.clock_ghz)
+
+        @pulse.kernel
+        def flips(qudit, window: int):
+            line = get_drive_line(qudit)
+            flip = line.get_calibration(pulse.gates.X)
+            gap = (window - 4 * length) // 4
+            wait(line, gap // 2)
+            for _ in range(3):
+                drive(line, flip)
+                wait(line, gap)
+            drive(line, flip)
+            wait(line, window - 4 * length - 3 * gap - gap // 2)
+
+        rule = pulse.IdleReplacement(flips, threshold=8 * length, leading=True, trailing=True)
+        compiled = pulse.compile(held, quantum_system=system).replace_idle(rule)
+        return compiled.lower(system.qudits[0], system.qudits[1], 4000).export_to_controller()
+
+    return job
+
+
+# The order is the order of measurement: first_compile must stay first, and
+# first_idle_replacement last.
 CASES: tuple[Case, ...] = (
     Case(
         "first_compile",
@@ -695,6 +971,13 @@ CASES: tuple[Case, ...] = (
         sizes=_mlir_bytes,
     ),
     Case(
+        "specialize_length_and_amplitude",
+        "a call's MLIR text with a kept length and a new amplitude (two lengths in turn)",
+        _specialize_length_and_amplitude,
+        20,
+        sizes=_mlir_bytes,
+    ),
+    Case(
         "submit",
         "a classical function's submit().result() outside a kernel (1 bit + 5 floats)",
         _submit,
@@ -756,6 +1039,13 @@ CASES: tuple[Case, ...] = (
         sizes=_op_count,
     ),
     Case(
+        "load_calls_delayed",
+        "load a shot of 116 calls on drive lines of other delays (asap)",
+        _load_calls_delayed,
+        3,
+        sizes=_op_count,
+    ),
+    Case(
         "load_kept_loop",
         "load a loop of 1000 rounds kept as a loop, with a measured if (asap)",
         _load_kept_loop,
@@ -768,6 +1058,51 @@ CASES: tuple[Case, ...] = (
         _rebind_amplitude,
         200,
         sizes=_op_count,
+    ),
+    Case(
+        "walk_tree_tone_changes",
+        "the walk's tree of 64 qudits x 40 rounds, two bound tone changes a round",
+        _walk_tree_tone_changes,
+        3,
+        sizes=_tree_nodes,
+    ),
+    Case(
+        "first_idle_replacement",
+        "the first idle replacement in the process: a small job's system, kernels, "
+        "compile with a fill of calibrated X gates, lower and export",
+        _first_idle_replacement,
+        1,
+        0,
+        sizes=_event_count,
+    ),
+    Case(
+        "rebind_definitions_same_timing",
+        "rebind_definitions() of cx with another shape on the loaded shot (no schedule)",
+        _rebind_definitions_same_timing,
+        10,
+        sizes=_op_count,
+    ),
+    Case(
+        "rebind_definitions_length",
+        "rebind_definitions() of a longer cx on the loaded shot (scheduled again)",
+        _rebind_definitions_length,
+        5,
+        sizes=_op_count,
+    ),
+    # Last: the first cases with a coupling line (_without_coupling_lines).
+    Case(
+        "without_coupling_lines",
+        "backends._without_coupling_lines() of 32 flux CZs (a copy without their coupling lines)",
+        _without_coupling_lines,
+        20,
+        sizes=_twin_size,
+    ),
+    Case(
+        "without_coupling_lines_rolled",
+        "backends._without_coupling_lines() of 32 flux CZs kept as a loop of 32 rounds",
+        _without_coupling_lines_rolled,
+        20,
+        sizes=_twin_size,
     ),
 )
 
@@ -825,6 +1160,15 @@ SMALL_INTS = 257
 # case); merges the free chunks and gives back what it can (malloc_trim);
 # and has them sorted into their bins (one request larger than any cached
 # size), so that the case does not pay for what the cases before it freed.
+# CPython's small-object allocator (pymalloc) is settled after it, in the
+# measuring mode: every size class starts in one pool with one block in use
+# and the others free in address order, its other pools full (marks.c,
+# perf_gate_settle_pymalloc); and from before the package is imported, its
+# arenas are mapped on 1 MiB boundaries (perf_gate_align_arenas), so that a
+# free costs the same wherever its arena was mapped. Without them, a module
+# change that did no work in first_idle_replacement moved it by 0.3%:
+# _PyObject_Free and _PyObject_Realloc, called as often, cost about 4
+# instructions more per call from 9 of the 11 starting states, against 3.
 HEAP_CACHED_SIZES = 64  # glibc's tcache: chunks of 32 to 1040 bytes
 HEAP_CACHED_COUNT = 7  # its default count per size
 HEAP_SORT_REQUEST = 64 << 10  # above the cache, below the mmap threshold
@@ -832,31 +1176,41 @@ M_TRIM_THRESHOLD, M_MMAP_THRESHOLD = -1, -3  # mallopt's parameters
 HEAP_THRESHOLD = 128 << 10  # glibc's default for both
 
 
-def _settle_heap() -> Callable[[], None]:
+def _settle_heap(pymalloc: Any = None) -> Callable[[], None]:
+    """Settles glibc's heap and then, given the marks library (``_pymalloc``),
+    CPython's small-object allocator (marks.c), last, so that nothing the
+    settling allocates in Python is left in it. Returns what frees the
+    blocks they took, to call after the case."""
     import ctypes
 
     libc = ctypes.CDLL(None)
     trim = getattr(libc, "malloc_trim", None)
-    if trim is None:
-        return lambda: None
-    libc.malloc.restype = ctypes.c_void_p
-    libc.malloc.argtypes = [ctypes.c_size_t]
-    libc.free.argtypes = [ctypes.c_void_p]
-    libc.mallopt(M_TRIM_THRESHOLD, HEAP_THRESHOLD)
-    libc.mallopt(M_MMAP_THRESHOLD, HEAP_THRESHOLD)
-    # A request of 16 k + 8 bytes takes a chunk of 16 k + 16, cache size k.
-    held = [
-        libc.malloc(16 * k + 8)
-        for k in range(1, HEAP_CACHED_SIZES + 1)
-        for _ in range(HEAP_CACHED_COUNT)
-    ]
-    trim(0)
-    libc.free(libc.malloc(HEAP_SORT_REQUEST))
+    held = []
+    if trim is not None:
+        libc.malloc.restype = ctypes.c_void_p
+        libc.malloc.argtypes = [ctypes.c_size_t]
+        libc.free.argtypes = [ctypes.c_void_p]
+        libc.mallopt(M_TRIM_THRESHOLD, HEAP_THRESHOLD)
+        libc.mallopt(M_MMAP_THRESHOLD, HEAP_THRESHOLD)
+        # A request of 16 k + 8 bytes takes a chunk of 16 k + 16, cache size k.
+        held = [
+            libc.malloc(16 * k + 8)
+            for k in range(1, HEAP_CACHED_SIZES + 1)
+            for _ in range(HEAP_CACHED_COUNT)
+        ]
+        trim(0)
+        libc.free(libc.malloc(HEAP_SORT_REQUEST))
 
     def release() -> None:
+        if pymalloc is not None:
+            pymalloc.perf_gate_release_pymalloc()
         for pointer in held:
             libc.free(pointer)
 
+    if pymalloc is not None:
+        status = pymalloc.perf_gate_settle_pymalloc()
+        if status:
+            raise RuntimeError(f"perf_gate_settle_pymalloc failed ({status}): see marks.c")
     return release
 
 
@@ -873,11 +1227,30 @@ def _ready(case: Case, warmup: int) -> Op:
     """*case*'s operation, set up and warmed as both measuring modes run it:
     run at least *warmup* times (and at least its own warmup), with indices
     past the measured ones, so that a case of new values sees new ones.
-    first_compile, which measures the first compile, is never warmed."""
+    A case of warmup 0 (first_compile, first_idle_replacement), which
+    measures a first time, is never warmed."""
     op = case.setup()
     for i in range(max(case.warmup, warmup) if case.warmup else 0):
         op(case.reps + i)
     return op
+
+
+def _measured(case: Case, op: Op, pymalloc: Any, start: Any, stop: Any) -> None:
+    """Counts *case*'s repetitions between *start* and *stop* (marks.c),
+    from settled allocators. Between the end of the settling and *start*,
+    nothing is allocated or freed in the small-object allocator: the blocks
+    the settling of the case before took are freed (by its ``release``,
+    which goes with this call) before this one settles, and *start* is
+    bound before."""
+    gc.collect()
+    release = _settle_heap(pymalloc)
+    gc.disable()
+    start()
+    for i in range(case.reps):
+        op(i)
+    stop(case.name.encode())
+    gc.enable()
+    release()
 
 
 def _measure(library: str, only: set[str] | None, warmup: int = STEADY_WARMUP) -> dict[str, int]:
@@ -885,21 +1258,15 @@ def _measure(library: str, only: set[str] | None, warmup: int = STEADY_WARMUP) -
 
     marks = ctypes.CDLL(library)
     marks.perf_gate_stop.argtypes = [ctypes.c_char_p]
+    start, stop = marks.perf_gate_start, marks.perf_gate_stop
+    pymalloc = _pymalloc(library)
     _steady_counters()
     reps = {}
     for case in CASES:
         if only is not None and case.name not in only and case.name != "first_compile":
             continue
         op = _ready(case, warmup)
-        gc.collect()
-        release = _settle_heap()
-        gc.disable()
-        marks.perf_gate_start()
-        for i in range(case.reps):
-            op(i)
-        marks.perf_gate_stop(case.name.encode())
-        gc.enable()
-        release()
+        _measured(case, op, pymalloc, start, stop)
         reps[case.name] = case.reps
     return reps
 

@@ -244,7 +244,7 @@ def test_the_block_is_read_as_the_systems_definitions_and_written_back(system, p
     assert "calibrations" not in plain.as_dict()
     # A format newer than the block's is refused, as before.
     with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
-        pulse.QuantumSystem.from_dict(data | {"format": "cudaq-pulse.system/3"})
+        pulse.QuantumSystem.from_dict(data | {"format": "cudaq-pulse.system/4"})
 
 
 def test_systems_with_other_definitions_are_not_equal(system, plain):
@@ -510,6 +510,35 @@ def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_defi
         r"the definition",
     ):
         load(system, other, schedule="asap")
+    # A flux CZ, whose callee names the definition it was made of
+    # (pulse.made_from): the module's own @cz written as the callee is,
+    # without that mark, is the definition too.
+    from tests import test_load_coupling_definitions as cz
+
+    resolved = native.resolve_definitions(cz.calling().encode(), cz.DEFINITIONS).decode()
+    made = re.search(r"  func\.func private @cz\.\w+\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S)
+    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
+    own = re.sub(r"@cz\.\w+\(", "@cz(", made, count=1)
+    own = re.sub(r',? ?pulse\.made_from = "cz"', "", own)
+    assert "made_from" not in own
+    text = cz.calling().replace("  func.func @main", own + "  func.func @main", 1)
+    control = cz.control_system()
+    flux = cz.quantum_system(control)
+
+    def loaded(text):
+        return pulse.load(
+            text,
+            entry="main",
+            qudits=list(flux.qudits),
+            control_system=control,
+            schedule="asap",
+            values=cz.VALUES,
+        )
+
+    def rows(program):
+        return sorted((e.line, e.start_cycles, e.duration_cycles) for e in program.schedule)
+
+    assert rows(loaded(text)) == rows(loaded(cz.calling()))
 
 
 # A readout gate that gets only its qudit's readout line.
@@ -780,3 +809,38 @@ def test_a_drive_line_left_out_whose_order_cannot_be_kept_is_refused():
         r"plays on one of them: without the drive line the order cannot be kept",
     ):
         native.resolve_definitions(text.encode(), {"x": X, "mzp": played}, "shot", lines)
+
+
+# The readout gate as a probe of 64 cycles with one window, 8 cycles into
+# it and 16 long, whose measurement it returns.
+MZ_PROBE = MZ.replace(
+    "%r1, %rt1, %m = pulse.readout %r, %w, %rt, iq",
+    "%c8 = arith.constant 8 : i64\n    %c16 = arith.constant 16 : i64\n"
+    "    %one = arith.constant 1.0 : f64\n"
+    "    %wt = pulse.square %c16, %one, %zero : i64, f64, f64 -> !pulse.waveform\n"
+    "    %r1, %rt1, %p = pulse.probe %r, %w, %rt",
+).replace(
+    ": !r, !pulse.waveform, !t -> !r, !t, !pulse.measurement",
+    ": !r, !pulse.waveform, !t -> !r, !t, !pulse.probe\n"
+    "    %m = pulse.acquire %p, %c8, %wt, levels(%zero, %zero, %zero, %one, %zero, %zero)"
+    " : i64 -> !pulse.measurement",
+)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_branch_on_a_definitions_window_waits_for_the_window(plain, policy):
+    """A definition that returns an acquisition's measurement: the shot's
+    branch on it starts once the window ends, not when the call starts."""
+    probed = plain.replace(mlir_definitions={**DEFINITIONS, "mz": MZ_PROBE})
+    program = load(probed, SHOT, schedule=policy)
+    detail = program.detail()
+    ends = {
+        (w.index, w.probe.iteration): w.window_start_cycles + w.window_cycles
+        for w in detail.acquisitions
+    }
+    branched = [e for e in detail.events if getattr(e, "kind", None) == "drive" and e.conditions]
+    assert branched
+    for drive in branched:
+        (condition,) = drive.conditions
+        (measured,) = condition["measurements"]
+        assert drive.start_cycles >= ends[(measured, drive.iteration)]

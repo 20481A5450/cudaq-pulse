@@ -1341,6 +1341,27 @@ class _Options(TypedDict, total=False):
     name: str | None
 
 
+def _check_options(decorator: str, options: Mapping[str, Any]) -> None:
+    """Refuse the options of *decorator* (``@pulse.classical`` or
+    ``@pulse.classical.external``) that ``ClassicalFunction`` would refuse
+    with Python's message about its constructor: an option it does not have,
+    or no ``max_latency_ns``."""
+    known = tuple(_Options.__annotations__)
+    for key in options:
+        if key not in known:
+            close = _closest(key, known)
+            hint = f"; did you mean {close!r}?" if close else "."
+            raise InvalidTypeError(
+                f"{decorator} got an unknown option {key!r}{hint}"
+                f" Its options are {', '.join(known)}"
+            )
+    if "max_latency_ns" not in options:
+        raise InvalidTypeError(
+            f"{decorator} needs max_latency_ns, the latest its answer may arrive:"
+            f" write {decorator}(max_latency_ns=500)"
+        )
+
+
 @overload
 def function[**Q, T](
     implementation: Callable[Q, T], /, **options: Unpack[_Options]
@@ -1414,6 +1435,7 @@ def _declare(fn: Callable[..., Any], options: dict[str, Any]) -> ClassicalFuncti
             f"@pulse.classical takes a function defined with def, whose type hints say what it"
             f" takes and returns; got {fn!r}"
         )
+    _check_options("@pulse.classical", options)
     return ClassicalFunction(fn, **options)
 
 
@@ -1444,6 +1466,8 @@ def external[**Q, T](
     that calls it needs a handler for it.
     """
 
+    _check_options("@pulse.classical.external", options)
+
     def decorate(stub: Callable[Q, T]) -> ClassicalFunction[Q, T]:
         if not isinstance(stub, types.FunctionType):
             raise InvalidTypeError(
@@ -1473,6 +1497,29 @@ def random_index(
     value, each with probability 1/n; with shots each shot draws one.
     Emulation draws from its own seeded generator. Use it to pick a
     randomized-benchmarking gate per shot, branching on the index.
+
+    Example::
+
+        import math
+
+        import cudaq_pulse as pulse
+        from cudaq_pulse import classical
+
+        coin = classical.random_index(2)
+
+        @pulse.kernel
+        def maybe_flip(q):
+            if coin.submit().result() == 1:
+                drive(get_drive_line(q), square(20 * pulse.ns, math.pi / 20))
+
+        qs = pulse.quantum_system("transmon_surface17")
+        result = pulse.simulate(maybe_flip, qs.qudits[0])
+        print(len(result.branches), [round(b.probability, 3) for b in result.branches])
+        print([b.answers("random_index") for b in result.branches])
+
+    prints ``2 [0.5, 0.5]`` and ``[[0], [1]]``: one branch for each value,
+    each with probability 1/2. With ``shots_count=``, each shot draws one
+    value instead.
     """
     if isinstance(n, bool) or not isinstance(n, numbers.Integral):
         raise InvalidTypeError(f"random_index takes an int number of values, got {n!r}")

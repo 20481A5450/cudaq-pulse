@@ -23,7 +23,11 @@
 #include "mlir/Parser/Parser.h"
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -88,6 +92,17 @@ struct Scratch {
     if (coupled || simulation::named(text) || text.contains("coupling_line") ||
         text.contains("move_line")) [[unlikely]]
       pulse::registerCouplingLines(context);
+  }
+  /// Ready to read `text` again after it failed to parse: a text that names
+  /// a probe, an acquisition, a derivative or a complex number, in a context
+  /// that does not register them yet, is read again with them registered;
+  /// whether one is read again.
+  bool takes(llvm::StringRef text) {
+    if (pulse::holdsCouplingLines(context) ||
+        !pulse::namesRegisteredApart(text))
+      return false;
+    pulse::registerCouplingLines(context);
+    return true;
   }
   /// The errors emitted since the last call, and none kept.
   std::string taken() { return std::exchange(errors, std::string()); }
@@ -192,6 +207,11 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
     mlir::ParserConfig config(&scratch.context);
     auto module =
         mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
+    if (!module && scratch.takes(text)) [[unlikely]] {
+      scratch.taken();
+      module =
+          mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
+    }
     if (!module) {
       why = "is not a module of the Pulse dialect:" + scratch.taken();
       continue;
@@ -219,6 +239,83 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
       why = "makes a callee that does not verify:" + scratch.taken();
   }
   return found;
+}
+
+/// The definition `name` that the module a kernel compiles to, `text` (its
+/// runtime qudits and float values the function's arguments), makes: its one
+/// function, named `name`, returning the measurements of the readouts
+/// numbered `returned`, in that order, as the kernel returns them; of the
+/// module's attributes only its program clock and the names of its float
+/// values kept, and none on the arguments.
+std::string definitionOfKernel(const std::string &text, const std::string &name,
+                               const std::vector<int64_t> &returned) {
+  Scratch scratch;
+  mlir::ParserConfig config(&scratch.context);
+  auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  if (!module && scratch.takes(text)) [[unlikely]] {
+    // A kernel that probes, say: read again with those ops registered.
+    scratch.taken();
+    module = mlir::parseSourceString<mlir::ModuleOp>(text, config, name);
+  }
+  if (!module)
+    throw std::invalid_argument("the kernel's module does not parse:" +
+                                scratch.taken());
+  std::string why;
+  mlir::func::FuncOp definition = definitionOf(*module, why);
+  if (!definition)
+    throw std::invalid_argument("the kernel's module " + why);
+  if (definition.isExternal())
+    throw std::invalid_argument("the kernel's function has no body");
+
+  // A definition holds a few readouts and acquisitions: each found by a
+  // scan of them.
+  llvm::SmallVector<std::pair<int64_t, mlir::Value>> measured;
+  definition.walk([&](mlir::Operation *op) {
+    if (!pulse::isOneOf<pulse::ReadoutOp, pulse::AcquireOp>(op))
+      return;
+    // As cudaq-pulse/Analysis/Timing.h numbers them (kReadoutNumberAttr).
+    auto number = op->getAttrOfType<mlir::IntegerAttr>("pulse.readout_number");
+    int64_t place = static_cast<int64_t>(measured.size());
+    measured.emplace_back(number ? number.getInt() : place,
+                          op->getResult(op->getNumResults() - 1));
+  });
+  llvm::SmallVector<mlir::Value> results;
+  for (int64_t number : returned) {
+    mlir::Value found;
+    for (const auto &[at, value] : measured)
+      if (at == number)
+        found = value;
+    if (!found)
+      throw std::invalid_argument("the kernel returns readout " +
+                                  std::to_string(number) +
+                                  ", which its function does not hold");
+    results.push_back(found);
+  }
+  mlir::Operation *end = definition.getBody().back().getTerminator();
+  end->setOperands(results);
+  definition.setFunctionType(
+      mlir::FunctionType::get(&scratch.context, definition.getArgumentTypes(),
+                              mlir::ValueRange(results).getTypes()));
+  definition.removeArgAttrsAttr();
+  definition.removeResAttrsAttr();
+  definition.setSymName(name);
+
+  mlir::NamedAttrList kept;
+  if (auto system = pulse::controlSystemOf(*module)) {
+    auto clock = pulse::controlSystemAt(&scratch.context, system.clockGHz());
+    kept.set(pulse::kControlSystemAttr, clock ? clock : system);
+  }
+  if (mlir::Attribute names = (*module)->getAttr("pulse.param_names"))
+    kept.set("pulse.param_names", names);
+  module->setSymNameAttr({});
+  (*module)->setDiscardableAttrs(kept.getDictionary(&scratch.context));
+  if (mlir::failed(mlir::verify(*module)))
+    throw std::invalid_argument("the kernel's definition does not verify:" +
+                                scratch.taken());
+  std::string out;
+  llvm::raw_string_ostream os(out);
+  module->print(os);
+  return out;
 }
 
 /// The value `value` is the next version of, or null: through a loop's
@@ -553,8 +650,10 @@ void checkCoupledCall(pulse::CallOp call, mlir::func::FuncOp callee,
 template <typename Errors>
 bool resolveIn(mlir::ModuleOp module, const Definitions &given,
                const std::string &entry,
-               const std::vector<std::pair<bool, bool>> &lines,
-               Errors &scratch) {
+               const std::vector<std::pair<bool, bool>> &lines, Errors &scratch,
+               bool verifyAll = true,
+               std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>>
+                   *parsed = nullptr) {
   mlir::MLIRContext *context = module.getContext();
   // One table for the module: each lookup, and each callee added, takes the
   // time of its own name.
@@ -576,6 +675,8 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> read;
   // The definitions read that get coupling lines, by name.
   std::set<std::string> coupledDefinitions;
+  if (parsed)
+    read = std::move(*parsed);
   std::map<std::pair<std::string, std::string>, mlir::func::FuncOp> made;
   std::set<std::pair<std::string, std::string>> own;
   QuditsOfLines qudits(symbols.lookup<mlir::func::FuncOp>(entry));
@@ -609,6 +710,10 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
       mlir::ParserConfig definitionConfig(context);
       source = mlir::parseSourceString<mlir::ModuleOp>(
           found->second, definitionConfig, sourceOf(name));
+      // A definition that names a probe, say, in a context that does not
+      // register it: the module is read again in one that does.
+      if (!source) [[unlikely]]
+        requireRegisteredApart(found->second, context);
     }
     std::string why;
     mlir::func::FuncOp definition =
@@ -639,6 +744,10 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
           mlir::OwningOpRef<mlir::func::FuncOp> copy = held.clone();
           copy->setSymName(expected->getSymName());
           copy->setPrivate();
+          // The definition a callee was made of is no part of what it
+          // runs (pulse.made_from, for pulse.from_call).
+          (*expected)->removeAttr(pulse::kMadeFromAttr);
+          (*copy)->removeAttr(pulse::kMadeFromAttr);
           same = printed(*copy) == printed(*expected);
         }
         scratch.taken();
@@ -693,6 +802,8 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
           declared && declared.isExternal() && !used.contains(item.first))
         symbols.erase(declared);
   }
+  if (!verifyAll)
+    return true;
   if (mlir::failed(mlir::verify(module)))
     throw std::invalid_argument(
         "load: the module with the definitions it calls does not verify:" +
@@ -700,16 +811,20 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   return true;
 }
 
-std::string
-resolveDefinitions(const std::string &text, const Definitions &given,
-                   const std::string &entry,
-                   const std::vector<std::pair<bool, bool>> &lines) {
-  Scratch scratch(text);
+/// resolveDefinitions in a context that registers what a context registers
+/// apart (pulse/CouplingLines.h) when `coupled`.
+static std::string resolveDefinitionsWith(
+    const std::string &text, const Definitions &given, const std::string &entry,
+    const std::vector<std::pair<bool, bool>> &lines, bool coupled) {
+  // The definitions are parsed in this context too.
+  Scratch scratch(text, coupled);
   mlir::ParserConfig config(&scratch.context, /*verifyAfterParse=*/false);
   auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config, "-");
-  if (!module)
+  if (!module) {
+    requireRegisteredApart(text, &scratch.context);
     throw std::invalid_argument("load: cannot read the module" +
                                 scratch.taken());
+  }
   if (!resolveIn(*module, given, entry, lines, scratch))
     return {};
   // Printed with the locations of the module's text and of each
@@ -721,7 +836,106 @@ resolveDefinitions(const std::string &text, const Definitions &given,
   return out;
 }
 
+std::string
+resolveDefinitions(const std::string &text, const Definitions &given,
+                   const std::string &entry,
+                   const std::vector<std::pair<bool, bool>> &lines) {
+  try {
+    return resolveDefinitionsWith(text, given, entry, lines, false);
+  } catch (const NeedsRegisteredApart &) {
+    // A module or a definition that names a probe, say: read again in a
+    // context that registers it.
+    return resolveDefinitionsWith(text, given, entry, lines, true);
+  }
+}
+
 } // namespace
+
+/// Whether `symbol` is the name makeCallee gives a callee of the definition
+/// `name`: the name, a dot and eight hex digits.
+static bool calleeOf(llvm::StringRef symbol, llvm::StringRef name) {
+  if (symbol.size() != name.size() + 9 || !symbol.starts_with(name) ||
+      symbol[name.size()] != '.')
+    return false;
+  return llvm::all_of(symbol.drop_front(name.size() + 1), [](char c) {
+    return llvm::isDigit(c) || (c >= 'a' && c <= 'f');
+  });
+}
+
+bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
+                       const std::string &entry,
+                       const std::vector<std::pair<bool, bool>> &lines,
+                       double clockGHz) {
+  mlir::MLIRContext *context = module.getContext();
+  ThreadErrors errors(context);
+  // Each new definition read as the system file's are checked
+  // (checkDefinitions), in the module's context, and read once.
+  std::map<std::string, mlir::OwningOpRef<mlir::ModuleOp>> parsed;
+  for (const auto &[name, text] : changed) {
+    mlir::ParserConfig config(context);
+    auto &source = parsed[name];
+    source =
+        mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
+    std::string why;
+    if (!source)
+      why = "is not a module of the Pulse dialect:" + errors.taken();
+    else if (auto system = pulse::controlSystemOf(*source);
+             definitionOf(*source, why) && system &&
+             system.clockGHz() != clockGHz)
+      why = "is scheduled on a clock of " + shown(system.clockGHz()) +
+            " GHz, and the quantum system's program clock is " +
+            shown(clockGHz) + " GHz";
+    if (!why.empty())
+      throw std::invalid_argument("the new definition of '" + name + "' " +
+                                  why);
+  }
+  mlir::SymbolTable symbols(module);
+  // Each call of a callee of a changed definition names the definition
+  // again, as the module wrote it, and its callee is noted.
+  llvm::SmallVector<std::pair<pulse::CallOp, mlir::func::FuncOp>> calls;
+  module->walk([&](pulse::CallOp call) {
+    llvm::StringRef callee = call.getCallee();
+    auto dot = callee.rfind('.');
+    if (dot == llvm::StringRef::npos)
+      return;
+    auto found = changed.find(callee.take_front(dot).str());
+    if (found == changed.end() || !calleeOf(callee, found->first))
+      return;
+    auto function = symbols.lookup<mlir::func::FuncOp>(callee);
+    if (!function || function.isExternal())
+      return;
+    calls.push_back({call, function});
+    call.setCalleeAttr(mlir::FlatSymbolRefAttr::get(context, found->first));
+  });
+  if (calls.empty())
+    return false;
+  resolveIn(module, changed, entry, lines, errors, /*verifyAll=*/false,
+            &parsed);
+  // Each new callee takes the place of the one it replaces, so that the
+  // module holds its functions in the order a load with the new definitions
+  // gives them; the old ones, called by no op now, go.
+  llvm::SmallPtrSet<mlir::Operation *, 4> moved;
+  llvm::SetVector<mlir::Operation *> old;
+  for (auto [call, before] : calls) {
+    old.insert(before);
+    auto now = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+    if (now && now != before && moved.insert(now).second) {
+      now->moveBefore(before);
+      // The rest of the module was verified when it was read, and the
+      // calls' types are checked as they are resolved: the new callees
+      // alone are verified.
+      if (mlir::failed(mlir::verify(now)))
+        throw std::invalid_argument(
+            "the new definition of '" +
+            call.getCallee().rsplit('.').first.str() +
+            "' makes a callee that does not verify:" + errors.taken());
+    }
+  }
+  for (mlir::Operation *function : old)
+    if (mlir::SymbolTable::symbolKnownUseEmpty(function, module))
+      symbols.erase(function);
+  return true;
+}
 
 bool resolveDefinitionsIn(mlir::ModuleOp module, const Definitions &given,
                           const std::string &entry,
@@ -740,6 +954,17 @@ void registerCalibrationDefinitions(nb::module_ &m) {
       nb::arg("definitions"), nb::arg("clock_ghz"),
       "Per definition of a system file's calibrations, by name, why the "
       "callee step does not take it, or an empty string");
+  m.def(
+      "definition_of_kernel",
+      [](const std::string &text, const std::string &name,
+         const std::vector<int64_t> &returned) {
+        nb::gil_scoped_release release;
+        return definitionOfKernel(text, name, returned);
+      },
+      nb::arg("module"), nb::arg("name"), nb::arg("returned"),
+      "The text of the definition `name` a kernel's module with runtime "
+      "qudits makes, returning the measurements of the readouts numbered "
+      "`returned`");
   m.def(
       "resolve_definitions",
       [](nb::bytes module, const Definitions &given, const std::string &entry,

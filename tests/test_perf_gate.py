@@ -1118,6 +1118,18 @@ def test_the_load_and_rebind_cases_measure_the_programs_they_say():
         return max(e.start_cycles + e.duration_cycles for e in program.schedule)
 
     assert end(rcp) > end(asap)
+    # 116 calls on drive lines of other delays, written out where they are
+    # placed, no two pulses of a line at once.
+    delayed = by_name["load_calls_delayed"].setup()(0)
+    assert cases._shot(4, 16).count("pulse.call @") == 116
+    assert "pulse.call" not in delayed.mlir()
+    for line in {e.line for e in delayed.schedule}:
+        spans = sorted(
+            (e.start_cycles, e.duration_cycles)
+            for e in delayed.schedule
+            if e.line == line and e.kind != "wait"
+        )
+        assert all(a + n <= b for (a, n), (b, _) in zip(spans, spans[1:], strict=False))
     loop = by_name["load_kept_loop"].setup()(0)
     text = loop.mlir()
     assert text.count("scf.for") == 1 and text.count("scf.if") == 1
@@ -1125,6 +1137,21 @@ def test_the_load_and_rebind_cases_measure_the_programs_they_say():
     first, second = rebind(0), rebind(1)
     assert list(first.schedule) == list(second.schedule) == list(asap.schedule)
     assert first.export_to_controller() != second.export_to_controller()
+
+
+def test_the_walk_tree_case_reads_every_tone_changes_amount():
+    """The walk's tree case: 64 qudits of 40 rounds written out, each with
+    a frequency shift computed from the bound detuning and a phase shift by
+    the bound phase, every amount known."""
+    cases = _cases()
+    by_name = {case.name: case for case in cases.CASES}
+    tree = by_name["walk_tree_tone_changes"].setup()(0)
+    changes = [node for node in tree[1] if node[0] in ("shift_frequency", "shift_phase")]
+    assert len(changes) == 2 * 64 * 40
+    shifts = sorted({node[8] for node in changes if node[0] == "shift_frequency"})
+    assert shifts == [0.5e6 + k for k in range(40)]
+    assert {node[8] for node in changes if node[0] == "shift_phase"} == {0.1}
+    assert cases._tree_nodes(tree) == {"tree_nodes": len(tree[1])}
 
 
 def test_the_workload_op_counts_agree_with_compile_time_json():
@@ -2612,6 +2639,183 @@ def test_settling_the_heap_merges_the_free_chunks_and_empties_the_cache():
     assert again != cached
     libc.free(again)
     release()
+
+
+def _settled_pymalloc(tmp_path):
+    if gate.shutil.which("valgrind") is None or gate.platform.system() != "Linux":
+        pytest.skip("the marks library is built with Valgrind's headers, on Linux")
+    pymalloc = _cases()._pymalloc(str(gate._build_marks(tmp_path)))
+    if pymalloc is None:
+        pytest.skip("CPython's small-object allocator with its 64-bit layout only")
+    return pymalloc
+
+
+def test_settling_pymalloc_starts_every_size_class_in_a_pool_of_its_own(tmp_path):
+    """Whatever blocks were freed before, a case's first small blocks come
+    from one pool per size class that holds one other block in use, and
+    the next ones from the same pool, in address order."""
+    pymalloc = _settled_pymalloc(tmp_path)
+    malloc = ctypes.pythonapi.PyObject_Malloc
+    malloc.restype = ctypes.c_void_p
+    malloc.argtypes = [ctypes.c_size_t]
+    free = ctypes.pythonapi.PyObject_Free
+    free.argtypes = [ctypes.c_void_p]
+    pool_size = 1 << 14
+
+    def in_use(block):
+        return ctypes.c_uint.from_address(block & ~(pool_size - 1)).value
+
+    for size in (16, 256, 512):
+        # Earlier code freed every other block of a few pools' worth.
+        earlier = [malloc(size) for _ in range(3 * pool_size // size)]
+        for block in earlier[::2]:
+            free(block)
+        assert pymalloc.perf_gate_settle_pymalloc() == 0
+        try:
+            first, second = malloc(size), malloc(size)
+            assert first >> 14 == second >> 14
+            assert first < second
+            assert (in_use(first), in_use(second)) == (3, 3)
+            free(second)
+            free(first)
+        finally:
+            pymalloc.perf_gate_release_pymalloc()
+        for block in earlier[1::2]:
+            free(block)
+
+
+# The marks library, with every call of the small-object allocator (pymalloc's
+# domain, PYMEM_DOMAIN_OBJ) counted from the end of perf_gate_settle_pymalloc
+# to perf_gate_start.
+_GAP_PROBE = """\
+#define perf_gate_settle_pymalloc perf_gate_settle_pymalloc_measured
+#define perf_gate_start perf_gate_start_measured
+#include MARKS
+#undef perf_gate_settle_pymalloc
+#undef perf_gate_start
+
+typedef struct {
+  void *ctx;
+  void *(*malloc)(void *, size_t);
+  void *(*calloc)(void *, size_t, size_t);
+  void *(*realloc)(void *, void *, size_t);
+  void (*free)(void *, void *);
+} probe_allocator;
+void PyMem_GetAllocator(int domain, probe_allocator *allocator);
+void PyMem_SetAllocator(int domain, probe_allocator *allocator);
+
+static probe_allocator outer;
+static int hooked, counting;
+static long calls, gap;
+
+static void *p_malloc(void *c, size_t n) {
+  calls += counting;
+  return outer.malloc(outer.ctx, n);
+}
+static void *p_calloc(void *c, size_t n, size_t m) {
+  calls += counting;
+  return outer.calloc(outer.ctx, n, m);
+}
+static void *p_realloc(void *c, void *p, size_t n) {
+  calls += counting;
+  return outer.realloc(outer.ctx, p, n);
+}
+static void p_free(void *c, void *p) {
+  calls += counting;
+  outer.free(outer.ctx, p);
+}
+
+int perf_gate_settle_pymalloc(void) {
+  if (!hooked) {
+    probe_allocator hook = {NULL, p_malloc, p_calloc, p_realloc, p_free};
+    PyMem_GetAllocator(2, &outer);
+    PyMem_SetAllocator(2, &hook);
+    hooked = 1;
+  }
+  counting = 0;
+  int status = perf_gate_settle_pymalloc_measured();
+  calls = 0;
+  counting = 1;
+  return status;
+}
+
+void perf_gate_start(void) {
+  counting = 0;
+  gap = calls;
+  perf_gate_start_measured();
+}
+
+long probe_gap(void) { return gap; }
+
+void probe_unhook(void) {
+  if (hooked)
+    PyMem_SetAllocator(2, &outer);
+  hooked = 0;
+}
+"""
+
+
+def test_nothing_is_allocated_or_freed_between_settling_and_counting(tmp_path):
+    """From the end of the small-object allocator's settling to the start of
+    the count, the measuring loop allocates and frees nothing there: not
+    the case before's settling (freed with it), not the lookup of the
+    start request (bound before the loop)."""
+    _settled_pymalloc(tmp_path)  # skips where the marks library is not built
+    cases = _cases()
+    probe_c = tmp_path / "probe.c"
+    probe_c.write_text(_GAP_PROBE)
+    library = tmp_path / "libprobe.so"
+    compiler = os.environ.get("CC") or gate.shutil.which("cc") or "gcc"
+    subprocess.run(
+        [compiler, "-O2", "-shared", "-fPIC", f'-DMARKS="{gate.MARKS}"', "-o", library, probe_c],
+        check=True,
+    )
+    pymalloc = cases._pymalloc(str(library))
+    probe = ctypes.PyDLL(str(library))
+    probe.probe_gap.restype = ctypes.c_long
+    probe.perf_gate_stop.argtypes = [ctypes.c_char_p]
+    start, stop = probe.perf_gate_start, probe.perf_gate_stop
+    case = cases.Case("probe", "allocates", lambda: lambda i: [str(i)] * 40, reps=3)
+    gaps = []
+    try:
+        for _ in range(4):
+            cases._measured(case, case.setup(), pymalloc, start, stop)
+            gaps.append(probe.probe_gap())
+    finally:
+        probe.probe_unhook()
+    assert gaps == [0, 0, 0, 0]
+
+
+def test_aligned_arenas_start_on_1_mib_boundaries(tmp_path):
+    """After perf_gate_align_arenas, an arena mapped for new small blocks
+    starts on a 1 MiB boundary, so each 1 MiB range holds pools (16 KiB) of
+    one arena only (the header's arenaindex), where an arena mapped
+    anywhere shares its two ranges with its neighbours."""
+    pymalloc = _settled_pymalloc(tmp_path)
+    malloc = ctypes.pythonapi.PyObject_Malloc
+    malloc.restype = ctypes.c_void_p
+    malloc.argtypes = [ctypes.c_size_t]
+    free = ctypes.pythonapi.PyObject_Free
+    free.argtypes = [ctypes.c_void_p]
+    pymalloc.perf_gate_align_arenas()
+    # 32 arenas' worth of 512-byte blocks (their addresses kept out of the
+    # small-object allocator), the last three in arenas mapped for them,
+    # after the free pools of the arenas mapped before.
+    blocks = (ctypes.c_void_p * (32 * (1 << 20) // 512))()
+    for i in range(len(blocks)):
+        blocks[i] = malloc(512)
+    try:
+        ranges: dict[int, set[int]] = {}
+        for pool in {block >> 14 for block in blocks[-3 * (1 << 20) // 512 :]}:
+            ranges.setdefault(pool >> 6, set()).add(pool)
+        assert sum(len(pools) >= 32 for pools in ranges.values()) >= 2
+        for pools in ranges.values():
+            # The header's arenaindex follows its count and three pointers.
+            arenas = {ctypes.c_uint.from_address((pool << 14) + 32).value for pool in pools}
+            assert len(arenas) == 1
+    finally:
+        for block in blocks:
+            free(block)
 
 
 # Run in a new process per state, as the gate runs them: cases.py's state

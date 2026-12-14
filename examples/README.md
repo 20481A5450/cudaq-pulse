@@ -53,7 +53,9 @@ it.
 | [`30_control_systems_compared.py`](30_control_systems_compared.py) | One QPU under five control systems defined in the file: the length of an active reset and of a surface-code round, the reset's ground-state population and a data qubit's idle error | CPU, simulates |
 | [`32_qutrit_second_line.py`](32_qutrit_second_line.py) | A qutrit with two named drive lines, the second on its 1-2 transition with its own Rabi rate: the two lines in the export and the 1-2 Rabi oscillation | CPU, simulates |
 | [`29_waveform_envelopes.py`](29_waveform_envelopes.py) | The samples each built-in envelope plays, from `sample_waveform`, printed and plotted | CPU |
+| [`33_drag_and_custom_readout.py`](33_drag_and_custom_readout.py) | A DRAG x90 built from `derivative()`, simulated with three levels (a pi/2 turn that leaks less than without DRAG), and a readout built from `probe()` and an `acquire()` window, as a backend reads them from `detail()` | CPU, simulates |
 | [`neutral_atom/drive_line_slew.py`](neutral_atom/drive_line_slew.py) | A drive line that limits how fast its output may change: a square pulse refused at compile time, a Gaussian of the same area kept | CPU |
+| [`neutral_atom/control_electronics.py`](neutral_atom/control_electronics.py) | An atom array's electronics as lines of one controller: the global Rydberg laser, a deflector's spots, moving tweezers and the camera, the schedule they execute and what a backend reads | CPU |
 | [`transmon/transmon_surface17_multiplexed_readout.py`](transmon/transmon_surface17_multiplexed_readout.py) | One readout feedline shared by four qudits: the tones it plays at once, and its tone slots in the controller export | CPU |
 
 ## Calibrate a device
@@ -72,6 +74,7 @@ For people who tune up and characterize qubits.
 | [`24_pipelined_calibration.py`](24_pipelined_calibration.py) | Closed-loop calibration whose programs worker processes bind and export from one pickled compile, while the QPU runs the last batch | CPU, simulates |
 | [`25_precompiled_branches.py`](25_precompiled_branches.py) | Every next program of an adaptive experiment compiled ahead in worker processes, looked up by the check's outcome | CPU, simulates |
 | [`26_drift_following.py`](26_drift_following.py) | A background process recompiles on drift, by quantum system fingerprint; programs are swapped in between batches | CPU, simulates |
+| [`transmon/transmon_surface17_flux_cz.py`](transmon/transmon_surface17_flux_cz.py) | A flux CZ of one `transmon_surface17` pair as one calibration definition on both qudits' coupling lines, called by name: its phase corrections, its error as a CZ from `simulate_map`, and a sweep of its named values with `rebind` | CPU, simulates |
 
 ## Run feedback and error correction
 
@@ -83,6 +86,7 @@ decoders and estimators.
 | [`08_readout_and_branching.py`](08_readout_and_branching.py) | Readout and branching on a measurement result | CPU, simulates |
 | [`19_classical_calls.py`](19_classical_calls.py) | Classical calls at QPU runtime: decoding with feed-forward, slack and latency reports | CPU, simulates |
 | [`transmon/transmon_surface17_surface_code_cycle.py`](transmon/transmon_surface17_surface_code_cycle.py) | The timeline of one surface-code cycle | CPU |
+| [`transmon/transmon_surface17_memory_gadgets.py`](transmon/transmon_surface17_memory_gadgets.py) | A distance-3 surface-code memory experiment as three pulse gadgets, the number of rounds a parameter | CPU |
 | [`27_realtime_decoding.py`](27_realtime_decoding.py) | Real-time QEC decoding with a deadline and a fallback table: the syndrome extracted with cross-resonance pulses on a five-transmon chain, and a CUDA-Q QEC decoder called with CUDA-Q QEC's own functions | CUDA-Q QEC (Linux) and an NVIDIA GPU for its decoder, simulates |
 | [`28_t_state_injection.py`](28_t_state_injection.py) | T-state preparation with the virtual-Z `pulse.gates.T`, tomography, a herald repeated until it succeeds, and injection into a three-qubit repetition code with cross-resonance CNOTs on a custom chain | CPU, simulates |
 
@@ -108,9 +112,11 @@ say "simulates".
 | [`transmon/transmon_surface17_rabi.py`](transmon/transmon_surface17_rabi.py) | Rabi drive on the 17-qubit transmon quantum system | CPU |
 | [`transmon/transmon_surface17_evolve_gpu.py`](transmon/transmon_surface17_evolve_gpu.py) | `pulse.simulate(..., backend="gpu")` | GPU: Linux, an NVIDIA GPU and the `[cu12]` or `[cu13]` extra |
 | [`transmon/transmon_surface17_full_pipeline.py`](transmon/transmon_surface17_full_pipeline.py) | Each stage of the lowering: Pulse, QOp and LLVM IR | CPU |
+| [`33_driven_oscillator_with_loss.py`](33_driven_oscillator_with_loss.py) | A driven linear mode that loses photons, its photon number against the closed form, and how many levels it needs | CPU, simulates |
 | [`cat/storage_mode_displacement.py`](cat/storage_mode_displacement.py) | A storage mode of 30 levels driven into a coherent state, and its photon number read out | CPU, simulates |
 | [`cat/storage_mode_loss.py`](cat/storage_mode_loss.py) | Single-photon loss keeps a coherent state pure and coherent | CPU, simulates |
 | [`cat/dispersive_shift.py`](cat/dispersive_shift.py) | The dispersive shift of a mode by a transmon, against an exact diagonalization | CPU, simulates |
+| [`cat/stabilized_cat.py`](cat/stabilized_cat.py) | A cat held by the pump and the buffer drive on the shipped `cat_chain:1`, its code states, the same hold with the buffer left out, and `pump_fill` holding a waiting cat of `cat_chain:2` | CPU, simulates |
 | [`cat/photon_number_parity.py`](cat/photon_number_parity.py) | The photon-number parity of even and odd cats read through an ancilla, and `X` as a phase change of the storage tone | CPU, simulates |
 | [`neutral_atom/transition_carriers.py`](neutral_atom/transition_carriers.py) | An atom of three levels, each transition driven on a carrier of its own, against the two-level closed form | CPU, simulates |
 | [`neutral_atom/decay_per_transition.py`](neutral_atom/decay_per_transition.py) | An atom's decay and dephasing stated per transition (`t1_us` and `t2_star_us` mappings), against closed forms | CPU, simulates |

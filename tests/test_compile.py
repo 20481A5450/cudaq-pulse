@@ -170,13 +170,26 @@ def _ramsey(q, phase: float):
     drive(d, gaussian(40, 0.3, 10.0))
 
 
-def test_a_phase_from_a_float_folds_into_the_drive_once_bound():
-    bound = pulse.compile(_ramsey).lower(Q[0], 0.25)
-    assert "pulse.shift_phase" in bound.generic.mlir()
-    assert "pulse.shift_phase" not in bound.mlir()
-    assert "frame_phase_offset = 2.500000e-01" in bound.mlir()
-    # Without fold_phases the frame change stays, bound or not.
-    assert "pulse.shift_phase" in pulse.compile(_ramsey, passes=()).lower(Q[0], 0.25).mlir()
+@pulse.kernel
+def _ramsey_written(q):
+    d = get_drive_line(q)
+    drive(d, gaussian(40, 0.3, 10.0))
+    shift_phase(d.tone, 0.25)
+    drive(d, gaussian(40, 0.3, 10.0))
+
+
+def test_a_phase_from_a_float_stays_a_phase_change_once_bound():
+    """What a program holds does not depend on a value it is called with: a
+    phase from a float stays a change of the tone's phase, bound to any value,
+    zero too. A phase written in the kernel folds into the drive."""
+    compiled = pulse.compile(_ramsey)
+    for phase in (0.25, 0.0, -0.0):
+        bound = compiled.lower(Q[0], phase)
+        assert "pulse.shift_phase" in bound.mlir()
+        assert bound.schedule == compiled.lower(Q[0], 0.5).schedule
+    written = pulse.compile(_ramsey_written).lower(Q[0])
+    assert "pulse.shift_phase" not in written.mlir()
+    assert "frame_phase_offset = 2.500000e-01" in written.mlir()
 
 
 @pulse.kernel
@@ -186,12 +199,24 @@ def _two_squares(q, a: float, b: float):
     drive(d, square(50, b))
 
 
-def test_squares_of_amplitudes_bound_equal_fuse():
+@pulse.kernel
+def _two_written_squares(q):
+    d = get_drive_line(q)
+    drive(d, square(50, 0.2))
+    drive(d, square(50, 0.2))
+
+
+def test_squares_of_amplitudes_bound_equal_stay_two_and_written_equal_fuse():
     compiled = pulse.compile(_two_squares)
-    assert "fused" in compiled.lower(Q[0], 0.2, 0.2).mlir()
-    assert "fused" not in compiled.lower(Q[0], 0.2, 0.3).mlir()
-    unfused = pulse.compile(_two_squares, passes=("verify", "fold_constants", "fold_phases"))
-    assert "fused" not in unfused.lower(Q[0], 0.2, 0.2).mlir()
+    equal = compiled.lower(Q[0], 0.2, 0.2)
+    assert "fused" not in equal.mlir()
+    assert equal.schedule == compiled.lower(Q[0], 0.2, 0.3).schedule
+    assert len(equal.schedule) == 2
+    assert "fused" in pulse.compile(_two_written_squares).lower(Q[0]).mlir()
+    unfused = pulse.compile(
+        _two_written_squares, passes=("verify", "fold_constants", "fold_phases")
+    )
+    assert "fused" not in unfused.lower(Q[0]).mlir()
 
 
 def test_passes_are_members_or_their_names():
@@ -830,3 +855,99 @@ def test_compile_schedule_that_is_not_a_str_is_a_type_error(schedule):
         pulse.InvalidTypeError, match=r"compile\(schedule=\) takes a policy name as a str"
     ):
         pulse.compile(_bell, schedule=schedule).lower(Q[0], Q[1])
+
+
+def test_compile_metrics_repr_is_short_and_preserves_equality_and_pickling():
+    m = pulse.compile(_bell).lower(Q[0], Q[1]).metrics
+    assert len(repr(m)) < 200
+    assert pickle.loads(pickle.dumps(m)) == m
+
+
+@pytest.mark.level3
+def test_compile_metrics_repr_exact_text():
+    from cudaq_pulse.compiler import CompileMetrics
+
+    m = CompileMetrics(
+        trace_ms=6.24154,
+        ffi_ms=0.512,
+        passes_ms=0.143,
+        schedule_ms=0.084,
+        total_ms=6.98054,
+        op_count=7,
+        quantum_system="transmon_surface17",
+    )
+    assert (
+        repr(m) == "<CompileMetrics 7 ops on transmon_surface17, 6.98 ms: "
+        "trace 6.24, ffi 0.51, passes 0.14, schedule 0.08>"
+    )
+    one = CompileMetrics(op_count=1)
+    assert (
+        repr(one)
+        == "<CompileMetrics 1 op, 0.00 ms: trace 0.00, ffi 0.00, passes 0.00, schedule 0.00>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("options", "error", "message"),
+    [
+        ({"passes": [1]}, pulse.InvalidTypeError, "takes pass names as str or Pass, got int 1"),
+        ({"passes": ["nope"]}, pulse.InvalidValueError, "Unknown pass 'nope'"),
+        (
+            {"unroll_threshold": "4"},
+            pulse.InvalidTypeError,
+            "unroll_threshold must be a non-negative int",
+        ),
+        (
+            {"unroll_threshold": True},
+            pulse.InvalidTypeError,
+            "unroll_threshold must be a non-negative int",
+        ),
+        (
+            {"unroll_threshold": -1},
+            pulse.InvalidValueError,
+            "unroll_threshold must be a non-negative int",
+        ),
+        (
+            {"max_traced_operations": 1.5},
+            pulse.InvalidTypeError,
+            "max_traced_operations must be a positive int",
+        ),
+        (
+            {"max_traced_operations": 0},
+            pulse.InvalidValueError,
+            "max_traced_operations must be a positive int",
+        ),
+        ({"loop_exit": 3}, pulse.InvalidTypeError, "loop_exit must be one of 'run_out', 'host'"),
+        (
+            {"loop_exit": "wait"},
+            pulse.InvalidValueError,
+            "loop_exit must be one of 'run_out', 'host'",
+        ),
+        (
+            {"flatten_schedules": "no"},
+            pulse.InvalidTypeError,
+            r"compile\(flatten_schedules=\) takes a bool, got str 'no'",
+        ),
+        (
+            {"unit_warnings": "no"},
+            pulse.InvalidTypeError,
+            r"compile\(unit_warnings=\) takes a bool, got str 'no'",
+        ),
+    ],
+)
+def test_an_option_of_the_wrong_type_is_a_type_error(options, error, message):
+    @pulse.kernel
+    def k(qudit):
+        wait(get_drive_line(qudit), 4)
+
+    with pytest.raises(error, match=message):
+        pulse.compile(k, **options)
+
+
+@pytest.mark.parametrize("options", [{"unroll_threshold": "4"}, {"loop_exit": 3}])
+def test_the_kernel_decorator_checks_the_same_options(options):
+    def k(qudit):
+        wait(get_drive_line(qudit), 4)
+
+    with pytest.raises(pulse.InvalidTypeError):
+        pulse.kernel(k, **options)

@@ -45,14 +45,14 @@ systems, exports, simulation options) is written once, in
       :link-type: doc
       :link-alt: Cat Qubits
 
-      A qubit stored in two coherent states of a resonator, held by an engineered loss of photon pairs. A program on its storage, buffer, pump and ancilla compiles for a control system and simulates today; the stabilized cat's gates and the shipped system are planned.
+      A qubit stored in two coherent states of a resonator, held by an engineered loss of photon pairs. A program on its storage, buffer, pump and ancilla compiles for a control system and simulates today, and the shipped system cat_chain holds a cat; the stabilized cat's other gates are planned.
 
    .. grid-item-card:: Neutral Atoms
       :link: neutral_atoms/index
       :link-type: doc
       :link-alt: Neutral Atoms
 
-      Atoms held one by one in laser beams, a qubit in two ground levels and a Rydberg level through which two atoms interact. An atom's carriers, its decay, the blockade and the drive lines' limits run today; the rest is coming next.
+      Atoms held one by one in laser beams, a qubit in two ground levels and a Rydberg level through which two atoms interact. An atom's carriers, its decay, the blockade, the drive lines' limits and the shipped system atom_array run today; the rest is coming next.
 
 .. toctree::
    :hidden:

@@ -200,7 +200,7 @@ def _by_lines(kernel: Kernel[Any]) -> None:
                 return
         else:
             keyed = weakref.WeakSet()
-            kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+            kernel._keyed_by_lines = keyed
             kernel.__class__ = _AskingKernel
         while True:
             try:
@@ -353,10 +353,10 @@ def _asking_class(kernel: Kernel[Any]) -> weakref.WeakSet[Any] | None:
                 # before (a dispatcher another thread makes for one
                 # while it is first asked is not found).
                 keyed: weakref.WeakSet[Any] = weakref.WeakSet()
-                kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+                kernel._keyed_by_lines = keyed
                 return keyed
     keyed = weakref.WeakSet()
-    kernel._keyed_by_lines = keyed  # type: ignore[attr-defined]
+    kernel._keyed_by_lines = keyed
     kernel.__class__ = asking
     return keyed
 
@@ -379,7 +379,7 @@ class _AskingKernel(Kernel):  # type: ignore[type-arg]
         return _lengths_read(self)
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: Any) -> _Entry:
-        for dispatcher in tuple(self._keyed_by_lines):  # type: ignore[attr-defined]
+        for dispatcher in tuple(self._keyed_by_lines):  # type: ignore[arg-type]
             # The dispatcher that asks holds its lock and passes its options.
             if dispatcher.options is options:
                 entry: _Entry | None = dispatcher._entries.get(dispatcher._key(target, values))
@@ -401,7 +401,7 @@ class _ByLines(_Placing):
 
     # By id of a quantum system, the system and what the lines of each
     # carrier have on it (``_table``); made by the first key.
-    _tables: dict[int, tuple[Any, _Table | None]]
+    _tables: dict[int, tuple[Any, _Table | None]] | None
 
     def __init__(self, kernel: Any, options: Any, capacity: int | None) -> None:
         super().__init__(kernel, options, capacity)
@@ -420,8 +420,8 @@ class _ByLines(_Placing):
         lengths = [len(values[i]) for i in kernel.__dict__["_shaped"]]
         key = (fingerprint, static, *[_static_key(values[i]) for i in static], *lengths)
         try:
-            held, table = self._tables[id(target)]
-        except (AttributeError, KeyError):
+            held, table = self._tables[id(target)]  # type: ignore[index]
+        except (TypeError, KeyError):
             held = None
         if held is not target:
             table = self._table(target)
@@ -438,9 +438,8 @@ class _ByLines(_Placing):
 
     def _table(self, target: QuantumSystem) -> _Table | None:
         table = _table(target, _machine(target, self.options))
-        try:
-            tables = self._tables
-        except AttributeError:
+        tables = self._tables
+        if tables is None:
             tables = self._tables = {}
         if len(tables) >= 64:
             tables.clear()

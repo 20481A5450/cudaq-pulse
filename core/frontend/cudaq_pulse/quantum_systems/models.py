@@ -62,6 +62,14 @@ class SimulationModel:
     # it chooses a path, so a program that takes an expectation or holds a
     # coupling line is simulated with the terms too.
     _with_terms: ClassVar[Callable[..., tuple[Any, float]] | None] = None
+    # A model that decides the operator of some couplings itself (the
+    # two-photon exchange of CatModel's storage-buffer pairs) sets this to a
+    # method that gives the system's couplings with those made: a system's
+    # description calls it when it is built, so a system file and a system
+    # built in Python hold the same couplings.
+    _couples: ClassVar[Callable[..., tuple[Any, ...]] | None] = None
+    # Its inverse: the couplings as given, before ``_couples`` made them.
+    _uncouples: ClassVar[Callable[..., tuple[Any, ...]] | None] = None
 
     def __init__(self, levels: dict[int, int] | None = None) -> None:
         own: dict[int, int] = {}
@@ -151,6 +159,9 @@ class OscillatorModel(SimulationModel):
     __slots__ = ()
 
     def energies_hz(self, qudit: PhysicalQudit, levels: int) -> list[float]:
+        """The energies of *qudit*'s first *levels* levels, in Hz from its ground
+        level: level ``k`` at ``k f01 + k (k - 1) / 2 alpha``, with ``alpha`` 0
+        for a qudit that gives no anharmonicity (a linear mode)."""
         f01, alpha = qudit._frame_hz, qudit.anharmonicity_hz
         if alpha is None:
             alpha = 0.0
@@ -184,6 +195,12 @@ class TransmonModel(OscillatorModel):
     __slots__ = ()
 
     def energies_hz(self, qudit: PhysicalQudit, levels: int) -> list[float]:
+        """The energies of *qudit*'s first *levels* levels, in Hz from its ground
+        level: level ``k`` at ``k f01 + k (k - 1) / 2 alpha``. A qudit of three
+        or more levels that gives neither a frequency nor an anharmonicity has
+        every level at 0 Hz, each transition at a carrier of its own (see the
+        class); one that gives a frequency but no anharmonicity raises
+        ``InvalidValueError``."""
         f01, alpha = qudit._frame_hz, qudit.anharmonicity_hz
         if alpha is None:
             if levels > 2:

@@ -182,10 +182,18 @@ def read_program(exported: Mapping[str, Any]) -> Program:
     """The records of an exported program. Nothing else reads the export."""
     if exported["format"] != FORMAT:
         raise IncompatibleBackendError(f"cannot read {exported['format']}")
-    channels = {
-        line["line"]: f"{line['role']}{line['qudit']}"
-        for line in exported["lines"]
-    }
+    channels: dict[int, str] = {}
+    for line in exported["lines"]:
+        name = f"{line['role']}{line['qudit']}"
+        if name in channels.values():
+            # A second line of one role on one qudit (a global laser
+            # and a spot on the same atom) is a channel this box lacks.
+            raise IncompatibleBackendError(
+                f"line {line['line']} is a second {line['role']} line "
+                f"of qudit {line['qudit']}; this box has one channel "
+                "per role and qudit"
+            )
+        channels[line["line"]] = name
     links = {
         int(key): link["name"] for key, link in exported["links"].items()
     }

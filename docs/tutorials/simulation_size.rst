@@ -40,6 +40,17 @@ choice, then shows that QPU's code.
       All the code of this tab is also one Python script,
       :download:`simulation_size-cat-qubits.py <scripts/simulation_size-cat-qubits.py>`.
 
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      The code runs on quantum systems built in Python with
+      ``NeutralAtomModel``: atoms in a row at sites 3 µm apart, each read out by
+      fluorescence imaging. The target is in development:
+      :doc:`../targets/neutral_atoms/target` says what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`simulation_size-neutral-atoms.py <scripts/simulation_size-neutral-atoms.py>`.
+
 What you'll learn:
 
 - which qudits a simulation holds, and how large its state is;
@@ -130,49 +141,40 @@ numbers of 16 bytes.
    .. tab-item:: Cat Qubits
       :sync: cat-qubits
 
+      The shipped two-cat system: the storage ``C0`` and the ancilla
+      ``A01`` that reads its parity. The round displaces the storage and
+      reads its parity through the ancilla:
+
       .. code-block:: python
 
          import math
 
          import cudaq_pulse as pulse
-         from cudaq_pulse.quantum_systems import (
-             MicrowaveDrive,
-             OscillatorModel,
-             PhysicalQudit,
-             ResidualZZ,
-             SimulationModel,
-         )
+         from cudaq_pulse.quantum_systems.cat import CatModel
 
-
-         def mode_and_ancilla(levels):
-             """A storage mode cut off at *levels* and a two-level ancilla."""
-             return pulse.quantum_system(
-                 name="mode-and-ancilla",
-                 qudits={
-                     0: PhysicalQudit(
-                         0,
-                         4.0e9,
-                         1000.0,
-                         2000.0,
-                         label="storage",
-                         drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
-                     ),
-                     1: PhysicalQudit(
-                         1,
-                         5.0e9,
-                         50.0,
-                         30.0,
-                         anharmonicity_hz=-200.0e6,
-                         label="ancilla",
-                         drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
-                     ),
-                 },
-                 residual_zz=[ResidualZZ((0, 1), 1.0e6)],
-                 model=OscillatorModel(levels={0: levels, 1: 2}),
-             )
-
-
+         system = pulse.quantum_system("cat_chain:2")
+         model = system.model
+         assert isinstance(model, CatModel)
+         names = {q.index: q.label for q in system.physical_qudits.values()}
          quarter_ns, wait_ns = 20.0, 480.0
+         # A quarter turn of the ancilla: amplitude times scale times time.
+         scale = system.drive_amplitude_scale(system.qudit("A01").index)
+         quarter_rate = (math.pi / 2) / quarter_ns / scale
+
+
+         def with_storage_levels(levels, buffer="modeled"):
+             """cat_chain:2 with the storage C0 cut off at *levels*."""
+             model = system.model
+             assert isinstance(model, CatModel)
+             kept = {q: model.levels_of(q) for q in system.physical_qudits}
+             return system.replace(
+                 model=CatModel(
+                     cats=model.cats,
+                     photons=model.photons,
+                     levels={**kept, 0: levels},
+                     buffer=buffer,
+                 )
+             )
 
 
          @pulse.kernel
@@ -180,7 +182,7 @@ numbers of 16 bytes.
              s = get_drive_line(mode)
              d = get_drive_line(aux)
              r = get_readout_line(aux)
-             quarter = square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns)
+             quarter = square(quarter_ns * pulse.ns, quarter_rate)
 
              drive(s, square(40 * pulse.ns, 0.05))
              drive(d, quarter)
@@ -191,11 +193,7 @@ numbers of 16 bytes.
              readout(r, square(200 * pulse.ns, 0.05))
 
 
-         system = mode_and_ancilla(20)
-         names = {q.index: q.label for q in system.physical_qudits.values()}
-         program = check.lower(system.qudit("storage"), system.qudit("ancilla"))
-         model = system.model
-         assert isinstance(model, SimulationModel)
+         program = check.lower(system.qudit("C0"), system.qudit("A01"))
          dims = [model.levels_of(q) for q in program.qudits]
          dimension = math.prod(dims)
 
@@ -205,12 +203,134 @@ numbers of 16 bytes.
       .. code-block:: text
          :class: output
 
-         ['storage', 'ancilla'] [20, 2]
+         ['C0', 'A01'] [20, 2]
          40 dimensions, 0.0256 MB
 
       The storage's levels are a cut-off you choose. Its photon number
       must stay well below it: a coherent state of mean photon number 9
       already needs about 20 levels.
+
+      The round leaves the buffer ``B0`` alone, so it is not simulated. A
+      cat held by the pump drives the buffer and its coupling line too, and
+      the buffer joins the register, unless the model leaves it out
+      (``CatModel(..., buffer="eliminated")``, valid while the buffer loses
+      its photons much faster than the pump moves them):
+
+      .. code-block:: python
+
+         control, photons = system.couplings[0].control, model.photons
+         assert control is not None and isinstance(photons, float)  # one cat, one size
+         g2_hz = control(1.0)  # the pump at amplitude 1
+         # eps / 2 pi at amplitude 1
+         drive_hz = system.drive_amplitude_scale(system.qudit("B0").index) / 2 / (2 * math.pi) * 1e9
+         buffer_amplitude = -photons * g2_hz / drive_hz
+
+
+         @pulse.kernel
+         def hold(mode, buffer, pump: float, buffer_drive: float, duration):
+             mode_line, buffer_line = get_drive_line(mode), get_drive_line(buffer)
+             pump_line = get_coupling_line(mode, buffer)
+             sync(mode_line, buffer_line, pump_line)
+             drive(pump_line, square(duration, pump), tone=pump_line.tone)
+             drive(buffer_line, square(duration, buffer_drive))
+
+
+         c0, b0 = system.qudit("C0"), system.qudit("B0")
+         held = hold.lower(c0, b0, 1.0, buffer_amplitude, 200 * pulse.ns)
+         held_dims = [model.levels_of(q) for q in held.qudits]
+         print("buffer modeled:", [names[q] for q in held.qudits], held_dims)
+
+         reduced = with_storage_levels(20, buffer="eliminated")
+         r0, r1 = reduced.qudit("C0"), reduced.qudit("B0")
+         eliminated = pulse.simulate(
+             hold, r0, r1, 1.0, buffer_amplitude, 200 * pulse.ns
+         )
+         print("buffer eliminated:", list(eliminated.dims))
+
+      .. code-block:: text
+         :class: output
+
+         buffer modeled: ['C0', 'B0'] [20, 4]
+         buffer eliminated: [20]
+
+      What to notice: with the buffer modeled, the hold's register is the
+      storage and its buffer; left out, it is the storage alone, with the
+      buffer's effect on it as a loss of photon pairs. The other cat
+      programs of this page leave the buffer alone, so it is in none of
+      their registers.
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      .. code-block:: python
+
+         import math
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
+         from cudaq_pulse.quantum_systems.neutral_atom import (
+             FluorescenceReadout,
+             NeutralAtomModel,
+         )
+
+         model = NeutralAtomModel(c6_hz_um6=862.69e9)
+
+
+         def atom_row(n, spacing_um=3.0):
+             """*n* atoms in a row, *spacing_um* apart."""
+             return pulse.quantum_system(
+                 name="atom-row",
+                 qudits={
+                     k: PhysicalQudit(
+                         k,
+                         None,
+                         t1_us=150.0,
+                         t2_star_us=4.0,
+                         label=f"A{k + 1}",
+                         drive=Drive(
+                             amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+                         ),
+                         readout=FluorescenceReadout(
+                             error_1to0=0.02, error_0to1=0.01
+                         ),
+                         site=k,
+                     )
+                     for k in range(n)
+                 },
+                 sites=[(spacing_um * k, 0.0) for k in range(n)],
+                 model=model,
+                 clock_ghz=1.0,
+             )
+
+
+         @pulse.kernel
+         def check(a, b):
+             da, db = get_drive_line(a), get_drive_line(b)
+             ra, rb = get_readout_line(a), get_readout_line(b)
+             drive(da, square(250 * pulse.ns, 1.0))
+             drive(db, square(250 * pulse.ns, 1.0))
+             sync(da, db, ra, rb)
+             readout(ra, square(10 * pulse.us, 0.1))
+             readout(rb, square(10 * pulse.us, 0.1))
+
+
+         system = atom_row(2)
+         names = {q.index: q.label for q in system.physical_qudits.values()}
+         program = check.lower(*system.qudits)
+         dims = [model.levels_of(q) for q in program.qudits]
+         dimension = math.prod(dims)
+
+         print([names[q] for q in program.qudits], dims)
+         print(dimension, "dimensions,", 16 * dimension**2, "bytes")
+
+      .. code-block:: text
+         :class: output
+
+         ['A1', 'A2'] [2, 2]
+         4 dimensions, 256 bytes
+
+      An atom of this model has two levels, ground and Rydberg, so ``n`` atoms
+      are a dimension of ``2 ** n``.
 
 How many steps
 --------------
@@ -247,6 +367,46 @@ program of length ``T`` takes at least ``T / 0.05 ns`` steps:
          :class: output
 
          740.0 ns: 14800 steps or more
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      The model shortens the step further: the state with every atom in its
+      Rydberg level turns at the sum of all the pair terms, ``C6 / r ** 6`` for
+      each pair ``r`` apart (``system.model.interaction_hz(r)``), and the
+      default step is a twentieth of that period or less when that is
+      shorter than 0.05 ns, rounded down to a whole fraction of a clock
+      cycle. So the steps grow with the atoms even at a fixed length:
+
+      .. code-block:: python
+
+         def step_ns(system, qudits):
+             """The default step: 0.05 ns, or 20 steps per period of the sum
+             of the pair terms, as a whole fraction of a clock cycle."""
+             sites = [
+                 system.sites[system.physical_qudits[q].site] for q in qudits
+             ]
+             pairs = sum(
+                 system.model.interaction_hz(math.dist(sites[i], sites[j]))
+                 for i in range(len(sites))
+                 for j in range(i + 1, len(sites))
+             )
+             step = 0.05 if pairs == 0 else min(0.05, 1e9 / (20 * pairs))
+             cycle = 1 / system.clock_ghz
+             return cycle / math.ceil(cycle / step - 1e-9)
+
+
+         step = step_ns(system, program.qudits)
+         steps = math.ceil(float(program.duration) / step)
+         print(
+             f"{float(program.duration):g} ns at {step:.4f} ns a step: "
+             f"{steps} steps"
+         )
+
+      .. code-block:: text
+         :class: output
+
+         10250 ns at 0.0417 ns a step: 246000 steps
 
 How many branches
 -----------------
@@ -296,16 +456,41 @@ them on readouts alone, at 2 levels:
              r = get_readout_line(aux)
              d = get_drive_line(aux)
              for _ in range(n):
-                 drive(
-                     d, square(quarter_ns * pulse.ns, (math.pi / 2) / quarter_ns)
-                 )
+                 drive(d, square(quarter_ns * pulse.ns, quarter_rate))
                  sync(d, r)
                  readout(r, square(200 * pulse.ns, 0.05))
                  sync(d, r)
 
 
          for n in (1, 2, 3):
-             every = pulse.simulate(reads, system.qudit("ancilla"), n)
+             every = pulse.simulate(reads, system.qudit("A01"), n)
+             print(n, "readouts:", len(every.branches), "branches")
+
+      .. code-block:: text
+         :class: output
+
+         1 readouts: 2 branches
+         2 readouts: 4 branches
+         3 readouts: 8 branches
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def reads(a, n: int):
+             d = get_drive_line(a)
+             r = get_readout_line(a)
+             for _ in range(n):
+                 drive(d, square(125 * pulse.ns, 1.0))
+                 sync(d, r)
+                 readout(r, square(10 * pulse.us, 0.1))
+                 sync(d, r)
+
+
+         for n in (1, 2, 3):
+             every = pulse.simulate(reads, system.qudits[0], n)
              print(n, "readouts:", len(every.branches), "branches")
 
       .. code-block:: text
@@ -416,19 +601,19 @@ faster than ``D * D``, as each step multiplies matrices of that size:
          @pulse.kernel
          def displace(mode):
              line = get_drive_line(mode)
-             drive(line, square(40 * pulse.ns, 0.05))
+             drive(line, square(40 * pulse.ns, 0.4))
              wait(line, 250 * pulse.ns)
 
 
          for levels in (10, 20, 40, 80):
-             mode = mode_and_ancilla(levels).qudit("storage")
+             mode = with_storage_levels(levels).qudit("C0")
              started = time.perf_counter()
              pulse.simulate(displace, mode)
              seconds = time.perf_counter() - started
              print(f"{levels} levels: {seconds:.3f} s")
 
       On a 128-core x86-64 Linux host with ``OMP_NUM_THREADS=2``, Python
-      3.12 and this page's build, on 2026-12-05, it printed (a 290 ns
+      3.12 and this page's build, on 2026-12-10, it printed (a 290 ns
       program, 5,800 steps):
 
       .. list-table::
@@ -440,21 +625,78 @@ faster than ``D * D``, as each step multiplies matrices of that size:
            - Seconds
          * - 10
            - 10
-           - 0.006
+           - 0.005
          * - 20
            - 20
-           - 0.120
+           - 0.129
          * - 40
            - 40
-           - 1.720
+           - 2.215
          * - 80
            - 80
-           - 8.677
+           - 12.968
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      Drive 1 to 5 atoms of a row at once for 250 ns:
+
+      .. code-block:: python
+
+         import time
+
+
+         @pulse.kernel
+         def drive_all(qudits):
+             for qudit in qudits:
+                 drive(get_drive_line(qudit), square(250 * pulse.ns, 1.0))
+
+
+         for k in (1, 2, 3, 4, 5):
+             row_of = atom_row(k)
+             driven = drive_all.lower(row_of.qudits[0:k])
+             steps = math.ceil(250 / step_ns(row_of, driven.qudits))
+             started = time.perf_counter()
+             pulse.simulate(driven)
+             seconds = time.perf_counter() - started
+             print(f"{k} atoms, D = {2**k}, {steps} steps: {seconds:.3f} s")
+
+      On a 128-core x86-64 Linux host with ``OMP_NUM_THREADS=2``, Python
+      3.12 and this page's build, on 2026-12-05, it printed:
+
+      .. list-table::
+         :header-rows: 1
+         :widths: 25 25 25 25
+
+         * - Atoms
+           - D
+           - Steps
+           - Seconds
+         * - 1
+           - 2
+           - 5,000
+           - 0.003
+         * - 2
+           - 4
+           - 6,000
+           - 0.007
+         * - 3
+           - 8
+           - 12,000
+           - 0.017
+         * - 4
+           - 16
+           - 18,000
+           - 0.062
+         * - 5
+           - 32
+           - 24,000
+           - 1.328
 
 These are one machine's times, not a promise: they move with the machine,
 its load and the number of threads NumPy uses. At the largest sizes in
 each table the time grows faster than ``D * D``: fifteenfold from 27 to 81
-dimensions, where ``D * D`` grows ninefold, and fivefold from 40 to 80,
+dimensions, where ``D * D`` grows ninefold, and sixfold from 40 to 80,
 where it grows fourfold.
 
 On a GPU
@@ -520,15 +762,35 @@ has no GPU. From sizes alone:
 
          The memory of the state against the storage's cut-off, from sizes alone.
 
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      The atoms' model runs on the CPU only, and says so:
+
+      .. code-block:: python
+
+         try:
+             pulse.simulate(program, backend="gpu")
+         except pulse.UnsupportedError as error:
+             print(str(error).split(";")[0])
+
+      .. code-block:: text
+         :class: output
+
+         NeutralAtomModel simulates on the CPU only
+
+      Its state would take ``16 * D * D`` bytes all the same: 80 GB holds up to
+      16 atoms, ``2 ** 16`` dimensions.
+
 A state vector instead
 ----------------------
 
 A pure state, a vector of ``D`` amplitudes, takes ``16 * D`` bytes, not
 ``16 * D * D``. Quantum trajectories evolve such vectors, one per shot,
 with jumps for decay, and average them. The library simulates density
-matrices today; trajectories are planned for the cat-qubit target (its
-status table, on :doc:`../targets/cat_qubits/target`). What a vector would
-take:
+matrices, and trajectories for a cat-qubit register above its model's
+``dense_up_to`` levels with the buffers modeled (the status table, on
+:doc:`../targets/cat_qubits/target`). What a vector would take:
 
 .. tab-set::
    :sync-group: target
@@ -549,6 +811,13 @@ take:
          print(
              16 * dimension, "bytes"
          )  # 640 bytes, for the mode and its ancilla
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      .. code-block:: python
+
+         print(f"{16 * 2**20 / 1e6:.2f} MB")  # 16.78 MB, for 20 atoms
 
 Where to go next
 ----------------

@@ -263,7 +263,11 @@ decay per transition instead, with both fields as mappings:
 The simulator applies exactly what is stated and nothing of a ladder, on
 any qudit: on two levels, ``t1_us={(1, 0): 50.0}`` and
 ``t2_star_us={(0, 1): 30.0}`` are ``t1_us=50.0`` and ``t2_star_us=30.0``. A
-qudit gives both fields as mappings or both as numbers. A decay from a level
+qudit gives both fields as mappings or both as numbers. The two forms differ
+in one thing: a T2* (or T2 echo) given as a number that is longer than
+2 T1 is accepted and simulated as 2 T1, with no pure dephasing, where the
+same value per transition is an error. A measured T2* can exceed 2 T1
+within its error: the shipped ``transmon_surface17`` has two such qudits. A decay from a level
 that is not simulated changes nothing (no population is ever there); a decay
 from a simulated level to one that is not is an error naming the levels to
 simulate, where that level holds the population that leaves. Decay is
@@ -560,9 +564,11 @@ argument returns the process quantum system, whose handles the script then
 passes to its kernels; a kernel call with no qudit handles always raises
 ``NoQuantumSystemError``.
 
-Registered names are ``transmon_surface17`` and ``transmon_lattice:N``
+Registered names are ``transmon_surface17``, ``transmon_lattice:N``
 (``transmon_lattice:N:ring`` and ``transmon_lattice:N:grid`` for the other
-topologies), and a system's ``name`` is the name it is registered under:
+topologies) and ``atom_array:N`` (``atom_array:N:grid``), an array of
+neutral atoms (:doc:`../targets/neutral_atoms/atom_array`), and a system's
+``name`` is the name it is registered under:
 ``transmon_lattice(4).name`` is ``"transmon_lattice:4"``.
 ``cudaq_pulse.quantum_systems.register_quantum_system`` adds more.
 

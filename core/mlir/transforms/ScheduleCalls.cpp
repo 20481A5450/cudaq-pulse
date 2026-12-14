@@ -70,6 +70,7 @@
 #include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SetVector.h"
 
+#include <map>
 #include <string>
 #include <tuple>
 
@@ -82,6 +83,9 @@
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseAttrs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
+
+#include "cudaq-pulse/Dialect/Pulse/Measurements.h"
+
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
 
@@ -148,10 +152,11 @@ bool isLine(mlir::Type type) {
                    CouplingLineType>(type);
 }
 
-/// A drive, a readout, a wait or a pulse on a coupling line: an op that
-/// holds its line for its length.
+/// A drive, a readout, a probe, a wait or a pulse on a coupling line: an op
+/// that holds its line for its length.
 bool isTimedOnLine(mlir::Operation &op) {
-  return mlir::isa<DriveOp, ReadoutOp, WaitOp, DriveBasebandOp>(op);
+  return pulse::isOneOf<DriveOp, ReadoutOp, ProbeOp, WaitOp, DriveBasebandOp>(
+      op);
 }
 
 bool isTimedOnLine(mlir::Operation *op) { return isTimedOnLine(*op); }
@@ -186,10 +191,11 @@ mlir::LogicalResult checkPlaceable(CallOp call, mlir::func::FuncOp callee) {
     return call.emitError("calls @") << call.getCallee() << ", which ";
   };
   for (mlir::Type type : callee.getArgumentTypes())
-    if (!isLineOrTone(type) && !type.isF64() && !type.isInteger(64))
+    if (!isLineOrTone(type) && !type.isF64() && !type.isInteger(64) &&
+        !mlir::isa<WaveformType>(type))
       return refuse() << "takes a " << type
                       << "; the schedule passes place a call of lines, "
-                         "tones, f64 and i64";
+                         "tones, f64, i64 and waveforms";
   for (mlir::Type type : callee.getResultTypes())
     if (!isLineOrTone(type) && !mlir::isa<MeasurementType>(type))
       return refuse() << "returns a " << type
@@ -226,10 +232,11 @@ mlir::LogicalResult checkPlaceable(CallOp call, mlir::func::FuncOp callee) {
   for (mlir::Value handed :
        callee.getBody().front().getTerminator()->getOperands())
     if (mlir::isa<MeasurementType>(handed.getType()) &&
-        !handed.getDefiningOp<ReadoutOp>())
+        !handed.getDefiningOp<MeasurementProducer>())
       return refuse() << "returns a measurement that none of its readouts "
-                         "makes; a function a call runs returns the "
-                         "measurements its own readouts make";
+                         "or acquisitions makes; a function a call runs "
+                         "returns the measurements its own readouts and "
+                         "acquisitions make";
   return mlir::success();
 }
 
@@ -237,6 +244,23 @@ bool returnsRecord(mlir::func::FuncOp callee) {
   return llvm::any_of(callee.getResultTypes(), [](mlir::Type type) {
     return mlir::isa<MeasurementType>(type);
   });
+}
+
+/// Whether `callee` holds a readout.
+static bool holdsReadout(mlir::func::FuncOp callee) {
+  return llvm::any_of(callee.getBody().front(), [](mlir::Operation &op) {
+    return mlir::isa<ReadoutOp>(op);
+  });
+}
+
+/// Whether a drive or readout line of `module`'s control system has a
+/// delay, read from the control system alone.
+static bool linesDelayed(mlir::ModuleOp module) {
+  ControlSystemAttr system =
+      module ? controlSystemOf(module) : ControlSystemAttr();
+  return system && llvm::any_of(system.getLines(), [](LineAttr line) {
+           return line.getDelayCycles() != 0;
+         });
 }
 
 /// What a wrapper states of its call's definition.
@@ -256,6 +280,22 @@ Footprint read(ScheduleBlockOp block, mlir::Block *inner,
   auto own = [&](mlir::Value value) {
     auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
     return argument && argument.getOwner() == inner;
+  };
+  // On delayed lines a tone is needed and handed on as played: a change the
+  // definition makes is made its tone's line's delay later, as delayedCopy
+  // places it (by the line the tone was fetched with).
+  std::optional<ClockAttributes> clocks;
+  std::optional<LineDelays> lines;
+  if (auto module = block->getParentOfType<mlir::ModuleOp>();
+      linesDelayed(module)) [[unlikely]] {
+    clocks.emplace(module);
+    lines.emplace(*clocks);
+  }
+  auto delayOf = [&](mlir::Value tone) -> int64_t {
+    auto argument = mlir::dyn_cast_if_present<mlir::BlockArgument>(tone);
+    if (!lines || !argument || argument.getOwner() != inner)
+      return 0;
+    return lines->ofLine(block.getInputs()[argument.getArgNumber()]);
   };
   llvm::SmallVector<int64_t> pulses;
   for (mlir::Operation &op : *inner) {
@@ -279,11 +319,12 @@ Footprint read(ScheduleBlockOp block, mlir::Block *inner,
           argument.getArgNumber() >= in.size())
         continue;
       int64_t &needed = in[argument.getArgNumber()];
-      if (needed < 0 || *start < needed)
-        needed = *start;
+      int64_t at = *start + delayOf(argument);
+      if (needed < 0 || at < needed)
+        needed = at;
       continue;
     }
-    bool readout = mlir::isa<ReadoutOp>(op);
+    bool readout = pulse::isOneOf<ReadoutOp, ProbeOp>(op);
     if (!readout && !mlir::isa<DriveOp>(op))
       continue;
     if (std::optional<int64_t> cycles = calls::durationCycles(&op))
@@ -309,15 +350,15 @@ Footprint read(ScheduleBlockOp block, mlir::Block *inner,
     if (!mlir::isa<ToneType>(handed.getType()) || index >= out.size())
       continue;
     int64_t changed = -1;
-    for (mlir::Value value = handed; value && !own(value);
-         value = linearPredecessor(value))
+    mlir::Value value = handed;
+    for (; value && !own(value); value = linearPredecessor(value))
       if (mlir::Operation *made = value.getDefiningOp();
           made && isFrameChange(made))
         if (std::optional<int64_t> start = calls::startCycles(made))
           changed = std::max(changed, *start);
     if (changed < 0)
       continue;
-    out[index] = std::max(out[index], changed);
+    out[index] = std::max(out[index], changed + delayOf(value));
     source[index] = -1;
     length = std::max(length, changed);
   }
@@ -485,7 +526,7 @@ mlir::func::FuncOp scheduleCopy(mlir::func::FuncOp definition,
                : -1;
   };
   for (mlir::Operation &op : body) {
-    if (!mlir::isa<DriveOp, ReadoutOp>(op))
+    if (!pulse::isOneOf<DriveOp, ReadoutOp, ProbeOp>(op))
       continue;
     int line = argumentOf(op.getOperand(0));
     int tone = argumentOf(op.getOperand(2));
@@ -636,7 +677,11 @@ copyUnderLimits(CallOp call, mlir::func::FuncOp callee,
   // definition without one the latency changes nothing, and its copy is
   // the same for every latency.
   int64_t key[] = {limits[0], limits[1], limits[2], limits[3]};
-  if (!definition.walk([](ReadoutOp) { return mlir::WalkResult::interrupt(); })
+  if (!definition
+           .walk([](mlir::Operation *op) {
+             return pulse::makesMeasurement(op) ? mlir::WalkResult::interrupt()
+                                                : mlir::WalkResult::advance();
+           })
            .wasInterrupted())
     key[3] = 0;
   limits = key;
@@ -696,8 +741,9 @@ static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
   for (mlir::Value value :
        runner.getBody().front().getTerminator()->getOperands()) {
     int64_t reader = -1;
-    if (auto readout = value.getDefiningOp<ReadoutOp>()) {
-      mlir::Value line = readout.getLine();
+    auto producer = value.getDefiningOp<MeasurementProducer>();
+    if (mlir::Value line =
+            producer ? producer.getReadoutLine() : mlir::Value()) {
       while (mlir::Value before = linearPredecessor(line))
         line = before;
       auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
@@ -711,7 +757,10 @@ static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
 
 /// Wraps every pulse.call of `function` in a pulse.schedule_block that
 /// states its definition's footprint (measured once per definition with
-/// `writeShape`, the schedule passes' own) and holds the call alone. Under
+/// `writeShape`, the schedule passes' own, and on a control system with
+/// delayed lines once per definition and delays of the lines and tones a
+/// call is given, or at each call of one that holds a readout under
+/// readout delays) and holds the call alone. Under
 /// resource limits, `laneLimits` (drives, readouts, switch penalty), a call
 /// whose definition has more pulses at once than may run at once is made
 /// to run the definition's copy under the limits (copyUnderLimits). With
@@ -738,6 +787,32 @@ wrapCalls(mlir::func::FuncOp function,
   if (uncertain && !laneLimits.empty() && module) [[unlikely]]
     controllers.emplace(module);
   llvm::DenseMap<mlir::Operation *, Footprint> footprints;
+  // On delayed lines a tone's offsets are as played on the call's own
+  // lines. A footprint is kept per function run and per the delays of the
+  // call's line and tone arguments (a definition fetches no line of its
+  // own, checkPlaceable), and measured again only for delays not seen yet.
+  const bool delayed = linesDelayed(module);
+  std::optional<ClockAttributes> clocks;
+  std::optional<LineDelays> lineDelays;
+  if (delayed) [[unlikely]] {
+    clocks.emplace(module);
+    lineDelays.emplace(*clocks);
+  }
+  using DelayKey = std::pair<mlir::Operation *, llvm::SmallVector<int64_t, 4>>;
+  std::map<DelayKey, Footprint> byDelays;
+  llvm::SmallVector<int64_t, 4> argumentDelays;
+  // By the function a call runs, the delays of the last call that ran it.
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 4>> lastDelays;
+  // By a line or tone a wrapper hands on, its line's delay.
+  llvm::DenseMap<mlir::Value, int64_t> handedDelays;
+  // By the function a call runs, whether it holds a readout.
+  llvm::DenseMap<mlir::Operation *, bool> reads;
+  auto reading = [&](mlir::func::FuncOp runner) {
+    auto [known, added] = reads.try_emplace(runner.getOperation(), false);
+    if (added)
+      known->second = holdsReadout(runner);
+    return known->second;
+  };
   // By the function a call names, the function it runs: that function, or
   // its copy under the limits.
   llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
@@ -765,6 +840,8 @@ wrapCalls(mlir::func::FuncOp function,
       if (LaneSpreads found = laneSpreadsOf(call, *controllers, trace);
           !found.spreads.empty())
         lanes = std::move(found);
+    // Whether footprints[runner] is measured at this call, on its lines.
+    bool measured = first;
     if (first) {
       if (mlir::failed(checkPlaceable(call, callee)))
         return mlir::failure();
@@ -790,11 +867,43 @@ wrapCalls(mlir::func::FuncOp function,
       if (mlir::failed(copy))
         return mlir::failure();
       runner = *copy;
-      if (!footprints.count(runner))
+      if (!footprints.count(runner)) {
         footprints[runner] = footprintOf(call, runner, writeShape);
+        measured = true;
+      }
     }
-    if (!first && readoutDelays && returnsRecord(runner)) [[unlikely]]
+    // The delays of the call's line and tone arguments, where its footprint
+    // is kept by them.
+    argumentDelays.clear();
+    if (!first && readoutDelays && returnsRecord(runner)) [[unlikely]] {
       footprints[runner] = footprintOf(call, runner, writeShape);
+    } else if (delayed && readoutDelays && reading(runner)) [[unlikely]] {
+      // A readout's line is free after the latency of the controller that
+      // reads it, which the delays do not tell: measured at each call.
+      if (!first)
+        footprints[runner] = footprintOf(call, runner, writeShape);
+    } else if (delayed) [[unlikely]] {
+      for (mlir::Value argument : call.getArgs())
+        if (isLineOrTone(argument.getType())) {
+          auto handed = handedDelays.find(argument);
+          argumentDelays.push_back(handed != handedDelays.end()
+                                       ? handed->second
+                                       : lineDelays->ofLine(argument));
+        }
+      // footprints[runner] holds the footprint of the delays of the last
+      // call that ran it: the same delays keep it.
+      auto [last, firstRun] =
+          lastDelays.try_emplace(runner.getOperation(), argumentDelays);
+      if (firstRun || measured || last->second != argumentDelays) {
+        auto [kept, added] = byDelays.try_emplace(
+            DelayKey{runner.getOperation(), argumentDelays});
+        if (added)
+          kept->second = measured ? footprints[runner]
+                                  : footprintOf(call, runner, writeShape);
+        footprints[runner] = kept->second;
+        last->second = argumentDelays;
+      }
+    }
     if (runner != callee) [[unlikely]]
       call.setCalleeAttr(mlir::FlatSymbolRefAttr::get(function.getContext(),
                                                       runner.getSymName()));
@@ -822,6 +931,17 @@ wrapCalls(mlir::func::FuncOp function,
           place, inner->addArgument(call->getOperand(place).getType(), loc));
     mlir::OpBuilder inside = mlir::OpBuilder::atBlockEnd(inner);
     YieldOp::create(inside, loc, call->getResults());
+    // A line or tone the wrapper hands on continues one the call is given
+    // (linearPredecessor): it has that one's delay, found without tracing
+    // it back again at the next call.
+    if (!argumentDelays.empty()) [[unlikely]]
+      for (auto [result, handed] :
+           llvm::zip(call->getResults(), block->getResults()))
+        if (isLineOrTone(handed.getType()))
+          if (auto given = mlir::dyn_cast_if_present<mlir::BlockArgument>(
+                  linearPredecessor(result));
+              given && given.getOwner() == inner)
+            handedDelays[handed] = argumentDelays[given.getArgNumber()];
     block->setAttr("length_cycles", footprint.length);
     block->setAttr("in_offset_cycles", footprint.in);
     block->setAttr("out_offset_cycles", footprint.out);
@@ -977,14 +1097,18 @@ llvm::SmallVector<Driven, 2> drivenBy(mlir::func::FuncOp callee) {
   return driven;
 }
 
-/// A readout whose measurement a function a call runs returns: the
-/// readout, the places of its line and tone arguments, where it starts and
-/// ends, and the places of the results it is returned as (one readout may be
-/// returned more than once).
+/// A readout, or a probe with acquisitions, whose measurements a function
+/// a call runs returns: the readout or probe (the anchor), the places of its
+/// line and tone arguments, where it starts and ends on its line, and each
+/// op that makes a returned measurement (the readout itself, or each
+/// acquisition) with the places of the results it is returned as (one
+/// measurement may be returned more than once).
 struct Read {
-  ReadoutOp op;
+  mlir::Operation *op;
   unsigned line, tone;
-  llvm::SmallVector<unsigned, 1> results;
+  llvm::SmallVector<
+      std::pair<mlir::Operation *, llvm::SmallVector<unsigned, 1>>, 1>
+      made;
   int64_t start, end;
 };
 
@@ -995,28 +1119,36 @@ llvm::SmallVector<Read, 1> readsOf(mlir::func::FuncOp callee) {
     return reads;
   for (auto [index, handed] : llvm::enumerate(
            callee.getBody().front().getTerminator()->getOperands())) {
-    auto readout = handed.getDefiningOp<ReadoutOp>();
-    if (!readout || handed != readout.getResult())
+    auto producer = handed.getDefiningOp<MeasurementProducer>();
+    if (!producer || handed != producer.getMeasurement())
       continue;
-    // A readout returned again is stood in for once, for every place.
+    mlir::Operation *anchor = producer.getAnchor();
+    auto place = static_cast<unsigned>(index);
+    // A readout or probe returned again is stood in for once, for every
+    // place.
     if (Read *known = llvm::find_if(
-            reads, [&](const Read &read) { return read.op == readout; });
+            reads, [&](const Read &read) { return read.op == anchor; });
         known != reads.end()) {
-      known->results.push_back(static_cast<unsigned>(index));
+      auto made = llvm::find_if(known->made, [&](const auto &entry) {
+        return entry.first == producer.getOperation();
+      });
+      if (made != known->made.end())
+        made->second.push_back(place);
+      else
+        known->made.push_back({producer.getOperation(), {place}});
       continue;
     }
-    std::optional<int64_t> start = calls::startCycles(readout);
-    std::optional<int64_t> duration = calls::durationCycles(readout);
-    int line = rootArgument(callee, readout.getLine());
-    int tone = rootArgument(callee, readout.getTone());
+    std::optional<int64_t> start = calls::startCycles(anchor);
+    std::optional<int64_t> duration = calls::durationCycles(anchor);
+    int line = rootArgument(callee, anchor->getOperand(0));
+    int tone = rootArgument(callee, anchor->getOperand(2));
     if (!start || !duration || line < 0 || tone < 0)
       continue;
-    reads.push_back({readout,
-                     static_cast<unsigned>(line),
-                     static_cast<unsigned>(tone),
-                     {static_cast<unsigned>(index)},
-                     *start,
-                     *start + *duration});
+    Read read{
+        anchor, static_cast<unsigned>(line), static_cast<unsigned>(tone), {},
+        *start, *start + *duration};
+    read.made.push_back({producer.getOperation(), {place}});
+    reads.push_back(std::move(read));
   }
   llvm::sort(reads, [](const Read &a, const Read &b) {
     return std::tie(a.line, a.start) < std::tie(b.line, b.start);
@@ -1113,17 +1245,45 @@ mlir::LogicalResult standIn(CallOp call, const Spans &spans,
         mlir::OperationState shape(loc, "pulse.square");
         shape.addOperands({cycles, zero, zero});
         shape.addTypes({WaveformType::get(context)});
-        ReadoutOp readout = read.op;
         mlir::IRMapping mapping;
-        mapping.map(readout.getLine(), line);
-        mapping.map(readout.getPulse(), builder.create(shape)->getResult(0));
-        mapping.map(readout.getTone(), tone);
-        auto made = mlir::cast<ReadoutOp>(builder.clone(*readout, mapping));
+        mapping.map(read.op->getOperand(0), line);
+        mapping.map(read.op->getOperand(1),
+                    builder.create(shape)->getResult(0));
+        mapping.map(read.op->getOperand(2), tone);
+        mlir::Operation *made = builder.clone(*read.op, mapping);
         timed(made, read.start, read.end);
-        line = made.getUpdatedLine();
-        standing[read.tone] = made.getUpdatedTone();
-        for (unsigned result : read.results)
-          records[result] = made.getResult();
+        line = made->getResult(0);
+        standing[read.tone] = made->getResult(1);
+        for (const auto &[producer, places] : read.made) {
+          mlir::Value measurement = made->getResult(2);
+          if (auto acquire = mlir::dyn_cast<AcquireOp>(producer)) {
+            // The acquisition at its window: its offset and the length of
+            // its weights as constants, its discriminator's numbers 0.
+            auto window = acquire.getWindowStartCycles();
+            auto end = acquire.getWindowEndCycles();
+            if (!window || !end)
+              return mlir::failure();
+            mlir::Value offset =
+                mlir::arith::ConstantIntOp::create(builder, loc, *window, 64);
+            mlir::Value length = mlir::arith::ConstantIntOp::create(
+                builder, loc, std::max<int64_t>(*end - *window, 1), 64);
+            mlir::Value zero = mlir::arith::ConstantFloatOp::create(
+                builder, loc, mlir::Float64Type::get(context),
+                llvm::APFloat(0.0));
+            mlir::OperationState weights(loc, "pulse.square");
+            weights.addOperands({length, zero, zero});
+            weights.addTypes({WaveformType::get(context)});
+            llvm::SmallVector<mlir::Value> levels(acquire.getLevels().size(),
+                                                  zero);
+            measurement =
+                AcquireOp::create(builder, loc, MeasurementType::get(context),
+                                  made->getResult(2), offset,
+                                  builder.create(weights)->getResult(0), levels)
+                    .getResult();
+          }
+          for (unsigned result : places)
+            records[result] = measurement;
+        }
         at = read.end;
       }
       if (span != spans.end() && span->second.second > at)
@@ -1359,7 +1519,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
   llvm::SmallVector<int, 8> toneOf(count, -1);
   llvm::SmallVector<bool, 8> paired(count, false);
   for (mlir::Operation &op : body) {
-    if (!mlir::isa<DriveOp, ReadoutOp>(op))
+    if (!pulse::isOneOf<DriveOp, ReadoutOp, ProbeOp>(op))
       continue;
     int line = rootArgument(callee, op.getOperand(0));
     int tone = rootArgument(callee, op.getOperand(2));
@@ -1559,7 +1719,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
 llvm::SmallVector<int64_t> pulsesOf(mlir::func::FuncOp callee) {
   llvm::SmallVector<int64_t> pulses;
   for (mlir::Operation &op : callee.getBody().front()) {
-    bool readout = mlir::isa<ReadoutOp>(op);
+    bool readout = pulse::isOneOf<ReadoutOp, ProbeOp>(op);
     if (!readout && !mlir::isa<DriveOp>(op))
       continue;
     std::optional<int64_t> start = calls::startCycles(&op);
@@ -1685,13 +1845,11 @@ void callLaneOwners(mlir::func::FuncOp function) {
       return;
     llvm::SmallVector<int64_t, 8> owners;
     for (mlir::Operation &op : callee.getBody().front()) {
-      auto readout = mlir::dyn_cast<ReadoutOp>(op);
-      if ((!readout && !mlir::isa<DriveOp>(op)) || !calls::startCycles(&op) ||
-          !calls::durationCycles(&op))
+      if (!pulse::isOneOf<ReadoutOp, ProbeOp, DriveOp>(op) ||
+          !calls::startCycles(&op) || !calls::durationCycles(&op))
         continue;
       int64_t owner = -1;
-      int argument =
-          rootArgument(callee, readout ? readout.getLine() : op.getOperand(0));
+      int argument = rootArgument(callee, op.getOperand(0));
       if (argument >= 0 &&
           static_cast<unsigned>(argument) < call.getArgs().size()) {
         mlir::Value given = call.getArgs()[argument];
@@ -1819,8 +1977,11 @@ mlir::LogicalResult copiesForGrids(mlir::func::FuncOp function,
         if (!limits.empty()) {
           llvm::copy(limits.take_front(4), key);
           if (!definition
-                   .walk(
-                       [](ReadoutOp) { return mlir::WalkResult::interrupt(); })
+                   .walk([](mlir::Operation *op) {
+                     return pulse::makesMeasurement(op)
+                                ? mlir::WalkResult::interrupt()
+                                : mlir::WalkResult::advance();
+                   })
                    .wasInterrupted())
             key[3] = 0;
         }
@@ -1927,7 +2088,9 @@ mlir::func::FuncOp delayedCopy(mlir::func::FuncOp callee,
   };
   // A pulse's tone operand (a drive's or a readout's third operand).
   auto toneRankOf = [&](mlir::Operation *op) {
-    return mlir::isa<DriveOp, ReadoutOp>(op) ? rankOf(op->getOperand(2)) : -1;
+    return pulse::isOneOf<DriveOp, ReadoutOp, ProbeOp>(op)
+               ? rankOf(op->getOperand(2))
+               : -1;
   };
   // The first drive or readout after `from` that plays with tone `tone`.
   auto nextPulse = [&](mlir::Block::iterator from, int tone) {

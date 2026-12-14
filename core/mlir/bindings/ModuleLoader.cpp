@@ -93,6 +93,9 @@ struct GivenValue {
   bool integer = false;
   int64_t whole = 0;
   double number = 0.0;
+  /// A waveform value's samples, one per cycle (`listed`).
+  bool listed = false;
+  std::vector<double> samples;
 };
 /// The values load() is given, by the names the module lists.
 using GivenValues = std::map<std::string, GivenValue>;
@@ -135,8 +138,10 @@ mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
   auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config);
   if (!module) {
     // A module that takes an expectation, read again by the caller in a
-    // context with the simulation dialect.
+    // context with the simulation dialect; one that names a probe, say, in
+    // one that registers it.
     requireSimulationDialect(text, ctx);
+    requireRegisteredApart(text, ctx);
     diagnostics.fail(what);
   }
   return module;
@@ -689,7 +694,8 @@ public:
     for (auto function : module.getOps<mlir::func::FuncOp>())
       if (function != main)
         kept &= mlir::succeeded(pulse::checkCalledFunction(function));
-    if (!kept || mlir::failed(pulse::expandCalls(module, /*callSites=*/false)))
+    if (!kept ||
+        mlir::failed(pulse::expandCallsMarked(module, main.getOperation())))
       diagnostics.fail("load: the calls of " + entry +
                        " cannot be written in its place");
     // The loaded module is the entry alone: a called function that
@@ -840,7 +846,8 @@ public:
     for (auto [index, type] : llvm::enumerate(found.getArgumentTypes())) {
       if (mlir::isa<pulse::QuditType>(type))
         ++taken;
-      else if (type.isF64() || type.isSignlessInteger(64))
+      else if (type.isF64() || type.isSignlessInteger(64) ||
+               mlir::isa<pulse::WaveformType>(type))
         valued.push_back(static_cast<unsigned>(index));
       else
         refuseArgument(entry, type);
@@ -942,6 +949,13 @@ public:
       }
     auto main = mlir::cast<mlir::func::FuncOp>(found->clone());
     module->push_back(main);
+    // Only a call the loader writes out names the call a pulse came from
+    // (pulse::expandCallsMarked): a pulse.from_call the module writes is
+    // not read.
+    if ((*source)->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
+      main.walk([](pulse::DriveBasebandOp baseband) {
+        baseband->removeAttr(pulse::kFromCallAttr);
+      });
     // What the calls wrote starts a call's start later, each level adding
     // its own: it is held to the range again.
     bool keepsCalls = false, wrote = false, written = false;
@@ -1196,6 +1210,14 @@ private:
                                     entry +
                                     " is an i64, and values= gives it a "
                                     "float; give it as an int");
+      else if (mlir::isa<pulse::WaveformType>(
+                   function.getArgumentTypes()[index]) != value->second.listed)
+        throw std::invalid_argument(
+            "load: the value '" + name + "' of " + entry +
+            (value->second.listed
+                 ? " is a number, and values= gives it a list"
+                 : " is a waveform, and values= gives it a number; give its "
+                   "samples, one per cycle, as a list"));
     }
     if (!missing.empty())
       throw std::invalid_argument(
@@ -1310,7 +1332,10 @@ private:
       mlir::BlockArgument argument = body.getArgument(index);
       const GivenValue &value = given.at(name);
       bool whole = argument.getType().isSignlessInteger(64);
-      if (!whole && !setsLength(argument, module)) {
+      // A waveform value stays an argument: with_values() puts its samples
+      // in, as it puts in a number.
+      if (mlir::isa<pulse::WaveformType>(argument.getType()) ||
+          (!whole && !setsLength(argument, module))) {
         kept.push_back(builder.getStringAttr(name));
         continue;
       }
@@ -1588,10 +1613,14 @@ private:
   static std::string printedAsCallee(mlir::func::FuncOp function) {
     std::string name = function.getSymName().str();
     function.setSymName("callee");
+    // The function a copy was made of is not part of what it runs.
+    mlir::Attribute from = function->removeAttr(pulse::kMadeFromAttr);
     std::string text;
     llvm::raw_string_ostream os(text);
     function->print(os, mlir::OpPrintingFlags().useLocalScope());
     function.setSymName(name);
+    if (from)
+      function->setAttr(pulse::kMadeFromAttr, from);
     return text;
   }
   /// The function `call` runs of `callee`: `callee` itself where the call
@@ -1716,6 +1745,9 @@ private:
       return existing;
     }
     copy.setSymName(symbol);
+    // A copy of a callee made of a definition names that definition.
+    if (!copy->hasAttr(pulse::kMadeFromAttr))
+      copy->setAttr(pulse::kMadeFromAttr, callee.getSymNameAttr());
     copy.setPrivate();
     symbols.insert(copy);
     copies.made[key] = copy;
@@ -1794,8 +1826,8 @@ public:
         std::optional<int64_t> cycles;
         if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
           cycles = lengthOf(drive.getPulse());
-        else if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
-          cycles = lengthOf(readout.getPulse());
+        else if (pulse::isOneOf<pulse::ReadoutOp, pulse::ProbeOp>(op))
+          cycles = lengthOf(op.getOperand(1));
         else if (auto wait = mlir::dyn_cast<pulse::WaitOp>(op)) {
           if (auto made =
                   wait.getDuration().getDefiningOp<pulse::DurationFromIntOp>())
@@ -2421,6 +2453,18 @@ std::string entryOf(PyObject *entry, std::string &schedule, GivenValues &given,
   if (PyTuple_Size(entry) >= 3)
     forItems(PyTuple_GetItem(entry, 2), [&](PyObject *key, PyObject *value) {
       GivenValue &number = given[textOf(key)];
+      if (PyTuple_Check(value)) {
+        // A waveform value: its samples, as the frontend checked them.
+        number.listed = true;
+        Py_ssize_t count = PyTuple_Size(value);
+        number.samples.reserve(static_cast<size_t>(count));
+        for (Py_ssize_t i = 0; i < count; ++i) {
+          number.samples.push_back(PyFloat_AsDouble(PyTuple_GetItem(value, i)));
+          if (number.samples.back() == -1.0 && PyErr_Occurred())
+            wrongArgument("a waveform value is a tuple of floats");
+        }
+        return;
+      }
       number.integer = PyLong_Check(value);
       if (number.integer) {
         number.whole = PyLong_AsLongLong(value);

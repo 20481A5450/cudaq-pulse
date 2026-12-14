@@ -88,6 +88,9 @@ _SITE = 43
 # [0, a result, what stands for it] and [1, what stood for it, the same or
 # its twin]: written by kernel/_loop_entries.py.
 _STAND_IN = 46
+# pulse.derivative of a waveform: [result, waveform].
+_WF_DERIVATIVE = 55
+# 56 to 58, a complex factor, a probe and an acquisition: kernel/_acquire.py.
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}
@@ -251,6 +254,7 @@ _ALGEBRA_OPCODES = {
     "pulse.wf_sub": _WF_SUB,
     "pulse.wf_mul": _WF_MUL,
     "pulse.wf_neg": _WF_NEG,
+    "pulse.derivative": _WF_DERIVATIVE,
 }
 
 
@@ -687,21 +691,17 @@ class PackedIRBuilder:
                 if width_raw.__class__ is not int or width_raw < 0 or width_raw > MAX_CYCLES:
                     self._times(wf_name, a)
                     width_raw = a.get("width", 0)
-                    if not is_symbolic(width_raw):
+                    if is_symbolic(width_raw):
+                        from .._waits import WaveformLengthValue
+
+                        width_raw = WaveformLengthValue(wf_name, 0, width_raw)
+                    else:
                         width_raw = _as_i64(width_raw, "gaussian_square flat-top width")
                 if not is_symbolic(dur) and not is_symbolic(width_raw):
-                    if width_raw < 0 or width_raw >= dur:
-                        raise CompilationError(
-                            "gaussian_square width must satisfy "
-                            f"0 <= width < duration, got {width_raw} and {dur}",
-                            code="invalid_waveform",
-                        )
-                    if (dur - width_raw) % 2:
-                        raise CompilationError(
-                            "gaussian_square requires duration - width to be "
-                            "even so its two edges have equal integer length",
-                            code="invalid_waveform",
-                        )
+                    if width_raw < 0 or width_raw >= dur or (dur - width_raw) % 2:
+                        from ._shape_errors import gaussian_square_error
+
+                        raise gaussian_square_error(dur, width_raw)
                 rf_raw = (dur - width_raw) // 2
                 vals = [dur, amp_raw, sig_raw, rf_raw]
                 self._emit_wf(_WF_GAUSS_SQUARE, rv, vals, ["i64", "f64", "t64", "i64"])
@@ -875,17 +875,6 @@ class PackedIRBuilder:
             )
             return results
 
-        if kind == "pulse.wf_scale":
-            rv = results[0].vid
-            scale = a["scale"]
-            if scale.__class__ is float and scale - scale != 0.0:
-                raise CompilationError(
-                    f"wf_scale scale must be finite, got {scale!r}", code="wrong_argument"
-                )
-            scale_vid = self._get_numeric_vid(scale, "f64")
-            self._put((_header(_WF_SCALE, 3), rv, operands[0].vid, scale_vid))
-            return results
-
         if kind == "pulse.tone":
             if a["transition"]:
                 # The levels of its transition, for a qudit with a carrier
@@ -912,7 +901,11 @@ class PackedIRBuilder:
             )
             return results
 
-        raise CompilationError(f"unsupported packed pulse op: {kind}")
+        # A scale, a probe, an acquisition, or an error.
+        from ._acquire import packed_record
+
+        packed_record(self, kind, operands, results, a)
+        return results
 
     def _record(self, opcode: int, payload: list[int]) -> None:
         n = len(payload)
@@ -1339,6 +1332,10 @@ class PackedIRBuilder:
                 )
             )
         ):
+            # A waveform's length: kept a value of the module (_waits).
+            length = getattr(value, "length_vid", None)
+            if length is not None:
+                return length(self)  # type: ignore[no-any-return]
             names = parameter_names(value)
             located = self.locate_structural
             if located and not located.isdisjoint(names) and not self.structural.issuperset(names):
@@ -1592,7 +1589,12 @@ class PackedIRBuilder:
         if wf_name != "custom_samples":
             self._times(wf_name, attrs)
         dur_raw = attrs.get("duration", 0)
-        return dur_raw if is_symbolic(dur_raw) else _as_i64(dur_raw, f"{wf_name} duration")
+        if is_symbolic(dur_raw):
+            # A length float arguments may set (_waits.WaveformLengthValue).
+            from .._waits import WaveformLengthValue
+
+            return WaveformLengthValue(wf_name, dur_raw)
+        return _as_i64(dur_raw, f"{wf_name} duration")
 
     # *value*, a waveform's shape time (sigma or beta) in operand *slot*,
     # in program cycles.
@@ -1802,6 +1804,9 @@ class _RecordFinder(PackedIRBuilder):
     # When the record at ``word`` ends an if: what each of its results is
     # carried by, a name or a list place, in the order of the results.
     labels: list[str] | None = None
+    # The op at ``word`` and its attributes as the kernel wrote them
+    # (_shape_errors.written_call), when an emitter called it.
+    written: tuple[str, dict[str, Any]] | None = None
 
     @property
     def impure(self) -> bool:
@@ -1827,8 +1832,10 @@ class _RecordFinder(PackedIRBuilder):
     def _ensure(self, n: int) -> None:
         if self._cur == self.word:
             from ._emitter import PulseIREmitter, tracing_frames
+            from ._shape_errors import written_call
 
             self.frames = tracing_frames()
+            self.written = written_call()
             rolling = PulseIREmitter._roll.__code__
             frame: Any = sys._getframe(1)
             while frame is not None and frame.f_code is not rolling:

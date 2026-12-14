@@ -188,6 +188,30 @@ def test_a_controller_keeps_a_positive_finite_clock(value):
     assert pulse.Controller(clock_ghz=value).clock_ghz == value
 
 
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        ("1", InvalidTypeError),
+        ([1], InvalidTypeError),
+        (True, InvalidTypeError),
+        (math.inf, InvalidValueError),
+        (math.nan, InvalidValueError),
+        (0, InvalidValueError),
+        (-1.0, InvalidValueError),
+    ],
+    ids=["string", "list", "bool", "inf", "nan", "zero", "negative"],
+)
+def test_a_control_systems_reference_clock_error_names_the_value(value, error):
+    message = f"ControlSystem.reference_clock_ghz must be a positive number or None, got {value!r}"
+    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+        pulse.ControlSystem(reference_clock_ghz=value)
+
+
+@pytest.mark.parametrize("value", [None, 1.0], ids=["none", "float"])
+def test_a_control_system_keeps_a_positive_finite_reference_clock(value):
+    assert pulse.ControlSystem(reference_clock_ghz=value).reference_clock_ghz == value
+
+
 _CYCLE_COUNTS = ["instruction_cycles", "min_idle_cycles", "detector_recovery_cycles"]
 
 
@@ -567,7 +591,9 @@ def test_new_line_delays_of_a_control_system_schedule_again_to_the_same_bytes():
 def test_a_control_systems_line_delays_and_reference_clock_are_checked():
     with pytest.raises(ValueError, match=r"DriveLine\(0\).delay_ns is -1.0 ns"):
         pulse.Controller(drive_lines=[DriveLine(0, delay_ns=-1.0)])
-    with pytest.raises(ValueError, match="ControlSystem.reference_clock_ghz must be positive"):
+    with pytest.raises(
+        ValueError, match="ControlSystem.reference_clock_ghz must be a positive number"
+    ):
         pulse.ControlSystem(reference_clock_ghz=0.0)
     with pytest.raises(TypeError, match="line_delays_ns"):
         pulse.ControlSystem(line_delays_ns={("drive", 0): 1.0})  # type: ignore[call-arg]
@@ -1179,17 +1205,56 @@ def test_a_system_file_refuses_an_unknown_component_kind_or_field():
         name="ro", qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2e8)}
     ).as_dict()
     qudit = data["qudits"][0]
-    qudit["readout"] = {"kind": "fluorescence"}
+    qudit["readout"] = {"kind": "absorption"}
     qudit["drive"] = {"kind": "microwave", "amplitude_scale": 0.2}
     with pytest.raises(QuantumSystemDefinitionError) as found:
         pulse.QuantumSystem.from_dict(data)
     message = str(found.value)
-    assert "qudits[0].readout.kind" in message and "the kinds are dispersive" in message
+    assert (
+        "qudits[0].readout.kind" in message and "the kinds are dispersive, fluorescence" in message
+    )
     qudit["drive"] = {"kind": "optical"}
     with pytest.raises(QuantumSystemDefinitionError, match="the kinds are microwave, drive"):
         pulse.QuantumSystem.from_dict(data)
     assert "qudits[0].drive.amplitude_scale" in message
     assert "did you mean 'amplitude_scale_rad_per_ns'" in message
+
+
+def _qudit_key_example():
+    system = pulse.quantum_system(
+        name="x",
+        qudits={
+            i: PhysicalQudit(i, (5.0 + i / 10) * 1e9, 30.0, 20.0, anharmonicity_hz=-3e8)
+            for i in (0, 1)
+        },
+    )
+    return json.loads(json.dumps(system.as_dict()))
+
+
+@pytest.mark.level1
+def test_a_system_file_reports_a_misspelled_qudit_key_once():
+    data = _qudit_key_example()
+    qudit = data["qudits"][0]
+    qudit["t1_uss"] = qudit.pop("t1_us")
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_uss"]
+    assert "did you mean 't1_us'" in found.value.problems[0].fix
+
+
+@pytest.mark.level1
+def test_a_system_file_reports_a_missing_qudit_key_once():
+    data = _qudit_key_example()
+    del data["qudits"][0]["t1_us"]
+
+    with pytest.raises(QuantumSystemDefinitionError) as found:
+        pulse.QuantumSystem.from_dict(data)
+
+    assert [p.path for p in found.value.problems] == ["qudits[0].t1_us"]
+    assert "is missing" in found.value.problems[0].message
+    assert "microseconds" in found.value.problems[0].fix
 
 
 def test_line_delays_and_a_reference_clock_round_trip_through_the_system_file():
@@ -1260,13 +1325,41 @@ def test_a_system_file_reports_every_problem_with_its_line(tmp_path):
 def test_a_newer_system_file_format_is_refused():
     with pytest.raises(QuantumSystemDefinitionError, match="newer than this cudaq-pulse reads"):
         pulse.QuantumSystem.from_dict(
-            {"format": "cudaq-pulse.system/3", "name": TRANSMON_SURFACE17}
+            {"format": "cudaq-pulse.system/4", "name": TRANSMON_SURFACE17}
         )
     with pytest.raises(QuantumSystemDefinitionError, match="not a system file format"):
         pulse.QuantumSystem.from_dict({"format": "something/1", "name": TRANSMON_SURFACE17})
 
 
 # ── Controller descriptions ──────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("load", "argument", "message"),
+    [
+        (
+            pulse.QuantumSystem.load,
+            3,
+            "QuantumSystem.load takes the path of a system file, got int",
+        ),
+        (
+            pulse.QuantumSystem.load,
+            None,
+            "QuantumSystem.load takes the path of a system file, got NoneType",
+        ),
+        (pulse.QuantumSystem.load, {}, "call QuantumSystem.from_dict"),
+        (
+            pulse.controller,
+            3,
+            "pulse.controller takes the name of an installed description or the path of a "
+            ".toml file, got int",
+        ),
+    ],
+    ids=["load-int", "load-none", "load-dict", "controller-int"],
+)
+def test_a_file_loader_given_no_path_is_an_invalid_type_error(load, argument, message):
+    with pytest.raises(InvalidTypeError, match=re.escape(message)):
+        load(argument)
 
 
 def test_a_description_is_loaded_by_name_with_the_installation_wiring():
@@ -1445,7 +1538,8 @@ def test_a_system_file_keeps_the_simulation_model():
     assert pulse.QuantumSystem.from_dict(data).model is None
     data["model"] = {"kind": "fluxonium"}
     with pytest.raises(
-        QuantumSystemDefinitionError, match="model.kind: must be one of transmon, generic"
+        QuantumSystemDefinitionError,
+        match="model.kind: must be one of transmon, generic, neutral_atom",
     ):
         pulse.QuantumSystem.from_dict(data)
 
@@ -1461,5 +1555,40 @@ def test_a_system_file_names_a_model_it_cannot_hold():
         },
         model=Custom,
     )
-    with pytest.raises(InvalidValueError, match="Custom is neither"):
+    with pytest.raises(InvalidValueError, match="Custom is none of them"):
         target.as_dict()
+
+
+def test_controller_and_control_system_repr_omit_defaults_and_keep_equality_and_pickling():
+    c = Controller(drive_lines=[DriveLine(0)], readout_lines=[ReadoutLine(0)])
+    cs = ControlSystem(controllers=[c])
+    assert len(repr(c)) < 200
+    assert len(repr(cs)) < 200
+    scope = {
+        "Controller": Controller,
+        "ControlSystem": ControlSystem,
+        "DriveLine": DriveLine,
+        "ReadoutLine": ReadoutLine,
+    }
+    assert eval(repr(c), scope) == c  # noqa: S307
+    assert eval(repr(cs), scope) == cs  # noqa: S307
+    assert hash(eval(repr(c), scope)) == hash(c)  # noqa: S307
+    assert pickle.loads(pickle.dumps(c)) == c
+    assert pickle.loads(pickle.dumps(cs)) == cs
+
+    c_det = Controller(detectors={0: 1}, clock_ghz=2.0)
+    assert eval(repr(c_det), scope) == c_det  # noqa: S307
+    assert pickle.loads(pickle.dumps(c_det)) == c_det
+
+
+@pytest.mark.level3
+def test_controller_and_control_system_repr_exact_text():
+    assert repr(Controller()) == "Controller()"
+    assert repr(ControlSystem()) == "ControlSystem()"
+    c = Controller(drive_lines=[DriveLine(0)], readout_lines=[ReadoutLine(0)])
+    assert repr(c) == "Controller(drive_lines=(DriveLine(0),), readout_lines=(ReadoutLine(0),))"
+    cs = ControlSystem(controllers=[c], max_concurrent_drives=2)
+    assert (
+        repr(cs) == "ControlSystem(controllers=(Controller(drive_lines=(DriveLine(0),), "
+        "readout_lines=(ReadoutLine(0),)),), max_concurrent_drives=2)"
+    )

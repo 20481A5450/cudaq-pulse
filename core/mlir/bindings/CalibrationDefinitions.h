@@ -6,10 +6,11 @@
 //===----------------------------------------------------------------------===//
 //
 // What the extension does with the definitions of a system file's
-// "calibrations" block (QuantumSystem.mlir_definitions): check each as the
-// file is read, and resolve a loaded module's calls of them by name, each
-// through makeCallee (cudaq-pulse/Transforms/Definitions.h). In a unit of
-// its own, so that the rest of the extension is built as it is without it.
+// "calibrations" block (QuantumSystem.mlir_definitions): make one of a
+// kernel's module, check each as the file is read, and resolve a loaded
+// module's calls of them by name, each through makeCallee
+// (cudaq-pulse/Transforms/Definitions.h). In a unit of its own, so that the
+// rest of the extension is built as it is without it.
 //
 //===----------------------------------------------------------------------===//
 
@@ -41,7 +42,22 @@ bool resolveDefinitionsIn(mlir::ModuleOp module,
                           const std::string &entry,
                           const std::vector<std::pair<bool, bool>> &lines);
 
-/// Adds check_definitions and resolve_definitions to the extension `m`.
+/// Gives the calls of each definition of `changed` (by name: its new text)
+/// in `module`, a module resolveDefinitionsIn resolved, the callee of its
+/// new text, made as resolveDefinitionsIn makes it, in the place of the
+/// callee the call ran, which goes. A function the module holds of a
+/// definition's own name is left as it is. Whether a call was changed; the
+/// new callees are then verified. Each new text is checked as check_definitions
+/// checks a system file's, against the program clock `clockGHz`. Throws as
+/// resolveDefinitionsIn throws, and for a text that is not a definition.
+bool swapDefinitionsIn(mlir::ModuleOp module,
+                       const std::map<std::string, std::string> &changed,
+                       const std::string &entry,
+                       const std::vector<std::pair<bool, bool>> &lines,
+                       double clockGHz);
+
+/// Adds definition_of_kernel, check_definitions and resolve_definitions to
+/// the extension `m`.
 void registerCalibrationDefinitions(nanobind::module_ &m);
 
 } // namespace cudaq_pulse

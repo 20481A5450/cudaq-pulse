@@ -39,7 +39,7 @@ import dataclasses
 import sys
 from typing import Any
 
-from .._errors import InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError
 from ..compiler import _PASS_MAP, CompileOptions
 from ._bytecode_normalize import (
     FOR_ITER,
@@ -337,10 +337,11 @@ def _given(options: CompileOptions) -> str | None:
 
 
 def _checked(loop_exit: Any, unroll_threshold: Any) -> None:
+    message = f"loop_exit must be one of {', '.join(map(repr, LOOP_EXITS))}, got {loop_exit!r}"
+    if not isinstance(loop_exit, str):
+        raise InvalidTypeError(message)
     if loop_exit not in LOOP_EXITS:
-        raise InvalidValueError(
-            f"loop_exit must be one of {', '.join(map(repr, LOOP_EXITS))}, got {loop_exit!r}"
-        )
+        raise InvalidValueError(message)
     if unroll_threshold is not None and unroll_threshold != 0:
         raise InvalidValueError(
             "loop_exit= keeps every loop of the compilation one loop, which is "
@@ -443,22 +444,14 @@ def _twin(kernel: Any, loop_exit: str) -> Any:
         twins = kernel._loop_exit_twins = {}
         # kernel.cache_clear() clears its twins' specializations too (the
         # traced programs are one dictionary).
-        own_calls = kernel._dispatch
-        clear = own_calls.clear
-
-        def cleared() -> None:
-            clear()
-            for made in twins.values():
-                made._dispatch.clear()
-
-        own_calls.clear = cleared
+        kernel._dispatch._twins = twins
     twin = twins.get(loop_exit)
     if twin is None:
         twin = object.__new__(_LoopExitKernel)
         held = vars(twin)
         held.update(vars(kernel))
         for own_only in ("_pickle_token", "_pickled_fn", "_loop_exit_twins"):
-            held.pop(own_only, None)
+            held[own_only] = None
         twin.loop_exit = loop_exit
         twin._twin_of = kernel
         own = kernel._dispatch

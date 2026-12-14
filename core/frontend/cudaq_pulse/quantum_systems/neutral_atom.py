@@ -9,13 +9,18 @@ Loaded on first use (``from cudaq_pulse.quantum_systems.neutral_atom import
 from __future__ import annotations
 
 import math
+import numbers
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError
 from .base import Readout, ResidualZZ, _Field, _finite
 from .models import OscillatorModel, SimulationModel
 
-__all__ = ["FluorescenceReadout", "NeutralAtomModel"]
+if TYPE_CHECKING:
+    from .._device import QuantumSystem
+    from .base import _Description
+
+__all__ = ["FluorescenceReadout", "NeutralAtomModel", "atom_array"]
 
 
 class NeutralAtomModel(SimulationModel):
@@ -44,8 +49,9 @@ class NeutralAtomModel(SimulationModel):
     ``residual_zz`` entry of the system with ``levels=(1, 1)`` on a pair the
     model covers is refused. The pair terms add: the state with every atom in
     its Rydberg level turns at their sum, so the default step is shortened to
-    a twentieth of the period of the sum of all pair terms when it is longer;
-    a ``dt_ns`` given is used as given, with a warning that names that sum
+    a twentieth of the period of the sum of all pair terms or less, rounded
+    down to a whole fraction of a clock cycle, when it is longer; a
+    ``dt_ns`` given is used as given, with a warning that names that sum
     and the strongest pair when it is longer. The model simulates on the
     CPU, two levels per atom.
 
@@ -297,3 +303,96 @@ class FluorescenceReadout(Readout):
             for field, value in zip(self._fields, self._values, strict=True)
             if not (_finite(value) and 0 <= value <= 1)
         ]
+
+
+# The values of atom_array, illustrative and of the order the public
+# literature reports for arrays of 87Rb atoms, not those of a device.
+_ARRAY_C6_HZ_UM6 = 862.69e9  # C6 / h of the 70S Rydberg level
+_ARRAY_SPACING_UM = 5.0
+_ARRAY_RABI_HZ = 2.0e6  # at amplitude 1
+_ARRAY_T1_US = 150.0  # the Rydberg level's lifetime
+_ARRAY_T2_STAR_US = 4.0  # the ground-Rydberg coherence
+_ARRAY_ERRORS = (0.02, 0.01)  # imaging: error_1to0, error_0to1
+_ARRAY_ATTRIBUTION = (
+    "Illustrative values of the order the public literature reports for arrays of 87Rb "
+    "atoms in optical tweezers: the van der Waals C6 of the 70S Rydberg level, sites 5 um "
+    "apart, a 2 MHz Rabi rate at amplitude 1, a Rydberg lifetime of 150 us, a "
+    "ground-Rydberg T2* of 4 us and imaging errors of 2 % and 1 %. Not a device."
+)
+
+
+def atom_array(atom_count: int, *, topology: str = "linear") -> QuantumSystem:
+    """A neutral-atom quantum system of *atom_count* atoms 5 um apart, in a
+    row or on a square grid, named ``"atom_array:N"`` (``"atom_array:N:grid"``
+    for the grid), as the registry names it.
+
+    Each atom is a ``PhysicalQudit`` of two levels, ground 0 and Rydberg 1,
+    with no frequency of its own: a line's tone is an offset from its
+    ground-Rydberg transition. The system has ``NeutralAtomModel`` with the
+    C6 of 87Rb's 70S level, a ``Drive`` of a 2 MHz Rabi rate at amplitude 1,
+    a ``FluorescenceReadout`` with errors of 2 % (1 read as 0) and 1 % (0 read
+    as 1), a Rydberg lifetime of 150 us and a ground-Rydberg T2* of 4 us, on
+    a 1 GHz clock. The values are illustrative, of the order the public
+    literature reports, not those of a device (``attribution`` says so).
+    It has no control system: each atom gets a drive line and a readout
+    line of its own unless a program gives one.
+
+    Parameters
+    ----------
+    atom_count : int
+        Number of atoms, 1 or more.
+    topology : str
+        ``"linear"`` (a row along x, atom k at ``(5 k, 0)`` um) or
+        ``"grid"`` (a square grid of side ``ceil(sqrt(atom_count))``,
+        filled row by row).
+    """
+    from .._device import _calibrated
+
+    built = _described_atom_array(atom_count, topology=topology)
+    return _calibrated(built, None, f"atom_array({atom_count})", None, None)
+
+
+def _described_atom_array(atom_count: int, *, topology: str = "linear") -> _Description:
+    """The description ``atom_array(...)`` and the name ``"atom_array:N"``
+    are built from."""
+    from ._sited import sited
+    from .base import Drive, PhysicalQudit, _Description
+
+    if isinstance(atom_count, bool) or not isinstance(atom_count, numbers.Integral):
+        raise InvalidTypeError(f"atom_count must be an int, got {atom_count!r}")
+    if atom_count < 1:
+        raise InvalidValueError(f"atom_count must be >= 1, got {atom_count}")
+    count = int(atom_count)
+    if topology == "linear":
+        name = f"atom_array:{count}"
+        sites = [(_ARRAY_SPACING_UM * k, 0.0) for k in range(count)]
+    elif topology == "grid":
+        name = f"atom_array:{count}:grid"
+        side = math.ceil(math.sqrt(count))
+        sites = [
+            (_ARRAY_SPACING_UM * (k % side), _ARRAY_SPACING_UM * (k // side)) for k in range(count)
+        ]
+    else:
+        raise InvalidValueError(f"Unknown topology {topology!r}. Use 'linear' or 'grid'.")
+    error_1to0, error_0to1 = _ARRAY_ERRORS
+    qudits = {
+        k: PhysicalQudit(
+            k,
+            None,
+            t1_us=_ARRAY_T1_US,
+            t2_star_us=_ARRAY_T2_STAR_US,
+            label=f"A{k}",
+            drive=Drive(amplitude_scale_rad_per_ns=2 * math.pi * _ARRAY_RABI_HZ * 1e-9),
+            readout=FluorescenceReadout(error_1to0=error_1to0, error_0to1=error_0to1),
+            site=k,
+        )
+        for k in range(count)
+    }
+    described = _Description(
+        name=name,
+        qudits=qudits,
+        model=NeutralAtomModel(c6_hz_um6=_ARRAY_C6_HZ_UM6),
+        attribution=_ARRAY_ATTRIBUTION,
+        clock_ghz=1.0,
+    )
+    return sited(described, sites, None)

@@ -30,14 +30,25 @@ choice, then shows that QPU's code.
    .. tab-item:: Cat Qubits
       :sync: cat-qubits
 
-      The code runs on quantum systems built in Python with
-      ``OscillatorModel``: three storage modes make the register, and a
-      storage mode and its transmon ancilla are the coupled pair. The
+      The code runs on the shipped quantum system ``cat_chain:3``: the
+      storage modes of its three cats make the register, and a storage
+      mode and the transmon ancilla next to it are the coupled pair. The
       target is in development: :doc:`../targets/cat_qubits/target` says
       what of it runs today.
 
       All the code of this tab is also one Python script,
       :download:`several_qubits-cat-qubits.py <scripts/several_qubits-cat-qubits.py>`.
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      The code runs on atoms built in Python with ``NeutralAtomModel``: three
+      atoms at sites far apart make the register, and two atoms under one
+      global laser are the coupled pair. The target is in development:
+      :doc:`../targets/neutral_atoms/target` says what of it runs today.
+
+      All the code of this tab is also one Python script,
+      :download:`several_qubits-neutral-atoms.py <scripts/several_qubits-neutral-atoms.py>`.
 
 What you'll learn:
 
@@ -79,43 +90,99 @@ iterates like a list.
    .. tab-item:: Cat Qubits
       :sync: cat-qubits
 
-      Build three storage modes, S1, S2 and S3, each with its own
-      frequency and 8 levels, and a kernel that displaces each mode of
-      the register by one photon on average. The numbers are illustrative,
-      not those of a device:
+      ``cat_chain:3`` is three cats, each a storage mode (``C0``, ``C1``,
+      ``C2``) and its buffer (``B0``, ``B1``, ``B2``), with an ancilla
+      between neighbours. A program that leaves the buffers and the pumps
+      alone simulates the storages alone, and three storages of 8 levels
+      each are a register of 512 levels. With the buffers left out of the
+      model (``buffer="eliminated"``), such a register is simulated as one
+      density matrix in well under a second. The storages are every other
+      qudit from 0:
 
       .. code-block:: python
 
+         import math
+
          import cudaq_pulse as pulse
-         from cudaq_pulse.quantum_systems import (
-             MicrowaveDrive,
-             OscillatorModel,
-             PhysicalQudit,
+         from cudaq_pulse.quantum_systems.cat import CatModel
+
+         chain = pulse.quantum_system("cat_chain:3")
+         model = chain.model
+         assert isinstance(model, CatModel)
+         levels = {q: 8 if q in model.cats else model.levels_of(q) for q in chain.physical_qudits}
+         model = CatModel(cats=model.cats, photons=model.photons, levels=levels, buffer="eliminated")
+         system = chain.replace(model=model)
+         storages = system.qudits[0:6:2]
+         print([system.physical_qudits[q.index].label for q in storages])
+
+      .. code-block:: text
+         :class: output
+
+         ['C0', 'C1', 'C2']
+
+      A kernel that displaces each mode of the register by one photon on
+      average, ``|beta| = A s T / 2 = 1`` at the drive scale ``s``:
+
+      .. code-block:: python
+
+         scale = system.drive_amplitude_scale(storages[0].index)
+         amplitude = 2 * 1.0 / (scale * 20)
+
+
+         @pulse.kernel
+         def displace_all(storages, amplitude: float):
+             for qudit in storages:
+                 drive_line = get_drive_line(qudit)
+                 drive(drive_line, square(20 * pulse.ns, amplitude))
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      Build three atoms, A1, A2 and A3, at sites 20 µm apart in a row, each
+      with its own laser line, and a kernel that drives a π pulse on each atom
+      of the register. The numbers are illustrative, not those of a device:
+
+      .. code-block:: python
+
+         import math
+
+         import cudaq_pulse as pulse
+         from cudaq_pulse.quantum_systems import Drive, PhysicalQudit
+         from cudaq_pulse.quantum_systems.neutral_atom import (
+             FluorescenceReadout,
+             NeutralAtomModel,
          )
 
          system = pulse.quantum_system(
-             name="three-storage-modes",
+             name="three-atoms",
              qudits={
                  k: PhysicalQudit(
                      k,
-                     frequency_hz,
-                     0.0,
-                     0.0,
-                     label=f"S{k + 1}",
-                     drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+                     None,
+                     t1_us=150.0,
+                     t2_star_us=4.0,
+                     label=f"A{k + 1}",
+                     drive=Drive(
+                         amplitude_scale_rad_per_ns=2 * math.pi * 2e6 * 1e-9
+                     ),
+                     readout=FluorescenceReadout(
+                         error_1to0=0.02, error_0to1=0.01
+                     ),
+                     site=k,
                  )
-                 for k, frequency_hz in enumerate((4.0e9, 4.2e9, 4.4e9))
+                 for k in range(3)
              },
-             model=OscillatorModel(levels={0: 8, 1: 8, 2: 8}),
+             sites=[(0.0, 0.0), (20.0, 0.0), (40.0, 0.0)],
+             model=NeutralAtomModel(c6_hz_um6=862.69e9),
+             clock_ghz=1.0,
          )
          data = system.qudits[0:3]
 
 
          @pulse.kernel
-         def displace_all(qudits):
+         def flip_all(qudits):
              for qudit in qudits:
-                 drive_line = get_drive_line(qudit)
-                 drive(drive_line, square(20 * pulse.ns, 0.1))
+                 drive(get_drive_line(qudit), square(250 * pulse.ns, 1.0))
 
 The loop runs while the kernel compiles, once per qudit. Lower it to see
 when each pulse is driven:
@@ -179,7 +246,59 @@ when each pulse is driven:
 
       .. code-block:: python
 
-         scheduled = displace_all.lower(data)
+         scheduled = displace_all.lower(storages, amplitude)
+
+         print(f"{'kind':6} {'qudit':>5} {'start':>6}")
+         for event in scheduled.schedule:
+             start = event.start_cycles
+             print(f"{event.kind:6} {event.qudit:>5} {start:>6}")
+
+      .. code-block:: text
+         :class: output
+
+         kind   qudit  start
+         drive      0      0
+         drive      2      0
+         drive      4      0
+
+      .. themed-figure:: figures/register_modes.svg
+         :alt: Timeline of displace_all on 3 drive lines, C0 drive, C1 drive, C2 drive. Each plays the same square pulse, all from 0 to 20 ns.
+         :width: 100%
+
+         ``displace_all`` on C0, C1 and C2.
+
+      What to notice: each storage mode has its own drive line, so the
+      three pulses are driven at the same time.
+
+      Each mode ends in a coherent state of one photon on average:
+
+      .. code-block:: python
+
+         result = pulse.simulate(displace_all, storages, amplitude)
+         print("levels simulated:", result.dims)
+         for qudit in storages:
+             label = system.physical_qudits[qudit.index].label
+             levels = result.level_populations(qudit)
+             photons = sum(n * population for n, population in enumerate(levels))
+             print(f"{label} mean photon number: {photons:.3f}")
+
+      .. code-block:: text
+         :class: output
+
+         levels simulated: (8, 8, 8)
+         C0 mean photon number: 1.000
+         C1 mean photon number: 1.000
+         C2 mean photon number: 1.000
+
+      The simulation holds the three storages the program uses, 8 levels
+      each: a 512-dimensional space. Their buffers are not in it.
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      .. code-block:: python
+
+         scheduled = flip_all.lower(data)
 
          print(f"{'kind':6} {'qudit':>5} {'start':>6}")
          for event in scheduled.schedule:
@@ -194,35 +313,41 @@ when each pulse is driven:
          drive      1      0
          drive      2      0
 
-      .. themed-figure:: figures/register_modes.svg
-         :alt: Timeline of displace_all on 3 drive lines, S1 drive, S2 drive, S3 drive. Each plays the same square pulse, all from 0 to 20 ns.
+      .. themed-figure:: figures/atom_register.svg
+         :alt: Timeline of flip_all on 3 laser lines, A1 drive, A2 drive, A3 drive. Each drives a square pi pulse, all from 0 to 250 ns.
          :width: 100%
 
-         ``displace_all`` on S1, S2 and S3.
+         ``flip_all`` on A1, A2 and A3.
 
-      What to notice: each storage mode has its own drive line, so the
-      three pulses are driven at the same time.
+      What to notice: each atom has its own laser line here, so the three
+      π pulses are driven at the same time.
 
-      Each mode ends in a coherent state of one photon on average:
+      Each atom ends close to its Rydberg level:
 
       .. code-block:: python
 
-         result = pulse.simulate(displace_all, data)
+         result = pulse.simulate(flip_all, data)
          for qudit in data:
              label = system.physical_qudits[qudit.index].label
-             levels = result.level_populations(qudit)
-             photons = sum(n * population for n, population in enumerate(levels))
-             print(f"{label} mean photon number: {photons:.3f}")
+             rydberg = result.level_populations(qudit)[1]
+             print(f"{label} Rydberg: {rydberg:.3f}")
 
       .. code-block:: text
          :class: output
 
-         S1 mean photon number: 1.000
-         S2 mean photon number: 1.000
-         S3 mean photon number: 1.000
+         A1 Rydberg: 0.984
+         A2 Rydberg: 0.984
+         A3 Rydberg: 0.984
 
-      The simulation holds the three modes the program uses, 8 levels
-      each: a 512-dimensional space.
+      .. themed-figure:: figures/atom_sites.svg
+         :alt: The atoms A1, A2, A3 at their sites, 20 µm apart in a row, each drawn with its blockade radius at the 2 MHz Rabi rate, 8.7 µm: no atom is inside another's radius.
+         :width: 100%
+
+         The three atoms at their sites, each with its blockade radius.
+
+      What to notice: the atoms sit well outside each other's blockade
+      radius, so each flips as if it were alone. Closer together, they would
+      not: see the coupled pair below.
 
 Line pulses up with sync
 ------------------------
@@ -270,12 +395,12 @@ pulses, lines everything up, and reads both qudits:
       .. code-block:: python
 
          @pulse.kernel
-         def uneven(first, second):
+         def uneven(first, second, amplitude: float):
              first_drive = get_drive_line(first)
              second_drive = get_drive_line(second)
              first_readout = get_readout_line(first)
              second_readout = get_readout_line(second)
-             push = square(20 * pulse.ns, 0.1)
+             push = square(20 * pulse.ns, amplitude)
              count = square(200 * pulse.ns, 0.05)
 
              for _ in range(3):
@@ -286,6 +411,31 @@ pulses, lines everything up, and reads both qudits:
              sync(first_drive, second_drive, first_readout, second_readout)
              readout(first_readout, count)
              readout(second_readout, count)
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      An image reads an atom by fluorescence:
+
+      .. code-block:: python
+
+         @pulse.kernel
+         def uneven(first, second):
+             first_drive = get_drive_line(first)
+             second_drive = get_drive_line(second)
+             first_readout = get_readout_line(first)
+             second_readout = get_readout_line(second)
+             flip = square(250 * pulse.ns, 1.0)
+             image = square(10 * pulse.us, 0.1)
+
+             for _ in range(3):
+                 drive(first_drive, flip)
+             drive(second_drive, flip)
+
+             # Both images start after the last pulse.
+             sync(first_drive, second_drive, first_readout, second_readout)
+             readout(first_readout, image)
+             readout(second_readout, image)
 
 Two scheduling policies
 -----------------------
@@ -343,33 +493,62 @@ Compile with each and find the second qudit's pulse:
 
          for policy in ("alap", "asap"):
              compiled = pulse.compile(uneven, schedule=policy)
-             program = compiled.lower(data[0], data[1])
+             program = compiled.lower(storages[0], storages[1], amplitude)
              starts = []
              for event in program.schedule:
-                 if event.qudit == 1 and event.kind == "drive":
+                 if event.qudit == storages[1].index and event.kind == "drive":
                      starts.append(event.start_cycles)
              print(f"{policy}: second mode's pulse at cycle {starts}")
 
       .. code-block:: text
          :class: output
 
-         alap: second mode's pulse at cycle [80]
+         alap: second mode's pulse at cycle [40]
          asap: second mode's pulse at cycle [0]
 
       .. themed-figure:: figures/alap_asap_modes.svg
-         :alt: Two timelines of the uneven kernel on the storage modes S1 and S2. S1 plays three pulses and S2 one, and both readouts start at 60 ns. As late as possible, S2's pulse plays from 40 ns, right before the readouts; as early as possible, from 0 ns, and S2 then idles until it is measured.
+         :alt: Two timelines of the uneven kernel on the storage modes C0 and C1. C0 gets three pulses and C1 one, and both readouts start at 60 ns. As late as possible, C1's pulse starts at 40 ns, right before the readouts; as early as possible, at 0 ns, and C1 then idles until it is measured.
          :width: 100%
 
-         ``uneven`` under both policies, in nanoseconds of the 2 GHz clock.
+         ``uneven`` under both policies, in nanoseconds of the 1 GHz clock.
 
       What to notice:
 
       - only the second mode's pulse moves;
       - as late as possible, it is driven right before the readouts at
-        cycle 120;
-      - as early as possible, the mode then idles for 80 cycles before it
+        cycle 60;
+      - as early as possible, the mode then idles for 40 cycles before it
         is measured; a storage mode with a ``t1_us`` loses photons while
         it waits.
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      .. code-block:: python
+
+         for policy in ("alap", "asap"):
+             compiled = pulse.compile(uneven, schedule=policy)
+             program = compiled.lower(data[0], data[1])
+             starts = []
+             for event in program.schedule:
+                 if event.qudit == 1 and event.kind == "drive":
+                     starts.append(event.start_cycles)
+             print(f"{policy}: second atom's pulse at cycle {starts}")
+
+      .. code-block:: text
+         :class: output
+
+         alap: second atom's pulse at cycle [500]
+         asap: second atom's pulse at cycle [0]
+
+      .. themed-figure:: figures/atom_alap_asap.svg
+         :alt: Two timelines of the uneven kernel on the atoms A1 and A2. A1 is driven with three pi pulses and A2 with one, and both images start at 750 ns, cut at the right edge. As late as possible, A2's pulse starts at 500 ns, right before the images; as early as possible, at 0 ns, and A2 then waits in its Rydberg level until it is imaged.
+         :width: 100%
+
+         ``uneven`` under both policies, in nanoseconds of the 1 GHz clock, the images cut short.
+
+      What to notice: only the second atom's pulse moves; as early as
+      possible, its Rydberg level then decays while it waits to be imaged.
 
 Two coupled qubits
 ------------------
@@ -415,40 +594,85 @@ Two coupled qubits
    .. tab-item:: Cat Qubits
       :sync: cat-qubits
 
-      A storage mode is coupled to its ancilla, a transmon, through an
-      exchange interaction. Build the pair, a 5-level transmon at 6 GHz
-      and a 12-level mode at 7 GHz, coupled at 80 MHz:
+      A storage mode is coupled to its ancilla, a transmon: the mode's
+      frequency depends on the transmon's level, and moves by chi between
+      the transmon in ``|0>`` and in ``|1>``. In ``cat_chain``, each
+      ancilla sits between two cats, and each of the two storages moves
+      it by chi per photon. The system states chi directly, as a
+      ``residual_zz`` entry: ``chi = E11 - E10 - E01 + E00`` of the pair
+      (part of the literature calls half of it chi):
 
-      .. literalinclude:: ../../examples/cat/dispersive_shift.py
-         :language: python
-         :start-after: # [start system]
-         :end-before: # [end system]
+      .. code-block:: python
 
-      Because of the coupling, the mode's frequency depends on the
-      transmon's level: it moves by chi between the transmon in ``|0>``
-      and in ``|1>``, ``chi = E11 - E10 - E01 + E00``, the residual ZZ of
-      the pair (part of the literature calls half of it chi). Work it out
-      from the exact energies in numpy, and from the perturbative formula:
-
-      .. literalinclude:: ../../examples/cat/dispersive_shift.py
-         :language: python
-         :start-after: # [start exact chi]
-         :end-before: # [end exact chi]
+         ancilla = system.qudit("A01")
+         for entry in system.residual_zz:
+             a, b = (system.physical_qudits[q].label for q in entry.qudits)
+             print(f"{a} shifts {b}: {entry.rate_hz / 1e6:g} MHz per photon")
+         chi = system.residual_zz[0].rate_hz
 
       .. code-block:: text
          :class: output
 
-         chi, exact energies: -2.5074 MHz
-         chi, formula:        -2.5600 MHz
-
-      .. themed-figure:: figures/dispersive_shift.svg
-         :alt: The storage mode's frequency with its transmon ancilla in |0> and in |1>. Through their 80 MHz coupling, the ancilla in |1> moves the mode by chi, -2.5074 MHz from the exact energies; the perturbative formula puts it at -2.5600 MHz.
-         :width: 80%
-
-         The mode's frequency with the transmon in each level.
+         C0 shifts A01: 1 MHz per photon
+         C1 shifts A01: 1 MHz per photon
+         C1 shifts A12: 1 MHz per photon
+         C2 shifts A12: 1 MHz per photon
 
       What to notice: the shift is megahertz, not kilohertz: here it is
       wanted, as the way an ancilla reads a cat's photon-number parity.
+      :example:`cat/dispersive_shift.py` works out where such a chi comes
+      from, the exchange of a mode and a detuned transmon.
+
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
+
+      Two atoms in their Rydberg level push each other apart in energy, by the
+      van der Waals interaction ``C6 / r^6``. Closer than the *blockade
+      radius*, where the interaction is above the laser's Rabi rate, one
+      global laser cannot excite both. Put two atoms on one drive line that
+      reaches both:
+
+      .. literalinclude:: ../../examples/neutral_atom/van_der_waals_blockade.py
+         :language: python
+         :start-after: # [start system]
+         :end-before: # [end system]
+
+      .. code-block:: text
+         :class: output
+
+         blockade radius at 1 MHz: 9.76 um
+
+      .. themed-figure:: figures/atom_interaction.svg
+         :alt: The interaction of two atoms in their Rydberg level against their distance, from 3 to 30 µm on log scales, falling as the sixth power of the distance, and the laser's Rabi rate of 1 MHz. They cross at the blockade radius, 9.76 µm. At 5 µm the interaction is 55.2122 MHz and at 20 µm the interaction is 0.0135 MHz.
+         :width: 80%
+
+         The interaction of two atoms in their Rydberg level against their distance, and the laser's Rabi rate.
+
+      A collective π pulse, at 5 µm and at 20 µm, checked against the same
+      Hamiltonian in numpy:
+
+      .. literalinclude:: ../../examples/neutral_atom/van_der_waals_blockade.py
+         :language: python
+         :start-after: # [start blockade]
+         :end-before: # [end blockade]
+
+      .. code-block:: text
+         :class: output
+
+          5.0 um (V =   55.2122 MHz): one excited 1.000, both 0.0002
+         20.0 um (V =    0.0135 MHz): one excited 0.315, both 0.6463
+
+      .. themed-figure:: figures/atom_blockade_distance.svg
+         :alt: The pair of atoms after a collective pi pulse of 354 ns from both in the ground level, against their distance from 3 to 20 µm: the population with one atom excited (circles, solid) and with both (squares, dashed). Well inside the blockade radius of 9.76 µm, up to 7 µm, one atom is excited with at least 0.987 and both with at most 0.011; at 20 µm, 0.315 and 0.646.
+         :width: 100%
+
+         The pair after the collective π pulse, against the distance between the atoms.
+
+      What to notice: inside the blockade radius the pair holds one
+      excitation, shared by the two atoms, and almost never two; far outside
+      it each atom flips on its own. The interaction is megahertz here, not
+      the kilohertz of a residual coupling: on atoms it is the entangling
+      resource.
 
 A Ramsey sequence sees it
 -------------------------
@@ -544,38 +768,83 @@ neighbour in its ground state and excited.
    .. tab-item:: Cat Qubits
       :sync: cat-qubits
 
-      Start the mode in ``(|0> + |1>) / sqrt(2)`` photons and the transmon
-      in ``|0>`` or ``|1>``, given as the initial state, and let the pair
-      idle for 500 ns. The mode's coherence then turns by ``2π χ T`` more
-      with the transmon in ``|1>``, and the difference of the two phases,
-      over ``2π T``, is chi:
+      Start the mode ``C0`` in ``(|0> + |1>) / sqrt(2)`` photons and the
+      ancilla ``A01`` in ``|0>`` or ``|1>``, given as the initial state, and
+      let the pair idle for 200 ns. The mode's coherence then turns by
+      ``2π χ T`` more with the ancilla in ``|1>``, and the difference of
+      the two phases, over ``2π T``, is chi:
 
-      .. literalinclude:: ../../examples/cat/dispersive_shift.py
-         :language: python
-         :start-after: # [start ramsey]
-         :end-before: # [end ramsey]
+      .. code-block:: python
+
+         import cmath
+
+         import numpy as np
+
+
+         @pulse.kernel
+         def idle(mode, aux, wait_ns: float):
+             wait(get_drive_line(mode), wait_ns * pulse.ns)
+             wait(get_drive_line(aux), wait_ns * pulse.ns)
+
+
+         mode, wait_ns = storages[0], 200.0
+         size = model.levels_of(mode.index)
+         phases = []
+         for k in (0, 1):
+             # The register is (C0, A01); the state's index counts C0 fastest.
+             psi = np.zeros(2 * size, dtype=complex)
+             psi[k * size] = psi[k * size + 1] = 1.0 / math.sqrt(2.0)
+             rho = pulse.simulate(
+                 idle, mode, ancilla, wait_ns, initial_state=psi
+             ).density_matrix
+             phases.append(cmath.phase(rho[k * size, k * size + 1]))
+         chi_ramsey = (phases[1] - phases[0]) / (2 * math.pi * wait_ns * 1e-9)
+         print(f"chi, residual_zz:      {chi / 1e6:.4f} MHz")
+         print(f"chi, simulated Ramsey: {chi_ramsey / 1e6:.4f} MHz")
+         assert abs(chi_ramsey / chi - 1) < 1e-3
 
       .. code-block:: text
          :class: output
 
-         chi, simulated Ramsey: -2.5078 MHz
+         chi, residual_zz:      1.0000 MHz
+         chi, simulated Ramsey: 1.0000 MHz
 
-      What to notice: the simulated chi is the exact one to within a
-      thousandth: the simulator evolves the coupled pair as it is, with no
-      dispersive approximation, and the formula is off by 2%.
+      What to notice: the Ramsey finds the system's chi: the simulator
+      evolves the shift the ``residual_zz`` entry states, with the storage
+      and the ancilla each at its own T1 and T2, which take the coherence's
+      size down and leave its phase alone.
 
-      The same simulation at other idle times shows the phase growing in
-      step with the time, at the rate chi:
+   .. tab-item:: Neutral Atoms
+      :sync: neutral-atoms
 
-      .. themed-figure:: figures/dispersive_ramsey.svg
-         :alt: The phase the storage mode's coherence gains with its ancilla in |1> rather than |0>, against the idle time from 0 to 1000 ns, simulated, beside the line of slope chi from the exact energies. The points sit on the line, never more than 0.020 radians off; at 1000 ns the phase is -15.73 radians.
+      The blockade changes how fast the pair turns: from both atoms in the
+      ground level, the global laser drives the pair to one shared excitation
+      ``√2`` times faster than it drives one atom. Fit the rate:
+
+      .. literalinclude:: ../../examples/neutral_atom/van_der_waals_blockade.py
+         :language: python
+         :start-after: # [start rate]
+         :end-before: # [end rate]
+
+      .. code-block:: text
+         :class: output
+
+         collective rate / one atom's rate: 1.4141 (sqrt(2) = 1.4142)
+
+      .. themed-figure:: figures/atom_global_laser.svg
+         :alt: Timeline of the laser kernel on the pair of atoms: one square pulse from 0 to 354 ns on the one drive line that reaches both atoms.
          :width: 100%
 
-         The phase the mode gains with the transmon in ``|1>``, against the
-         idle time.
+         The global laser's kernel on the pair: one pulse, on one line that reaches both atoms.
 
-      What to notice: the points lie on one straight line through zero:
-      the phase grows at one steady rate, chi, from the very start.
+      .. themed-figure:: figures/atom_collective_rabi.svg
+         :alt: The population of the blockaded pair with one atom excited, at 5 µm, against the laser's duration from 20 to 1200 ns, simulated, with the fitted oscillation at 1.4141 times one atom's rate, close to the square root of 2, and, dashed, one atom's own oscillation for comparison: the pair turns faster.
+         :width: 100%
+
+         The population with one atom excited against the laser's duration, at 5 µm.
+
+      What to notice: the blockaded pair turns at ``√2`` times one atom's rate,
+      and the simulated points follow that curve, not one atom's.
 
 Where to go next
 ----------------
@@ -594,8 +863,8 @@ On transmons:
 
 On cat qubits:
 
-- :example:`cat/dispersive_shift.py` is the coupled pair of this page,
-  checked against the exact energies.
+- :example:`cat/dispersive_shift.py` works out the chi of a storage mode
+  and its ancilla from their exchange, checked against the exact energies.
 - :example:`cat/photon_number_parity.py` reads a cat's photon-number
   parity through an ancilla, as :doc:`measure_and_react` does.
 

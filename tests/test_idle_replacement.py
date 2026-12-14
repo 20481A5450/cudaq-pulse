@@ -492,6 +492,42 @@ def test_the_gap_before_a_branch_is_a_window_and_one_that_ends_in_an_arm_is_not(
 
 
 @pulse.kernel
+def out_of_a_branch(a, b):
+    """a's idle starts in an arm of a branch."""
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    rb = get_readout_line(b)
+    drive(da, square(40, 0.1))
+    m = readout(rb, square(200, 0.05))
+    if m:
+        drive(da, square(40, 0.1))
+    drive(db, square(600, 0.1))
+    sync(da, db)
+    drive(da, square(40, 0.1))
+
+
+def test_a_gap_that_starts_in_an_arm_of_a_branch_is_left_alone():
+    # The idle that ends where the branch on a begins, and the one after
+    # its arm.
+    assert [w.result for w in _windows(out_of_a_branch, Q[0], Q[1])] == [
+        "left alone: in or next to an arm of a branch",
+        "left alone: in or next to an arm of a branch",
+    ]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "rcp"])
+def test_a_fill_that_only_drives_leaves_a_window_that_ends_where_a_branch_begins_alone(schedule):
+    # The program is the one without the rule. (Placed as late as
+    # possible, a's first pulse is too, and its idle is before it.)
+    program = _filled(into_a_branch, Q[0], Q[1], schedule=schedule)
+    plain = pulse.compile(into_a_branch, schedule=schedule).lower(Q[0], Q[1])
+    (window,) = program.idle_windows
+    assert (window.start, window.end) == (40, 600)
+    assert window.result == "left alone: in or next to an arm of a branch"
+    assert program.export_to_controller() == plain.export_to_controller()
+
+
+@pulse.kernel
 def lanes_and_rounds(a, b, c, d, e, f, g, n: int):
     # many()'s lane-bound windows in each round, beside f's uneven rounds.
     lines = [get_drive_line(q) for q in (a, b, c, d)]
@@ -762,8 +798,11 @@ def _fill_that(body):
 @pytest.mark.parametrize(
     ("body", "what"),
     [
-        (["readout(get_readout_line(qudit), square(100, 0.05))"], "uses get_readout_line"),
-        (["sync(line, line)"], "uses sync"),
+        (
+            ["readout(get_readout_line(qudit), square(100, 0.05))"],
+            "fetches a readout line the kernel does not hold (fetch the qudit's readout line "
+            "in the kernel, before the window)",
+        ),
         (["shift_frequency(tone, 1.0e6)"], "uses shift_frequency"),
         (["set_phase(tone, 0.5)"], "uses set_phase"),
         (
@@ -1744,7 +1783,7 @@ def test_a_fill_that_runs_other_than_its_windows_report_is_an_internal_error(mon
     add = Plan.add
 
     def under(self, where, site, qudit, items, scope, runs=0):
-        add(self, where, site, qudit, items, scope, runs and runs + 1)
+        return add(self, where, site, qudit, items, scope, runs and runs + 1)
 
     monkeypatch.setattr(Plan, "add", under)
     with pytest.raises(InternalError, match="runs 1 times where the windows it fills report 2"):
@@ -3544,7 +3583,7 @@ def test_two_pulses_of_a_fill_that_fuse_stay_apart_from_the_kernels():
     assert _events(program)[3:5] == [("drive", 0, 40, 80), ("wait", 0, 80, 640)]
 
 
-def test_a_fill_that_calls_a_classical_function_the_kernel_already_calls_is_refused():
+def test_a_fill_whose_request_is_sent_before_its_window_is_refused():
     from tests.classical import _schedule_matrix as matrix
 
     link = next(iter(matrix.LINKS))
@@ -3571,8 +3610,11 @@ def test_a_fill_that_calls_a_classical_function_the_kernel_already_calls_is_refu
             pulse.IdleReplacement(submits, threshold=100)
         ).lower(Q[0], Q[1])
     assert str(raised.value).startswith(
-        "idle replacement: fill submits() calls a classical function; in this version"
+        "idle replacement: fill submits() sends its request to tau_controller_result() at "
+        "cycle 8, outside the window it fills: a request is sent as soon as its arguments "
+        "are ready"
     )
+    assert raised.value.code == pulse.ErrorCode.TIMING
 
 
 def test_qudits_of_another_quantum_system_are_refused():
@@ -3724,3 +3766,37 @@ def test_an_int_subclass_is_a_threshold_in_cycles():
     plain = _windows(host, Q[0], Q[1], threshold=100)
     assert _windows(host, Q[0], Q[1], threshold=Cycles.HUNDRED) == plain
     assert _windows(host, Q[0], Q[1], threshold=Cycles.HUNDRED + 0) == plain
+
+
+@pulse.kernel(unroll_threshold=0)
+def rolled_round(q, rounds: int):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for _ in range(rounds):
+        drive(d, square(40, 0.1))
+        sync(d, r)
+        wait(r, 2000)
+        sync(d, r)
+    drive(d, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", _POLICIES)
+def test_a_rolled_loop_of_one_round_is_filled_as_each_round_of_more(schedule):
+    # A loop kept rolled at one trip has no second copy to read a sync's
+    # shift per round from; its one round is filled all the same.
+    filled = pulse.compile(rolled_round, schedule=schedule).replace_idle(
+        pulse.IdleReplacement(echo, threshold=512)
+    )
+    once, twice = filled.lower(Q[0], 1), filled.lower(Q[0], 2)
+    assert [(w.start, w.end, w.rounds, w.result) for w in once.idle_windows] == [
+        (40, 2040, 1, "filled by echo()")
+    ]
+    assert [(w.start, w.end, w.rounds, w.filled) for w in twice.idle_windows] == [
+        (40, 2040, 2, True)
+    ]
+
+    def drives(program):
+        return [(e.start, e.end) for e in program.schedule if e.kind == "drive"]
+
+    assert drives(once) == [(0, 40), (1020, 1060), (2040, 2080)]
+    assert drives(twice)[:2] == drives(once)[:2]
