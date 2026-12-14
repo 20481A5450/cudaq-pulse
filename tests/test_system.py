@@ -1514,6 +1514,52 @@ def test_changes_held_back_for_several_outer_rounds_inside_a_rolled_loop_are_wal
                 assert phases == pytest.approx(final, abs=1e-6)
 
 
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize(
+    ("inner", "holds"),
+    [
+        ([66], [1100, 2000]),
+        ([70], [1100, 2000]),
+        ([140], [1100, 2000]),
+        ([66], [200, 1100, 2000]),
+        ([66], [200, 800, 1400, 2000]),
+    ],
+    ids=["of_66", "of_70", "of_140", "three_tones", "four_tones"],
+)
+def test_changes_an_inner_loop_holds_back_only_in_later_rounds_are_walked_until_they_stop(
+    inner, holds, schedule
+):
+    # Every tone is held longer than one outer round, so the inner loop is
+    # split or walked out differently in the last outer rounds walked than in
+    # the ones before: a change is held back in an inner round the round
+    # before does not hold back. It moves on as the others do, and the outer
+    # rounds are walked out only until none is held back: at 1e8 rounds as
+    # many events as at 300, every drive at the phase version=1 gives it, on
+    # a controller that changes tones while running and on one that does not.
+    tones = len(holds)
+    plays = {}
+    final = None
+    for rounds in (37, 300, 100_000_000):
+        kernel = _held_back_inside(rounds, inner, tones=tones, holds=holds)
+        for supports in (None, _NO_TONE_CHANGES):
+            lowered = _held_back_lowered(kernel, tones, supports, schedule)
+            if rounds < 5000:
+                v2 = _all_phases(lowered, 2)
+                v1 = _all_phases(lowered, 1)
+                assert [x[:2] for x in v2] == [x[:2] for x in v1]
+                for (_, _, got), (_, _, want) in zip(v2, v1, strict=True):
+                    assert got is not None
+                    assert math.remainder(got - want, 2 * math.pi) == pytest.approx(0, abs=1e-6)
+            plays[rounds] = len(_plays(lowered.export_to_controller(version=2)["events"], []))
+            phases = _last_phases(lowered, tones, 2)
+            assert None not in phases
+            if rounds == 300:
+                final = _last_phases(lowered, tones, 1)
+            if rounds > 5000:
+                assert phases == pytest.approx(final, abs=1e-6)
+    assert plays[100_000_000] == plays[300]
+
+
 def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports():
     from cudaq_pulse.controller import _export_structured, _refuse_unknown_tones
 

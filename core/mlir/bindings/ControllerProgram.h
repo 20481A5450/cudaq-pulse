@@ -157,26 +157,23 @@ struct ControllerWalk : ControllerExpressions {
   /// touches is no larger than its two frequencies and a time. `reach` is
   /// the cycle a change of the tone takes effect at if it is placed no
   /// later: the end of its latest drive, or the place of a later change.
-  /// Frame::low when every path leaves the tone at its reach.
-  static constexpr int64_t kSameReach = std::numeric_limits<int64_t>::min();
   struct Frame {
     double frequencyHz = 0.0;
     double frameFrequencyHz = 0.0;
     int64_t reach = 0;
     int32_t held = -1;
     /// After the arms of a branch that leave the tone at different reaches:
-    /// the earlier of them, `reach` being the later (kSameReach: none).
-    int64_t low = kSameReach;
-
-    /// The earliest reach some path leaves the tone at.
-    int64_t lowest() const { return low == kSameReach ? reach : low; }
+    /// some path leaves it before `reach`, the latest of them. A flag, not
+    /// the earlier cycle, keeps the tone in 32 bytes: the walk copies its
+    /// table of tones for every loop.
+    bool earlier = false;
     /// A change of the tone at `start` cycles takes effect there, if that
     /// is later than `reach`: the tone runs at its old frequency until then.
     /// From `reach` on, it takes effect at its start on every path.
     void advanceTo(std::optional<int64_t> start) {
       if (start && *start >= reach) {
         reach = *start;
-        low = kSameReach;
+        earlier = false;
       }
     }
   };
@@ -736,9 +733,9 @@ struct ControllerWalk : ControllerExpressions {
         }
         // A change before the later reach would take effect at a cycle that
         // depends on the arm (advanceTo): the earlier is kept.
-        int64_t low = std::min(ours.lowest(), other.lowest());
+        ours.earlier =
+            ours.earlier || other.earlier || ours.reach != other.reach;
         ours.reach = std::max(ours.reach, other.reach);
-        ours.low = low < ours.reach ? low : kSameReach;
       }
       if (!has)
         return setFrame(theirs.root, ours);
@@ -1505,7 +1502,7 @@ struct ControllerWalk : ControllerExpressions {
         // The tone is held at the drive's end from here on.
         if (start && duration) {
           frame.reach = *start + *duration;
-          frame.low = kSameReach;
+          frame.earlier = false;
         } else {
           frame = {kUnknown, kUnknown, frame.reach, kUnknownHeld};
         }
@@ -1896,7 +1893,7 @@ struct ControllerWalk : ControllerExpressions {
           {toneRoots(op->getOperand(0)), timed, false,
            std::vector<int64_t>(iteration.begin(), iteration.end()), op, start,
            tone.reach, start});
-    if (tone.low == kSameReach || !timed)
+    if (!tone.earlier || !timed)
       return false;
     // A change starts the count of phases, as the walk of any other does.
     phases();
@@ -2401,7 +2398,7 @@ struct ControllerWalk : ControllerExpressions {
       return;
     int64_t latest = std::max(tone.reach, walked + periods);
     if (latest > tone.reach) {
-      tone.low = std::min(tone.lowest(), tone.reach);
+      tone.earlier = true;
       tone.reach = latest;
     }
   }
@@ -2530,44 +2527,57 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   /// The first round of the loop at `depth`, whose last round walked is
-  /// `last`, from which no change noted
-  /// since `mark` is held back any more, for rounds walked one by one until
-  /// then: a change noted in a round and not in the next, in the same round
-  /// of every loop inside, is no longer held from that next round on; one
-  /// noted in two rounds in a row, to one reach its start moves on to, once
-  /// its start reaches it. None (nullopt) where one stays held back or is
-  /// held back first in the last round walked. A loop inside that was
+  /// `last`, from which no change noted since `mark` is held back any more,
+  /// for rounds walked one by one until then: a change noted in a round
+  /// before `last` and not in the next, in the same round of every loop
+  /// inside, is no longer held from that next round on; one noted in
+  /// `last` is held until its start, moving on each round by the step the
+  /// changes noted in both `last` and the round before move by, reaches its
+  /// reach. None (nullopt) where those move by different steps or to a
+  /// different reach, or none is noted in both. A loop inside that was
   /// exported rolled holds back its rounds after the first ones walked no
   /// longer than those: its first round starts first.
   std::optional<int64_t> heldBackUntil(size_t mark, size_t depth,
                                        int64_t last) const {
     std::optional<int64_t> until;
     auto later = [&](int64_t at) { until = until ? std::max(*until, at) : at; };
+    // How far apart the last two rounds walked start each change noted in
+    // both: one step for all of them. A loop inside may split or walk out
+    // otherwise in the last round, noting a change in a round of it that
+    // the round before did not note; that change moves on by that step too.
+    std::optional<int64_t> step;
+    auto pair = [&](const HeldBack &held, int64_t round) {
+      for (size_t j = mark; j < heldBackTones.size(); ++j) {
+        const HeldBack &other = heldBackTones[j];
+        if (other.op == held.op && other.iteration[depth] == round &&
+            sameRoundInside(other, held, depth))
+          return &other;
+      }
+      return static_cast<const HeldBack *>(nullptr);
+    };
+    for (size_t i = mark; i < heldBackTones.size(); ++i) {
+      const HeldBack &held = heldBackTones[i];
+      if (held.iteration[depth] != last)
+        continue;
+      if (const HeldBack *before = pair(held, last - 1)) {
+        int64_t moved = held.start - before->start;
+        if (before->reach != held.reach || moved <= 0 ||
+            (step && *step != moved))
+          return std::nullopt;
+        step = moved;
+      }
+    }
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       const HeldBack &held = heldBackTones[i];
       int64_t round = held.iteration[depth];
-      const HeldBack *before = nullptr, *after = nullptr;
-      for (size_t j = mark; j < heldBackTones.size(); ++j) {
-        const HeldBack &other = heldBackTones[j];
-        if (other.op != held.op || !sameRoundInside(other, held, depth))
-          continue;
-        if (other.iteration[depth] == round - 1)
-          before = &other;
-        else if (other.iteration[depth] == round + 1)
-          after = &other;
-      }
-      if (after)
-        continue;
       if (round < last) {
-        later(round + 1);
+        if (!pair(held, round + 1))
+          later(round + 1);
         continue;
       }
-      if (!before)
+      if (!step)
         return std::nullopt;
-      int64_t step = held.start - before->start;
-      if (before->reach != held.reach || step <= 0)
-        return std::nullopt;
-      later(round + 1 + (held.reach - held.start + step - 1) / step);
+      later(round + 1 + (held.reach - held.start + *step - 1) / *step);
     }
     return until;
   }
@@ -2859,8 +2869,6 @@ struct ControllerWalk : ControllerExpressions {
       // Both as held at their reach: the phase and the reach move alike.
       int64_t reach = frame.reach + more * (frame.reach - before.reach);
       int64_t walked = frame.reach;
-      if (frame.low != kSameReach)
-        frame.low += reach - frame.reach;
       if (frame.held != before.held ||
           frame.frequencyHz != frame.frameFrequencyHz) {
         pulse::Turns moved = extend(turns(), phaseAt(before, before.reach),

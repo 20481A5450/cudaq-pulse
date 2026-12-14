@@ -3184,42 +3184,56 @@ struct ControllerEventWalk : ControllerExpressions {
   /// The first iteration of the loop at `depth`, whose last iteration
   /// walked is `last`, from which no change held back since `mark` is held
   /// back any more, for the iterations until then walked out: a change held
-  /// back in an iteration and not in the next, in the same iteration of
-  /// every loop inside, is no longer held from that next one on; one held
-  /// back in two iterations in a row, to one cycle its start moves on to,
-  /// once its start reaches it. None (nullopt) where one stays held back or
-  /// is held back first in the last iteration walked. A loop inside that
-  /// was summarized holds back its iterations after the ones walked no
-  /// longer than those: its first iteration starts first.
+  /// back in an iteration before `last` and not in the next, in the same
+  /// iteration of every loop inside, is no longer held from that next one
+  /// on; one held back in `last` is held until its start, moving on each
+  /// iteration by the step the changes held back in both `last` and the
+  /// iteration before move by, reaches its cycle. None (nullopt) where
+  /// those move by different steps or to a different cycle, or none is
+  /// held back in both. A loop inside that was summarized holds back its
+  /// iterations after the ones walked no longer than those: its first
+  /// iteration starts first.
   std::optional<int64_t> heldBackUntil(size_t mark, size_t depth,
                                        int64_t last) const {
     std::optional<int64_t> until;
     auto later = [&](int64_t at) { until = until ? std::max(*until, at) : at; };
+    // How far apart the last two rounds walked start each change noted in
+    // both: one step for all of them. A loop inside may split or walk out
+    // otherwise in the last round, noting a change in a round of it that
+    // the round before did not note; that change moves on by that step too.
+    std::optional<int64_t> step;
+    auto pair = [&](const HeldBack &held, int64_t round) {
+      for (size_t j = mark; j < heldBack.size(); ++j) {
+        const HeldBack &other = heldBack[j];
+        if (other.op == held.op && other.iteration[depth] == round &&
+            sameRoundInside(other, held, depth))
+          return &other;
+      }
+      return static_cast<const HeldBack *>(nullptr);
+    };
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      const HeldBack &held = heldBack[i];
+      if (held.iteration[depth] != last)
+        continue;
+      if (const HeldBack *before = pair(held, last - 1)) {
+        int64_t moved = held.start - before->start;
+        if (before->cycles != held.cycles || moved <= 0 ||
+            (step && *step != moved))
+          return std::nullopt;
+        step = moved;
+      }
+    }
     for (size_t i = mark; i < heldBack.size(); ++i) {
       const HeldBack &held = heldBack[i];
       int64_t round = held.iteration[depth];
-      const HeldBack *before = nullptr, *after = nullptr;
-      for (size_t j = mark; j < heldBack.size(); ++j) {
-        const HeldBack &other = heldBack[j];
-        if (other.op != held.op || !sameRoundInside(other, held, depth))
-          continue;
-        if (other.iteration[depth] == round - 1)
-          before = &other;
-        else if (other.iteration[depth] == round + 1)
-          after = &other;
-      }
-      if (after)
-        continue;
       if (round < last) {
-        later(round + 1);
+        if (!pair(held, round + 1))
+          later(round + 1);
         continue;
       }
-      if (!before)
+      if (!step)
         return std::nullopt;
-      int64_t step = held.start - before->start;
-      if (before->cycles != held.cycles || step <= 0)
-        return std::nullopt;
-      later(round + 1 + (held.cycles - held.start + step - 1) / step);
+      later(round + 1 + (held.cycles - held.start + *step - 1) / *step);
     }
     return until;
   }
