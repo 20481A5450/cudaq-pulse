@@ -3086,6 +3086,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `sync(line, ...)` or `readout(line, waveform)`; the code stays
   `unknown_name` (#777).
 
+- **`controller.evaluate_expression` refuses a malformed leaf or term with
+  the documented error.** An answer leaf without `"result"`, a readout,
+  answer or result index that is not an int, or a term with the wrong number
+  of operands for its op (one for `add`, two for `select`) raised
+  `KeyError`, `TypeError` or `ValueError` from inside the evaluator, and a
+  readout index of `'0'` was reported as event `0`. Each is now an
+  `InvalidValueError` naming the leaf or the op, how many operands it takes
+  and how many it got; a value that is neither an expression nor a number is
+  an `InvalidTypeError`.
+
+- **A system file's missing or misspelled qudit key is one problem.** The
+  reader leaves such a qudit out, and each coupling, residual ZZ entry, and
+  drive or readout line or detector of the control system that named it was
+  reported as naming no qudit of the system, so one missing `t1_us` of a
+  qudit with four couplings gave five problems. `QuantumSystem.from_dict`
+  and the file readers now report only the qudit's key; an entry or line
+  that names a qudit the file never declares is reported as before.
+
+- **`result()` outside a kernel gives the in-time flag of a function
+  declared with `latency_mode="timeout"`.** In a kernel,
+  `fn.submit(...).result()` of such a function gives `(in_time, *answer)`;
+  outside one it gave the answer alone, so between-shot code that unpacked
+  it as the kernel does took the first answer value as the flag. It now
+  gives `(True, *answer)`, as it did already with `result(timeout=...)`.
 - **The `cudaq_pulse.classical.loop` module example waits the nanoseconds
   it stores.** It kept `wait_ns=2000.0` and passed the reader's answer to
   `wait()` as clock cycles, a 1 µs wait at 2 GHz. It now multiplies the
