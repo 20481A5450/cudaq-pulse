@@ -498,6 +498,21 @@ def test_calling_outside_a_kernel_runs_the_body():
     assert echo([1]) == [1]
 
 
+def test_an_answer_of_a_function_with_a_timeout_says_it_came_in_time():
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def fix(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 2]:
+        return [bits[0], not bits[0]]
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def pair(x: float) -> tuple[float, int]:
+        return (2 * x, 1)
+
+    # The shape a kernel's result() gives: the in-time flag, then the answer.
+    assert fix.submit([0]).result() == (True, [0, True])
+    assert pair.submit(1.5).result() == (True, 3.0, 1)
+    assert pair.submit(1.5).result(timeout=20) == (True, 3.0, 1)
+
+
 def test_an_answer_shows_its_value_in_its_repr():
     @pulse.classical(max_latency_ns=100)
     def pair(x: float) -> tuple[float, int]:

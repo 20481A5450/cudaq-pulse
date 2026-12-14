@@ -3087,6 +3087,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and the file readers now report only the qudit's key; an entry or line
   that names a qudit the file never declares is reported as before.
 
+- **`result()` outside a kernel gives the in-time flag of a function
+  declared with `latency_mode="timeout"`.** In a kernel,
+  `fn.submit(...).result()` of such a function gives `(in_time, *answer)`;
+  outside one it gave the answer alone, so between-shot code that unpacked
+  it as the kernel does took the first answer value as the flag. It now
+  gives `(True, *answer)`, as it did already with `result(timeout=...)`.
 - **The `cudaq_pulse.classical.loop` module example waits the nanoseconds
   it stores.** It kept `wait_ns=2000.0` and passed the reader's answer to
   `wait()` as clock cycles, a 1 µs wait at 2 GHz. It now multiplies the
