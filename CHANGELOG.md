@@ -3062,6 +3062,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kernel with its own `schedule=` in an arm of an `if` on another
+  controller's readout waits for the outcome to reach its controller.** Its
+  block started once the outcome reached the controller that made the
+  readout, leaving out the peer latency and the two controllers' start
+  uncertainty, so the control-system check refused the program under `asap`
+  and `alap`. It now starts as the same kernel without `schedule=` does.
 - **A waveform on a coupling line is sampled at the line's own rate.** A
   `CouplingLine` that states its own `sample_rate_ghz` (a coupler output at
   0.5 GHz on a controller whose drive lines run at 8 GHz, say) had it read
