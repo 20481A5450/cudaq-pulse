@@ -234,7 +234,8 @@ def save_schedule(
 
     The extension of *path* picks the format (``.png``, ``.svg``, ``.pdf``
     and the others matplotlib writes). The file is written at 150 dpi, and
-    the figure is closed afterwards.
+    the figure is closed afterwards. A path without an extension, including
+    one ending in a period, uses matplotlib's default format.
 
     Args:
         schedule: A compiled kernel call (``kernel.lower(...)``) or its ``schedule``.
@@ -255,7 +256,7 @@ def save_schedule(
 
     path_text = os.fsdecode(path)
     extension = os.path.splitext(path_text)[1].lower()
-    if extension:
+    if extension not in ("", "."):
         try:
             from matplotlib.backend_bases import FigureCanvasBase
         except ImportError as error:

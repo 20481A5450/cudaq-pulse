@@ -175,6 +175,9 @@ def test_save_schedule_writes_the_image_and_closes_its_figure(lowered, tmp_path)
     extensionless = tmp_path / "schedule"
     viz.save_schedule(lowered, extensionless)
     assert (tmp_path / "schedule.png").is_file()
+    trailing_dot = tmp_path / "trailing-dot."
+    viz.save_schedule(lowered, trailing_dot)
+    assert (tmp_path / "trailing-dot.png").is_file()
     with pytest.raises(TypeError):
         viz.save_schedule(lowered, path, dpi=300)  # type: ignore[call-arg]
 
