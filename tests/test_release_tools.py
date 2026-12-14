@@ -31,7 +31,18 @@ def _load(name):
     return module
 
 
-@pytest.mark.parametrize("name", ["release-meta", "release-notes"])
+# The pre-commit checks under tools/, with a file name each one would check.
+_PRE_COMMIT_FILES = {
+    "check-removed-names": "nope.rst",
+    "check-classical-remnants": "nope.rst",
+    "check-release-hygiene": "nope.rst",
+    "check-workflow-pins": "nope.yml",
+    "check-license-headers": "nope.py",
+}
+_PRE_COMMIT_CHECKS = list(_PRE_COMMIT_FILES)
+
+
+@pytest.mark.parametrize("name", ["release-meta", "release-notes", *_PRE_COMMIT_CHECKS])
 @pytest.mark.parametrize("flag", ["--help", "-h"])
 def test_release_tools_print_help(name, flag, monkeypatch, capsys):
     tool = _load(name)
@@ -42,7 +53,7 @@ def test_release_tools_print_help(name, flag, monkeypatch, capsys):
     assert output.err == ""
 
 
-@pytest.mark.parametrize("name", ["release-meta", "release-notes"])
+@pytest.mark.parametrize("name", ["release-meta", "release-notes", *_PRE_COMMIT_CHECKS])
 @pytest.mark.parametrize("args", [["-x"], ["0.1.0", "-x"]])
 def test_release_tools_reject_unknown_options(name, args, monkeypatch, capsys):
     monkeypatch.setattr(sys, "argv", [f"{name}.py", *args])
@@ -50,6 +61,30 @@ def test_release_tools_reject_unknown_options(name, args, monkeypatch, capsys):
     output = capsys.readouterr()
     assert output.out == ""
     assert len(output.err.splitlines()) == 1 and "-x" in output.err
+
+
+@pytest.mark.parametrize("name", _PRE_COMMIT_CHECKS)
+def test_pre_commit_checks_refuse_a_path_that_does_not_exist(name, tmp_path, monkeypatch, capsys):
+    present = tmp_path / f"present{Path(_PRE_COMMIT_FILES[name]).suffix}"
+    present.write_text("")
+    missing = tmp_path / _PRE_COMMIT_FILES[name]
+    monkeypatch.setattr(sys, "argv", [f"{name}.py", str(present), str(missing)])
+    assert _load(name).main() == 2
+    output = capsys.readouterr()
+    assert output.out == ""
+    assert output.err.splitlines() == [f"error: {missing}: no such file"]
+
+
+@pytest.mark.parametrize("name", _PRE_COMMIT_CHECKS)
+def test_pre_commit_checks_skip_a_listed_file_deleted_from_the_tree(name, tmp_path):
+    # With no arguments a check lists the files itself (git ls-files), and a
+    # file deleted in the working tree is still skipped quietly.
+    tool = _load(name)
+    missing = tmp_path / _PRE_COMMIT_FILES[name]
+    if name == "check-license-headers":
+        assert tool.problem(missing) is None
+    else:
+        assert tool.check(missing) == []
 
 
 @pytest.mark.parametrize(
