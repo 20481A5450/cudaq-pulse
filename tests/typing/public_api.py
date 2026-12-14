@@ -30,6 +30,7 @@ from cudaq_pulse.controller import (
     WaveformMemoryScope,
 )
 from cudaq_pulse.ops import Waveform
+from cudaq_pulse.runtime._expectations import CodeState
 from cudaq_pulse.quantum_systems import (
     Coupling,
     DispersiveReadout,
@@ -92,6 +93,9 @@ assert_type(dev.qudits[0], pulse.Qudit)
 assert_type(dev.qudits[0:2], pulse.Register)
 assert_type(dev.qudits[[0, 1]], pulse.Register)
 assert_type(dev.qudits[0:2][0], pulse.Qudit)
+# A qudit's frequencies are read-only float64 arrays, not Any.
+assert_type(dev.qudit_freq, npt.NDArray[np.float64])
+assert_type(dev.transition_freq, npt.NDArray[np.float64])
 
 
 @pulse.kernel
@@ -197,6 +201,10 @@ simulated.postselect(lambda branch: branch.answers("decode")[-1])
 # What the kernel returned, for all shots: read-only, shaped as the return.
 assert_type(simulated.returned, Any)
 simulated.returned = None  # type: ignore[misc]
+# The state of the code space a qudit encodes, with its leakage probability.
+assert_type(simulated.code_state(), CodeState)
+assert_type(simulated.code_state().leakage, float)
+assert_type(simulated.code_state().density_matrix, Any)
 # A name a result does not hold is an error, also beside the name it reads lazily.
 _ = simulated.rounds  # type: ignore[attr-defined]
 
