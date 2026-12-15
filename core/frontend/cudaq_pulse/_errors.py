@@ -504,8 +504,8 @@ def _full() -> bool:
 def _hide(excinfo: Any) -> bool:
     """Whether pytest leaves a line of cudaq-pulse's code out of the
     traceback of *excinfo*'s error: each module of the package names this
-    its ``__tracebackhide__``, which pytest reads from a line's globals and
-    calls only when it shows a traceback. A PulseError hides them, unless
+    its ``__tracebackhide__``, which pytest looks for in a line's locals,
+    then in its globals, and calls only when it shows a traceback. A PulseError hides them, unless
     it is an InternalError (a bug, whose report needs them) or
     ``CUDAQ_PULSE_TRACEBACK=full``; any other error shows them all."""
     error = getattr(excinfo, "value", None)

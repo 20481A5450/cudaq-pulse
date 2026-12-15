@@ -52,7 +52,11 @@ not publish:
 Other calls, such as ``bind`` and ``rebind``, raise from a line or two of
 cudaq-pulse's code, which plain Python shows. pytest leaves cudaq-pulse's
 lines out of a failing test's ``PulseError`` wherever it was raised;
-IPython and Jupyter show those lines.
+IPython and Jupyter show those lines. IPython may leave out cudaq-pulse's
+module-level lines of an error raised while ``cudaq_pulse`` is being
+imported: it reads ``__tracebackhide__`` from a line's local names, which
+at module level are the module's globals, and takes any value set there as
+true.
 
 Set the environment variable ``CUDAQ_PULSE_TRACEBACK`` to ``full`` to keep
 every line and every chained error, as when reporting a bug:
@@ -61,9 +65,11 @@ every line and every chained error, as when reporting a bug:
 
    CUDAQ_PULSE_TRACEBACK=full python my_first_program.py
 
-A debugger started after the error, ``pdb.pm()``, ``pytest --pdb`` or
-``%debug``, lands in your code; set ``CUDAQ_PULSE_TRACEBACK=full`` to reach
-the line that raised. An error your own code raises, in a classical
+A debugger started after an error that left a public call, ``pdb.pm()``,
+``pytest --pdb`` or ``%debug``, lands in your code; set
+``CUDAQ_PULSE_TRACEBACK=full`` to reach the line that raised. After an
+error from another call, such as ``bind`` or ``rebind``, it lands on
+cudaq-pulse's line that raised. An error your own code raises, in a classical
 function, a callback or a quantum system factory, keeps your lines. The
 error's class shows by its public name, ``cudaq_pulse.CompilationError``,
 and pickles by it.

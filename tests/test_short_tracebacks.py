@@ -35,6 +35,12 @@ _MISSING_CALIBRATION = textwrap.dedent(
 )
 
 
+@pytest.fixture(autouse=True)
+def _short_tracebacks(monkeypatch):
+    # The suite keeps every line (tests/conftest.py); these tests do not.
+    monkeypatch.delenv("CUDAQ_PULSE_TRACEBACK", raising=False)
+
+
 def _stderr(tmp_path, code, **env):
     # From a file, so that the traceback shows the script's lines.
     script = tmp_path / "my_first_program.py"
@@ -182,25 +188,63 @@ def test_a_pulse_error_the_caller_s_factory_raises_keeps_the_caller_s_lines():
     assert _ours(caught.value) == []
 
 
-def test_a_cause_whose_message_is_not_repeated_stays_without_our_lines(monkeypatch):
+def _caused(monkeypatch, outer, inner="no table for the readout", kind="NotFoundError"):
+    """The ExecutionError *outer* that a kernel call raises from a *kind*
+    with the message *inner*, both raised in cudaq-pulse's own code."""
     _raising_execute(
         monkeypatch,
-        """
+        f"""
         def _inner():
-            raise pulse.NotFoundError("no table for the readout")
+            raise pulse.{kind}({inner!r})
 
         def _execute(*args):
             try:
                 _inner()
-            except pulse.NotFoundError as error:
-                raise pulse.ExecutionError("the shot could not run") from error
+            except pulse.{kind} as error:
+                raise pulse.ExecutionError({outer!r}) from error
         """,
     )
     with pytest.raises(pulse.ExecutionError) as caught:
         _waits(pulse.quantum_system("cat_chain:1").qudits[0])
-    cause = caught.value.__cause__
+    return caught.value
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [
+        "the shot could not run",
+        # In the middle only: a message that merely mentions it.
+        "the shot could not run: no table for the readout, so it stopped",
+    ],
+    ids=["not-repeated", "in-the-middle"],
+)
+def test_a_cause_whose_message_is_not_repeated_stays_without_our_lines(monkeypatch, outer):
+    error = _caused(monkeypatch, outer)
+    cause = error.__cause__
     assert isinstance(cause, pulse.NotFoundError)
-    assert _ours(caught.value) == [] and _ours(cause) == []
+    assert _ours(error) == [] and _ours(cause) == []
+
+
+@pytest.mark.parametrize(
+    "outer",
+    [
+        "no table for the readout; load one first",
+        "the shot could not run: no table for the readout",
+    ],
+    ids=["begins", "ends"],
+)
+def test_a_cause_whose_message_begins_or_ends_the_outer_one_is_dropped(monkeypatch, outer):
+    error = _caused(monkeypatch, outer)
+    assert error.__cause__ is None and error.__suppress_context__
+    assert _ours(error) == []
+
+
+def test_a_cause_that_is_an_internal_error_keeps_every_line(monkeypatch):
+    # Repeated, yet kept whole: a bug's report needs its lines.
+    error = _caused(monkeypatch, "a check failed", inner="a check failed", kind="InternalError")
+    cause = error.__cause__
+    assert isinstance(cause, pulse.InternalError)
+    assert "_inner" in _ours(cause) and "_execute" in _ours(cause)
 
 
 def test_an_internal_error_keeps_every_line(monkeypatch):
@@ -217,18 +261,42 @@ def test_an_internal_error_keeps_every_line(monkeypatch):
     assert _note_count(caught.value) == 0
 
 
-class _Info:
-    def __init__(self, value):
-        self.value = value
+def _shown_by_pytest(error):
+    """The names of cudaq-pulse's functions whose lines pytest shows in
+    *error*'s traceback."""
+    from _pytest._code import ExceptionInfo
+
+    excinfo = ExceptionInfo.from_exception(error)
+    return [
+        entry.name
+        for entry in excinfo.traceback.filter(excinfo)
+        if entry.frame.f_globals["__name__"].startswith("cudaq_pulse")
+    ]
 
 
-def test_pytest_hides_our_lines_only_for_a_pulse_error_that_is_not_a_bug(monkeypatch):
-    from cudaq_pulse._errors import _hide
+@pulse.kernel
+def _rabi(q, amplitude: float):
+    drive(get_drive_line(q), square(40 * pulse.ns, amplitude))
 
-    monkeypatch.delenv("CUDAQ_PULSE_TRACEBACK", raising=False)
-    assert _hide(_Info(pulse.CompilationError("x")))
-    assert not _hide(_Info(pulse.InternalError("x")))
-    assert not _hide(_Info(TypeError("x")))
-    assert not _hide(None)
+
+def _refused_rebind():
+    program = _rabi.lower(pulse.quantum_system("transmon_surface17").qudits[0], 0.3)
+    with pytest.raises(pulse.InvalidValueError) as caught:
+        program.rebind({"amplitud": 0.5})
+    return caught.value
+
+
+def test_pytest_leaves_our_lines_out_of_an_error_outside_the_public_calls(monkeypatch):
+    # rebind is no public call that shortens the traceback: its lines are
+    # in it, and pytest leaves them out when it shows it.
+    error = _refused_rebind()
+    assert "rebind" in _ours(error)
+    assert _shown_by_pytest(error) == []
     monkeypatch.setenv("CUDAQ_PULSE_TRACEBACK", "full")
-    assert not _hide(_Info(pulse.CompilationError("x")))
+    assert "rebind" in _shown_by_pytest(error)
+
+
+def test_pytest_shows_our_lines_for_an_internal_error(monkeypatch):
+    error = _caused(monkeypatch, "a check failed", inner="a check failed", kind="InternalError")
+    assert "_inner" in _shown_by_pytest(error.__cause__)
+    assert "_execute" in _shown_by_pytest(error.__cause__)

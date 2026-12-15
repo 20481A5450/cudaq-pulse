@@ -767,9 +767,8 @@ def test_a_step_that_diverges_raises_naming_the_qudit_and_a_step_that_works(
         f"frame the coherence of {spread}, and a step of 1 ns takes {steps} steps per period"
     )
     assert f"Pass {suggested}" in message
-    # The second note says how to see the lines simulate left out.
-    note, hidden = caught.value.__notes__
-    assert "CUDAQ_PULSE_TRACEBACK=full" in hidden
+    # One note: the suite runs with CUDAQ_PULSE_TRACEBACK=full (conftest).
+    (note,) = caught.value.__notes__
     assert note.startswith(f'simulate was called at File "{__file__}", line ')
     assert caught.value.__cause__ is None
     with warnings.catch_warnings():

@@ -2116,9 +2116,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   everything. Under pytest, a failing test's `PulseError` leaves
   cudaq-pulse's lines out wherever it was raised (`bind` and `rebind`
   included): each module of the package names a `__tracebackhide__`, which
-  pytest reads only when it shows a traceback. An error your own code
-  raises, in a classical function, a callback or a quantum system factory,
-  keeps your lines. The error classes show and pickle by their public names,
+  pytest reads only when it shows a traceback; IPython and Jupyter still
+  show those lines for an error outside the public calls. An error your
+  own code raises, in a classical function, a callback or a quantum system
+  factory, keeps your lines. The error classes show and pickle by their public names,
   `cudaq_pulse.CompilationError` rather than
   `cudaq_pulse._errors.CompilationError`. The shortening runs only when an
   error is raised: on a call that raises nothing, calling a kernel, `lower`
