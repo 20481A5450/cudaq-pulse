@@ -3085,6 +3085,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Calling a `cudaq_pulse.compile()` result in a kernel names the kernel to
+  call.** The tracer inlined `CompiledKernel.__call__` and the library code
+  under it, and failed with an error from that code: that the call had no
+  qudit handles, or, for a pinned compile, that `try` statements are not
+  supported. It is now a `CompilationError` at the call that says to call
+  the kernel itself.
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
