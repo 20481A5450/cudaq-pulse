@@ -157,20 +157,26 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   // A kernel's call of a definition numbers the readouts it writes out
   // among the kernel's (pulse.readout_numbers), in the callee's order.
   // A discardable attribute: read without the op's inherent ones, which a
-  // call that states none never holds.
-  auto numbers = mlir::dyn_cast_or_null<mlir::DenseI64ArrayAttr>(
-      call->getDiscardableAttr("pulse.readout_numbers"));
+  // call that states none never holds. A call without any (one of a loaded
+  // module) is not read by name.
+  mlir::DictionaryAttr discardable = call->getDiscardableAttrDictionary();
+  const bool stated = !discardable.empty();
+  auto numbers =
+      stated ? mlir::dyn_cast_or_null<mlir::DenseI64ArrayAttr>(
+                   discardable.get("pulse.readout_numbers"))
+             : mlir::DenseI64ArrayAttr();
   // The loop iterations the kernel gave the call, where the passes copied
   // it out of or within a loop: its readouts take them.
   mlir::Attribute iterations =
-      numbers ? call->getDiscardableAttr(pulse::kReadoutIterationAttr)
+      numbers ? discardable.get(pulse::kReadoutIterationAttr)
               : mlir::Attribute();
   size_t numbered = 0;
   // Spacing for an update bus numbers the operations a call writes out
   // from the call's first number (pulse.op_id), each by its place in the
   // function (pulse.op_local).
-  auto firstId = mlir::dyn_cast_or_null<mlir::IntegerAttr>(
-      call->getDiscardableAttr("pulse.op_id"));
+  auto firstId = stated ? mlir::dyn_cast_or_null<mlir::IntegerAttr>(
+                              discardable.get("pulse.op_id"))
+                        : mlir::IntegerAttr();
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *copy = builder.clone(op, mapping);
     copy->walk(shift);

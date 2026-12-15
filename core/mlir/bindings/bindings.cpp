@@ -9020,8 +9020,11 @@ public:
     // its place.
     llvm::DenseMap<mlir::Operation *, int64_t> counts;
     auto countOf = [&](mlir::func::FuncOp callee) {
-      auto [found, added] = counts.try_emplace(callee.getOperation(), 0);
-      if (added)
+      // Not a structured binding: clang 14 cannot capture one in the lambda
+      // below.
+      auto emplaced = counts.try_emplace(callee.getOperation(), 0);
+      auto found = emplaced.first;
+      if (emplaced.second)
         callee.walk([&](mlir::Operation *op) {
           if (numbered(op))
             op->setAttr("pulse.op_local",

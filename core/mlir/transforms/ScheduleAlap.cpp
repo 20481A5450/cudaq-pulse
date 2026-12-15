@@ -136,7 +136,7 @@ mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
           llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays,
-          bool uncertain);
+          bool uncertain, bool &held);
 void unwrapCall(pulse::ScheduleBlockOp block);
 bool writeChangesInPlace(mlir::func::FuncOp function);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
@@ -6437,7 +6437,8 @@ private:
       }
     // A call held back whole starts that long after it could: also where a
     // line's delay, not what came before on it, places it.
-    start += holdOf(block);
+    if (resources.heldCalls) [[unlikely]]
+      start += holdOf(block);
     // A block placed whole is held on every controller.
     if (holding())
       start = std::max(start, *llvm::max_element(heldFloors));
@@ -7846,7 +7847,7 @@ private:
         for (mlir::Value input : inputs)
           if (isLineType(input.getType()))
             noteAfterWaits(t, controllerOfLine(input), start);
-    const int64_t hold = holdOf(block);
+    const int64_t hold = resources.heldCalls ? holdOf(block) : 0;
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
         bound(input, start + offset - hold);
@@ -9544,6 +9545,7 @@ static Resources latencyOf(const Resources &resources) {
   kept.driveLineDelays = resources.driveLineDelays;
   kept.readoutLineDelays = resources.readoutLineDelays;
   kept.longestDelay = resources.longestDelay;
+  kept.heldCalls = resources.heldCalls;
   return kept;
 }
 
@@ -10932,7 +10934,7 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
             resources.enabled ? llvm::ArrayRef<int64_t>(limits)
                               : llvm::ArrayRef<int64_t>(),
             !resources.readoutDelays.empty() || controllers.enabled(),
-            uncertain)))
+            uncertain, resources.heldCalls)))
       return mlir::failure();
     if (controllers.enabled())
       pulse::syncsOnGrids(function);
