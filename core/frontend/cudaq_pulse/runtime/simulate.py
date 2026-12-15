@@ -73,6 +73,7 @@ if TYPE_CHECKING:
     from ..compiler import ScheduledKernel
     from ..kernel._kernel import CompiledKernel, Kernel
     from ..quantum_systems.models import SimulationModel
+    from ._expectations import CodeState
 
 __all__ = ["Branch", "BranchCoverage", "CallRecord", "Measurement", "SimulationResult", "simulate"]
 
@@ -325,7 +326,7 @@ class SimulationResult:
         def errors(self) -> Any: ...
         @property
         def counts(self) -> Any: ...
-        def code_state(self, qudit: int | Qudit | None = None) -> Any: ...
+        def code_state(self, qudit: int | Qudit | None = None) -> CodeState: ...
 
     def level_populations(self, qudit: int | Qudit | None = None) -> list[float]:
         """The probability of each level of *qudit*, from level 0 up: the

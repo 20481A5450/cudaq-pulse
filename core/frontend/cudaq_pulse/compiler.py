@@ -1675,7 +1675,10 @@ class ScheduledKernel:
         acquisition a ``pulse.probe`` anchors (``pulse.acquire``), with its
         window, weights and discriminator. A program that measures with
         acquisitions is read this way: ``export_to_controller`` does not
-        carry them. *controller* is as ``export_to_controller``'s."""
+        carry them. Each line has the ``native_frequency_hz`` its tone
+        starts every shot at, also in a program whose qudits are bound per
+        call, where ``export_to_controller`` names it as a symbol instead.
+        *controller* is as ``export_to_controller``'s."""
         from ._detail import detail
 
         return detail(self, controller)

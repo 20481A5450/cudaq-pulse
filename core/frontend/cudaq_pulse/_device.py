@@ -67,6 +67,9 @@ except ImportError:  # pragma: no cover - CPython builds without the _blake2 mod
 if TYPE_CHECKING:
     from array import array
 
+    import numpy as np
+    import numpy.typing as npt
+
     from ._system import ControlSystem
     from .gates import Gate
     from .kernel._kernel import Kernel
@@ -563,7 +566,7 @@ class QuantumSystem:
         )
         self.qudits = _Handles(tuple(Qudit(self, p, i) for i, p in enumerate(layout)))
 
-    def _frequency_arrays(self) -> tuple[Any, Any]:
+    def _frequency_arrays(self) -> tuple[npt.NDArray[np.float64], npt.NDArray[np.float64]]:
         if self._arrays is None:
             import numpy as np
 
@@ -702,14 +705,14 @@ class QuantumSystem:
             return self._tables
 
     @property
-    def qudit_freq(self) -> Any:
+    def qudit_freq(self) -> npt.NDArray[np.float64]:
         """Read-only array; ``qudit_freq[q]`` gives qudit ``q``'s 0-1 transition
         frequency in Hz.
         """
         return self._frequency_arrays()[0]
 
     @property
-    def transition_freq(self) -> Any:
+    def transition_freq(self) -> npt.NDArray[np.float64]:
         """Read-only array of transition frequencies in Hz.
 
         ``transition_freq[q, i, j]`` gives the transition between levels ``i`` and ``j`` of
