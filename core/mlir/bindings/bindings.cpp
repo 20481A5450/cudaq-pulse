@@ -2978,7 +2978,8 @@ struct ControllerEventWalk : ControllerExpressions {
       if (summarizing && start && *start < frame.cycles) [[unlikely]]
         heldBack.push_back(
             {op, std::vector<int64_t>(iteration.begin(), iteration.end()),
-             *start, frame.cycles, *start});
+             *start, frame.cycles, *start, toneRoots(op->getOperand(0)),
+             !independentOfTime(frame, name), true});
       // A change some arm's drive may still hold back: its cycle depends on
       // the arm (`low`). That leaves the phase unknown; the frequency is the
       // same whenever the change takes effect.
@@ -3135,6 +3136,13 @@ struct ControllerEventWalk : ControllerExpressions {
     /// it at `lastStart` (`start` where it stands for its own iteration
     /// alone).
     int64_t lastStart = 0;
+    /// Its tone, whether the cycle it takes effect at changes what it
+    /// does (not independentOfTime), and whether a change of its tone held
+    /// back in the same loop is timed so (markTimedTones): only those
+    /// split a summary or walk its iterations out.
+    mlir::Operation *root = nullptr;
+    bool timed = true;
+    bool counts = true;
   };
   int32_t summarizing = 0;
   std::vector<HeldBack> heldBack;
@@ -3213,7 +3221,7 @@ struct ControllerEventWalk : ControllerExpressions {
     };
     for (size_t i = mark; i < heldBack.size(); ++i) {
       const HeldBack &held = heldBack[i];
-      if (held.iteration[depth] != last)
+      if (!held.counts || held.iteration[depth] != last)
         continue;
       if (const HeldBack *before = pair(held, last - 1)) {
         int64_t moved = held.start - before->start;
@@ -3225,6 +3233,8 @@ struct ControllerEventWalk : ControllerExpressions {
     }
     for (size_t i = mark; i < heldBack.size(); ++i) {
       const HeldBack &held = heldBack[i];
+      if (!held.counts)
+        continue;
       int64_t round = held.iteration[depth];
       if (round < last) {
         if (!pair(held, round + 1))
@@ -3239,15 +3249,19 @@ struct ControllerEventWalk : ControllerExpressions {
   }
 
   /// The changes held back since `mark` in iterations `base + 1` and
-  /// `base + 2` of the loop at `depth`, by change, each in its order.
+  /// `base + 2` of the loop at `depth`, by change, each in its order:
+  /// those that count (markTimedTones), or with `counted` false the rest.
   struct HeldPair {
     llvm::SmallVector<const HeldBack *, 2> one, two;
   };
   llvm::MapVector<mlir::Operation *, HeldPair>
-  heldBackByOp(size_t mark, size_t depth, int64_t base) const {
+  heldBackByOp(size_t mark, size_t depth, int64_t base,
+               bool counted = true) const {
     llvm::MapVector<mlir::Operation *, HeldPair> byOp;
     for (size_t i = mark; i < heldBack.size(); ++i) {
       const HeldBack &held = heldBack[i];
+      if (held.counts != counted)
+        continue;
       if (held.iteration[depth] == base + 1)
         byOp[held.op].one.push_back(&held);
       else if (held.iteration[depth] == base + 2)
@@ -3263,24 +3277,99 @@ struct ControllerEventWalk : ControllerExpressions {
   /// one cycle that stays ahead of its start in the last.
   bool heldBackAlike(size_t mark, size_t depth, int64_t base,
                      int64_t more) const {
-    for (const auto &[op, pair] : heldBackByOp(mark, depth, base)) {
-      if (pair.one.size() != pair.two.size())
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, base))
+      if (!pairAlike(pair, depth, more))
         return false;
-      for (size_t k = 0; k < pair.one.size(); ++k) {
-        const HeldBack &a = *pair.one[k], &b = *pair.two[k];
-        int64_t step = b.start - a.start, span = 0;
-        // Held to one cycle while the last copy it stands for, in a loop
-        // inside, starts before it.
-        bool oneCycle =
-            b.cycles == a.cycles && step >= 0 && sameRoundInside(a, b, depth);
-        if (__builtin_mul_overflow(more, step, &span))
-          oneCycle = false;
-        if (b.cycles - b.start != a.cycles - a.start &&
-            !(oneCycle && b.cycles - b.lastStart > span))
-          return false;
-      }
+    return true;
+  }
+  static bool pairAlike(const HeldPair &pair, size_t depth, int64_t more) {
+    if (pair.one.size() != pair.two.size())
+      return false;
+    for (size_t k = 0; k < pair.one.size(); ++k) {
+      const HeldBack &a = *pair.one[k], &b = *pair.two[k];
+      int64_t step = b.start - a.start, span = 0;
+      // Held to one cycle while the last copy it stands for, in a loop
+      // inside, starts before it.
+      bool oneCycle =
+          b.cycles == a.cycles && step >= 0 && sameRoundInside(a, b, depth);
+      if (__builtin_mul_overflow(more, step, &span))
+        oneCycle = false;
+      if (b.cycles - b.start != a.cycles - a.start &&
+          !(oneCycle && b.cycles - b.lastStart > span))
+        return false;
     }
     return true;
+  }
+
+  /// Marks the changes held back since `mark` that count: those of a tone
+  /// a timed change held back since then changes. Every other is a phase
+  /// shift, or a phase set on a tone at the frequency its phase is counted
+  /// from, of a tone no timed change held back since then changes: it sets
+  /// the same phase whenever it takes effect. Held back otherwise from one
+  /// iteration to the next, it neither splits the summary nor walks its
+  /// iterations out; the loop is summarized, and the cycle it leaves its
+  /// tone at is only known to lie between two bounds (heldBackCycles).
+  /// Returns whether any counts.
+  bool markTimedTones(size_t mark) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> timedTones;
+    for (size_t i = mark; i < heldBack.size(); ++i)
+      if (heldBack[i].timed)
+        timedTones.insert(heldBack[i].root);
+    bool any = false;
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      HeldBack &held = heldBack[i];
+      held.counts = timedTones.contains(held.root);
+      any |= held.counts;
+    }
+    return any;
+  }
+
+  /// The tones of the changes held back since `mark` in iterations
+  /// `base + 1` and `base + 2` that do not count and are held back
+  /// otherwise in the `more` iterations after them, each with the cycle it
+  /// holds at now.
+  llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 4>
+  heldBackLoose(size_t mark, size_t depth, int64_t base, int64_t more) const {
+    llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 4> loose;
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, base, false)) {
+      if (pairAlike(pair, depth, more))
+        continue;
+      mlir::Operation *root =
+          (pair.one.empty() ? pair.two : pair.one).front()->root;
+      if (llvm::any_of(loose, [&](const auto &l) { return l.first == root; }))
+        continue;
+      if (auto found = frames.find(root); found != frames.end())
+        loose.emplace_back(root, found->second.cycles);
+    }
+    return loose;
+  }
+
+  /// Each tone of `loose` (heldBackLoose) after `later` more iterations of
+  /// `period` cycles: the cycle it holds at lies between the one the
+  /// summary moved it to and the one it held at before, moved by the
+  /// period. A later change before that takes effect at an unknown cycle
+  /// (`low`).
+  LLVM_ATTRIBUTE_NOINLINE void
+  heldBackCycles(llvm::ArrayRef<std::pair<mlir::Operation *, int64_t>> loose,
+                 int64_t later, int64_t period) {
+    for (const auto &[root, walked] : loose) {
+      auto found = frames.find(root);
+      if (found == frames.end())
+        continue;
+      int64_t span = 0, latest = 0;
+      if (__builtin_mul_overflow(later, period, &span))
+        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                  "branches");
+      if (__builtin_add_overflow(walked, span, &latest))
+        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                  "branches");
+      if (latest <= found->second.cycles)
+        continue;
+      Frame tone = found->second;
+      tone.low = std::min(tone.lowest(), tone.cycles);
+      tone.cycles = latest;
+      setFrame(root, tone);
+    }
   }
 
   /// The first iteration of the loop at `depth`, past `base + 2`, in which a
@@ -3385,7 +3474,7 @@ struct ControllerEventWalk : ControllerExpressions {
     // iterations of it held back until other iterations of this one; so
     // does one in iterations that do not repeat: the iterations until none
     // is held back are walked out, and the summary starts again there.
-    if (heldBack.size() > passMark &&
+    if (heldBack.size() > passMark && markTimedTones(passMark) &&
         (!period || !heldBackAlike(passMark, depth, base, end - base - 3)))
         [[unlikely]] {
       std::optional<int64_t> changes;
@@ -3396,14 +3485,16 @@ struct ControllerEventWalk : ControllerExpressions {
           ((!changes || *changes == base + 3) &&
            std::any_of(heldBack.begin() + static_cast<std::ptrdiff_t>(passMark),
                        heldBack.end(), [&](const HeldBack &held) {
-                         return held.iteration.size() > depth + 1;
+                         return held.counts &&
+                                held.iteration.size() > depth + 1;
                        }));
       if (walk)
         changes = heldBackUntil(passMark, depth, base + 2);
       if (!restartsLeft) {
         llvm::SmallPtrSet<mlir::Operation *, 16> ops;
         for (size_t i = passMark; i < heldBack.size(); ++i)
-          ops.insert(heldBack[i].op);
+          if (heldBack[i].counts)
+            ops.insert(heldBack[i].op);
         restartsLeft = ops.size() + 1;
       }
       bool restart = changes && *changes < trips && *restartsLeft > 0 &&
@@ -3438,8 +3529,16 @@ struct ControllerEventWalk : ControllerExpressions {
     if (period && segmentWalk &&
         !segmentWalk->skip(end - base - 3, segmentStates[2]))
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
-    if (period)
+    if (period) {
+      // Changes that do not count, held back otherwise in the copies:
+      // their tones hold at a cycle between two bounds.
+      llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 4> loose;
+      if (heldBack.size() > passMark) [[unlikely]]
+        loose = heldBackLoose(passMark, depth, base, end - base - 3);
       advanceTones(framesOne, end - base - 3);
+      if (!loose.empty()) [[unlikely]]
+        heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0));
+    }
     // The changes held back in the last iteration walked stand for those
     // of the copies too: a loop around this one holds them back until the
     // last of those starts.

@@ -1560,6 +1560,73 @@ def test_changes_an_inner_loop_holds_back_only_in_later_rounds_are_walked_until_
     assert plays[100_000_000] == plays[300]
 
 
+def _events(events):
+    """Every event, those in loop bodies too, each loop once."""
+    return sum(1 + (_events(e["body"]) if e["kind"] == "loop" else 0) for e in events)
+
+
+def _phase_changes_held_back(rounds, tail):
+    """A kept loop of *rounds* rounds, each an inner loop of 65 rounds that
+    waits 3 cycles and sets the phase of a tone at the frequency its phase
+    is counted from, then *tail* after 5 cycles; the tone is driven for 239
+    cycles before the loop, so the changes of its first rounds are held
+    back, in fewer inner rounds from one outer round to the next."""
+    tails = {
+        "shift": "        shift_phase(d[0].tone, 0.0371)\n",
+        "set": "        set_phase(d[0].tone, 0.0371)\n",
+        "none": "",
+    }
+    source = (
+        "def k(qs):\n"
+        "    d = [get_drive_line(qs[i]) for i in range(2)]\n"
+        "    drive(d[0], square(239, 0.05))\n"
+        f"    for _ in range({rounds}):\n"
+        "        for _ in range(65):\n"
+        "            wait(d[1], 3)\n"
+        "            set_phase(d[0].tone, 0.5024)\n"
+        "        wait(d[1], 5)\n" + tails[tail] + "    sync(*d)\n"
+        "    wait(d[0], 5)\n"
+        "    drive(d[0], square(4, 0.1))\n"
+    )
+    scope = {}
+    exec(source, scope)  # noqa: S102
+    return scope["k"]
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
+@pytest.mark.parametrize("tail", ["shift", "set", "none"])
+def test_phase_changes_held_back_otherwise_from_round_to_round_keep_the_loop_one_loop(
+    tail, schedule
+):
+    # A phase shift, or a phase set on a tone at the frequency its phase is
+    # counted from, sets the same phase whenever it takes effect: held back
+    # in fewer inner rounds from one outer round to the next, it neither
+    # splits the loop nor writes its rounds out. As many events at 1e8
+    # rounds as at 300, lower() too, every drive at the phase version=1
+    # gives it, on both controllers.
+    counts = {}
+    final = None
+    for rounds in (37, 300, 100_000_000):
+        kernel = _phase_changes_held_back(rounds, tail)
+        for supports in (None, _NO_TONE_CHANGES):
+            lowered = _held_back_lowered(kernel, 1, supports, schedule)
+            if rounds < 5000:
+                v2 = _all_phases(lowered, 2)
+                v1 = _all_phases(lowered, 1)
+                assert [x[:2] for x in v2] == [x[:2] for x in v1]
+                for (_, _, got), (_, _, want) in zip(v2, v1, strict=True):
+                    assert got is not None
+                    assert math.remainder(got - want, 2 * math.pi) == pytest.approx(0, abs=1e-6)
+            counts[rounds] = _events(lowered.export_to_controller(version=2)["events"])
+            phases = _last_phases(lowered, 1, 2)
+            assert None not in phases
+            if rounds == 300:
+                final = _last_phases(lowered, 1, 1)
+            if rounds > 5000:
+                assert phases == pytest.approx(final, abs=1e-6)
+    assert counts[100_000_000] == counts[300]
+
+
 def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports():
     from cudaq_pulse.controller import _export_structured, _refuse_unknown_tones
 

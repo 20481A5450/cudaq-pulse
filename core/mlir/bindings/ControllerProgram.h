@@ -876,6 +876,9 @@ struct ControllerWalk : ControllerExpressions {
     /// stands for rounds that were not walked too: the last of them starts
     /// it at `lastStart` (`start` where it stands for its own round alone).
     int64_t lastStart = 0;
+    /// Whether a change of its tone noted in the same loop is timed
+    /// (markTimedTones): only those split a loop or walk its rounds out.
+    bool counts = true;
   };
   int32_t rolling = 0;
 
@@ -1892,7 +1895,7 @@ struct ControllerWalk : ControllerExpressions {
       heldBackTones.push_back(
           {toneRoots(op->getOperand(0)), timed, false,
            std::vector<int64_t>(iteration.begin(), iteration.end()), op, start,
-           tone.reach, start});
+           tone.reach, start, true});
     if (!tone.earlier || !timed)
       return false;
     // A change starts the count of phases, as the walk of any other does.
@@ -2412,7 +2415,7 @@ struct ControllerWalk : ControllerExpressions {
   /// those rounds is `moved`; a round before `first` is exported as walked.
   LLVM_ATTRIBUTE_NOINLINE void heldBackMoved(size_t mark, size_t depth,
                                              int64_t first, int64_t more) {
-    for (auto &[op, pair] : heldBackByOp(mark, depth, first)) {
+    for (auto &[op, pair] : heldBackByOp(mark, depth, first, false)) {
       bool alike = pair.one.size() == pair.two.size();
       for (size_t k = 0; alike && k < pair.one.size(); ++k) {
         const HeldBack &a = *pair.one[k], &b = *pair.two[k];
@@ -2440,11 +2443,14 @@ struct ControllerWalk : ControllerExpressions {
   struct HeldPair {
     llvm::SmallVector<HeldBack *, 2> one, two;
   };
+  /// `counted`: only those that count (markTimedTones).
   llvm::MapVector<mlir::Operation *, HeldPair>
-  heldBackByOp(size_t mark, size_t depth, int64_t round) {
+  heldBackByOp(size_t mark, size_t depth, int64_t round, bool counted) {
     llvm::MapVector<mlir::Operation *, HeldPair> byOp;
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       HeldBack &held = heldBackTones[i];
+      if (counted && !held.counts)
+        continue;
       if (held.iteration[depth] == round)
         byOp[held.op].one.push_back(&held);
       else if (held.iteration[depth] == round + 1)
@@ -2463,22 +2469,47 @@ struct ControllerWalk : ControllerExpressions {
     return roots;
   }
 
-  /// The changes noted since `mark` whose loop moves them on otherwise.
+  /// The changes noted since `mark` that count (markTimedTones) and whose
+  /// loop moves them on otherwise.
   size_t movedCount(size_t mark) const {
     return static_cast<size_t>(std::count_if(
         heldBackTones.begin() + static_cast<std::ptrdiff_t>(mark),
-        heldBackTones.end(), [](const HeldBack &held) { return held.moved; }));
+        heldBackTones.end(),
+        [](const HeldBack &held) { return held.counts && held.moved; }));
+  }
+
+  /// Marks the changes noted since `mark` that count: those of a tone a
+  /// timed change noted since then changes. Every other is a phase shift,
+  /// or a phase set on a tone at the frequency its phase is counted from,
+  /// of a tone no timed change noted since then changes: it sets the same
+  /// phase whenever it takes effect. Held back otherwise from round to
+  /// round, it neither splits the loop nor walks its rounds out; the loop
+  /// rolls, and the reach it leaves its tone at is only known to lie
+  /// between two bounds (heldBackReach). Returns whether any counts.
+  bool markTimedTones(size_t mark) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> timedTones;
+    for (size_t i = mark; i < heldBackTones.size(); ++i)
+      if (heldBackTones[i].timed)
+        timedTones.insert(heldBackTones[i].root);
+    bool any = false;
+    for (size_t i = mark; i < heldBackTones.size(); ++i) {
+      HeldBack &held = heldBackTones[i];
+      held.counts = timedTones.contains(held.root);
+      any |= held.counts;
+    }
+    return any;
   }
   /// The most rounds of a rolled loop walked one by one where a change in
   /// one is held back otherwise than in the rounds moved on from it, and
   /// not to one reach its start moves on to.
   static constexpr int64_t kWalkHeldTrips = 1 << 12;
 
-  /// The changes noted since `mark`, each counted once.
+  /// The changes noted since `mark` that count, each counted once.
   size_t heldBackOps(size_t mark) const {
     llvm::SmallPtrSet<mlir::Operation *, 16> ops;
     for (size_t i = mark; i < heldBackTones.size(); ++i)
-      ops.insert(heldBackTones[i].op);
+      if (heldBackTones[i].counts)
+        ops.insert(heldBackTones[i].op);
     return ops.size();
   }
 
@@ -2496,7 +2527,7 @@ struct ControllerWalk : ControllerExpressions {
     };
     // Each change held back in `round + 1` against the same change, as
     // often before it, in `round`.
-    for (const auto &[op, pair] : heldBackByOp(mark, depth, round)) {
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, round, true)) {
       // Held back in `round` alone, in a round of the loops inside: from the
       // next on it is not.
       if (llvm::any_of(pair.one, [&](const HeldBack *one) {
@@ -2557,7 +2588,7 @@ struct ControllerWalk : ControllerExpressions {
     };
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       const HeldBack &held = heldBackTones[i];
-      if (held.iteration[depth] != last)
+      if (!held.counts || held.iteration[depth] != last)
         continue;
       if (const HeldBack *before = pair(held, last - 1)) {
         int64_t moved = held.start - before->start;
@@ -2569,6 +2600,8 @@ struct ControllerWalk : ControllerExpressions {
     }
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       const HeldBack &held = heldBackTones[i];
+      if (!held.counts)
+        continue;
       int64_t round = held.iteration[depth];
       if (round < last) {
         if (!pair(held, round + 1))
@@ -2607,14 +2640,14 @@ struct ControllerWalk : ControllerExpressions {
     }
   }
 
-  /// Whether a change noted since `mark` was noted in a loop inside the
-  /// loop at `depth`.
+  /// Whether a change noted since `mark` that counts was noted in a loop
+  /// inside the loop at `depth`.
   bool heldBackInside(size_t mark, size_t depth) const {
-    return std::any_of(heldBackTones.begin() +
-                           static_cast<std::ptrdiff_t>(mark),
-                       heldBackTones.end(), [&](const HeldBack &held) {
-                         return held.iteration.size() > depth + 1;
-                       });
+    return std::any_of(
+        heldBackTones.begin() + static_cast<std::ptrdiff_t>(mark),
+        heldBackTones.end(), [&](const HeldBack &held) {
+          return held.counts && held.iteration.size() > depth + 1;
+        });
   }
 
   /// `loop` of `trips` rounds exported rolled. A change held to one reach
@@ -2781,7 +2814,8 @@ struct ControllerWalk : ControllerExpressions {
       // Rounds that differ while a change in them is held back: those
       // until none is are exported as walked, and the loop again from there.
       std::optional<int64_t> until;
-      if (heldBackTones.size() > heldBackMark && next) [[unlikely]] {
+      if (heldBackTones.size() > heldBackMark && next &&
+          markTimedTones(heldBackMark)) [[unlikely]] {
         until = heldBackUntil(heldBackMark, depth, iteration.back());
         if (!*splitsLeft)
           *splitsLeft = heldBackOps(heldBackMark) + 1;
@@ -2812,6 +2846,7 @@ struct ControllerWalk : ControllerExpressions {
     // its time.
     if (more > 0 && !everyRoundWalked && heldBackTones.size() > heldBackMark)
         [[unlikely]] {
+      markTimedTones(heldBackMark);
       size_t movedBefore = movedCount(heldBackMark);
       heldBackMoved(heldBackMark, depth, base + first, more);
       // A round whose change is held back otherwise than in the rounds
