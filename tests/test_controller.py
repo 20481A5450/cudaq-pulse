@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
+import textwrap
 
 import cudaq_pulse as pulse
 import cudaq_pulse.controller as controller_module
@@ -2064,3 +2066,24 @@ def test_a_program_computing_nothing_at_run_time_exports_no_run_time_keys():
     keys = {"tone", "frame_updates", "phase_offset_rad", "length", "operands"}
     assert all(not keys & e.keys() for e in events)
     assert all("runtime" not in (e.get("waveform") or {}) for e in events)
+
+
+def test_detail_example_runs_as_written(capsys):
+    doc = inspect.getdoc(pulse.ScheduledKernel.detail)
+    example, printed = doc.split("Example::", 1)[1].split("\nprints::", 1)
+    exec(compile(textwrap.dedent(example), "detail Example", "exec"), {})
+    assert capsys.readouterr().out == textwrap.dedent(printed).strip() + "\n"
+
+
+def test_the_detail_records_are_importable_from_compiler():
+    from cudaq_pulse import _detail
+    from cudaq_pulse.compiler import Acquisition, Detail, Pulse, ToneChange, Wait
+
+    assert (Detail, Pulse, Wait, ToneChange, Acquisition) == (
+        _detail.Detail,
+        _detail.Pulse,
+        _detail.Wait,
+        _detail.ToneChange,
+        _detail.Acquisition,
+    )
+    assert inspect.signature(pulse.ScheduledKernel.detail).return_annotation == "Detail"
