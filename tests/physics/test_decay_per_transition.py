@@ -381,8 +381,9 @@ def test_readers_of_a_t1_number_read_the_stated_transitions():
     numbers = _read_out(30.0, 20.0)
     # Level 1 decays to 0 only; level 2 elsewhere; (0, 1) states the same T2*.
     mapped = _read_out({(1, 0): 30.0, (2, 1): 7.0, (2, 0): 9.0}, {(0, 1): 20.0})
-    params = IQModel(mapped._description, (0,), decay=True)._params[0]
-    assert (params["down"], params["up"]) == (1 / 30e3, 0.0)
+    rates = IQModel(mapped._description, (0,), decay=True)._generator(0, 3)
+    assert rates[:, 1].tolist() == [1 / 30e3, -1 / 30e3, 0.0]
+    assert rates[0, 2] == pytest.approx(1 / 9e3) and rates[1, 2] == pytest.approx(1 / 7e3)
     rows = [
         pulse.compile(drive_and_wait, quantum_system=s).lower(s.qudits[0]).exposure
         for s in (numbers, mapped)

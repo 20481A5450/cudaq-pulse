@@ -317,22 +317,86 @@ def test_the_start_of_a_window_is_inferred_from_its_end():
     window = 500.0
     moved = 1 - math.exp(-window / 1e3)
     # The steady mixture, P(|1>) = 0.1 at both ends.
+    starts = model.window_starts(0, [0.9, 0.1], window)
     changed, stayed = 0.1 * 0.9 * moved, 0.9 * (1 - 0.1 * moved)
-    assert model.start_changed_probability(0, 0, [0.9, 0.1], window) == pytest.approx(
-        changed / (changed + stayed)
-    )
+    assert starts[0] == pytest.approx((stayed / (changed + stayed), changed / (changed + stayed)))
     changed, stayed = 0.9 * 0.1 * moved, 0.1 * (1 - 0.9 * moved)
-    assert model.start_changed_probability(0, 1, [0.9, 0.1], window) == pytest.approx(
-        changed / (changed + stayed)
-    )
+    assert starts[1] == pytest.approx((changed / (changed + stayed), stayed / (changed + stayed)))
     # A window the end no longer tells the start of starts steady.
-    assert model.start_changed_probability(0, 0, [0.5, 0.5], 1e6) == pytest.approx(0.1)
-    assert model.start_changed_probability(0, 2, [0.5, 0.3, 0.2], window) == 0.0
-    # The simulation's rates: per transition, or from T1 and the thermal population.
-    rates = IQModel._rates(MappingProxyType({(1, 0): 2.0, (0, 1): 50.0}), 0.0)
-    assert rates == pytest.approx({"down": 1 / 2000, "up": 1 / 50000})
-    assert IQModel._rates(1.0, 0.1) == pytest.approx({"down": 0.9e-3, "up": 0.1e-3})
-    assert IQModel._rates(0.0, 0.1) == {"down": 0.0, "up": 0.0}
+    assert model.window_starts(0, [0.5, 0.5], 1e6)[0] == pytest.approx((0.9, 0.1))
+    # Three levels: from |2> every end level started at |2>.
+    t1 = 1e3
+    alone = IQModel(_device(t1_us=1.0)._description, (0,), decay=False)
+    one, two = math.exp(-300 / t1), math.exp(-600 / t1)
+    ends = [1 - 2 * one + two, 2 * (one - two), two]
+    assert ends == pytest.approx([0.0672, 0.384, 0.5488], abs=1e-4)
+    for start in alone.window_starts(0, ends, 300.0):
+        assert start == pytest.approx((0.0, 0.0, 1.0), abs=1e-9)
+    # Without T1 every level started where it ended (no probabilities to draw).
+    still = IQModel(_device()._description, (0,), decay=False)
+    assert still.window_starts(0, [0.2, 0.3, 0.5], 300.0) == [(), (), ()]
+    # The simulation's rates: per transition, or from T1 and the thermal
+    # population through the ladder (k (1 - p) / T1 down from k, k p / T1 up to it).
+    rates = IQModel._rates(MappingProxyType({(1, 0): 2.0, (0, 1): 50.0, (2, 0): 4.0}), 0.0, 3)
+    assert rates == pytest.approx(
+        np.array([[-1 / 50e3, 1 / 2e3, 1 / 4e3], [1 / 50e3, -1 / 2e3, 0.0], [0.0, 0.0, -1 / 4e3]])
+    )
+    assert IQModel._rates(1.0, 0.1, 3) == pytest.approx(
+        np.array(
+            [[-0.1e-3, 0.9e-3, 0.0], [0.1e-3, -0.9e-3 - 0.2e-3, 1.8e-3], [0.0, 0.2e-3, -1.8e-3]]
+        )
+    )
+    assert not IQModel._rates(0.0, 0.1, 3).any()
+
+
+@pytest.mark.parametrize("mode", ["ideal", "model", "model_with_decay"])
+def test_a_qutrit_that_cascades_in_the_window_is_drawn_from_where_it_started(mode):
+    # From |2> with T1 = 1 us over the 500 ns window: 2 -> 1 at 2 / T1 and
+    # 1 -> 0 at 1 / T1; most shots end at |1> or |0>, every one started at |2>.
+    t1_us = 1.0
+    t1 = t1_us * 1e3
+    dev = _device(t1_us=t1_us)
+    seen: list[complex] = []
+
+    @pulse.classical(max_latency_ns=0, name="record")
+    def record(point: complex) -> bool:
+        seen.append(point)
+        return False
+
+    @pulse.kernel
+    def probe(q):
+        r = get_readout_line(q)
+        record.submit(readout(r, square(1000, 0.05))).result()
+
+    lowered = pulse.compile(probe, quantum_system=dev).lower(dev.qudits[0])
+    result = pulse.simulate(
+        lowered,
+        initial_state=np.diag([0.0, 0.0, 1.0]).astype(complex),
+        shots_count=4000,
+        seed=7,
+        levels=3,
+        readout=mode,
+        branches="sampled",
+    )
+    window = 1000 / dev.clock_ghz
+    model = IQModel(dev._description, (0,), decay=False)
+    c0, c1, c2 = (model.center(0, k, math.nan, 0.05, window) for k in range(3))
+    two = math.exp(-2 * window / t1)
+    assert np.mean(np.asarray(result.true_records)[:, 0] == 2) == pytest.approx(
+        two, abs=4 * math.sqrt(two * (1 - two) / 4000)
+    )
+    points = np.array(seen)
+    if mode != "model_with_decay":
+        expected = c2
+    else:
+        # The time average over the window of P_2 = e^(-2t/T1),
+        # P_1 = 2 (e^(-t/T1) - e^(-2t/T1)) and P_0 the rest.
+        one = (t1 / window) * (1 - math.exp(-window / t1))
+        held2 = (t1 / (2 * window)) * (1 - two)
+        held1 = 2 * (one - held2)
+        expected = held2 * c2 + held1 * c1 + (1 - held1 - held2) * c0
+    spread = math.sqrt(1.0 + abs(c2 - c0) ** 2 / 4)
+    assert abs(np.mean(points) - expected) < 5 * spread / math.sqrt(len(points))
 
 
 def test_an_integration_past_the_readout_relaxes_the_rest():
@@ -346,7 +410,7 @@ def test_an_integration_past_the_readout_relaxes_the_rest():
     c1 = model.center(0, 1, math.nan, 0.05, tau)
     rng = np.random.default_rng(2)
     window = 500.0
-    points = [complex(*model.sample(rng, 0, 1, math.nan, 0.05, window)) for _ in range(20000)]
+    points = [complex(*model.sample(rng, 0, (1, ()), math.nan, 0.05, window)) for _ in range(20000)]
     # E[min(t, tau)] / tau at |1>, t = window + Exp(T1).
     held = (window + t1 * (1 - math.exp(-(tau - window) / t1))) / tau
     assert abs(np.mean(points) - (c0 + (c1 - c0) * held)) < 0.03 * abs(c1 - c0)

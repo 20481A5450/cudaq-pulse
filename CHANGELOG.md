@@ -3093,12 +3093,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   again. With T1 = 3 us and a 300 ns readout the measured `|1>` mean (20,000
   shots) sat 0.29 below the `|1>` point under `"model"` and 0.28 below one
   decay under `"model_with_decay"`, out of a separation of 3.2. Points are
-  now drawn at the level the window starts at, inferred from the level at
-  its end and the qudit's T1 and thermal population: `"model"` has no
-  relaxation in the window, and under `"model_with_decay"` a qubit that
-  relaxed in it integrates the point of `|1>` until it relaxed and of `|0>`
-  after, so the mean is the single decay `IQModel` documents. With
-  per-transition decay the excitation rate is the `(0, 1)` entry of `t1_us`.
+  now drawn at the level the window starts at, inferred from the
+  populations of all simulated levels at its end and the qudit's T1 and
+  thermal population (or its T1 per transition): a qutrit that ended at
+  `|0>` may have started at `|2>` and cascaded through `|1>`. Under the
+  default `readout="ideal"` and under `"model"` the window has no
+  relaxation, so the points of a qudit that relaxed in it change too; under
+  `"model_with_decay"` a qudit that relaxed integrates each level's point
+  for the time it held it, so the mean is the single decay `IQModel`
+  documents. A point holds each level at most once in the window. That is
+  exact without thermal population; with one, a qudit that was excited and
+  relaxed again within the window is missed, which grows with the window
+  against T1: from `|0>` with a thermal population of 0.15, the mean point
+  is off by 0.005 of the separation of `|0>` and `|1>` at T1 = 3 us over a
+  2 us window and by 0.095 at T1 = 0.3 us over 2 us.
   Reported levels under `"model_with_decay"` no longer add a second
   relaxation (a `|1>` read as 0 with probability 1 - exp(-t / (2 T1)), t the
   `READOUT` calibration's duration) on top of the true level, which already
@@ -3106,7 +3114,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `"model"` does and differs only in IQ points; `true_records` are
   unchanged, and the assignment errors of `transmon_surface17`, fitted under
   `"model"`, keep their values. A seeded run draws other numbers from the
-  first call that takes IQ points on.
+  first call that takes IQ points on. A program whose IQ answers choose its
+  branches (a measured `if` on a discriminated point) follows the branches
+  the corrected points choose, and can follow more of them than before.
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
