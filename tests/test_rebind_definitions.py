@@ -14,11 +14,14 @@ The shot is rounds of ``x`` (40 cycles) on qudit 0 and ``y`` (16) on qudit
 from __future__ import annotations
 
 import itertools
+import os
 import pickle
 import re
+import subprocess
 import sys
 import threading
 from collections.abc import Iterator
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
@@ -29,6 +32,7 @@ from cudaq_pulse import (
     UnsupportedError,
     _load,
 )
+from cudaq_pulse._native import _cudaq_pulse_native as native
 from cudaq_pulse.ops import drive, get_drive_line, square
 
 from tests._work import bytecodes, native_seconds_each
@@ -37,6 +41,8 @@ from tests.test_load import rounds as measured_rounds
 from tests.test_load_schedule import module_of, unscheduled
 
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+# The default of CUDAQ_PULSE_CONTEXT_MAX_MODULES (tests/test_context_budget.py).
+DEFAULT_CONTEXT_MODULES = 256
 TIMED = "attributes {pulse.schedule_state = #pulse.schedule_state<timed>}"
 DT = "!pulse.drive_line, !pulse.tone"
 SYNC = "!pulse.drive_line, !pulse.drive_line -> !pulse.drive_line, !pulse.drive_line"
@@ -457,12 +463,21 @@ def test_a_function_the_module_holds_is_not_swapped(plain, policy):
 # ── A swap of the same timing ───────────────────────────────────────────────
 
 
+class _Schedules(list):
+    """The count of a test's schedules (``[n]``), and how many MLIR contexts
+    had been made when the test began (``contexts``)."""
+
+    def __init__(self, counts: list[int]) -> None:
+        super().__init__(counts)
+        self.contexts = native.shared_context_stats()[0]
+
+
 @pytest.fixture
 def schedules(monkeypatch) -> Iterator[list[int]]:
     """How many times load schedules a program: each time it places a
     function's calls it makes the builder's ``_NoTrace``, which a swap that
     keeps every call where it was does not."""
-    made = [0]
+    made = _Schedules([0])
 
     class Counted(_load._NoTrace):
         def __init__(self) -> None:
@@ -480,16 +495,35 @@ def record(program):
     return kept if kept is not None else generic._loaded_from
 
 
-def swapped_by(schedules: list[int], program, definitions: dict[str, str], placed: int = 0):
+def swapped_by(
+    schedules: list[int], program, definitions: dict[str, str], placed: int = 0, first: int = 1
+):
     """``program.rebind_definitions(definitions)``, which schedules *placed*
-    times, or once where the context of the program's read of its module was
-    retired, so that the swap read it again."""
-    state = getattr(record(program), "state", None)
-    held = None if state is None else state.held
+    times; a swap that changes no definition gives the program itself and
+    schedules nothing.
+
+    Under a context budget below the default
+    (``CUDAQ_PULSE_CONTEXT_MAX_MODULES``), or once a context has been retired
+    since the test began, the swap may find its read of the module, or the
+    placement it writes the module out of, in a retired context: it then
+    reads the module again or places the program as its first swap did
+    (*first* times), and gives what a fresh load gives all the same."""
     before = schedules[0]
     swapped = program.rebind_definitions(definitions)
-    read_again = held is not None and record(program).state.held is not held
-    assert schedules[0] - before == (1 if read_again else placed)
+    count = schedules[0] - before
+    # A budget below the default retires contexts often enough that a read or
+    # a placement made before this test may be in a retired one.
+    retired = native.shared_context_budget()[
+        0
+    ] < DEFAULT_CONTEXT_MODULES or native.shared_context_stats()[0] != getattr(
+        schedules, "contexts", None
+    )
+    if swapped is program:
+        assert count == 0
+    elif retired:
+        assert count in (placed, first), (count, placed, first)
+    else:
+        assert count == placed
     return swapped
 
 
@@ -669,7 +703,7 @@ def test_a_program_placed_by_the_limits_policy_swaps_without_scheduling(
     # The first swap reads the module and schedules by both policies.
     swapped_by(schedules, program, {"x": gate("x", 40, 0.1)}, placed=2)
     for shape in (0.2, 0.3):
-        swapped = swapped_by(schedules, program, {"x": gate("x", 40, shape)})
+        swapped = swapped_by(schedules, program, {"x": gate("x", 40, shape)}, first=2)
         assert_same(swapped, fresh[shape])
         assert swapped.options.schedule == fresh[shape].options.schedule
         # Its rebinds and swaps load as the program was loaded: by the
@@ -909,7 +943,12 @@ def test_a_compiled_kernel_is_refused(plain, policy):
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_a_loop_of_1e8_rounds_swaps_a_definition_with_the_work_of_one_round(system, policy):
+def test_a_loop_of_1e8_rounds_swaps_a_definition_with_the_work_of_one_round(
+    system, policy, monkeypatch
+):
+    # The work of one swap, at the default context budget: under a small one
+    # nearly every swap reads its module again, which this does not measure.
+    monkeypatch.delenv("CUDAQ_PULSE_CONTEXT_MAX_MODULES", raising=False)
     # The Python work is counted and the native work timed: both stay as they
     # are from 100 rounds to 1e8, for swaps that change x's length (the
     # schedule) and swaps that do not (the calls written out where they
@@ -953,3 +992,34 @@ def test_a_loop_of_1e8_rounds_swaps_a_definition_with_the_work_of_one_round(syst
     assert timings[10**8] < 3 * timings[100] + 0.002, timings
     timings = native_seconds_each(sames, methods=("schedule", "swap_placed"))
     assert timings[10**8] < 3 * timings[100] + 0.002, timings
+
+
+def test_the_swaps_hold_where_a_context_keeps_few_modules():
+    """The swaps of the same timing, here at a context of 3 modules: most of
+    their reads are retired, so the swaps read their modules again."""
+    root = Path(__file__).resolve().parents[1]
+    chosen = (
+        "test_a_swap_of_the_same_timing_equals_a_fresh_load_and_schedules_nothing and asap"
+        " or test_a_program_placed_by_the_limits_policy_swaps_without_scheduling"
+    )
+    run = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            __file__,
+            "-q",
+            "-p",
+            "no:cacheprovider",
+            "--level",
+            "2",
+            "-k",
+            chosen,
+        ],
+        cwd=root,
+        env={**os.environ, "CUDAQ_PULSE_CONTEXT_MAX_MODULES": "3"},
+        capture_output=True,
+        text=True,
+    )
+    assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
+    assert re.search(r"\b10 passed\b", run.stdout), run.stdout[-2000:]
