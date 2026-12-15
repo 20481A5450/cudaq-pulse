@@ -200,10 +200,30 @@ def bench_emulate() -> None:
     )
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--max-calls", type=int, default=10_000)
-    parser.add_argument("--repeats", type=int, default=5)
+    parser = argparse.ArgumentParser(
+        description=" ".join(__doc__.split("\n\n")[0].split()),
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument(
+        "--max-calls",
+        type=_positive_int,
+        default=10_000,
+        help="Largest number of calls in a benchmarked program; sizes start at 1000.",
+    )
+    parser.add_argument(
+        "--repeats",
+        type=_positive_int,
+        default=5,
+        help="Number of timed repeats of each measurement; programs of 50,000 or more calls run once.",
+    )
     args = parser.parse_args()
     bench_compile(args.max_calls, args.repeats)
     bench_memory()

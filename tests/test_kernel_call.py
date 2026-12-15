@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import json
+import math
 import os
 import random
 import subprocess
@@ -21,7 +22,7 @@ import pytest
 from cudaq_pulse.kernel import _guard
 from cudaq_pulse.kernel.ir_builder import CompilationError
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit, TransmonModel
-from cudaq_pulse.quantum_systems._registry import ENV_VAR
+from cudaq_pulse.quantum_systems._registry import ENV_VAR, _builtin_factories
 
 from tests._handles import Q, rebuilt
 
@@ -177,6 +178,32 @@ def test_a_changed_global_is_seen_on_the_next_call():
         AMPLITUDE = 0.1
         SETTINGS["duration"] = 40
     assert reads_globals.cache_info().compiled == 3
+
+
+SIGN = 0.0
+SIGNS = [0.5, 0.0]
+
+
+@pulse.kernel
+def copies_a_sign(q):
+    d = get_drive_line(q)
+    drive(d, square(8, math.copysign(0.1, SIGN)))
+    drive(d, square(8, math.copysign(0.2, SIGNS[1])))
+
+
+def test_a_global_changed_to_its_other_sign_of_zero_retraces(monkeypatch):
+    # 0.0 == -0.0, but math.copysign tells them apart (#676).
+    q = _device().qudits[0]
+    first = copies_a_sign.lower(q)
+    assert "-1.000000e-01" not in first.mlir() and "-2.000000e-01" not in first.mlir()
+    assert copies_a_sign.lower(q) is first
+    monkeypatch.setitem(globals(), "SIGN", -0.0)
+    assert "-1.000000e-01" in copies_a_sign.lower(q).mlir()
+    SIGNS[1] = -0.0
+    try:
+        assert "-2.000000e-01" in copies_a_sign.lower(q).mlir()
+    finally:
+        SIGNS[1] = 0.0
 
 
 @dataclasses.dataclass
@@ -783,6 +810,28 @@ def test_a_pinned_compile_rejects_a_separate_device_with_its_definition():
     assert ck.lower(dev.qudits[0], 0.1) is not None
 
 
+def test_a_compiled_kernel_called_in_a_kernel_names_the_kernel_to_call():
+    @pulse.kernel
+    def x(q):
+        drive(get_drive_line(q), square(16, 0.5))
+
+    dev = _device()
+    compiled = pulse.compile(x)
+    pinned = pulse.compile(x, quantum_system=dev)
+
+    @pulse.kernel
+    def calls_compiled(q):
+        compiled(q)
+
+    @pulse.kernel
+    def calls_pinned(q):
+        pinned(q)
+
+    for outer in (calls_compiled, calls_pinned):
+        with pytest.raises(CompilationError, match=r"call the kernel itself, x\(\.\.\.\)"):
+            outer.lower(dev.qudits[0])
+
+
 def test_a_call_without_a_device_raises(monkeypatch):
     monkeypatch.delenv(ENV_VAR)
     with pytest.raises(pulse.NoQuantumSystemError, match="without qudit handles"):
@@ -1071,6 +1120,17 @@ def test_the_launcher_prints_its_version(tmp_path: Path):
     )
     assert passthrough.returncode == 0, passthrough.stderr
     assert passthrough.stdout.strip() == "transmon_lattice:3 ['--version']"
+
+
+def test_the_launcher_help_lists_the_registered_quantum_systems(tmp_path: Path):
+    run = _launch_module(tmp_path, "--help")
+    assert run.returncode == 0, run.stderr
+    assert "quantum systems:" in run.stdout
+    # The launcher's process has the shipped names; this one may have more,
+    # registered by other tests.
+    for name in _builtin_factories():
+        assert name in run.stdout
+    assert "--quantum-system transmon_lattice:4" in run.stdout
 
 
 def test_the_launcher_reports_a_missing_script_or_module_without_a_traceback(tmp_path: Path):

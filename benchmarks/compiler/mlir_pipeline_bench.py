@@ -117,9 +117,24 @@ def bench_pass(kernel, qudit_count: int, name: str, repeats: int) -> float:
     )
 
 
+def _positive_int(raw: str) -> int:
+    value = int(raw)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="MLIR pipeline benchmark")
-    parser.add_argument("--repeats", type=int, default=10)
+    parser = argparse.ArgumentParser(
+        description="MLIR pipeline benchmark",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument(
+        "--repeats",
+        type=_positive_int,
+        default=10,
+        help="Number of timed repeats of each measurement.",
+    )
     args = parser.parse_args()
 
     print("=" * 72)

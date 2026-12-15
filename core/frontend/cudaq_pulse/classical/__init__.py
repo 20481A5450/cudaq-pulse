@@ -373,22 +373,16 @@ def _sized(kind: int, n: int, measured: bool = True) -> ValueType:
 
 
 _NOT_A_NAME: Any = object()
-_HINTS: dict[tuple[int, str], Any] = {}
 _BUILTIN_NAMES = {"float": float, "int": int, "bool": bool, "complex": complex, "None": None}
 
 
 # An annotation's value. A ``from __future__`` string is looked up when
 # it is a plain or dotted name or a one-level ``list[...]``/``tuple[...]``,
-# else evaluated; each is read once per module and string.
+# else evaluated.
 def _hint(t: Any, fn: Any) -> Any:
     if t.__class__ is not str:
         return t
     g = fn.__globals__
-    key = (id(g), t)
-    try:
-        return _HINTS[key]
-    except KeyError:
-        pass
     value = _name(t, g)
     if value is _NOT_A_NAME:
         value = _subscript(t, g)
@@ -400,7 +394,6 @@ def _hint(t: Any, fn: Any) -> Any:
                 f"{fn.__qualname__}: can't read the type hint {t!r} ({error}); a hint is read"
                 " in the function's module, so the names it uses must be defined there"
             ) from None
-    _HINTS[key] = value
     return value
 
 
@@ -828,6 +821,9 @@ class ClassicalFunction[**P, R]:
         if timeout_ns is not None and not timeout_ns > 0:
             raise InvalidValueError(f"{name}: timeout_ns must be positive, got {timeout_ns!r}")
         self.latency_mode = latency_mode
+        # What submit() outside a kernel answers with, chosen here so that
+        # the call itself tests nothing.
+        self._answer: type[Answer] = _TimedAnswer if latency_mode == "timeout" else Answer
         self.timeout_ns = None if timeout_ns is None else float(timeout_ns)
         if submit not in _SUBMIT_POLICIES:
             raise InvalidValueError(f"{name}: submit must be 'eager' or 'lazy', got {submit!r}")
@@ -932,7 +928,7 @@ class ClassicalFunction[**P, R]:
         """Call the function; outside a kernel this runs it at once."""
         if kwargs:
             self(*args, **kwargs)
-        return Answer(self(*args))  # type: ignore[call-arg]
+        return self._answer(self(*args))  # type: ignore[call-arg]
 
     def specialize(self, **lengths: int) -> ClassicalFunction[P, R]:
         """The version of this function for list parameters of *lengths*
@@ -1120,6 +1116,7 @@ _COPIED = (
     "nominal_latency_ns",
     "max_latency_ns",
     "latency_mode",
+    "_answer",
     "timeout_ns",
     "submit_policy",
     "deadline_ns",
@@ -1288,6 +1285,8 @@ class Pending[R](Protocol):
     ``.result()`` gives the declared results; with ``timeout`` (a time, or a
     number of nanoseconds, of whole program cycles) it gives
     ``(in_time, *results)``.
+    A function declared with ``latency_mode="timeout"`` gives
+    ``(in_time, *results)`` without one too.
     """
 
     @overload
@@ -1326,6 +1325,20 @@ class Answer:
         return f"<Answer {self._value!r}>"
 
 
+class _TimedAnswer(Answer):
+    """The answer of a function declared with ``latency_mode="timeout"``
+    called outside a kernel: ``(in_time, *results)`` with or without
+    ``timeout``, as in a kernel; ``in_time`` is always true."""
+
+    __slots__ = ()
+
+    def result(self, timeout: float | Time | None = None) -> Any:
+        value = self._value
+        if isinstance(value, tuple):
+            return (True, *value)
+        return (True, value)
+
+
 class _Options(TypedDict, total=False):
     """The keyword options of ``pulse.classical`` and ``external``."""
 
@@ -1339,6 +1352,27 @@ class _Options(TypedDict, total=False):
     reaction_deadline_ns: float | Time | None
     link: int | str
     name: str | None
+
+
+def _check_options(decorator: str, options: Mapping[str, Any]) -> None:
+    """Refuse the options of *decorator* (``@pulse.classical`` or
+    ``@pulse.classical.external``) that ``ClassicalFunction`` would refuse
+    with Python's message about its constructor: an option it does not have,
+    or no ``max_latency_ns``."""
+    known = tuple(_Options.__annotations__)
+    for key in options:
+        if key not in known:
+            close = _closest(key, known)
+            hint = f"; did you mean {close!r}?" if close else "."
+            raise InvalidTypeError(
+                f"{decorator} got an unknown option {key!r}{hint}"
+                f" Its options are {', '.join(known)}"
+            )
+    if "max_latency_ns" not in options:
+        raise InvalidTypeError(
+            f"{decorator} needs max_latency_ns, the latest its answer may arrive:"
+            f" write {decorator}(max_latency_ns=500)"
+        )
 
 
 @overload
@@ -1414,6 +1448,7 @@ def _declare(fn: Callable[..., Any], options: dict[str, Any]) -> ClassicalFuncti
             f"@pulse.classical takes a function defined with def, whose type hints say what it"
             f" takes and returns; got {fn!r}"
         )
+    _check_options("@pulse.classical", options)
     return ClassicalFunction(fn, **options)
 
 
@@ -1444,6 +1479,8 @@ def external[**Q, T](
     that calls it needs a handler for it.
     """
 
+    _check_options("@pulse.classical.external", options)
+
     def decorate(stub: Callable[Q, T]) -> ClassicalFunction[Q, T]:
         if not isinstance(stub, types.FunctionType):
             raise InvalidTypeError(
@@ -1473,6 +1510,29 @@ def random_index(
     value, each with probability 1/n; with shots each shot draws one.
     Emulation draws from its own seeded generator. Use it to pick a
     randomized-benchmarking gate per shot, branching on the index.
+
+    Example::
+
+        import math
+
+        import cudaq_pulse as pulse
+        from cudaq_pulse import classical
+
+        coin = classical.random_index(2)
+
+        @pulse.kernel
+        def maybe_flip(q):
+            if coin.submit().result() == 1:
+                drive(get_drive_line(q), square(20 * pulse.ns, math.pi / 20))
+
+        qs = pulse.quantum_system("transmon_surface17")
+        result = pulse.simulate(maybe_flip, qs.qudits[0])
+        print(len(result.branches), [round(b.probability, 3) for b in result.branches])
+        print([b.answers("random_index") for b in result.branches])
+
+    prints ``2 [0.5, 0.5]`` and ``[[0], [1]]``: one branch for each value,
+    each with probability 1/2. With ``shots_count=``, each shot draws one
+    value instead.
     """
     if isinstance(n, bool) or not isinstance(n, numbers.Integral):
         raise InvalidTypeError(f"random_index takes an int number of values, got {n!r}")

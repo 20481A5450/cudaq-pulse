@@ -632,6 +632,18 @@ class Kernel[**P]:
     cloudpickle (Ray, Dask): pickle cannot send one defined inside a
     function. A process keeps the kernels it unpickles this way, so sending
     one again does not compile it again.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def excite(q):
+            drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
+
+        q = pulse.quantum_system("transmon_surface17").qudits[0]
+        program = excite.lower(q)  # Compile without simulating a shot.
+        print(program.schedule)
     """
 
     __name__: str
@@ -813,13 +825,7 @@ class Kernel[**P]:
                         "compile the kernel for it"
                     )
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
-                    try:
-                        v = v.__float__()
-                    except AttributeError:
-                        raise InvalidTypeError(
-                            f"{self.__name__}(): argument {self._names[i]!r} must be a "
-                            f"real number, not {type(v).__name__}"
-                        ) from None
+                    v = self._real(i, v)
                 v = float(v)
                 if v != v:
                     from .._errors import InvalidValueError
@@ -830,6 +836,20 @@ class Kernel[**P]:
                     )
             out.append(v)
         return out
+
+    # The value of float argument *i*, *v*, neither a float nor an int: its
+    # __float__, refused for a bool, as bind() refuses one.
+    def _real(self, i: int, v: Any) -> Any:
+        if (
+            isinstance(v, bool)
+            or not hasattr(v, "__float__")
+            or (type(v).__module__ == "numpy" and type(v).__name__ in ("bool", "bool_"))
+        ):
+            raise InvalidTypeError(
+                f"{self.__name__}(): argument {self._names[i]!r} must be a "
+                f"real number, not {type(v).__name__}"
+            )
+        return v.__float__()
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
         if target.control_system is not None and options.machine is _DEFAULT_MACHINE:
@@ -1026,13 +1046,27 @@ class CompiledKernel[**P]:
     ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed
     and returns what the kernel returns. It holds one specialization per
     quantum system and static argument values, built on first use and never
-    evicted. A kernel pinned to a quantum system and without static parameters is
-    built when it is compiled.
+    evicted. A kernel pinned to a quantum system whose parameters are all
+    ``float`` is built when it is compiled.
 
     It pickles as its kernel (by reference), options and quantum system, without
     its specializations, which compile again on first use where it is
     unpickled; pickle ``ck.lower(*args)`` to send a program that runs
     without compiling.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def rabi(q, amplitude: float):
+            drive(get_drive_line(q), square(40 * pulse.ns, amplitude))
+
+        q = pulse.quantum_system("transmon_surface17").qudits[0]
+        sweep = pulse.compile(rabi)
+        sweep(q, 0.1)
+        sweep(q, 0.3)
+        assert sweep.cache_info().compiled == 1
     """
 
     def __init__(self, kernel: Kernel[P], opts: CompileOptions, qs: QuantumSystem | None) -> None:
@@ -1070,12 +1104,14 @@ class CompiledKernel[**P]:
         if general is None:
             if self.kernel._split[0]:
                 why = f"is specialized on {', '.join(self.kernel.static_parameters)}"
+            elif self.quantum_system is not None:
+                why = "is built for the qudits and list lengths each call passes"
             else:
                 why = (
                     "has no quantum system until it is called; pin one with compile(k, "
                     "quantum_system=qs)"
                 )
-            raise TypeError(
+            raise InvalidTypeError(
                 f"{self.kernel.__name__}() {why}; inspect one specialization with .lower(...)"
             )
         return general
@@ -1113,17 +1149,22 @@ class CompiledKernel[**P]:
         d = self._dispatch
         return CacheInfo(len(d._entries), d.misses, d.evictions, None)
 
-    def replace_idle(self, rule: IdleReplacement) -> CompiledKernel[P]:
+    def replace_idle(self, rule: IdleReplacement, *rules: IdleReplacement) -> CompiledKernel[P]:
         """This kernel, compiled as it is, with each idle window of its
         programs replaced as *rule* (a ``pulse.IdleReplacement``) says: each
         stretch of at least the rule's threshold in which a qudit idles gets
         the rule's fill written in, and every operation of the kernel keeps
         its start, which compiling checks. ``lower(...)`` of the result gives
         programs whose ``idle_windows`` report each window and what was done
-        there; this one is unchanged."""
+        there; this one is unchanged.
+
+        Several rules, ``replace_idle(rule_a, rule_b)``, each name their own
+        qudits (``qudits=[...]``, no qudit in two): the windows are found
+        once, each qudit's are filled as its rule says, and the filled
+        program is checked once."""
         from .._idle import IdledKernel
 
-        return IdledKernel(self, rule)
+        return IdledKernel(self, rule, *rules)
 
     def __reduce__(self) -> tuple[Any, ...]:
         from .._pickling import rebuilt_compiled

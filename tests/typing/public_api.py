@@ -44,8 +44,9 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
+from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain, pump_fill
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
-from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS
+from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS, transmon_surface17_flux_cz
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.summary import summary
 
@@ -59,6 +60,8 @@ assert_type(pulse.ops.wf_add(wave, wave), Waveform)
 dev = pulse.quantum_system("transmon_surface17")
 assert_type(dev, pulse.QuantumSystem)
 assert_type(pulse.quantum_system("transmon_surface17"), pulse.QuantumSystem)
+assert_type(transmon_surface17_flux_cz(), str)
+dev.replace(mlir_definitions={"cz": transmon_surface17_flux_cz()})
 assert_type(
     pulse.quantum_system("transmon_surface17", layout=[4, 5], clock_ghz=1.0), pulse.QuantumSystem
 )
@@ -371,6 +374,16 @@ assert_type(atoms_model.c6_hz_um6, float)
 assert_type(atoms_model.interaction_hz(5.0), float)
 assert_type(atoms_model.blockade_radius_um(1.0e6), float)
 atoms_model.c6_hz_um6 = 1.0  # type: ignore[misc]
+cats_model = CatModel(cats={0: 1}, photons=4.0, levels={0: 20}, buffer="eliminated")
+assert_type(cats_model.cats, Mapping[int, int])
+assert_type(cats_model.photons, float | Mapping[int, float])
+assert_type(cats_model.dense_up_to, int)
+assert_type(cats_model.buffer, str)
+assert_type(cats_model.alpha(0), float)
+assert_type(cat_chain(2), pulse.QuantumSystem)
+assert_type(pump_fill(cat_chain(2)), pulse.Kernel[...])
+assert_type(pump_fill(cat_chain(2), pump=0.5), pulse.Kernel[...])
+cats_model.photons = 1.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)
 assert_type(MicrowaveDrive().replace(amplitude_scale_rad_per_ns=0.2), MicrowaveDrive)

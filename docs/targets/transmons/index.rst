@@ -109,6 +109,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
 
       Track a drifting T1 with an estimator that picks each wait during the run
 
+   .. grid-item-card:: A Flux CZ in the Calibration Database
+      :link: tutorials/flux_cz
+      :link-type: doc
+      :link-alt: A Flux CZ in the Calibration Database
+
+      Write a transmon pair's flux CZ as one definition, call it by name, and read its error as a CZ from the simulator
+
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
@@ -234,6 +241,13 @@ The examples of ``examples/transmon/``, each run on ``transmon_surface17``:
   the lowering, Pulse, QOp and LLVM IR.
 - :example:`transmon/transmon_surface17_evolve_gpu.py`: the same
   simulation on a GPU.
+- :example:`transmon/transmon_surface17_memory_gadgets.py`: a distance-3
+  surface-code memory experiment as three pulse gadgets, each gate
+  described once and given its pulses by a calibration passed as a kernel
+  argument.
+- :example:`transmon/transmon_surface17_flux_cz.py`: a flux CZ kept as
+  Pulse MLIR in the system's calibrations, with net-zero flux pulses on the
+  coupling lines and a phase correction of each drive tone.
 - :example:`transmon/transmon_surface17_flux_cz_call.py`: a flux CZ kept
   as a calibration definition, run from a kernel with ``call``.
 

@@ -330,6 +330,20 @@ def test_a_waveform_a_python_function_plays_cannot_be_sampled():
         sample_waveform(node, 32)
 
 
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"shape": "square", "params": {"amplitude": "x"}},
+        {"shape": "gaussian", "params": {"duration": 40.0, "amplitude": "x", "sigma": 10.0}},
+        {"shape": "custom", "name": "ramp_envelope", "params": {"duration": 32.0}},
+    ],
+    ids=["square", "gaussian", "custom"],
+)
+def test_a_waveform_that_cannot_be_sampled_is_an_invalid_value_error(node):
+    with pytest.raises(pulse.InvalidValueError, match="^cannot sample a "):
+        sample_waveform(node, 4)
+
+
 def _square(real, imag, duration=40):
     params = {"duration": duration, "amplitude": real, "amplitude_imag": imag}
     return {"shape": "square", "params": params}
@@ -644,6 +658,10 @@ def test_shape_known_does_not_read_float_samples_one_by_one():
 
 _NOT_A_NODE = 'a waveform node of an exported program is a mapping with a "shape", got '
 _SCALE_WITHOUT_OPERAND = 'a waveform node of shape "scale" has one operand under "of", got '
+_DERIVATIVE_WITHOUT_OPERAND = (
+    'a waveform node of shape "derivative" has one operand under "of", got '
+)
+_SQUARE = {"shape": "square", "params": {"duration": 4, "amplitude": 0.5}}
 
 
 @pytest.mark.parametrize(
@@ -666,6 +684,21 @@ _SCALE_WITHOUT_OPERAND = 'a waveform node of shape "scale" has one operand under
             {"shape": "scale", "of": []},
             pulse.InvalidValueError,
             _SCALE_WITHOUT_OPERAND + "{'shape': 'scale', 'of': []}",
+        ),
+        (
+            {"shape": "derivative"},
+            pulse.InvalidValueError,
+            _DERIVATIVE_WITHOUT_OPERAND + "{'shape': 'derivative'}",
+        ),
+        (
+            {"shape": "derivative", "of": []},
+            pulse.InvalidValueError,
+            _DERIVATIVE_WITHOUT_OPERAND + "{'shape': 'derivative', 'of': []}",
+        ),
+        (
+            {"shape": "derivative", "of": [_SQUARE, _SQUARE]},
+            pulse.InvalidValueError,
+            _DERIVATIVE_WITHOUT_OPERAND + repr({"shape": "derivative", "of": [_SQUARE, _SQUARE]}),
         ),
         (
             {"shape": "gaussian", "params": 3},
@@ -1908,6 +1941,30 @@ def test_a_runtime_qudits_tones_reset_to_the_symbols_of_its_native_frequencies(v
             assert tone["symbols"] == {"qudit": "s0", "reset_frequency_hz": [symbol]}
             assert tone["reset_frequency_hz"] == values[symbol]
             assert tone["reset_phase"] == 0.0
+
+
+@pulse.kernel
+def retuned_plain(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(40, 0.05))
+    if m:
+        shift_phase(d.tone, 0.25)
+        shift_phase(r.tone, 0.5)
+    drive(d, square(16, 0.1))
+    readout(r, square(40, 0.05))
+
+
+def test_a_runtime_qudits_detail_lines_have_the_native_frequency_of_their_qudit():
+    bound = pulse.compile(retuned_slot)
+    plain = pulse.compile(retuned_plain)
+    for qudit in (Q[1], Q[2]):
+        lowered = bound.lower(qudit)
+        expected = [line["native_frequency_hz"] for line in plain.lower(qudit).detail().lines]
+        assert expected
+        assert [line["native_frequency_hz"] for line in lowered.detail().lines] == expected
+        exported = lowered.export_to_controller()["lines"]
+        assert all("native_frequency_hz" not in line for line in exported)
 
 
 @pulse.classical(max_latency_ns=200)

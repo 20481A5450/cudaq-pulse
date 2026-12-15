@@ -6,7 +6,7 @@
 # when a program first imports it (WalkNative.cpp). Its sources are outside
 # core/mlir, so the main extension's build stamp, and the main extension
 # itself, are what they are without it. It is built as the main extension
-# is: the same stable ABI, free-threaded declaration and exports. It sits in
+# is: the same API, free-threaded declaration and exports. It sits in
 # the backends package: neither `import cudaq_pulse` nor
 # `import cudaq_pulse.backends` lists that folder or loads the module.
 set(_walk_free_threaded "")
@@ -44,6 +44,7 @@ target_link_libraries(_walk_native PRIVATE
   MLIRPass
   MLIRSCFDialect
   MLIRUBDialect
+  MLIRComplexDialect
 )
 
 set(_walk_dir "${CMAKE_BINARY_DIR}/python/cudaq_pulse/backends")

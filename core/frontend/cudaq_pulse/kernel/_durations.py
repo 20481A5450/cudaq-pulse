@@ -563,15 +563,21 @@ def custom_samples_duration(builder: Any, attrs: dict[str, Any]) -> int | None:
     (its ``rate`` set) on lines that play *builder*'s sample rate."""
     line_rate = getattr(builder, "sample_rate", None)
     made_for = attrs.pop("sample_rate_ghz", None)
-    if made_for is not None and getattr(builder, "sample_rate_of", None) is not None:
-        # The line that plays them is checked when it does.
-        from .. import _clocks
+    if (
+        getattr(builder, "sample_rate_of", None) is not None
+        or getattr(builder, "coupling_rates", None) is not None
+    ):
+        # Lines of different rates: the samples are checked against the
+        # line they are driven on, when they are (_resampled).
+        line_rate = None
+        if made_for is not None:
+            from .. import _clocks
 
-        try:
-            n, d = _clocks.made_for(made_for, getattr(builder, "clock_ghz", 2.0))
-        except ValueError as e:
-            raise CompilationError(f"custom_samples(): {e}", code="invalid_waveform") from None
-        line_rate = None if n == d else (n, d)
+            try:
+                n, d = _clocks.made_for(made_for, getattr(builder, "clock_ghz", 2.0))
+            except ValueError as e:
+                raise CompilationError(f"custom_samples(): {e}", code="invalid_waveform") from None
+            line_rate = None if n == d else (n, d)
     rate = None
     if line_rate is not None or made_for is not None:
         rate = samples_made_for(
@@ -659,7 +665,11 @@ def for_line(em: Any, fname: str, operands: tuple[Any, ...]) -> tuple[Any, ...]:
     qudit = b._line_qudit.get(operands[0].vid, -1)
     if qudit < 0:
         qudit = _traced_back(b, operands[0])
-    if qudit < 0:
+    if b.sample_rate_of is None:
+        # Every drive and readout line has one rate, and a coupling line
+        # another (kernel/_coupling.py).
+        rate = b.sample_rate
+    elif qudit < 0:
         # A runtime qudit's line: the rate of the qudit the call binds.
         from .._placed_lines import slot_rate
 
@@ -671,8 +681,9 @@ def for_line(em: Any, fname: str, operands: tuple[Any, ...]) -> tuple[Any, ...]:
         program = getattr(b, "clock_ghz", 2.0)
         shown = " and ".join(sorted(f"{_rate_ghz(m, program):g} GHz" for m in record[0]))
         plays = _rate_ghz(rate, program)
+        whose = f"qudit {qudit}" if qudit >= 0 else "a qudit a call binds"
         raise CompilationError(
-            f"{fname}(): the waveform on the {fname} line of qudit {qudit} holds "
+            f"{fname}(): the waveform on the {fname} line of {whose} holds "
             f"samples made for {shown}, and the line's controller plays {plays:g} GHz "
             f"({_rate_text(rate or (1, 1))}), which would change how long they last; "
             f"make them for it with sample_rate_ghz={plays:g}, or build the waveform "

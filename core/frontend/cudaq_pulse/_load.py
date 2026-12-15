@@ -28,6 +28,7 @@ class _NoTrace:
     wait_grids: Any = None
     sample_rate: Any = None
     sample_rate_of: Any = None
+    tracer: Any = None
 
     def limit_cycles(self, count: int) -> None:
         pass
@@ -60,6 +61,21 @@ def load(
     values: Mapping[str, float] | None = None,
 ) -> ScheduledKernel:
     """The compiled program of *entry*, a scheduled function of *module*.
+
+    Example::
+
+        import cudaq_pulse as pulse
+
+        @pulse.kernel
+        def excite(q: pulse.Qudit):
+            drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
+
+        q = pulse.quantum_system("transmon_surface17").qudits[0]
+        program = excite.lower(q)
+        # The generic module takes q as an argument. The bound call allocates it.
+        text = program.generic.mlir()
+        restored = pulse.load(text, entry="main", qudits=[q])
+        print(pulse.simulate(restored).level_population(1))
 
     *module* is the assembly or the bytecode of an MLIR module of the Pulse
     dialect, written by any compiler. *entry* names a function in it that
@@ -109,7 +125,12 @@ def load(
     ``program.generic.parameters`` names them, ``program.arguments`` holds
     their numbers, and
     ``program.rebind({"amplitude": 0.3})`` gives the program with another
-    number, its schedule as it is. With *schedule*, ``rebind`` takes a new
+    number, its schedule as it is. A value argument may also be a
+    ``!pulse.waveform``: a waveform value, given as a list of floats, one
+    sample per cycle (an acquisition's weights, or samples of a shape). It
+    stays a parameter, its samples put in as ``pulse.custom_samples``, and
+    ``rebind`` takes a new list of the same length as it takes a number; a
+    list of another length sets a length. With *schedule*, ``rebind`` takes a new
     number for a value that sets a length too: the first such rebind reads
     the module as ``load`` does and keeps one parse of it (that value an
     argument of the function), and every later one, of the program or of a

@@ -147,11 +147,10 @@ cmake.build-type = "Release"
 install.components = ["CudaqPulse"]
 install.strip = true
 wheel.packages = []
-# One abi3 wheel per platform covers the GIL builds of CPython 3.12 and newer.
-# A free-threaded CPython has no stable ABI before 3.15's abi3t, so
-# scikit-build-core ignores this there and tags the wheel for its one version
-# (cp314t).
-wheel.py-api = "cp312"
+# No wheel.py-api: each wheel is tagged for its one CPython (cp312, cp313,
+# cp314, cp315, cp314t) and its extension built against the full C API, whose
+# in-place reads (of a list's items, say) the limited API's calls are
+# several times slower than.
 # Building needs only [build-system]. uv.lock, which pins the development
 # tools and the optional CUDA wheels, stays out of the sdist.
 sdist.exclude = [".cache", "build", "dist", "wheelhouse", "tools-wheelhouse", ".github", "/uv.lock", "/challenges"]
@@ -208,9 +207,9 @@ local_scheme = "no-local-version"
 describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v*"]
 
 [tool.cibuildwheel]
-# cp312 builds the abi3 wheel that also covers 3.13 and later; cp314t builds
-# the free-threaded wheel, which covers 3.14t only.
-build = ["cp312-*", "cp314t-*"]
+# One wheel per CPython: cp312 to cp315 for the GIL builds, cp314t for the
+# free-threaded one. wheels.yml builds each in a job of its own (CIBW_BUILD).
+build = ["cp312-*", "cp313-*", "cp314-*", "cp315-*", "cp314t-*"]
 skip = ["*-musllinux_*"]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
@@ -237,6 +236,7 @@ test-sources = [
     "benchmarks/perf_gate/cases.py",
     "benchmarks/classical/classical_calls.py",
     "examples/transmon/transmon_surface17_surface_code_cycle.py",
+    "examples/transmon/transmon_surface17_memory_gadgets.py",
 ]
 test-command = [
     # In a second, before the long run: the copy holds every file listed.
@@ -284,9 +284,10 @@ extend-exclude = ["build", ".cache", "docs/tutorials/scripts"]
 # Kernel DSL intrinsics: resolved while @pulse.kernel traces the body, never
 # bound at module scope.
 builtins = [
-  "call", "cosine", "custom", "custom_samples", "drag", "drive", "gaussian",
-  "gaussian_square", "get_coupling_line", "get_drive_line", "get_move_line",
-  "get_readout_line", "move", "readout", "set_frequency", "set_phase",
+  "acquire", "call", "cosine", "custom", "custom_samples", "derivative", "drag",
+  "drive", "gaussian", "gaussian_square", "get_coupling_line", "get_drive_line",
+  "get_move_line", "get_readout_line", "move", "probe", "readout", "set_frequency",
+  "set_phase",
   "shift_frequency", "shift_phase", "square", "sync", "tanh_ramp", "wait",
   "wf_add", "wf_mul", "wf_neg", "wf_scale", "wf_sub",
 ]

@@ -25,10 +25,12 @@ if TYPE_CHECKING:
     from ._moving import move as move
 
 __all__ = [
+    "acquire",
     "call",
     "cosine",
     "custom",
     "custom_samples",
+    "derivative",
     "drag",
     "drive",
     "gaussian",
@@ -38,6 +40,7 @@ __all__ = [
     "get_move_line",
     "get_readout_line",
     "move",
+    "probe",
     "readout",
     "set_frequency",
     "set_phase",
@@ -60,11 +63,37 @@ Numeric = int | float | Parameter
 
 
 class Waveform:
-    """Opaque waveform handle returned by envelope constructors."""
+    """Opaque waveform handle returned by envelope constructors. In a
+    kernel, ``+``, ``-`` and ``*`` of two waveforms, ``*`` and ``/`` by a
+    number and unary ``-`` are the waveform functions (``wf_add``,
+    ``wf_sub``, ``wf_mul``, ``wf_scale`` and ``wf_neg``)."""
+
+    def __add__(self, other: Waveform, /) -> Waveform:
+        return _require_context("wf_add")
+
+    def __sub__(self, other: Waveform, /) -> Waveform:
+        return _require_context("wf_sub")
+
+    def __mul__(self, other: Waveform | Numeric | complex, /) -> Waveform:
+        return _require_context("wf_mul")
+
+    def __rmul__(self, other: Numeric | complex, /) -> Waveform:
+        return _require_context("wf_scale")
+
+    def __truediv__(self, other: Numeric | complex, /) -> Waveform:
+        return _require_context("wf_scale")
+
+    def __neg__(self) -> Waveform:
+        return _require_context("wf_neg")
 
 
 class Tone:
     """Opaque tone handle for phase and frequency operations."""
+
+
+class Probe:
+    """A probe pulse ``probe()`` played on a readout line: what ``acquire()``
+    places its acquisition windows against."""
 
 
 class Line:
@@ -273,7 +302,7 @@ def get_coupling_line(*qudits: Any) -> Line:
 
 
 def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
-    """Play a waveform on a drive line, or on a coupling line.
+    """Drive a waveform on a drive line, or on a coupling line.
 
     Example::
 
@@ -288,12 +317,12 @@ def drive(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> None:
     Args:
         line: Drive line from ``get_drive_line()``, or coupling line from
             ``get_coupling_line()``.
-        waveform: Waveform envelope to play (e.g. from ``gaussian()``); on
+        waveform: Waveform envelope to drive (e.g. from ``gaussian()``); on
             a coupling line, a real one.
-        tone: The tone to play it at; by default the line's own,
+        tone: The tone to drive it at; by default the line's own,
             ``line.tone``. Another transition's, ``line.tones[(1, 2)]``,
             or another line's tone retunes the drive. A coupling line
-            plays at baseband and takes none.
+            is driven at baseband and takes none.
     """
     _require_context("drive")
 
@@ -314,7 +343,7 @@ def readout(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Meas
     Args:
         line: Readout line from ``get_readout_line()``.
         waveform: Readout waveform envelope.
-        tone: The tone to play it at; by default the line's own,
+        tone: The tone to read out at; by default the line's own,
             ``line.tone``.
 
     Returns:
@@ -376,6 +405,75 @@ def call(name: str, /, *qudits: Any, **values: Numeric) -> Any:
         ``MeasurementResult``, or a tuple of them.
     """
     return _require_context("call")
+
+
+def probe(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Probe:
+    """Play a probe pulse on a readout line, for acquisitions.
+
+    The pulse plays as ``readout()``'s does, and measures nothing itself:
+    each ``acquire()`` of the probe it returns integrates a window of the
+    signal the line receives. The windows sit on no line, so they may
+    overlap one another, the probe and what the line plays next.
+
+    Example::
+
+        @pulse.kernel
+        def measure(qudit):
+            readout_line = get_readout_line(qudit)
+            p = probe(readout_line, square(400, 0.1))
+            return acquire(p, 64, square(320, 1.0))
+
+    Args:
+        line: Readout line from ``get_readout_line()``.
+        waveform: The probe pulse's envelope.
+        tone: The tone to play it at, which the acquisitions demodulate at;
+            by default the line's own, ``line.tone``.
+
+    Returns:
+        The probe, for ``acquire()``.
+    """
+    return _require_context("probe")
+
+
+def acquire(
+    probe: Probe,
+    offset: int | Parameter,
+    weights: Waveform | tuple[Waveform, Waveform],
+    levels: Sequence[tuple[Numeric, Numeric, Numeric]] = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0)),
+) -> MeasurementResult:
+    """Measure a window of a probe's signal (``pulse.acquire``).
+
+    The window starts *offset* cycles after the probe starts (a negative
+    offset starts it before the probe) and lasts as long as *weights*; the
+    signal, demodulated at the probe's tone, is integrated against the
+    weights' complex conjugate into ``I + i Q``, and the outcome is the
+    level ``j`` whose row ``(a_j, b_j, c_j)`` of *levels* gives the largest
+    ``a_j I + b_j Q + c_j``. The default rows are a threshold at 0 on
+    ``I``; a threshold ``t`` is ``((0, 0, t), (1, 0, 0))``. The measurement
+    completes at the window's end, and a branch on it waits that and the
+    controller's feedback latency.
+
+    Example::
+
+        @pulse.kernel
+        def measure(qudit, threshold: float):
+            readout_line = get_readout_line(qudit)
+            p = probe(readout_line, square(400, 0.1))
+            weights = (square(320, 1.0), square(320, 0.0))
+            return acquire(p, 64, weights, ((0.0, 0.0, threshold), (1.0, 0.0, 0.0)))
+
+    Args:
+        probe: The probe, from ``probe()``.
+        offset: The window's start, in cycles from the probe's start.
+        weights: The integration weights: one complex waveform, or its
+            in-phase and quadrature parts as two real waveforms of one
+            length, ``(weights_i, weights_q)``.
+        levels: One row of three numbers per level, at least two levels.
+
+    Returns:
+        Measurement result handle, as ``readout()`` gives.
+    """
+    return _require_context("acquire")
 
 
 def wait(
@@ -460,10 +558,10 @@ if TYPE_CHECKING:
 
 
 def shift_phase(tone: Tone, phase: Numeric) -> Tone:
-    """Advance a tone's frame phase: a virtual Z rotation by *phase*.
+    """Advance a tone's phase: a virtual Z rotation by *phase*.
 
-    Following McKay et al., PRA 96, 022330 (2017), a pulse played after it
-    turns about an axis rotated by ``-phase``.
+    Following McKay et al., PRA 96, 022330 (2017), a pulse on the tone after
+    it turns about an axis rotated by ``-phase``.
 
     Example::
 
@@ -481,7 +579,7 @@ def shift_phase(tone: Tone, phase: Numeric) -> Tone:
 
 
 def set_phase(tone: Tone, phase: Numeric) -> Tone:
-    """Set the frame phase of a tone, with the sign of ``shift_phase``.
+    """Set the phase of a tone, with the sign of ``shift_phase``.
 
     Example::
 
@@ -758,7 +856,8 @@ def custom_samples(samples: Sequence[float], sample_rate_ghz: float | None = Non
     kernel compiles. Use consecutive drives for a longer envelope. The samples are made
     for one rate, and play only on lines at that rate: by default one per clock cycle of
     the quantum system (``QuantumSystem.clock_ghz``), or *sample_rate_ghz*. A line plays its
-    controller's rate, its ``sample_rate_ghz``; samples made for another rate are a
+    controller's rate, its ``sample_rate_ghz`` (a coupling line its own, where it states
+    one: ``CouplingLine.sample_rate_ghz``); samples made for another rate are a
     ``CompilationError``, never a change in how long they last. Resample
     them for the line, or use ``custom``, which samples at the line's rate.
 
@@ -849,25 +948,52 @@ def wf_mul(left: Waveform, right: Waveform) -> Waveform:
     return _require_context("wf_mul")
 
 
-def wf_scale(waveform: Waveform, scalar: Numeric, /) -> Waveform:
-    """Scale a waveform by a constant factor. The scaled waveform stays
-    exact.
+def wf_scale(waveform: Waveform, scalar: Numeric | complex, /) -> Waveform:
+    """Scale a waveform by a constant factor, ``scalar * waveform`` in a
+    kernel. The scaled waveform stays exact.
 
     Example::
 
         @pulse.kernel
-        def k(qudit):
+        def k(qudit, beta: float):
             drive_line = get_drive_line(qudit)
             drive(drive_line, wf_scale(gaussian(40, 0.3, 10), 0.5))
+            drive(drive_line, wf_scale(derivative(cosine(40, 1.0)), 1j * beta))
 
     Args:
         waveform: Waveform to scale.
-        scalar: Real scaling factor.
+        scalar: The factor: a real or complex number, a float argument of
+            the kernel, or arithmetic of both.
 
     Returns:
         Scaled waveform ``scalar * waveform``.
     """
     return _require_context("wf_scale")
+
+
+def derivative(waveform: Waveform) -> Waveform:
+    """The exact time derivative of a waveform, per cycle (``pulse.derivative``).
+
+    *waveform* is analytic: a square (whose derivative is 0), Gaussian,
+    flat-topped Gaussian, raised cosine or tanh ramp, or sums, differences,
+    multiples and negations of those. With a complex factor it makes the
+    DRAG pulse of any shape, ``w + i beta dw/dt``.
+
+    Example::
+
+        @pulse.kernel
+        def x90(qudit, amp: float, beta: float):
+            drive_line = get_drive_line(qudit)
+            envelope = cosine(32, 1.0)
+            drive(drive_line, amp * envelope + 1j * beta * derivative(envelope))
+
+    Args:
+        waveform: The waveform to differentiate.
+
+    Returns:
+        Its derivative, as a waveform of the same length.
+    """
+    return _require_context("derivative")
 
 
 def wf_neg(waveform: Waveform) -> Waveform:
@@ -888,10 +1014,3 @@ def wf_neg(waveform: Waveform) -> Waveform:
         Negated waveform ``-waveform``.
     """
     return _require_context("wf_neg")
-
-
-# The ops the tracer has no row for, by function, to their names
-# (kernel/_emitter.py, _load_pulse_functions): get_coupling_line, which
-# kernel/_coupling.py traces, and call, which kernel/_definition_calls.py
-# traces.
-_WITHOUT_ROWS = {get_coupling_line: "get_coupling_line", call: "call"}

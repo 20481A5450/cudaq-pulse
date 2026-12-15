@@ -41,6 +41,7 @@
 
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
+#include "llvm/Support/CheckedArithmetic.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -89,8 +90,15 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseLeaveIf.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 
+#include <atomic>
 #include <map>
 #include <tuple>
+
+namespace pulse {
+/// See cudaq-pulse/Transforms/Passes.h.
+bool resultWaitsNoted();
+void noteResultWaits();
+} // namespace pulse
 
 #if PULSE_COUPLED == 0
 namespace pulse {
@@ -284,12 +292,15 @@ static bool isBaseband(mlir::Operation *op) {
 
 #endif
 static bool isTimedOp(mlir::Operation *op) {
-  return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
+  return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                        pulse::WaitOp,
 #if PULSE_COUPLED
-                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op) ||
+                        classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(
+             op) ||
          isBaseband(op);
 #else
-                   classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(op);
+                        classical::SubmitOp, classical::WaitOp, pulse::MoveOp>(
+      op);
 #endif
 }
 
@@ -379,9 +390,9 @@ public:
       chain.push_back(op);
       mlir::Value waveform = op->getOperand(0);
       op = waveform.getDefiningOp();
-      if (!op ||
-          !mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp, pulse::PulseMulOp,
-                     pulse::PulseScaleOp, pulse::PulseNegOp>(op)) {
+      if (!op || !mlir::isa<pulse::PulseAddOp, pulse::PulseSubOp,
+                            pulse::PulseMulOp, pulse::PulseScaleOp,
+                            pulse::PulseNegOp, pulse::PulseDerivativeOp>(op)) {
         cycles = pulse::waveformCycles(waveform);
         break;
       }
@@ -408,8 +419,8 @@ static int64_t durationOf(mlir::Operation *op) {
     return shapeOf(block).length;
   if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
     return keptCycles(drive.getPulse()).value_or(0);
-  if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
-    return keptCycles(readout.getPulse()).value_or(0);
+  if (pulse::isOneOf<pulse::ReadoutOp, pulse::ProbeOp>(op))
+    return keptCycles(op->getOperand(1)).value_or(0);
 #if PULSE_COUPLED
   if (pulse::kCoupled)
     if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
@@ -444,6 +455,32 @@ static int64_t holdOf(mlir::Operation *op) {
   return classical::intAttr(op, "pulse.hold_cycles", 0);
 }
 
+/// When a controller backend says a readout's result is ready
+/// (`result_ready_cycles`), the compiler sets on the readout
+/// `pulse.result_waits`: triples (line kind, qudit, cycles after the
+/// readout ends) for each line that may start a branch on its result no
+/// sooner, kind 0 a drive line and 1 a readout line, and on the module a
+/// unit `pulse.result_waits`, so a schedule without them pays nothing. A
+/// branch's ops on such a line start no earlier than that; the controller's
+/// feedback latency stays a floor.
+constexpr llvm::StringLiteral kResultWaitsAttr = "pulse.result_waits";
+
+static llvm::ArrayRef<int64_t> resultWaitsOf(mlir::Operation *op) {
+  if (auto waits = op->getAttrOfType<mlir::DenseI64ArrayAttr>(kResultWaitsAttr))
+    return waits.asArrayRef();
+  return {};
+}
+
+/// The longest wait after its end any line has for the result of `op`
+/// (resultWaitsOf), 0 for none.
+static int64_t longestResultWait(mlir::Operation *op) {
+  int64_t longest = 0;
+  llvm::ArrayRef<int64_t> waits = resultWaitsOf(op);
+  for (size_t i = 2; i < waits.size(); i += 3)
+    longest = std::max(longest, waits[i]);
+  return longest;
+}
+
 /// The cycles a drive, readout or wait takes as the forward pass places it,
 /// once it is known to be valid: the schedule places an op for the cycles it
 /// takes, so an unknown length is an error rather than a placement that
@@ -462,8 +499,8 @@ static mlir::FailureOr<int64_t> placedDuration(mlir::Operation *op) {
   };
   if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
     return checkPulse(drive.getPulse());
-  if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
-    return checkPulse(readout.getPulse());
+  if (pulse::isOneOf<pulse::ReadoutOp, pulse::ProbeOp>(op))
+    return checkPulse(op->getOperand(1));
 #if PULSE_COUPLED
   if (pulse::kCoupled)
     if (auto drive = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
@@ -572,19 +609,30 @@ enum class Carried : uint8_t {
   Tone,
 };
 
+// A drive, readout and probe take their line, waveform and tone in that
+// order, and give the line and tone back first.
+/// The earliest a probe may start: late enough that each window anchored
+/// to it (a negative offset starts one before the probe) starts at or after
+/// the program's first cycle.
+static int64_t earliestProbeStart(pulse::ProbeOp probe) {
+  int64_t least = 0;
+  for (mlir::Operation *user : probe.getProbe().getUsers())
+    if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user))
+      if (std::optional<int64_t> from = acquire.getWindowStartCycles())
+        least = std::max(least, llvm::checkedSub<int64_t>(0, *from).value_or(
+                                    std::numeric_limits<int64_t>::max()));
+  return least;
+}
+
 static mlir::Value toneOperand(mlir::Operation *op) {
-  if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
-    return drive.getTone();
-  if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
-    return readout.getTone();
+  if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp>(op))
+    return op->getOperand(2);
   return {};
 }
 
 static mlir::Value toneResult(mlir::Operation *op) {
-  if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
-    return drive.getUpdatedTone();
-  if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op))
-    return readout.getUpdatedTone();
+  if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp>(op))
+    return op->getResult(1);
   return {};
 }
 
@@ -953,9 +1001,9 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     if (line.use_empty())
       return false;
     return llvm::all_of(line.getUsers(), [](mlir::Operation *user) {
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                       pulse::SyncOp, mlir::scf::YieldOp, mlir::scf::ForOp,
-                       pulse::MoveOp>(
+      return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                            pulse::WaitOp, pulse::SyncOp, mlir::scf::YieldOp,
+                            mlir::scf::ForOp, pulse::MoveOp>(
 #if PULSE_COUPLED
                  user) ||
              isBaseband(user) || user->hasAttr(pulse::kCallProxyAttr);
@@ -1249,7 +1297,7 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   for (auto [op, group] : groups->ofOp) {
     if (mlir::isa<pulse::DriveOp>(op))
       groups->driveGroups.set(group);
-    else if (mlir::isa<pulse::ReadoutOp>(op))
+    else if (pulse::isOneOf<pulse::ReadoutOp, pulse::ProbeOp>(op))
       groups->readoutGroups.set(group);
   }
   // A call takes lanes for the drives and readouts of the function it runs.
@@ -1421,6 +1469,8 @@ public:
     auto module = region.getParentOp()->getParentOfType<mlir::ModuleOp>();
     if (module && pulse::blocksOnCalls(module))
       holdControllers(pulse::controlSystemOf(module), controllers);
+    resultWaits = pulse::resultWaitsNoted() && module &&
+                  module->hasAttr(kResultWaitsAttr);
     if constexpr (Gridded) {
       callsOnControllers = controllers.enabled() && pulse::callsVerified();
 #if PULSE_COUPLED
@@ -2276,8 +2326,9 @@ private:
   /// carries, or a branch yields, may be any readout it is carried from:
   /// their one controller, or -1 where they differ or one is not a readout.
   int64_t readerOf(mlir::Value measurement) {
-    if (auto readout = measurement.getDefiningOp<pulse::ReadoutOp>())
-      return controllerOf(readout);
+    if (mlir::Operation *anchor =
+            pulse::measurementAnchor(measurement.getDefiningOp()))
+      return controllerOf(anchor);
     if (!several())
       return kAnyOwner;
     if (auto result = mlir::dyn_cast<mlir::OpResult>(measurement))
@@ -2299,8 +2350,9 @@ private:
         reader = kAnyOwner;
         continue;
       }
-      if (auto readout = value.getDefiningOp<pulse::ReadoutOp>()) {
-        int64_t c = controllerOf(readout);
+      if (mlir::Operation *anchor =
+              pulse::measurementAnchor(value.getDefiningOp())) {
+        int64_t c = controllerOf(anchor);
         reader = reader == kNoOwner || reader == c ? c : kAnyOwner;
         continue;
       }
@@ -2403,6 +2455,117 @@ private:
     if (qudit < 0 || qudit >= static_cast<int64_t>(delays.size()))
       return 0;
     return delays[qudit];
+  }
+
+  /// A line's wait for the result of a readout a branch reads
+  /// (kResultWaitsAttr): forward, the cycle its ops start no earlier than;
+  /// backward, how much earlier than such an op the readout's outcome must
+  /// be ready, past what the feedback latency and the line delay give.
+  struct LineWait {
+    int64_t kind, qudit, time, reader;
+    mlir::Value measurement;
+  };
+
+  /// The line kind (0 drive, 1 readout) and qudit of `line`, or kind -1
+  /// for a line no backend names by qudit (every wait applies to it).
+  std::pair<int64_t, int64_t> lineKeyOf(mlir::Value line) {
+    if (!isLineType(line.getType()))
+      return {-2, -1};
+    mlir::Operation *allocation = trace(line);
+    if (!allocation)
+      return {-1, -1};
+    int64_t qudit = pulse::quditOf(allocation);
+    if (qudit < 0)
+      return {-1, -1};
+    if (mlir::isa<pulse::GetDriveLineOp>(allocation))
+      return {0, qudit};
+    if (mlir::isa<pulse::GetReadoutLineOp>(allocation))
+      return {1, qudit};
+    return {-1, -1};
+  }
+
+  /// The waits of the readouts `measurements` come from, entering a branch
+  /// on them: forward at their end plus each line's wait (`readoutEnds`),
+  /// backward the part of each wait past the latency and the line delay.
+  void pushLineWaits(llvm::ArrayRef<mlir::Value> measurements, bool backward) {
+    for (mlir::Value measurement : measurements) {
+      auto readout = measurement.getDefiningOp<pulse::ReadoutOp>();
+      if (!readout)
+        continue;
+      llvm::ArrayRef<int64_t> waits = resultWaitsOf(readout);
+      if (waits.empty())
+        continue;
+      int64_t base = 0;
+      if (backward) {
+        base = (several() ? controllers.own(controllerOf(readout))
+                          : resources.readoutLatency) +
+               readoutDelayOf(readout);
+      } else {
+        auto end = readoutEnds.find(measurement);
+        if (end == readoutEnds.end())
+          continue;
+        base = end->second;
+      }
+      int64_t reader = several() ? controllerOf(readout) : kAnyOwner;
+      for (size_t i = 0; i + 2 < waits.size(); i += 3) {
+        int64_t time = backward ? waits[i + 2] - base : base + waits[i + 2];
+        if (backward && time <= 0)
+          continue;
+        lineWaits.push_back(
+            {waits[i], waits[i + 1], time, reader, measurement});
+      }
+    }
+  }
+
+  /// Forward: the earliest an op on `line` in the branches being placed
+  /// starts, by its readouts' waits (0 where none applies).
+  int64_t lineWaitFloorOf(mlir::Value line) {
+    auto [kind, qudit] = lineKeyOf(line);
+    if (kind == -2)
+      return 0;
+    int64_t floorAt = 0;
+    for (const LineWait &wait : lineWaits)
+      if (kind < 0 || (wait.kind == kind && wait.qudit == qudit))
+        floorAt = std::max(
+            floorAt,
+            wait.time + (several() ? controllers.extra(wait.reader,
+                                                       controllerOfLine(line))
+                                   : 0));
+    return floorAt;
+  }
+
+  /// Backward: an op on `line` in the branches being placed starts at
+  /// `start`; bound the outcomes it waits for by each line's wait.
+  void boundLineWaits(mlir::Value line, int64_t start) {
+    auto [kind, qudit] = lineKeyOf(line);
+    if (kind == -2)
+      return;
+    for (const LineWait &wait : lineWaits)
+      if (kind < 0 || (wait.kind == kind && wait.qudit == qudit))
+        bound(wait.measurement,
+              start - wait.time -
+                  (several()
+                       ? controllers.extra(wait.reader, controllerOfLine(line))
+                       : 0));
+  }
+
+  /// Backward, once both arms of `branch` are placed: bound the outcomes
+  /// they wait for by each op's start in this iteration and its line's wait
+  /// (boundLineWaits), so that a schedule without line waits pays nothing
+  /// per op.
+  void boundArmLineWaits(mlir::scf::IfOp branch) {
+    for (mlir::Region *arm : {&branch.getThenRegion(), &branch.getElseRegion()})
+      arm->walk([&](mlir::Operation *op) {
+        if (!isTimedOp(op) || op->getNumOperands() == 0 ||
+            !isLineType(op->getOperand(0).getType()))
+          return;
+        auto found = samples.find(op);
+        if (found == samples.end())
+          return;
+        for (const Sample &sample : found->second)
+          if (sample.iteration == iteration)
+            boundLineWaits(op->getOperand(0), sample.start);
+      });
   }
 
   /// In a branch on readouts, no op of `controller` (-1: any) starts before
@@ -2548,8 +2711,8 @@ private:
         mlir::Operation *user = use.getOwner();
         unsigned at = use.getOperandNumber();
         auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user);
-        if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                      pulse::MoveOp>(user)) {
+        if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                           pulse::WaitOp, pulse::MoveOp>(user)) {
           add(controllerOf(user));
         } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
           mlir::Operation *parent = user->getParentOp();
@@ -3032,12 +3195,12 @@ private:
     };
     auto played = [](mlir::Operation *op) {
 #if PULSE_COUPLED
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                       pulse::MoveOp>(op) ||
+      return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                            pulse::WaitOp, pulse::MoveOp>(op) ||
              isBaseband(op);
 #else
-      return mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                       pulse::MoveOp>(op);
+      return pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                            pulse::WaitOp, pulse::MoveOp>(op);
 #endif
     };
     int64_t instance = classical::intAttr(submit, classical::kInstanceAttr, -1);
@@ -3047,8 +3210,9 @@ private:
     else if (sent.empty())
       hold(kAnyOwner);
     for (mlir::Value measurement : sent) {
-      auto readout = measurement.getDefiningOp<pulse::ReadoutOp>();
-      hold(readout ? heldOwnerOf(readout) : kAnyOwner);
+      mlir::Operation *anchor =
+          pulse::measurementAnchor(measurement.getDefiningOp());
+      hold(anchor ? heldOwnerOf(anchor) : kAnyOwner);
     }
     llvm::SmallVector<mlir::Value> answers;
     for (mlir::Operation *user : submit.getFuture().getUsers()) {
@@ -3325,8 +3489,8 @@ private:
   /// (record): a drive's, readout's or wait's on its line; -1 for a block,
   /// a request, an answer and a wait of a variable time.
   int64_t ownerOfRecorded(mlir::Operation *op) {
-    if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                   pulse::MoveOp>(op) ||
+    if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                        pulse::WaitOp, pulse::MoveOp>(op) ||
         (classical && op->hasAttr("classical.variable")))
       return kAnyOwner;
     return controllerOf(op);
@@ -4867,7 +5031,7 @@ private:
       return !loop.getBody()
                   ->walk([](mlir::Operation *op) {
                     return mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp,
-                                     pulse::ReadoutOp>(op)
+                                     pulse::ReadoutOp, pulse::ProbeOp>(op)
                                ? mlir::WalkResult::interrupt()
                                : mlir::WalkResult::advance();
                   })
@@ -5743,6 +5907,22 @@ private:
         tailsEnd = std::max(tailsEnd, lineEnd);
       }
       readyAt[readout.getResult()] = end + latency + readoutDelayOf(op);
+      if (resultWaits) [[unlikely]]
+        readoutEnds[readout.getResult()] = end;
+    } else if (auto probe = mlir::dyn_cast<pulse::ProbeOp>(op)) {
+      // Each window anchored to the probe: its measurement after the
+      // window and the feedback latency; the shot runs to its end.
+      int64_t latency = several() ? controllers.own(controllerOf(op))
+                                  : resources.readoutLatency;
+      for (mlir::Operation *user : probe.getProbe().getUsers())
+        if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+          int64_t windowEnd =
+              start + acquire.getWindowEndCycles().value_or(duration);
+          tailNoted = true;
+          tailsEnd = std::max(tailsEnd, windowEnd);
+          readyAt[acquire.getResult()] =
+              windowEnd + latency + readoutDelayOf(op);
+        }
     }
     readyAt[op->getResult(0)] = lineEnd;
     if (mlir::Value tone = toneResult(op))
@@ -5844,8 +6024,13 @@ private:
       if constexpr (InRound)
         start = std::max(start, roundFloorOf(op));
       int64_t owner = several() ? controllerOf(op) : kAnyOwner;
-      if (!armFloors.empty())
+      if (!armFloors.empty()) {
         start = std::max(start, armFloorOf(owner));
+        // A branch with line waits pushes an empty arm floor
+        // (forwardIfOf), so they cost nothing where there are none.
+        if (!lineWaits.empty()) [[unlikely]]
+          start = std::max(start, lineWaitFloorOf(op->getOperand(0)));
+      }
       if (holding())
         start = std::max(start, heldFloorOf(op));
       if (mlir::Value tone = toneOperand(op))
@@ -5912,6 +6097,8 @@ private:
         setLane(!isDrive, t, best, start + *duration + resources.switchPenalty,
                 owner);
       }
+      if (auto probe = mlir::dyn_cast<pulse::ProbeOp>(op)) [[unlikely]]
+        start = std::max(start, earliestProbeStart(probe));
       if (step > 1)
         start = pulse::LineGrid::roundUp(start, step);
       place(op, start, t, *duration);
@@ -5982,6 +6169,10 @@ private:
              << op->getName().getStringRef()
              << "' holds ops the schedule passes do not go into; write them "
                 "in its place before scheduling";
+    // An acquisition's measurement is ready when its window ends: placing
+    // its probe set that (place), and its operands do not move it.
+    if (mlir::isa<pulse::AcquireOp>(op)) [[unlikely]]
+      return mlir::success();
     if (classical) {
       int64_t time = operandsReady(op);
       for (mlir::Value result : op->getResults())
@@ -7106,6 +7297,14 @@ private:
     }
     if (classical)
       floor = std::max(floor, ready(branch.getCondition()));
+    size_t savedLineWaits = 0;
+    if (resultWaits) [[unlikely]] {
+      savedLineWaits = lineWaits.size();
+      pushLineWaits(facts.measurements, /*backward=*/false);
+      // An empty arm floor: the ops of the arms look for line waits.
+      if (lineWaits.size() != savedLineWaits)
+        armFloors.emplace_back();
+    }
 
     auto savedLinks = linkReady;
     size_t mark = beginArm();
@@ -7143,6 +7342,8 @@ private:
       readyAt[result] = time;
     floor = savedFloor;
     armFloors.resize(savedArmFloors);
+    if (resultWaits) [[unlikely]]
+      lineWaits.resize(savedLineWaits);
     endArm();
     return mlir::success();
   }
@@ -7481,6 +7682,20 @@ private:
         int64_t needed = late(mlir::cast<pulse::ReadoutOp>(op).getResult());
         if (needed != kNever)
           end = std::min(end, needed - latency - readoutDelayOf(op));
+      } else if (auto probe = mlir::dyn_cast<pulse::ProbeOp>(op)) {
+        // Each window anchored to it ends early enough for what needs its
+        // measurement: the probe ends that much before the window does.
+        int64_t latency =
+            several() ? controllers.own(owner) : resources.readoutLatency;
+        for (mlir::Operation *user : probe.getProbe().getUsers())
+          if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+            int64_t needed = late(acquire.getResult());
+            if (needed == kNever)
+              continue;
+            int64_t past =
+                acquire.getWindowEndCycles().value_or(duration) - duration;
+            end = std::min(end, needed - latency - readoutDelayOf(op) - past);
+          }
       }
       // Of a readout, where it ends, before the line's hold after it.
       if (roundCaps) [[unlikely]]
@@ -8072,6 +8287,11 @@ private:
 
   mlir::LogicalResult backwardIf(mlir::scf::IfOp branch) {
     const BranchFacts &facts = factsOf(branch);
+    size_t savedLineWaits = 0;
+    if (resultWaits) [[unlikely]] {
+      savedLineWaits = lineWaits.size();
+      pushLineWaits(facts.measurements, /*backward=*/true);
+    }
     int64_t savedArmStart = armStart;
     armStart = kNever;
     ArmStarts savedArmStarts = takeArmStarts();
@@ -8099,6 +8319,8 @@ private:
           it->second = std::min(it->second, time);
       }
     }
+    if (lineWaits.size() != savedLineWaits) [[unlikely]]
+      boundArmLineWaits(branch);
     if (several()) {
       // Each outcome reaches every controller of an arm before its ops.
       int64_t earliest = armStart;
@@ -8154,6 +8376,8 @@ private:
     putArmStarts(savedArmStarts);
     for (auto [c, start] : armOnly)
       noteArmStart(c, start);
+    if (resultWaits) [[unlikely]]
+      lineWaits.resize(savedLineWaits);
     endArm();
     return mlir::success();
   }
@@ -8298,6 +8522,12 @@ private:
   /// reach it (armFloorOf; forward; empty outside one).
   llvm::SmallVector<llvm::SmallVector<std::pair<int64_t, int64_t>, 2>, 2>
       armFloors;
+  /// Whether a backend gave readouts waits by line (kResultWaitsAttr); the
+  /// waits of the branches being placed (pushLineWaits), and, forward, where
+  /// each readout with waits ends.
+  bool resultWaits = false;
+  llvm::SmallVector<LineWait, 4> lineWaits;
+  llvm::DenseMap<mlir::Value, int64_t> readoutEnds;
   /// By controller, the earliest start of an op of it in the arm being
   /// scheduled; `armStart` has those of no one controller (backward).
   /// Most arms hold ops of few controllers, so this is a short list of
@@ -8736,7 +8966,7 @@ static mlir::Value indexConstant(mlir::OpBuilder &builder, mlir::Location loc,
 // readouts (`pulse.readout_numbers`) and carries their iteration map until
 // it is written out (PulseExpandCalls.cpp), so it is copied as one.
 static bool isReadoutOp(mlir::Operation *op) {
-  return mlir::isa<pulse::ReadoutOp>(op) ||
+  return mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op) ||
          op->getName().getStringRef() == "pulse.iq_acquire" ||
          (op->getName().getStringRef() == "pulse.call" &&
           op->getDiscardableAttr("pulse.readout_numbers"));
@@ -9265,11 +9495,12 @@ struct Readiness {
   bool perReader = false;
 
   /// After `readout` ends, when its outcome is usable on its reader.
-  int64_t latencyOf(pulse::ReadoutOp readout,
+  /// `anchor`: the readout, or the probe of an acquisition.
+  int64_t latencyOf(mlir::Operation *anchor,
                     pulse::AllocationTracer &trace) const {
     if (!perReader || !controllers) [[likely]]
       return latency;
-    return controllers->own(controllers->of(readout->getOperand(0), trace));
+    return controllers->own(controllers->of(anchor->getOperand(0), trace));
   }
 
   /// How much later than on its reader the outcome of `measurement` is
@@ -9279,9 +9510,10 @@ struct Readiness {
                  pulse::AllocationTracer &trace) const {
     if (!controllers)
       return 0;
-    auto readout = measurement.getDefiningOp<pulse::ReadoutOp>();
+    mlir::Operation *anchor =
+        pulse::measurementAnchor(measurement.getDefiningOp());
     int64_t reader =
-        readout ? controllers->of(readout->getOperand(0), trace) : -1;
+        anchor ? controllers->of(anchor->getOperand(0), trace) : -1;
     return controllers->extra(reader, -1);
   }
 
@@ -9475,9 +9707,22 @@ private:
       if (auto readout = mlir::dyn_cast<pulse::ReadoutOp>(op)) {
         int64_t latency = readiness.latencyOf(readout, trace);
         state[readout.getResult()] =
-            State{end + latency + readiness.delayOf(op, trace), -1};
+            State{std::max(end + latency + readiness.delayOf(op, trace),
+                           end + longestResultWait(op)),
+                  -1};
         if (readiness.holdsLines)
           state[readout.getUpdatedLine()] = State{end + latency, -1};
+      }
+      if (auto probe = mlir::dyn_cast<pulse::ProbeOp>(op)) {
+        int64_t latency = readiness.latencyOf(probe, trace);
+        for (mlir::Operation *user : probe.getProbe().getUsers())
+          if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+            int64_t windowEnd =
+                *start + acquire.getWindowEndCycles().value_or(end - *start);
+            length = std::max(length, windowEnd);
+            state[acquire.getResult()] =
+                State{windowEnd + latency + readiness.delayOf(op, trace), -1};
+          }
       }
       if (auto submit = mlir::dyn_cast<classical::SubmitOp>(op))
         state[submit.getFuture()] = State{end + budgetOf(op), -1};
@@ -9562,6 +9807,11 @@ private:
     if (auto wrapper = mlir::dyn_cast<pulse::ScheduleBlockOp>(op))
       if (wrapper->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
         return visitCall(wrapper);
+    // An acquisition's measurement is ready when its window ends: visiting
+    // its probe set that, and its operands, none of them timed, do not move
+    // it (as the flat schedule leaves it, forwardOp).
+    if (pulse::isOneOf<pulse::AcquireOp>(op)) [[unlikely]]
+      return;
     State through = joinValues(op->getOperands());
     for (mlir::Value result : op->getResults())
       if (isTimedType(result.getType()))
@@ -9753,8 +10003,9 @@ static std::pair<int64_t, mlir::Operation *> stretchIn(mlir::Operation *root) {
 static int64_t waitedLatency(mlir::Operation *root, int64_t latency) {
   if (latency <= 0)
     return 0;
-  bool used = root->walk([](pulse::ReadoutOp readout) {
-                    return readout.getResult().use_empty()
+  bool used = root->walk([](mlir::Operation *op) {
+                    return !pulse::makesMeasurement(op) ||
+                                   pulse::measurementOf(op).use_empty()
                                ? mlir::WalkResult::advance()
                                : mlir::WalkResult::interrupt();
                   })
@@ -9822,12 +10073,13 @@ static bool playsElsewhere(mlir::Operation *op,
                            const pulse::ClockAttributes &clocks,
                            int64_t controller, pulse::AllocationTracer &trace) {
 #if PULSE_COUPLED
-  if (controller < 0 || !mlir::isa<pulse::DriveOp, pulse::ReadoutOp,
-                                   pulse::WaitOp, pulse::DriveBasebandOp>(op))
+  if (controller < 0 ||
+      !pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                      pulse::WaitOp, pulse::DriveBasebandOp>(op))
     return false;
 #else
-  if (controller < 0 ||
-      !mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op))
+  if (controller < 0 || !pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp,
+                                        pulse::ProbeOp, pulse::WaitOp>(op))
     return false;
 #endif
   mlir::Operation *allocation = trace(op->getOperand(0));
@@ -11046,6 +11298,8 @@ struct PulseScheduleOptionsPass
     registry.insert<pulse::PulseDialect>();
   }
   void runOnOperation() override {
+    // A module read from text may hold result waits.
+    pulse::noteResultWaits();
     Resources resources;
     resources.readoutLatency = readoutLatency;
     if (mlir::failed(
@@ -11119,6 +11373,7 @@ struct PulseScheduleRcpOptionsPass
     registry.insert<pulse::PulseDialect>();
   }
   void runOnOperation() override {
+    pulse::noteResultWaits();
     Resources resources{true,           maxDrives,     maxReadouts,
                         readoutLatency, switchPenalty, {}};
     if (mlir::failed(scheduleOperation(getOperation(), resources, alap)))
@@ -11279,8 +11534,8 @@ static ControllerLengths controllerLengths(mlir::func::FuncOp function,
     // and the control system gives the line one (as playsElsewhere).
     int64_t owner = -1;
 #if PULSE_COUPLED
-    if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp,
-                  pulse::DriveBasebandOp>(op))
+    if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                       pulse::WaitOp, pulse::DriveBasebandOp>(op))
       if (mlir::Operation *allocation = trace(op->getOperand(0))) {
         // A coupling line names its controller on its acquisition.
         if (mlir::isa<pulse::GetCouplingLineOp>(allocation)) {
@@ -11296,7 +11551,8 @@ static ControllerLengths controllerLengths(mlir::func::FuncOp function,
         }
       }
 #else
-    if (mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::WaitOp>(op))
+    if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                       pulse::WaitOp>(op))
       if (mlir::Operation *allocation = trace(op->getOperand(0))) {
         int64_t qudit = pulse::quditOf(allocation);
         const llvm::SmallVector<int64_t> &owners =
@@ -11375,6 +11631,18 @@ static mlir::LogicalResult checkScheduled(mlir::func::FuncOp function,
 
 #if PULSE_COUPLED == 0
 namespace pulse {
+namespace {
+std::atomic<bool> resultWaitsSeen{false};
+} // namespace
+
+bool resultWaitsNoted() {
+  return resultWaitsSeen.load(std::memory_order_relaxed);
+}
+
+void noteResultWaits() {
+  resultWaitsSeen.store(true, std::memory_order_relaxed);
+}
+
 std::unique_ptr<mlir::Pass> createPulseUnrollClassicalLoopsPass() {
   return std::make_unique<PulseUnrollClassicalLoopsPass>();
 }

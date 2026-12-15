@@ -4,8 +4,11 @@
 
 from __future__ import annotations
 
+import inspect
 import math
+import pickle
 import re
+import textwrap
 import typing
 from collections.abc import Sequence
 
@@ -104,6 +107,13 @@ def test_random_index_accepts_numpy_int():
     assert isinstance(fn, classical.ClassicalFunction)
 
 
+def test_random_index_example_runs_as_written(capsys):
+    doc = inspect.getdoc(classical.random_index)
+    example = doc.split("Example::", 1)[1].split("\nprints ", 1)[0]
+    exec(compile(textwrap.dedent(example), "random_index Example", "exec"), {})
+    assert capsys.readouterr().out == "2 [0.5, 0.5]\n[[0], [1]]\n"
+
+
 def test_declaration_keeps_the_schema_and_timing():
     def fit(
         points: pulse.Length[list[complex], 4],
@@ -162,7 +172,7 @@ def test_hints_map_to_wire_types():
         ({"deadline_ns": 0}, "deadline_ns must be positive"),
         ({"link": -1}, "link must be"),
         ({"link": True}, "link must be"),
-        ({"id": 0x51}, "unexpected keyword argument 'id'"),
+        ({"id": 0x51}, "unknown option 'id'"),
         ({"name": "not valid"}, "identifier"),
     ],
 )
@@ -182,7 +192,7 @@ def test_declaring_takes_a_def_with_hints():
     def f() -> None:
         pass
 
-    with pytest.raises(TypeError, match="unexpected keyword argument 'args'"):
+    with pytest.raises(TypeError, match="unknown option 'args'"):
         pulse.classical(f, max_latency_ns=1, args=(), results=())  # remnant-ok
 
 
@@ -367,6 +377,25 @@ def test_typing_sequence_hints_are_lists():
     assert scaled.name == "scaled"
 
 
+def test_a_function_declared_again_reads_its_rebound_alias():
+    cell = textwrap.dedent(
+        """
+        from __future__ import annotations
+        import cudaq_pulse as pulse
+
+        @pulse.classical(max_latency_ns=1)
+        def decode(s: Syndrome) -> bool:
+            return bool(s[0])
+        """
+    )
+    namespace = {"Syndrome": pulse.Length[pulse.Bits, 4]}
+    exec(cell, namespace)  # noqa: S102 - a notebook cell, run again after the alias changes
+    assert [a.descriptor for a in namespace["decode"].args] == ["bits:4"]
+    namespace["Syndrome"] = pulse.Length[pulse.Bits, 8]
+    exec(cell, namespace)  # noqa: S102
+    assert [a.descriptor for a in namespace["decode"].args] == ["bits:8"]
+
+
 def test_stated_lengths():
     @pulse.classical(max_latency_ns=1)
     def scale(
@@ -409,7 +438,7 @@ def test_lengths_option_is_gone():
     def f(x: pulse.Bits) -> float:
         return 0.0
 
-    with pytest.raises(TypeError, match="unexpected keyword argument 'lengths'"):
+    with pytest.raises(TypeError, match="unknown option 'lengths'"):
         pulse.classical(f, max_latency_ns=1, lengths={"x": 2})  # type: ignore[call-overload]  # remnant-ok
 
 
@@ -420,9 +449,59 @@ def test_link_validation():
         {"bytes_per_ns": math.nan},
         {"slots": 0},
         {"slot_bytes": 24},
+        {"slots": 2.0},
     ):
-        with pytest.raises(ValueError):
+        with pytest.raises(pulse.InvalidValueError):
             Link(**bad)
+    for bad in ({"fixed_ns": "4"}, {"slots": "64"}, {"slot_bytes": None}, {"feedback_ns": True}):
+        with pytest.raises(pulse.InvalidTypeError):
+            Link(**bad)
+
+
+LINK_FIELDS = [
+    {},
+    {"fixed_ns": 4},
+    {"fixed_ns": 50, "bytes_per_ns": 1, "feedback_ns": 100},
+    {"slots": 8, "slot_bytes": 2048},
+    {"per_controller": True},
+    {"fixed_ns": 2.5, "bytes_per_ns": 0.5, "feedback_ns": 7.25, "slots": 1, "slot_bytes": 25},
+]
+
+
+@pytest.mark.parametrize("fields", LINK_FIELDS, ids=lambda fields: ",".join(fields) or "defaults")
+def test_a_links_repr_and_pickle_give_the_same_link_back(fields):
+    link = Link(**fields)
+    for same in (eval(repr(link), {"Link": Link}), pickle.loads(pickle.dumps(link))):
+        assert same == link and hash(same) == hash(link) and repr(same) == repr(link)
+
+
+def test_a_link_equals_and_hashes_by_its_fields_not_its_repr():
+    assert Link(fixed_ns=0) == Link() and hash(Link(fixed_ns=0)) == hash(Link())
+    assert Link(fixed_ns=4) != Link(fixed_ns=5) and Link(fixed_ns=4) != Link()
+    assert {Link(slots=64): 1}[Link()] == 1
+
+
+def test_a_link_with_controllers_names_them_in_its_repr():
+    box = pulse.Controller(model="vendor.fpga")
+    link = Link(controllers=[box], per_controller=True)
+    assert repr(link).startswith("Link(controllers=(Controller(") and repr(link).endswith(
+        "), per_controller=True)"
+    )
+    assert pickle.loads(pickle.dumps(link)) == link
+
+
+@pytest.mark.level3
+def test_the_repr_of_a_link_names_only_the_fields_that_are_not_defaults():
+    assert repr(Link()) == "Link()"
+    assert repr(Link(fixed_ns=4)) == "Link(fixed_ns=4)"
+    assert repr(Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)) == (
+        "Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)"
+    )
+    # In field order, whatever the order the keywords were given in.
+    assert repr(Link(per_controller=True, slots=8)) == "Link(slots=8, per_controller=True)"
+    # A field given its default is not named, and a time is its ns.
+    assert repr(Link(slots=64, fixed_ns=0.0, controllers=None)) == "Link()"
+    assert repr(Link(fixed_ns=100 * pulse.ns)) == "Link(fixed_ns=100.0)"
 
 
 # ── Calling outside a kernel ─────────────────────────────────────────────────
@@ -436,6 +515,21 @@ def test_calling_outside_a_kernel_runs_the_body():
     with pytest.raises(TypeError, match="takes 1 positional arguments"):
         double(1, 2)
     assert echo([1]) == [1]
+
+
+def test_an_answer_of_a_function_with_a_timeout_says_it_came_in_time():
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def fix(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 2]:
+        return [bits[0], not bits[0]]
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def pair(x: float) -> tuple[float, int]:
+        return (2 * x, 1)
+
+    # The shape a kernel's result() gives: the in-time flag, then the answer.
+    assert fix.submit([0]).result() == (True, [0, True])
+    assert pair.submit(1.5).result() == (True, 3.0, 1)
+    assert pair.submit(1.5).result(timeout=20) == (True, 3.0, 1)
 
 
 def test_an_answer_shows_its_value_in_its_repr():
@@ -1121,3 +1215,64 @@ def test_programs_without_calls_are_unchanged():
     text = _mlir(plain, Q[0])
     assert "classical" not in text
     assert pulse.compile(plain).lower(Q[0]).classical_report() == []
+
+
+def _plain(x: int) -> int:
+    return x
+
+
+def _stub(x: int) -> int:
+    return x
+
+
+def test_classical_without_max_latency_ns_names_the_decorator_and_the_fix():
+    message = (
+        r"^@pulse\.classical needs max_latency_ns"
+        r".*write @pulse\.classical\(max_latency_ns=500\)$"
+    )
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        pulse.classical(_plain)
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        pulse.classical()(_plain)
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        pulse.classical(name="plain")(_plain)
+
+
+def test_classical_external_without_max_latency_ns_names_the_decorator_and_the_fix():
+    message = (
+        r"^@pulse\.classical\.external needs max_latency_ns"
+        r".*write @pulse\.classical\.external\(max_latency_ns=500\)$"
+    )
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        classical.external()
+    with pytest.raises(pulse.InvalidTypeError, match=message):
+        classical.external(link="feedback")
+
+
+def test_a_missing_max_latency_ns_is_still_a_type_error():
+    with pytest.raises(TypeError):
+        pulse.classical(_plain)
+
+
+@pytest.mark.parametrize(
+    ("decorate", "decorator"),
+    [
+        (lambda **options: pulse.classical(**options)(_plain), "@pulse.classical"),
+        (lambda **options: classical.external(**options)(_stub), "@pulse.classical.external"),
+    ],
+)
+def test_classical_names_an_unknown_option_and_the_close_one(decorate, decorator):
+    with pytest.raises(pulse.InvalidTypeError) as caught:
+        decorate(max_latency=500)
+    text = str(caught.value)
+    assert text.startswith(f"{decorator} got an unknown option 'max_latency'; did you mean")
+    assert "'max_latency_ns'?" in text
+    assert "Its options are max_latency_ns, min_latency_ns," in text
+    with pytest.raises(pulse.InvalidTypeError, match="unknown option 'qqqq'\\. Its options are"):
+        decorate(max_latency_ns=500, qqqq=1)
+
+
+def test_classical_with_max_latency_ns_declares_as_before():
+    assert pulse.classical(max_latency_ns=500)(_plain).name == "_plain"
+    assert pulse.classical(_plain, max_latency_ns=500 * pulse.ns).name == "_plain"
+    assert classical.external(max_latency_ns=5)(_stub).name == "_stub"

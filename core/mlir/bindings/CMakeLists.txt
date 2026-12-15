@@ -1,14 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# STABLE_ABI takes effect only on CPython >= 3.12 with Python::SABIModule,
-# which is found when scikit-build-core builds a cp312-abi3 wheel.
-if(SKBUILD_SABI_VERSION AND NOT TARGET Python::SABIModule)
-  message(FATAL_ERROR
-    "scikit-build-core is tagging this wheel abi3 (Python ${SKBUILD_SABI_VERSION}), "
-    "but FindPython did not provide Development.SABIModule, so the extension "
-    "would not be built against the stable ABI.")
-endif()
 # Off by default: on a free-threaded interpreter the module then re-enables
 # the GIL when imported. The free-threaded CI job and pyproject.toml's
 # override for free-threaded wheels (cp314t) turn it on. A free-threaded
@@ -52,6 +44,8 @@ endif()
 nanobind_add_module(
   _cudaq_pulse_native
   NB_STATIC
+  # Takes effect only with Python::SABIModule, which no build finds now:
+  # the wheels are one per CPython, built against the full C API.
   STABLE_ABI
   ${_cudaq_pulse_free_threaded}
   ${_cudaq_pulse_nostrip}
@@ -77,10 +71,15 @@ nanobind_add_module(
   # and pulse-make-callees, which registers itself, and what calls makeCallee.
   $<TARGET_OBJECTS:CudaqPulseDefinitions>
   CalibrationDefinitions.cpp
+  # Last of all: cutting a program into windows (pulse-program-window), which
+  # only a program too long for its controller runs.
+  $<TARGET_OBJECTS:CudaqPulseProgramWindow>
   # Last too: what backends._drive_tones reads, and its variant for a
   # module that holds a coupling line (backends._coupling_pulses).
   DriveTones.cpp
   DriveTonesCoupled.cpp
+  # Last too: what backends._without_coupling_lines reads.
+  WithoutCouplingLines.cpp
 )
 
 # It derives from an LLVM class, whose type information an LLVM built
@@ -109,6 +108,7 @@ target_link_libraries(_cudaq_pulse_native PRIVATE
   MLIRBytecodeWriter
   MLIRSCFDialect
   MLIRUBDialect
+  MLIRComplexDialect
   MLIRTargetLLVMIRExport
   MLIRBuiltinToLLVMIRTranslation
   MLIRLLVMToLLVMIRTranslation
