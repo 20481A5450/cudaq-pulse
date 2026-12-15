@@ -3085,6 +3085,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
+  parameter refuses the qudits of an equal, separate quantum system.** Other
+  kernels already raised `QuantumSystemMismatchError` for them, as the
+  `quantum_system` option says. These accepted them, so a kernel with a
+  `list[float]` parameter pinned to a calibrated system and given the qudits
+  of its drifting copy simulated the calibrated values with no error.
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
