@@ -41,11 +41,13 @@ bool callsVerified() { return callVerified.load(std::memory_order_relaxed); }
 LogicalResult CallOp::verify() {
   callVerified.store(true, std::memory_order_relaxed);
   // A call takes lines, tones, measurements, links and numbers; qudits and
-  // other values do not cross into a function scheduled on its own.
+  // other values do not cross into a function scheduled on its own. A probe
+  // stays in its function: its acquisitions are anchored to the pulse.probe
+  // there.
   for (auto [index, arg] : llvm::enumerate(getArgs())) {
     Type type = arg.getType();
-    if (isTimedValueType(type) || type.isF64() || type.isInteger(64) ||
-        isa<WaveformType>(type))
+    if ((isTimedValueType(type) && !isa<ProbeType>(type)) || type.isF64() ||
+        type.isInteger(64) || isa<WaveformType>(type))
       continue;
     return emitOpError("argument ")
            << index << " is a " << type
