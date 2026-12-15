@@ -6625,8 +6625,9 @@ private:
                           llvm::ArrayRef<std::pair<int64_t, int64_t>> from,
                           bool latest) {
     for (auto [reader, time] : from) {
-      auto it = llvm::find_if(
-          into, [&](const auto &entry) { return entry.first == reader; });
+      auto it = llvm::find_if(into, [reader = reader](const auto &entry) {
+        return entry.first == reader;
+      });
       if (it == into.end())
         into.push_back({reader, time});
       else
@@ -8401,7 +8402,7 @@ private:
           lastPace.reset();
         } else if (!jump) {
           std::optional<RoundPace> pace;
-          if (bounded && llvm::ArrayRef<int64_t>(waitEnds) == waitEndsBefore &&
+          if (bounded && waitEnds == waitEndsBefore &&
               heldFloors == heldFloorsBefore && heldEnds == heldEndsBefore)
             pace = paceOf(previous, carried, kinds, floors, floorsBefore, 1);
           if (pace && lastPace && pace->moves == lastPace->moves &&
@@ -8845,6 +8846,10 @@ private:
   /// What forwardIf and backwardIf read of a branch on every round, found
   /// once per branch.
   struct BranchFacts {
+    /// The measurements the condition reads, not through answers
+    /// (conditionMeasurements), whose readouts' waits by line hold the arms
+    /// (pushLineWaits); found only when a backend gave such waits.
+    llvm::SmallVector<mlir::Value, 2> measurements;
     /// The results whose times noteYieldTails notes.
     llvm::SmallVector<unsigned, 8> tails;
     /// The outcome store's entry of the condition, if it may have one
@@ -8864,6 +8869,8 @@ private:
     if (facts)
       return *facts;
     facts = std::make_unique<BranchFacts>();
+    if (resultWaits) [[unlikely]]
+      facts->measurements = conditionMeasurements(branch.getCondition(), false);
     for (auto [index, result] : llvm::enumerate(branch.getResults())) {
       mlir::Type type = result.getType();
       if (!mlir::isa<pulse::MeasurementType>(type) &&
