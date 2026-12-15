@@ -3085,6 +3085,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The `max_concurrent_drives` check counts each copy of a rolled loop
+  once.** Where nearby edges reached the same copies, it charged them
+  against its budget of 65536 once per edge, so nested rolled loops of
+  about 6,400 copies failed to compile with "would play more than 65536
+  copies of rolled loops one by one", at any limit.
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
