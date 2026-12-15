@@ -2102,6 +2102,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The shipped quantum systems are functions in a new namespace,
+  `pulse.systems`.** `pulse.systems.transmon_surface17(calibration=...)`,
+  `pulse.systems.transmon_lattice(qudit_count, topology="linear")`,
+  `pulse.systems.cat_chain(cat_count)` and
+  `pulse.systems.atom_array(atom_count, grid=False)` each build the system
+  that its name gives `pulse.quantum_system` (`"transmon_surface17"`,
+  `"transmon_lattice:N"` or `"transmon_lattice:N:ring"`, `"cat_chain:N"`,
+  `"atom_array:N"` or `"atom_array:N:grid"`), from the same code, and the two
+  are equal; `dir(pulse.systems)` lists them. `available_quantum_systems`,
+  `register_quantum_system` and `UnknownQuantumSystemError` moved there too.
+  `cudaq_pulse.quantum_systems` now holds only the parts systems are built
+  from: `transmon_surface17`, `transmon_lattice`, `available_quantum_systems`,
+  `register_quantum_system` and `UnknownQuantumSystemError` left it, as
+  `cat_chain` left `quantum_systems.cat` and `atom_array` left
+  `quantum_systems.neutral_atom`, with no aliases; reading one of them as an
+  attribute of its old module raises an `AttributeError` that names its place
+  in `pulse.systems` and its name form (a `from ... import` of it raises
+  Python's plain `ImportError`). `transmon_lattice` takes only the arguments its name
+  does: the keywords `base_frequency_hz`, `frequency_range_hz`,
+  `anharmonicity_hz`, `coupling_strength_hz`, `t1_us` and `t2_star_us` are
+  gone (build a lattice of other values with
+  `pulse.quantum_system(name=..., qudits=...)` or `qs.replace(...)`), and
+  `atom_array` takes `grid=True` where it took `topology="grid"`. Importing
+  `cudaq_pulse` loads `pulse.systems` only when it is first used, and the cat
+  and neutral-atom modules only when `cat_chain` or `atom_array` is first
+  called.
 - **An error from your own code reads short: its traceback shows your lines
   only.** An error that is not a `PulseError` keeps its whole traceback, as
   does an `InternalError` (a bug); a `PulseError` keeps your lines. One that

@@ -180,7 +180,7 @@ Quantum systems
 
 .. autoexception:: cudaq_pulse.QuantumSystemMismatchError
 
-.. autoexception:: cudaq_pulse.quantum_systems.UnknownQuantumSystemError
+.. autoexception:: cudaq_pulse.systems.UnknownQuantumSystemError
 
 GPU simulation
 --------------

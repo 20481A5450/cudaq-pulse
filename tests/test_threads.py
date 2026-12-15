@@ -892,11 +892,11 @@ def test_registering_targets_while_others_resolve(monkeypatch):
             if i % 2:
                 _registry.register_quantum_system(f"stress_{i}_{round}", lambda arg: None)
             else:
-                assert "transmon_lattice" in pulse.quantum_systems.available_quantum_systems()
+                assert "transmon_lattice" in pulse.systems.available_quantum_systems()
                 assert _registry.make_quantum_system("transmon_lattice:2").qudit_count == 2
 
     _together(8, work)
-    names = pulse.quantum_systems.available_quantum_systems()
+    names = pulse.systems.available_quantum_systems()
     assert all(f"stress_{i}_{r}" in names for i in (1, 3, 5, 7) for r in range(200))
 
 

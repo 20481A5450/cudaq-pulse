@@ -176,7 +176,7 @@ def test_a_pulse_error_the_caller_s_factory_raises_keeps_the_caller_s_lines():
     def refusing_factory(argument):
         raise pulse.InvalidValueError("my factory refuses " + str(argument))
 
-    pulse.quantum_systems.register_quantum_system("refusing_factory_tb", refusing_factory)
+    pulse.systems.register_quantum_system("refusing_factory_tb", refusing_factory)
     with pytest.raises(pulse.InvalidValueError) as caught:
         pulse.quantum_system("refusing_factory_tb:3")
     names = []
