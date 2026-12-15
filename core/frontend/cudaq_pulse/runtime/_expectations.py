@@ -55,6 +55,7 @@ from .simulate import (
     Branch,
     Measurement,
     SimulationResult,
+    _arm_default_step,
     _columns,
     _CpuBackend,
     _initial_state,
@@ -318,6 +319,7 @@ def _simulated(
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
     engine = _CpuBackend(module, dims, dt_ns, base, compiled._lock, arguments)
+    _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns)
     state = engine.prepare(state)
 
     operators = operators_of(spec, {})
