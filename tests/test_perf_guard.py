@@ -2935,7 +2935,7 @@ def test_a_function_that_calls_many_functions_loads_in_linear_time():
     # uses of every function in one walk before it takes them out: a lookup
     # or a walk of the module for each call or function takes the square of
     # the functions, 64 times the time for 8 times the functions.
-    from cudaq_pulse.quantum_systems import transmon_lattice
+    from cudaq_pulse.systems import transmon_lattice
 
     qudit = transmon_lattice(1).qudits[0]
 
