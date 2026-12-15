@@ -2527,7 +2527,10 @@ struct ControllerWalk : ControllerExpressions {
     };
     // Each change held back in `round + 1` against the same change, as
     // often before it, in `round`.
-    for (const auto &[op, pair] : heldBackByOp(mark, depth, round, true)) {
+    // Not a structured binding: clang 14 cannot capture one in the
+    // lambdas below.
+    for (const auto &entry : heldBackByOp(mark, depth, round, true)) {
+      const HeldPair &pair = entry.second;
       // Held back in `round` alone, in a round of the loops inside: from the
       // next on it is not.
       if (llvm::any_of(pair.one, [&](const HeldBack *one) {

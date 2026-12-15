@@ -5154,7 +5154,10 @@ struct ControllerEventWalk : ControllerExpressions {
     };
     // Each change held back in base + 2 against the same change, as often
     // before it, in base + 1.
-    for (const auto &[op, pair] : heldBackByOp(mark, depth, base)) {
+    // Not a structured binding: clang 14 cannot capture one in the
+    // lambdas below.
+    for (const auto &entry : heldBackByOp(mark, depth, base)) {
+      const HeldPair &pair = entry.second;
       // Held back in base + 1 alone, in an iteration of the loops inside:
       // from base + 2 on it is not.
       if (llvm::any_of(pair.one, [&](const HeldBack *one) {
