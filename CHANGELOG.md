@@ -3094,6 +3094,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   taken as an amplitude of 1.0, while `bind()` refuses a `bool`. A `bool` or
   a NumPy bool is now an `InvalidTypeError` naming the argument, as a `str`
   is.
+- **Calling a `cudaq_pulse.compile()` result in a kernel names the kernel to
+  call.** The tracer inlined `CompiledKernel.__call__` and the library code
+  under it, and failed with an error from that code: that the call had no
+  qudit handles, or, for a pinned compile, that `try` statements are not
+  supported. It is now a `CompilationError` at the call that says to call
+  the kernel itself.
 
 - **A compiled kernel is retraced when a global it read changes from `0.0`
   to `-0.0`.** Its call guard compared values with `==`, and `0.0 == -0.0`,
