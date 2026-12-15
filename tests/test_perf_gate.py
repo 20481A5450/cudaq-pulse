@@ -2996,3 +2996,70 @@ def test_a_planted_cost_fails_though_one_run_s_listed_functions_moved_up():
     once = row([statistics.median(runs)])
     gate.judge_row(once, [gate.address_keyed_judgement(trees[0]["case"], base)])
     assert once.verdict == "address-keyed"
+
+
+def test_a_base_measured_beside_the_gate_stands_in_only_for_the_same_base_and_host(
+    tmp_path, monkeypatch
+):
+    """The perf-gate-base job's base (--base-only) is used in place of one
+    measured in the gate's job only when it is the same commit, judged the
+    same way, from as many starting states, on a host of the same
+    environment, kernel and CPU; otherwise the gate measures it itself."""
+    monkeypatch.setattr(gate, "_git", lambda *args: "abc123\n")
+    environment = {"python": "3.12.15", gate.VISIBLE_CPUS: 4}
+    beside = tmp_path / "beside"
+
+    def record(**changes):
+        data = {
+            "commit": "abc123",
+            "host": gate.host_key(environment),
+            "processes": 2,
+            "kind": "native-base",
+            "scope": "the change touches measured code: x.cpp",
+            "why": "",
+            "counts": {"compile_bell": [1000.0, {"bytecodes": 5}]},
+            **changes,
+        }
+        beside.mkdir(exist_ok=True)
+        (beside / gate.BASE_RECORD).write_text(json.dumps(data))
+        for k in range(2):
+            (beside / "dumps" / "native-base" / f"run{k}").mkdir(parents=True, exist_ok=True)
+
+    def measured(dumps):
+        return gate.measured_beside(
+            beside,
+            None,
+            "native-base",
+            "abc",
+            "the change touches measured code: x.cpp",
+            environment,
+            2,
+            dumps,
+        )
+
+    record()
+    counts, why = measured(tmp_path / "dumps0")
+    assert why == "" and counts == {"compile_bell": (1000.0, {"bytecodes": 5})}
+    assert gate.run_dirs(tmp_path / "dumps0" / "native-base") != []
+    for k, changes in enumerate(
+        [
+            {"commit": "def456"},
+            {"why": "the base could not be built"},
+            {"kind": "base"},
+            {"scope": "the change touches measured code: y.cpp"},
+            {"processes": 3},
+            {"host": {**gate.host_key(environment), "kernel": "another"}},
+            {"host": {**gate.host_key(environment), gate.VISIBLE_CPUS: 8}},
+        ],
+        start=1,
+    ):
+        record(**changes)
+        counts, why = measured(tmp_path / f"dumps{k}")
+        assert counts is None and why.startswith("the base measured beside"), changes
+    # No record, or a fetch that failed: measured here.
+    assert gate.measured_beside(None, None, "base", "abc", "", environment, 2, tmp_path)[0] is None
+    record()
+    fetched = gate.measured_beside(
+        beside, "exit 3", "native-base", "abc", "", environment, 2, tmp_path / "fetched"
+    )
+    assert fetched[0] is None and "not fetched" in fetched[1]
