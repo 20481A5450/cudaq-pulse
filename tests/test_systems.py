@@ -41,7 +41,7 @@ def test_the_shipped_systems_are_in_systems_and_not_in_quantum_systems():
     assert SHIPPED <= set(pulse.systems.available_quantum_systems())
     assert not (SHIPPED | REGISTRY) & set(dir(pulse.quantum_systems))
     assert not (SHIPPED | REGISTRY) & set(pulse.quantum_systems.__all__)
-    for name in SHIPPED:
+    for name in ("transmon_lattice", "transmon_surface17"):
         use = f"pulse.systems.{name}("
         with pytest.raises(AttributeError) as caught:
             getattr(pulse.quantum_systems, name)
@@ -52,6 +52,13 @@ def test_the_shipped_systems_are_in_systems_and_not_in_quantum_systems():
             getattr(pulse.quantum_systems, name)
     with pytest.raises(AttributeError, match=r"has no attribute 'no_such_name'$"):
         pulse.quantum_systems.no_such_name  # noqa: B018
+    from cudaq_pulse.quantum_systems import cat, neutral_atom
+
+    for module, name in ((cat, "cat_chain"), (neutral_atom, "atom_array")):
+        with pytest.raises(AttributeError, match=rf"use pulse\.systems\.{name}\(N\)"):
+            getattr(module, name)
+        with pytest.raises(AttributeError, match=r"has no attribute 'no_such_name'$"):
+            module.no_such_name  # noqa: B018
 
 
 def test_the_function_arguments_are_checked_as_the_name_s_are():

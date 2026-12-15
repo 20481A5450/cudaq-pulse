@@ -2116,9 +2116,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   from: `transmon_surface17`, `transmon_lattice`, `available_quantum_systems`,
   `register_quantum_system` and `UnknownQuantumSystemError` left it, as
   `cat_chain` left `quantum_systems.cat` and `atom_array` left
-  `quantum_systems.neutral_atom`, with no aliases; looking one of them up
-  there raises an `AttributeError` that names its place in `pulse.systems`
-  and its name form. `transmon_lattice` takes only the arguments its name
+  `quantum_systems.neutral_atom`, with no aliases; reading one of them as an
+  attribute of its old module raises an `AttributeError` that names its place
+  in `pulse.systems` and its name form (a `from ... import` of it raises
+  Python's plain `ImportError`). `transmon_lattice` takes only the arguments its name
   does: the keywords `base_frequency_hz`, `frequency_range_hz`,
   `anharmonicity_hz`, `coupling_strength_hz`, `t1_us` and `t2_star_us` are
   gone (build a lattice of other values with

@@ -63,8 +63,6 @@ if not TYPE_CHECKING:
             'pulse.quantum_system("transmon_surface17")',
             "transmon_lattice": "pulse.systems.transmon_lattice(N) or "
             'pulse.quantum_system("transmon_lattice:N")',
-            "cat_chain": 'pulse.systems.cat_chain(N) or pulse.quantum_system("cat_chain:N")',
-            "atom_array": 'pulse.systems.atom_array(N) or pulse.quantum_system("atom_array:N")',
             "available_quantum_systems": "pulse.systems.available_quantum_systems()",
             "register_quantum_system": "pulse.systems.register_quantum_system(name, factory)",
             "UnknownQuantumSystemError": "pulse.systems.UnknownQuantumSystemError",
