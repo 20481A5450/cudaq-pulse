@@ -30,7 +30,6 @@ from cudaq_pulse.controller import (
     WaveformMemoryScope,
 )
 from cudaq_pulse.ops import Waveform
-from cudaq_pulse.runtime._expectations import CodeState
 from cudaq_pulse.quantum_systems import (
     Coupling,
     DispersiveReadout,
@@ -49,6 +48,7 @@ from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain, pump_fill
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS, transmon_surface17_flux_cz
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
+from cudaq_pulse.runtime._expectations import CodeState
 from cudaq_pulse.summary import summary
 
 wave = pulse.ops.gaussian(40, 0.1, 10.0)
