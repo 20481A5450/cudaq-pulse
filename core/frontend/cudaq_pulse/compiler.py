@@ -3295,7 +3295,7 @@ def compile[**P](
     quantum_system:
         Pin the compiled kernel to one quantum system: a call with handles of
         another raises ``QuantumSystemMismatchError``, and a call without handles
-        runs on it. A pinned kernel without static parameters is built now.
+        runs on it. A pinned kernel whose parameters are all ``float`` is built now.
     """
     from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 

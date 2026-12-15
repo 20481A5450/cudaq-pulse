@@ -3091,6 +3091,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A pinned compile of a kernel with a `Qudit` or `Register` parameter says
+  why `.schedule`, `.metrics` and `.mlir()` need a call.** It said the kernel
+  had no quantum system and to pin one with `compile(k, quantum_system=qs)`,
+  which the user had done. It now says the kernel is built for the qudits and
+  list lengths each call passes. The `CompiledKernel` and `compile` docstrings
+  say, as the compilation guide does, that only a pinned kernel whose
+  parameters are all `float` is built when it is compiled.
+
 - **The `max_concurrent_drives` check counts each copy of a rolled loop
   once.** Where nearby edges reached the same copies, it charged them
   against its budget of 65536 once per edge, so nested rolled loops of

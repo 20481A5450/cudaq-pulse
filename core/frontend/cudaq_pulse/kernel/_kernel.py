@@ -1044,8 +1044,8 @@ class CompiledKernel[**P]:
     ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed
     and returns what the kernel returns. It holds one specialization per
     quantum system and static argument values, built on first use and never
-    evicted. A kernel pinned to a quantum system and without static parameters is
-    built when it is compiled.
+    evicted. A kernel pinned to a quantum system whose parameters are all
+    ``float`` is built when it is compiled.
 
     It pickles as its kernel (by reference), options and quantum system, without
     its specializations, which compile again on first use where it is
@@ -1102,6 +1102,8 @@ class CompiledKernel[**P]:
         if general is None:
             if self.kernel._split[0]:
                 why = f"is specialized on {', '.join(self.kernel.static_parameters)}"
+            elif self.quantum_system is not None:
+                why = "is built for the qudits and list lengths each call passes"
             else:
                 why = (
                     "has no quantum system until it is called; pin one with compile(k, "
