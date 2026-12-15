@@ -262,10 +262,10 @@ What the simulator reads of each qudit and coupling of an
      - \-
      - A readout measures the photon number: one outcome per level.
 
-The example :example:`33_driven_oscillator_with_loss.py` drives a linear
+The example :example:`34_driven_oscillator_with_loss.py` drives a linear
 mode of 16 levels on resonance while it loses photons:
 
-.. literalinclude:: ../../examples/33_driven_oscillator_with_loss.py
+.. literalinclude:: ../../examples/34_driven_oscillator_with_loss.py
    :language: python
    :start-after: # [start oscillator]
    :end-before: # [end oscillator]
@@ -280,7 +280,7 @@ Drive and loss keep the vacuum a coherent state whose mean photon number is
 populations are a Poisson distribution of that mean. The simulated final
 state's populations, from ``level_populations()``, are compared with both:
 
-.. literalinclude:: ../../examples/33_driven_oscillator_with_loss.py
+.. literalinclude:: ../../examples/34_driven_oscillator_with_loss.py
    :language: python
    :start-after: # [start drive with loss]
    :end-before: # [end drive with loss]
@@ -302,7 +302,7 @@ the density matrix, which has (levels)^2 entries for one qudit, and the
 product of every simulated qudit's levels, squared, for several. The same
 drive, cut off at more and more levels:
 
-.. literalinclude:: ../../examples/33_driven_oscillator_with_loss.py
+.. literalinclude:: ../../examples/34_driven_oscillator_with_loss.py
    :language: python
    :start-after: # [start levels]
    :end-before: # [end levels]

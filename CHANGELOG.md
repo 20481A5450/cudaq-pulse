@@ -2102,6 +2102,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The driven oscillator example has its own number, 34.** Two examples
+  were numbered 33, so "example 33" could mean either. The driven
+  oscillator is now `examples/34_driven_oscillator_with_loss.py`, with the
+  same content; the examples page, `examples/README.md` and the API
+  reference name the new file (#952).
+
 - **`Link` and `Processor` print only what is not a default.** A `Link` with
   one field set printed all seven, and a `Processor` with two fields set
   printed all fifteen, again inside every `controller.usage(...)`. A `Link`
