@@ -10,6 +10,8 @@ and names ``pulse.quantum_system`` takes (``"cat_chain:3"``).
 
 from typing import TYPE_CHECKING
 
+from .._errors import _hide
+
 # Loaded with the package, as before the shipped systems moved to
 # cudaq_pulse.systems: the first transmon system built does not pay for it.
 from . import transmon  # noqa: F401
@@ -30,6 +32,9 @@ from .base import (
 )
 from .calibration import Calibration
 from .models import OscillatorModel, SimulationModel, TransmonModel
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = [
     "PhysicalQudit",

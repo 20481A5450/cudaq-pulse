@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ._errors import InvalidTypeError
+from ._errors import InvalidTypeError, _hide
 from .quantum_systems._registry import (
     UnknownQuantumSystemError,
     available_quantum_systems,
@@ -37,6 +37,9 @@ from .quantum_systems._registry import (
 if TYPE_CHECKING:
     from ._device import QuantumSystem
     from .quantum_systems.base import _Description
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = [
     "atom_array",

@@ -13,9 +13,12 @@ import math
 import numbers
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError
+from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError, _hide
 from .base import Readout, ResidualZZ, _Field, _finite
 from .models import OscillatorModel, SimulationModel
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .base import _Description

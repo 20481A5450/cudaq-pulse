@@ -4,7 +4,6 @@
 survives pickling."""
 
 import pickle
-import re
 import warnings
 
 import cudaq_pulse as pulse
@@ -283,8 +282,11 @@ def test_the_kernel_api_raises_pulse_errors_of_the_built_in_class(
 ):
     if cache_size_env is not None:
         monkeypatch.setenv("CUDAQ_PULSE_CACHE_SIZE", cache_size_env)
-    with pytest.raises(error, match=f"^{re.escape(message)}$"):
+    # The message alone: pytest's match reads the notes too, and an error
+    # that leaves a public call has one saying how to see every line.
+    with pytest.raises(error) as caught:
         call()
+    assert str(caught.value) == message
 
 
 # The modules that still raise built-in errors, and how many; every other
