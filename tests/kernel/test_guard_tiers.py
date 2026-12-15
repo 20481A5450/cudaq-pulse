@@ -1181,42 +1181,90 @@ class _Posing:
         return type(self.wrapped)
 
 
-def test_how_a_value_is_compared_is_not_kept_for_a_type_its_objects_pose_as():
-    # Compared as main compares them: by value when they pose as immutable.
-    assert _guard._equal_how(_Posing(0.0)) == _guard._EQUAL_VALUE
-    assert _guard._equal_how(_Posing([1.5])) == 0
-    assert _Posing not in _guard._HOW_OF_TYPE
+class _NoClass:
+    @property
+    def __class__(self):
+        raise AttributeError("no __class__")
 
 
-@pytest.mark.parametrize(
-    "value",
-    [
-        0,
-        1,
-        False,
-        0.0,
-        -0.0,
-        2.5,
-        0j,
-        1 + 0j,
-        "",
-        "a",
-        None,
-        range(0),
-        (0.0, "a"),
-        (1, (2, -0.0)),
-        frozenset({0, 1.5}),
-        (1, [2.0]),
-        _Spot(0.0, 1.0),
-        _Kind.A,
-        [0.0],
-        {},
-        object(),
-    ],
-)
-def test_how_a_value_is_compared_matches_whether_it_is_immutable_and_holds_a_zero(value):
-    expected = _guard._zero_how(value) if _guard._immutable(value) else 0
-    assert _guard._equal_how(value) == _guard._equal_how(value) == expected
+class _NoClassStr(str):
+    @property
+    def __class__(self):
+        raise AttributeError("no __class__")
+
+
+class _AlwaysInt(type):
+    def __eq__(cls, other):
+        return True
+
+    def __hash__(cls):
+        return hash(int)
+
+
+class _ByName(type):
+    def __eq__(cls, other):
+        return isinstance(other, type) and cls.__name__ == other.__name__
+
+    def __hash__(cls):
+        return hash(cls.__name__)
+
+
+class _EqOnly(type):
+    def __eq__(cls, other):
+        return cls is other
+
+
+class _ListAlwaysInt(list, metaclass=_AlwaysInt):
+    pass
+
+
+class _ListEqOnly(list, metaclass=_EqOnly):
+    pass
+
+
+_StrBox = _ByName("Box", (str,), {})
+_ListBox = _ByName("Box", (list,), {})
+
+
+def _guard_of(value):
+    ns = {"X": value}
+    exec("def reads():\n    return X\n", ns)
+    return _guard.build_guard(ns["reads"])
+
+
+@pytest.mark.parametrize("kind", ["hashes_as_int", "equal_by_name", "unhashable"])
+def test_a_class_whose_metaclass_compares_or_hashes_it_otherwise_is_guarded(kind):
+    # A metaclass's own == and hash are never asked which kind of value a
+    # class's instances are: a list subclass changed in place is a change.
+    if kind == "equal_by_name":
+        _guard_of(_StrBox("s")).check()  # a str subclass named the same, first
+    value = {"hashes_as_int": _ListAlwaysInt, "equal_by_name": _ListBox, "unhashable": _ListEqOnly}[
+        kind
+    ]([1.0])
+    guard = _guard_of(value)
+    assert _forms(guard) == (True, True, True)
+    value.append(2.0)
+    # (An unhashable class's instances are compared by identity, as on main.)
+    changed = kind == "unhashable"
+    assert _forms(guard) == (changed, changed, changed)
+
+
+@pytest.mark.parametrize("value", [_NoClassStr("a"), (_NoClass(),), _Posing(0.0)])
+def test_an_object_whose_class_raises_or_poses_is_guarded_as_on_main(value):
+    guard = _guard_of(value)
+    assert _forms(guard) == (True, True, True)
+
+
+def test_an_equal_value_of_the_other_sign_is_a_change_in_both_forms():
+    ns = {"X": 0.0, "Y": (1, 0.0)}
+    exec("def reads():\n    return X, Y\n", ns)
+    guard = _guard.build_guard(ns["reads"])
+    ns["X"], ns["Y"] = float("0.0"), (1, float("0.0"))  # equal, other objects
+    assert _forms(guard) == (True, True, True)
+    ns["X"] = -0.0
+    assert _forms(guard) == (False, False, False)
+    ns["X"], ns["Y"] = 0.0, (1, -0.0)
+    assert _forms(guard) == (False, False, False)
 
 
 def test_the_native_copy_of_containers_other_threads_change_holds():

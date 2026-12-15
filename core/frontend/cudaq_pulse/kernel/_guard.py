@@ -779,73 +779,23 @@ def _reads(code: types.CodeType) -> list[_Read]:
 # step's value.
 _GLOBAL, _OR_BUILTIN, _CELL, _ATTR, _ITEM = 0, 1, 2, 3, 4
 # How a step compares the value it reads with the one seen at trace time.
-# _EQUAL_SIGNED is _EQUAL_VALUE for a value that holds a zero, whose equal
-# values also have to have its signs of zero and types (_same_value);
-# _EQUAL_ZERO for a float zero, whose sign is compared in the step.
+# A plan compares an immutable value by _EQUAL_VALUE: an equal value that is
+# another object also has to have its signs of zero and types (_same_value).
+# The generated check splits that (_zero_how): _EQUAL_VALUE for a value that
+# holds no zero, _EQUAL_SIGNED for one that does, _EQUAL_ZERO for a float
+# zero, whose sign is compared in the step.
 _SAME_OBJECT, _EQUAL_VALUE, _EQUAL_METHOD, _EQUAL_SIGNED, _EQUAL_ZERO = 0, 1, 2, 3, 4
 
 
-# How a step compares a value of an exact builtin type, (when true, when
-# false): a plain value that is true holds no zero, one that is false (a
-# zero, an empty string) may; a mutable container, a class or a module is
-# not compared by value (0).
-_HOW_BY_TYPE: dict[type, tuple[int, int]] = {
-    int: (_EQUAL_VALUE, _EQUAL_SIGNED),
-    bool: (_EQUAL_VALUE, _EQUAL_SIGNED),
-    float: (_EQUAL_VALUE, _EQUAL_ZERO),
-    str: (_EQUAL_VALUE, _EQUAL_VALUE),
-    bytes: (_EQUAL_VALUE, _EQUAL_VALUE),
-    types.NoneType: (_EQUAL_VALUE, _EQUAL_VALUE),
-    range: (_EQUAL_VALUE, _EQUAL_VALUE),
-    list: (0, 0),
-    dict: (0, 0),
-    set: (0, 0),
-    bytearray: (0, 0),
-    type: (0, 0),
-    types.ModuleType: (0, 0),
-}
-# How a step compares any value of a type whose values are all compared
-# alike (not a number, tuple or frozenset type), found once (_find_how).
-_HOW_OF_TYPE: dict[type, int] = {}
-
-
-# How a step compares *value* when it is immutable (_immutable), else 0.
-def _equal_how(value: Any) -> int:
-    kind = type(value)
-    if kind in _HOW_BY_TYPE:
-        return _HOW_BY_TYPE[kind][not value]
-    if kind in _HOW_OF_TYPE:
-        return _HOW_OF_TYPE[kind]
-    return _find_how(value, kind)
-
-
-def _find_how(value: Any, kind: type) -> int:
-    if kind is not value.__class__:
-        # It poses as another type (isinstance asks its __class__), which
-        # may differ from one such object to another: compared by value.
-        return _EQUAL_VALUE if _immutable(value) else 0
-    if isinstance(value, _IMMUTABLE):
-        if isinstance(value, (int, float, complex)):
-            return _zero_how(value)
-        how = _EQUAL_VALUE
-    elif isinstance(value, (tuple, frozenset)):
-        how = _EQUAL_VALUE
-        for member in value:
-            member_how = _equal_how(member)
-            if not member_how:
-                return 0
-            if member_how != _EQUAL_VALUE:
-                how = _EQUAL_SIGNED
-        return how
-    else:
-        how = 0
-    if len(_HOW_OF_TYPE) < 1024:
-        _HOW_OF_TYPE[kind] = how
-    return how
-
-
+# How the generated check compares the immutable *value* that a step
+# compares by value: found once, as the check is generated, not each time a
+# guard is built. A value whose zeros cannot be told (one that poses as a
+# number) is compared by value only, as before signs of zero were.
 def _zero_how(value: Any) -> int:
-    if not _holds_zero(value):
+    try:
+        if not _holds_zero(value):
+            return _EQUAL_VALUE
+    except Exception:
         return _EQUAL_VALUE
     return _EQUAL_ZERO if type(value) is float else _EQUAL_SIGNED
 
@@ -908,16 +858,7 @@ def _closures(
                     if how == _SAME_OBJECT:
                         return False
                     if how == _EQUAL_VALUE:
-                        if value.__class__ is not expected.__class__ or value != expected:
-                            return False
-                    elif how == _EQUAL_ZERO:
-                        if (
-                            value.__class__ is not float
-                            or value != expected
-                            or math.copysign(1.0, value) != math.copysign(1.0, expected)
-                        ):
-                            return False
-                    elif how == _EQUAL_SIGNED:
+                        # (Equal and of its type, it also has its signs of zero.)
                         if (
                             value.__class__ is not expected.__class__
                             or value != expected
@@ -971,6 +912,8 @@ def _source(plan: tuple[tuple[Any, ...], ...]) -> tuple[str, list[Any]]:
         var = f"r{register}" if register >= 0 else "v"
         take(f"_e{k}", expected)
         lines.append(f"{var} = {expr}")
+        if how == _EQUAL_VALUE:
+            how = _zero_how(expected)
         if how == _EQUAL_VALUE:
             lines.append(
                 f"if {var} is not _e{k} and ({var}.__class__ is not _e{k}.__class__"
@@ -1204,10 +1147,8 @@ def pin_arguments(
 
     def whole(value: Any, source: int, a: Any, b: Any, depth: int) -> None:
         nonlocal registers
-        kind = type(value)
-        how = _HOW_BY_TYPE[kind][not value] if kind in _HOW_BY_TYPE else _equal_how(value)
-        if how:
-            plan.append((source, a, b, -1, how, value, None))
+        if _immutable(value):
+            plan.append((source, a, b, -1, _EQUAL_VALUE, value, None))
             return
         if isinstance(value, (types.MethodType, types.BuiltinMethodType)):
             plan.append((source, a, b, -1, _EQUAL_METHOD, value, None))
@@ -1444,10 +1385,8 @@ def build_guard(
         unbound_in = None
         register, source, a, b, value, item = line
         kept = register if register in parents else -1
-        kind = type(value)  # (_equal_how's first step, written out)
-        how = _HOW_BY_TYPE[kind][not value] if kind in _HOW_BY_TYPE else _equal_how(value)
-        if how:
-            plan.append((source, a, b, kept, how, value, None))
+        if _immutable(value):
+            plan.append((source, a, b, kept, _EQUAL_VALUE, value, None))
         elif isinstance(value, (types.MethodType, types.BuiltinMethodType)):
             # A bound method is made anew on every attribute read; two are
             # equal when they bind the same function to the same object.
