@@ -1990,6 +1990,9 @@ def measure_base_only(
         "commit": sha,
         "host": host_key(environment),
         "processes": processes,
+        # Whether its Callgrind runs had address randomization off, as the
+        # gate's own must for a base to stand in for one measured there.
+        "no_aslr": bool(_no_aslr()),
         "kind": None,
         "scope": "",
         "why": "",
@@ -2041,14 +2044,17 @@ def measured_beside(
     environment: dict[str, Any],
     processes: int,
     dumps: Path,
+    *,
+    no_aslr: bool,
 ) -> tuple[dict[str, tuple[float, dict[str, float] | None]] | None, str]:
     """The base the perf-gate-base job measured (--base-only) while this job
     measured the tree, its runs' dumps copied to *dumps* / *kind*: each
     case's count and Python work; or None and why it does not stand for a
     base measured here, which is then measured here. It stands for one
     only when it is the same base commit, judged the same way (*kind*,
-    *scope*), from as many starting states, on a host with the same
-    environment, kernel and CPU (host_key)."""
+    *scope*), from as many starting states, with address randomization off
+    as in this job's runs (*no_aslr*) or on as in them, on a host with the
+    same environment, kernel and CPU (host_key)."""
     if directory is None:
         return None, "no base measured beside this job"
     if fetch:
@@ -2076,6 +2082,8 @@ def measured_beside(
         if record.get("kind") != kind or record.get("scope") != scope
         else f"its host differs ({', '.join(differ)})"
         if differ
+        else "its address randomization differs from this job's"
+        if record.get("no_aslr") is not no_aslr
         else "it ran from other starting states"
         if record.get("processes") != processes or len(run_dirs(runs)) != processes
         else ""
@@ -2488,9 +2496,10 @@ base comparison:
   measures the tree, as the gate would measure it here; the gate takes it
   (--base-measured DIR, --fetch-base COMMAND) only when a row needs its
   base, and only when it is the same commit, judged the same way, from
-  as many starting states, on a host with the same environment, kernel
-  and CPU model and flags (measured_beside); otherwise it measures the
-  base here. Either way the base's dumps are where they would be.
+  as many starting states, with address randomization as off (or on) as
+  in its own runs, on a host with the same environment, kernel and CPU
+  model and flags (measured_beside); otherwise it measures the base
+  here. Either way the base's dumps are where they would be.
 
 native base comparison:
   A change to native code moves the build's layout too, and its base's
@@ -2763,6 +2772,7 @@ def main() -> int:
                             environment,
                             args.processes,
                             dumps,
+                            no_aslr=no_aslr,
                         )
                         if beside:
                             print(beside)
@@ -2798,6 +2808,7 @@ def main() -> int:
                                 environment,
                                 args.processes,
                                 dumps,
+                                no_aslr=no_aslr,
                             )
                             if counts is not None:
                                 calls = calls_by_run(dumps / "native-base")
