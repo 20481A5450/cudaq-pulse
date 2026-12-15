@@ -127,7 +127,10 @@ fails instead of skipping), `physics` (everything in `tests/physics`),
 that spend seconds in native code or child processes, which the sanitizers'
 Python sweep leaves out). `tests/conftest.py`
 sets `CUDAQ_PULSE_QUANTUM_SYSTEM=ladder:8192` for the whole session, and
-`CUDAQ_PULSE_VERIFY=1` unless it is set already. Tests run with
+`CUDAQ_PULSE_VERIFY=1` unless it is set already, and
+`CUDAQ_PULSE_TRACEBACK=full` unless it is set already, so that a failing
+test shows cudaq-pulse's own lines; the tests of the short tracebacks
+unset it. Tests run with
 the default unroll threshold; a test of a rolled loop of a few iterations
 passes `unroll_threshold=` to `pulse.compile` or `@pulse.kernel`.
 

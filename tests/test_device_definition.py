@@ -324,8 +324,9 @@ _EXAMPLES = "e.g. transmon_lattice:4 or transmon_lattice:4:ring"
 )
 def test_a_lattice_name_without_a_valid_qudit_count_says_what_it_got(spec, message):
     whole = f"quantum system 'transmon_lattice' {message}"
-    with pytest.raises(pulse.InvalidValueError, match=f"^{re.escape(whole)}$"):
+    with pytest.raises(pulse.InvalidValueError) as caught:
         pulse.quantum_system(spec)
+    assert str(caught.value) == whole
 
 
 def test_a_lattice_spans_its_frequency_range():

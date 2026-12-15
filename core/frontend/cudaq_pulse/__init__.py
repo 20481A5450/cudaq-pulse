@@ -79,6 +79,11 @@ from .quantum_systems._registry import NoProcessQuantumSystemError as NoProcessQ
 # in their order. Freezing TransmonModel freezes its base OscillatorModel first.
 from . import _native, quantum_systems  # isort: skip
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 _native.freeze_type(quantum_systems.models.SimulationModel)
 _native.freeze_type(quantum_systems.models.TransmonModel)
 
