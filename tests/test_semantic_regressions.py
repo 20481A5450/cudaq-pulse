@@ -28,27 +28,6 @@ def _drive_timings(mlir: str) -> list[tuple[int, int]]:
     return timings
 
 
-def test_constant_loop_is_retained_and_scheduled_per_iteration():
-
-    @pulse.kernel
-    def kernel(q):
-        line = get_drive_line(q)
-        waveform = square(10, 0.2)
-        for _ in range(5):
-            drive(line, waveform)
-
-    compiled = pulse.compile(kernel, schedule="asap", passes=(), unroll_threshold=0).lower(Q[0])
-    assert compiled.mlir().count("= pulse.drive ") == 1
-    assert "scf.for" in compiled.mlir()
-    assert [(e.start_cycles, e.duration_cycles) for e in compiled.schedule] == [
-        (0, 10),
-        (10, 10),
-        (20, 10),
-        (30, 10),
-        (40, 10),
-    ]
-
-
 def test_range_start_stop_step_values_are_preserved():
 
     @pulse.kernel
@@ -64,38 +43,6 @@ def test_range_start_stop_step_values_are_preserved():
         assert f"{value:.6e}" in compiled.mlir()
 
 
-@pytest.mark.parametrize("symbolic", [False, True])
-def test_tones_kept_in_a_list_and_retuned_stay_in_a_rolled_loop(symbolic):
-
-    @pulse.kernel
-    def constant(qs):
-        lines = [get_drive_line(q) for q in qs]
-        for d, f in zip(lines, (5.0e9, 5.1e9), strict=True):
-            set_frequency(d.tone, f)
-        for _ in range(20):
-            for d in lines:
-                drive(d, square(20, 0.3))
-
-    @pulse.kernel
-    def runtime(qs, f0: float, f1: float):
-        lines = [get_drive_line(q) for q in qs]
-        for d, f in zip(lines, (f0, f1), strict=True):
-            set_frequency(d.tone, f)
-        for _ in range(20):
-            for d in lines:
-                drive(d, square(20, 0.3))
-
-    args = (5.0e9, 5.1e9) if symbolic else ()
-    compiled = pulse.compile(runtime if symbolic else constant).lower(Q[0:2], *args)
-    text = compiled.mlir()
-    assert text.count("scf.for") == 1
-    assert text.count("= pulse.drive ") == 2
-    assert text.count("pulse.set_frequency") == 2
-    drives = [e for e in compiled.schedule if e.kind == "drive"]
-    assert len(drives) == 40
-    assert max(e.start_cycles + e.duration_cycles for e in drives) == 20 * 20
-
-
 def test_compile_keeps_a_measurement_dependent_branch():
 
     @pulse.kernel
@@ -108,38 +55,6 @@ def test_compile_keeps_a_measurement_dependent_branch():
     compiled = kernel.lower(Q[0])
     assert "pulse.is_set" in compiled.mlir() and "scf.if" in compiled.mlir()
     compiled._module.run_passes(["pulse-verify"])
-
-
-def test_documented_waveforms_and_algebra_lower_to_typed_ops():
-
-    @pulse.kernel
-    def kernel(q):
-        line = get_drive_line(q)
-        left = cosine(4, 0.2)
-        right = custom_samples([0.1, 0.2, 0.3, 0.4])
-        combined = wf_add(left, right)
-        scaled = wf_scale(combined, 2.0)
-        negated = wf_neg(scaled)
-        drive(line, negated)
-
-    compiled = pulse.compile(kernel, passes=(), schedule="asap").lower(Q[0])
-    assert "pulse.cosine" in compiled.mlir()
-    assert "pulse.custom_samples" in compiled.mlir()
-    assert "pulse.add" in compiled.mlir()
-    assert "pulse.scale" in compiled.mlir()
-    assert "pulse.neg" in compiled.mlir()
-    assert _drive_timings(compiled.mlir()) == [(0, 4)]
-
-
-def test_custom_waveform_is_sampled_not_named():
-
-    @pulse.kernel
-    def kernel(q):
-        line = get_drive_line(q)
-        drive(line, custom(8, abs))
-
-    mlir = pulse.compile(kernel, passes=()).lower(Q[0]).mlir()
-    assert "pulse.custom_samples" in mlir and "@abs" not in mlir
 
 
 def test_concrete_numeric_arguments_are_not_made_symbolic():

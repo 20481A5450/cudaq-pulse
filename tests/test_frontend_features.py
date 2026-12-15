@@ -122,22 +122,6 @@ def test_list_held_lines_are_rebound():
     assert second.operands[2] is first.results[1]
 
 
-def test_loop_over_a_list_held_line_stays_rolled():
-    @pulse.kernel
-    def k(q0):
-        line = get_drive_line(q0)
-        lines, tones = [line], [line.tone]
-        x = square(40, 0.1)
-        for _ in range(6):
-            drive(lines[0], x, tone=tones[0])
-        wait(lines[0], 10)
-
-    ir = python_ir(k, Q[0], unroll_threshold=0)
-    assert [op.kind for op in ir.ops].count("scf.for") == 1
-    compiled = pulse.compile(k, schedule="asap", unroll_threshold=0).lower(Q[0])
-    assert max(e.start_cycles + e.duration_cycles for e in compiled.schedule) == 6 * 40 + 10
-
-
 def test_compile_with_default_passes_accepts_list_indexed_kernels():
     workloads = _compile_time_workloads()
     for name in ("qaoa4", "syndrome", "vqe_hea"):

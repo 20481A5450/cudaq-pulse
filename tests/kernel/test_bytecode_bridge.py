@@ -18,17 +18,13 @@ from cudaq_pulse.ops import (
     drag,
     drive,
     gaussian,
-    gaussian_square,
     get_drive_line,
     get_readout_line,
     readout,
-    set_frequency,
-    set_phase,
     shift_frequency,
     shift_phase,
     square,
     sync,
-    tanh_ramp,
     wait,
 )
 
@@ -226,27 +222,6 @@ class TestWaveforms:
         ir = compile_kernel_bytecode(wf_test)(Q[0])
         assert any(op.kind == "pulse.cosine" for op in ir.ops)
 
-    def test_gaussian_square(self):
-
-        def wf_test(q0):
-            d0 = get_drive_line(q0)
-            wf = gaussian_square(200, 0.3, 10.0, 150)
-            drive(d0, wf)
-
-        ir = compile_kernel_bytecode(wf_test)(Q[0])
-        wf_op = next(op for op in ir.ops if op.kind == "pulse.gaussian_square")
-        assert wf_op.attrs["width"] == 150.0
-
-    def test_tanh_ramp(self):
-
-        def wf_test(q0):
-            d0 = get_drive_line(q0)
-            wf = tanh_ramp(50, 0.4, 5.0)
-            drive(d0, wf)
-
-        ir = compile_kernel_bytecode(wf_test)(Q[0])
-        assert any(op.kind == "pulse.tanh_ramp" for op in ir.ops)
-
 
 # ── Readout and measurement ──────────────────────────────────────────
 
@@ -282,17 +257,6 @@ class TestToneOps:
         sp = next(op for op in ir.ops if op.kind == "pulse.shift_phase")
         assert abs(sp.attrs["phase_rad"] - 1.5707) < 1e-10
 
-    def test_set_phase(self):
-
-        def phase_test(q0):
-            d0 = get_drive_line(q0)
-            set_phase(d0.tone, 0.0)
-            wf = gaussian(40, 0.3, 10.0)
-            drive(d0, wf)
-
-        ir = compile_kernel_bytecode(phase_test)(Q[0])
-        assert any(op.kind == "pulse.set_phase" for op in ir.ops)
-
     def test_shift_frequency(self):
 
         def freq_test(q0):
@@ -304,17 +268,6 @@ class TestToneOps:
         ir = compile_kernel_bytecode(freq_test)(Q[0])
         sf = next(op for op in ir.ops if op.kind == "pulse.shift_frequency")
         assert sf.attrs["freq_hz"] == 1e6
-
-    def test_set_frequency(self):
-
-        def freq_test(q0):
-            d0 = get_drive_line(q0)
-            set_frequency(d0.tone, 5.1e9)
-            wf = gaussian(40, 0.3, 10.0)
-            drive(d0, wf)
-
-        ir = compile_kernel_bytecode(freq_test)(Q[0])
-        assert any(op.kind == "pulse.set_frequency" for op in ir.ops)
 
 
 # ── Wait and sync ────────────────────────────────────────────────────

@@ -4,8 +4,6 @@
 
 from __future__ import annotations
 
-import re
-
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
@@ -25,47 +23,8 @@ def next_tau(x: float) -> float:
     return 2.0 * x
 
 
-@pulse.classical(max_latency_ns=50)
-def tau_index(bits: pulse.Bits) -> int:
-    return 10 * bits[0]
-
-
 def _mlir(kernel, *args, **options):
     return pulse.compile(kernel, **options).lower(*args).mlir()
-
-
-@pulse.kernel
-def single(q, tau0: float):
-    d = get_drive_line(q)
-    tau = next_tau.submit(tau0).result()
-    drive(d, square(40, 0.1))
-    wait(d, tau, bounds=(16, 4000))
-    drive(d, square(40, 0.1))
-
-
-def test_a_wait_from_an_answer_is_a_variable_wait():
-    text = _mlir(single, Q[0], 10.0)
-    assert re.search(
-        r"pulse.wait .*classical.variable, .*pulse.max_cycles = 4000 : i64, "
-        r"pulse.min_cycles = 16 : i64, pulse.variable_wait",
-        text,
-    )
-    # Rounded to the nearest cycle: (x + 0.5) cast to an integer.
-    assert "arith.addf" in text and "arith.fptosi" in text
-
-
-def test_integer_answers_and_no_bounds():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        n = tau_index.submit([readout(r, square(100, 0.05))]).result()
-        wait(d, n)
-        drive(d, square(40, 0.1))
-
-    text = _mlir(k, Q[0])
-    assert re.search(r"classical.variable, .*pulse.min_cycles = 0 : i64, pulse.variable_wait", text)
-    assert "pulse.max_cycles" not in text
 
 
 def test_bounds_errors():

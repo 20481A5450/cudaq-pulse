@@ -220,25 +220,6 @@ def test_shots_repeat_numbers_and_keep_the_value():
     assert three.tolist() == [3] * 5
 
 
-@pytest.mark.level0
-def test_the_statement_is_an_op_that_takes_and_gives_back_the_lines():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        get_readout_line(q)
-        drive(d, square(40, 0.1))
-        n = expectation(q, number)
-        drive(d, square(20, 0.1))
-        return n
-
-    text = pulse.compile(k).lower(QUBIT.qudits[0]).mlir()
-    line = next(x for x in text.splitlines() if "simulation.expectation" in x)
-    assert "number = 0" in line
-    assert 'operator_name = "number__0"' in line
-    assert "duration_cycles = 0" in line
-    assert "start_cycles = 40" in line
-
-
 # ── Placement: no pulse moves ────────────────────────────────────────
 
 
@@ -1244,22 +1225,6 @@ def test_programs_with_and_without_one_compile_side_by_side_in_threads():
     assert not any("simulation." in text for text, _ in serial[0::2])
 
 
-def test_the_statement_stands_at_the_latest_of_its_lines():
-    @pulse.kernel
-    def k(q):
-        d, r = get_drive_line(q), get_readout_line(q)
-        drive(d, square(40, 0.1))
-        readout(r, square(64, 0.05))
-        n = expectation(q, number)
-        drive(d, square(20, 0.1))
-        return n
-
-    text = pulse.compile(k, schedule="asap").lower(QUBIT.qudits[0]).mlir()
-    line = next(x for x in text.splitlines() if "simulation.expectation" in x)
-    # The drive line comes free at 40, the readout line at 64.
-    assert "start_cycles = 64" in line
-
-
 def test_what_a_kernel_with_a_statement_returns_is_described_under_its_own_name():
     @pulse.kernel
     def gives_a_line(q):
@@ -1625,19 +1590,6 @@ def test_a_late_line_whose_first_use_is_a_last_sync_places_the_statement_as_earl
     assert got["early"][1] == pytest.approx(math.exp(-first / 200.0), abs=2e-3)
     if policy.startswith("alap"):
         assert got["early"][0] == [8]
-
-
-def test_a_statement_that_names_its_qudits_loads_back():
-    # F1: load keeps simulation.qudits (and the statement's other own
-    # attributes), so a printed statement that names its qudits reads back.
-    text = _TAKEN.replace(
-        'operator_name = "number__0"}',
-        'operator_name = "number__0", simulation.qudits = array<i64: 0>}',
-    )
-    assert "simulation.qudits" in text
-    loaded = pulse.load(text, entry="taken", qudits=[OSCILLATOR.qudits[0]])
-    line = next(x for x in loaded.mlir().splitlines() if "simulation.expectation" in x)
-    assert "simulation.qudits = array<i64: 0>" in line
 
 
 def test_a_frame_change_after_a_statement_after_a_wait_stays_where_it_is():

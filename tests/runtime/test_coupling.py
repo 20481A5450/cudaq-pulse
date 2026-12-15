@@ -600,12 +600,12 @@ def test_upstream_passes_keep_the_operator(passes):
     source = lowered._concrete().print()
     pipeline = MLIRPipeline()
     reference = pipeline.run_qop_to_cudm(pipeline.run_pulse_to_qop(source))
+    # That qop.evolve and one cudm.evolve are kept is checked in lit
+    # (test/Python/coupling_upstream_passes.py).
     qop = optimized(pipeline.run_pulse_to_qop(optimized(source)))
-    assert "qop.evolve" in qop
     text = pipeline.run_qop_to_cudm(qop)
     dims, times = (3, 3), [0.0, 3.3, 11.7, 19.9]
     expected = _at(list(_cudm_hamiltonian(reference, dims)), times)
     assert np.abs(expected).max() > 0.04
     found = _at(list(_cudm_hamiltonian(text, dims)), times)
     np.testing.assert_allclose(found, expected, atol=1e-12)
-    assert text.count("cudm.evolve") == reference.count("cudm.evolve") == 1

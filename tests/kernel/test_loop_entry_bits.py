@@ -27,6 +27,9 @@ what a kernel without such a bit runs.
 The other holder may be one that holds no reference to the name's value:
 the truth of a bool answer has the answer's id, and so has every other bit
 or negation made from that answer.
+
+That nothing stands for a bit in the program is checked on its text in
+``test/Python/loop_entry_bits.py``.
 """
 
 from __future__ import annotations
@@ -382,13 +385,6 @@ def test_a_second_name_nothing_reads_changes_no_program():
     two, _ = _SOURCES["an unused second holder"]
     assert _compiled(two, passes=()).mlir() == _compiled(one, passes=()).mlir()
     assert _compiled(two).mlir() == _compiled(one).mlir()
-
-
-@pytest.mark.parametrize("name", ["a second name", "both names rebound to two values", "a list"])
-def test_nothing_stands_for_a_bit_in_the_program(name):
-    # Without the passes, one of which removes an op nothing uses.
-    text = _compiled(_SOURCES[name][0], passes=(), unroll_threshold=0).mlir()
-    assert "ub.poison" not in text and "unrealized_conversion_cast" not in text
 
 
 # A body that binds a name to the bit it holds already, or exchanges two
