@@ -5949,20 +5949,30 @@ private:
                                  llvm::MutableArrayRef<int64_t> carried,
                                  llvm::MutableArrayRef<int64_t> bounds) {
     int64_t copies = sign * (last - k) - 1;
-    // A value closing on another one ahead of it, the way the pass runs,
-    // may be held back by it once it reaches it, and from then on keep
-    // that one's pace (a carried outcome due by a reader after the loop
+    // A carried outcome closing on another value ahead of it, the way the
+    // pass runs, may be held back by it once it reaches it, and from then
+    // on keep that one's pace (an outcome due by a reader after the loop
     // that the round's own reader catches up with, say). The jump stops
-    // short of the first round where two meet, which is then simulated,
-    // and the loop may jump again past it.
+    // short of the first round where the two meet, which is then
+    // simulated, and the loop may jump again past it. Two values neither
+    // of which carries an outcome, two lines say, hold nothing back: each
+    // keeps its own pace.
     bool shortOf = false;
+    // Per carried value: 0 not asked yet, 1 an outcome, 2 not.
+    llvm::SmallVector<uint8_t, 16> outcome(carried.size(), 0);
+    auto isOutcome = [&](size_t index) {
+      if (outcome[index] == 0)
+        outcome[index] =
+            carriesOutcome(loop, static_cast<unsigned>(index)) ? 1 : 2;
+      return outcome[index] == 1;
+    };
     for (auto [i, a] : llvm::enumerate(carried))
       for (auto [j, b] : llvm::enumerate(carried)) {
         if (i == j || a == kNever || b == kNever)
           continue;
         int64_t gap = sign * (b - a);
         int64_t closing = sign * (pace.moves[i] - pace.moves[j]);
-        if (gap <= 0 || closing <= 0)
+        if (gap <= 0 || closing <= 0 || (!isOutcome(i) && !isOutcome(j)))
           continue;
         if (int64_t before = gap / closing - 1; before < copies) {
           copies = before;
