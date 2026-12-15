@@ -283,8 +283,8 @@ def test_the_fingerprint_holds_the_whole_cz_calibration():
 
 
 def test_a_calibration_matches_a_pair_named_in_either_order():
-    from cudaq_pulse.quantum_systems import transmon_surface17
     from cudaq_pulse.quantum_systems.calibration import shipped_calibration
+    from cudaq_pulse.systems import transmon_surface17
 
     published = transmon_surface17(calibration=None)
     calibration = shipped_calibration("transmon_surface17")
@@ -418,7 +418,7 @@ def test_coupling_and_residual_zz_problems_come_in_one_error():
 
 
 def test_a_calibration_keeps_the_checks():
-    from cudaq_pulse.quantum_systems import transmon_surface17
+    from cudaq_pulse.systems import transmon_surface17
 
     target = transmon_surface17()
     assert all(c.get_calibration(pulse.gates.CZ) for c in target.couplings)

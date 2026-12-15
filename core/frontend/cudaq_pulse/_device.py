@@ -1513,8 +1513,9 @@ def quantum_system(
 
     ``quantum_system("transmon_surface17")`` is a registered quantum system, with
     every carrier in order (a name takes its argument after a colon, as in
-    ``"transmon_lattice:4"``); ``cudaq_pulse.quantum_systems.available_quantum_systems()``
-    lists the names. A string is always a name: ``QuantumSystem.load(path)`` reads
+    ``"transmon_lattice:4"``); ``pulse.systems.available_quantum_systems()``
+    lists the names, and ``pulse.systems`` has a function for each shipped
+    one. A string is always a name: ``QuantumSystem.load(path)`` reads
     a system file, and ``QuantumSystem.from_dict(data)`` its data. ``quantum_system()`` is
     the process quantum system, named by ``CUDAQ_PULSE_QUANTUM_SYSTEM`` (``python -m
     cudaq_pulse --quantum-system NAME`` sets it); without one it raises

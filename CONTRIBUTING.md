@@ -1064,7 +1064,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
 
 - **What is covered.** The public API is the names in the `__all__` of
   `cudaq_pulse` and of its documented submodules (`cudaq_pulse.ops`,
-  `cudaq_pulse.compiler`, `cudaq_pulse.quantum_systems`,
+  `cudaq_pulse.compiler`, `cudaq_pulse.systems`, `cudaq_pulse.quantum_systems`,
   `cudaq_pulse.quantum_systems.transmon_model`, `cudaq_pulse.runtime`,
   `cudaq_pulse.runtime.simulate`, `cudaq_pulse.viz`, `cudaq_pulse.controller`,
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,
