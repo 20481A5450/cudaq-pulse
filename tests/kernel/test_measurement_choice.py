@@ -692,6 +692,48 @@ def test_waveforms_made_from_a_choice_are_chosen_too():
     assert [e[3] for e in _events(k) if e[0] == "drive"] == [40, 60]
 
 
+def test_a_waveform_each_arm_names_is_chosen():
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        short = square(40, 0.1)
+        long = square(60, 0.2)
+        if m:
+            wf = short
+        else:
+            wf = long
+        drive(d, wf)
+        wait(d, 10)
+
+    @pulse.kernel
+    def reference(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        if m:
+            drive(d, square(40, 0.1))
+        else:
+            drive(d, square(60, 0.2))
+        wait(d, 10)
+
+    @pulse.kernel
+    def made_in_arms(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(100, 0.05))
+        if m:
+            wf = square(40, 0.1)
+        else:
+            wf = square(60, 0.2)
+        drive(d, wf)
+
+    assert _events(k) == _events(reference)
+    with pytest.raises(CompilationError, match="made inside an arm"):
+        _lower(made_in_arms)
+
+
 def test_times_chosen_in_the_arms_are_cycles_of_the_program_clock():
     # On the 2 GHz program clock, 20 ns and 30 ns are 40 and 60 cycles.
     @pulse.kernel

@@ -3127,6 +3127,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A measurement-conditioned `if` chooses between two waveforms its arms
+  name.** `if m: w = x` / `else: w = y`, then `drive(d, w)`, with `x` and
+  `y` made before the `if`, failed to compile with `RuntimeError: pulse
+  scheduling failed`. The drive now plays `x` or `y`, as one written in each
+  arm does. A waveform made inside an arm and played after the `if` is a
+  `CompilationError` that says to make it before the `if`.
+
 - **`not` of a measurement result compares with `==` and `!=`.**
   `(not s0) == (not s1)`, `(not s1) != (s0 or s1)` and `flag == (not s1)`
   failed to trace with "a measurement result is known only when the program
