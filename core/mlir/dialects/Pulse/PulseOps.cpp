@@ -375,14 +375,6 @@ void IsSetOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
   patterns.add<OutcomeNonzeroToIsSet>(ctx);
 }
 
-/// The types AnyTimedType admits: lines, tones, measurements, and the
-/// classical dialect's links and call handles.
-static bool isTimedValueType(Type type) {
-  return isa<DriveLineType, ReadoutLineType, MoveLineType, ToneType,
-             MeasurementType>(type) ||
-         type.getDialect().getNamespace() == "classical";
-}
-
 LogicalResult ScheduleBlockOp::verifyRegions() {
   // RegionBranchOpInterface checks that the operands match the block
   // arguments and the yielded values the results.

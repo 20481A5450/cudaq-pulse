@@ -3085,6 +3085,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.schedule_block` refuses a coupling line or a probe taken from
+  outside the block.** The verifier, `pulse.call` and `AnyTimedType` each
+  kept their own list of the timed types, and the lists disagreed: a
+  captured drive line was refused and a captured coupling line or probe was
+  not. They now share one `pulse::isTimedValueType` (#961).
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel

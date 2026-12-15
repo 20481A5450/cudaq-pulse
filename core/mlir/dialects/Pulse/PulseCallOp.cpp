@@ -29,14 +29,6 @@ using namespace mlir;
 
 namespace pulse {
 
-/// The types AnyTimedType admits: lines, tones, measurements, and the
-/// classical dialect's links and call handles.
-static bool isTimedValueType(Type type) {
-  return isa<DriveLineType, ReadoutLineType, MoveLineType, CouplingLineType,
-             ToneType, MeasurementType>(type) ||
-         type.getDialect().getNamespace() == "classical";
-}
-
 /// Set when a pulse.call is verified: the passes look for calls only in a
 /// process that has one (callsVerified). Every module the passes see is
 /// verified first (parsed, or loaded), and no code builds a pulse.call; code
