@@ -50,6 +50,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Threading.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 
 #include "llvm/ADT/SmallBitVector.h"
@@ -12250,6 +12251,230 @@ static bool carriesAnOutcome(mlir::scf::ForOp loop) {
   return false;
 }
 
+// ── Smallest form of the loops written ──────────────────────────────────
+//
+// Peeling writes rounds of a loop out before it until the rest repeat, and
+// a split can leave a loop of one round. Once the schedule is written, a
+// round written out just before a loop that repeats as the loop's rounds
+// do is taken back into the loop, and a loop of one round is written out:
+// the same ops start at the same times, in fewer ops.
+
+/// An op's properties without its start and periods, for comparing a
+/// round written out with the loop's body.
+static mlir::Attribute propertiesBesideTiming(mlir::Operation *op) {
+  auto dict = mlir::dyn_cast_or_null<mlir::DictionaryAttr>(
+      op->getPropertiesAsAttribute());
+  if (!dict)
+    return op->getPropertiesAsAttribute();
+  llvm::SmallVector<mlir::NamedAttribute> kept;
+  for (mlir::NamedAttribute entry : dict)
+    if (entry.getName() != "start_cycles" && entry.getName() != "period_cycles")
+      kept.push_back(entry);
+  return mlir::DictionaryAttr::get(op->getContext(), kept);
+}
+
+/// Take the round written out just before `loop` into it, where that round
+/// is the loop's body with the loop's arguments, each op one period of the
+/// loop earlier (any period, for a loop of one round), and nothing else
+/// reads what it makes. Only a body of ops without regions or readouts,
+/// that does not read the loop's index, is looked at. Whether it was.
+static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
+  if (!loop->getDiscardableAttrDictionary().empty() ||
+      !loop.getInductionVar().use_empty())
+    return false;
+  std::optional<int64_t> trips = pulse::constantTripCount(loop);
+  std::optional<int64_t> lb = pulse::constantIndex(loop.getLowerBound());
+  std::optional<int64_t> step = pulse::constantIndex(loop.getStep());
+  if (!trips || *trips < 1 || !lb || !step || *lb - *step < 0)
+    return false;
+  llvm::SmallVector<mlir::Operation *, 8> body;
+  for (mlir::Operation &op : loop.getBody()->without_terminator()) {
+    if (op.getNumRegions() > 0 || isReadoutOp(&op) ||
+        mlir::isa<mlir::arith::ConstantOp, pulse::ProbeOp>(op))
+      return false;
+    // A timed op of the pulse dialect (not a classical submission, whose
+    // order on its link is its own), or one without effects.
+    if (pulse::startCycles(&op) ? op.getName().getDialectNamespace() != "pulse"
+                                : !mlir::isMemoryEffectFree(&op))
+      return false;
+    body.push_back(&op);
+  }
+  if (body.empty())
+    return false;
+  // The ops written out before the loop, in order; constants between them
+  // (the bounds peeling left) are passed over.
+  llvm::SmallVector<mlir::Operation *, 8> round(body.size(), nullptr);
+  mlir::Operation *at = loop->getPrevNode();
+  for (size_t k = body.size(); k-- > 0;) {
+    while (at && mlir::isa<mlir::arith::ConstantOp>(at))
+      at = at->getPrevNode();
+    if (!at)
+      return false;
+    round[k] = at;
+    at = at->getPrevNode();
+  }
+  // What the round took for each of the loop's arguments, and for each
+  // value of the body the round's value.
+  unsigned n = loop.getNumRegionIterArgs();
+  llvm::SmallVector<mlir::Value, 8> took(n);
+  llvm::DenseMap<mlir::Value, mlir::Value> as;
+  auto argOf = [&](mlir::Value value) -> int {
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(value);
+    if (!arg || arg.getOwner() != loop.getBody() || arg.getArgNumber() == 0)
+      return -1;
+    return static_cast<int>(arg.getArgNumber() - 1);
+  };
+  for (auto [b, c] : llvm::zip(body, round)) {
+    if (b->getName() != c->getName() ||
+        b->getNumOperands() != c->getNumOperands() ||
+        !llvm::equal(b->getResultTypes(), c->getResultTypes()) ||
+        b->getDiscardableAttrDictionary() !=
+            c->getDiscardableAttrDictionary() ||
+        propertiesBesideTiming(b) != propertiesBesideTiming(c))
+      return false;
+    for (auto [bo, co] : llvm::zip(b->getOperands(), c->getOperands())) {
+      if (int arg = argOf(bo); arg >= 0) {
+        if (took[arg] && took[arg] != co)
+          return false;
+        took[arg] = co;
+      } else if (auto found = as.find(bo); found != as.end()) {
+        if (found->second != co)
+          return false;
+      } else if (bo != co) {
+        return false;
+      }
+    }
+    for (auto [br, cr] : llvm::zip(b->getResults(), c->getResults()))
+      as[br] = cr;
+  }
+  // The loop starts from what the round yields; a value the body hands on
+  // unread is what the loop starts from.
+  auto yield = loop.getBody()->getTerminator();
+  for (unsigned j = 0; j < n; ++j) {
+    mlir::Value y = yield->getOperand(j), expected;
+    if (int arg = argOf(y); arg >= 0) {
+      if (!took[arg]) {
+        if (static_cast<unsigned>(arg) != j)
+          return false;
+        took[arg] = loop.getInitArgs()[j];
+      }
+      expected = took[arg];
+    } else if (auto found = as.find(y); found != as.end()) {
+      expected = found->second;
+    } else {
+      expected = y;
+    }
+    if (loop.getInitArgs()[j] != expected)
+      return false;
+  }
+  if (llvm::any_of(took, [](mlir::Value v) { return !v; }))
+    return false;
+  // Nothing else reads what the round makes.
+  llvm::SmallPtrSet<mlir::Operation *, 8> inRound(round.begin(), round.end());
+  for (mlir::Operation *c : round)
+    for (mlir::OpOperand &use : c->getUses())
+      if (!inRound.contains(use.getOwner()) && use.getOwner() != loop)
+        return false;
+  // Each op one period earlier: the loop's, or for one round any.
+  llvm::SmallVector<std::pair<int64_t, int64_t>, 8> moved(body.size());
+  for (auto [k, pair] : llvm::enumerate(llvm::zip(body, round))) {
+    auto [b, c] = pair;
+    std::optional<int64_t> sb = pulse::startCycles(b);
+    if (!sb)
+      continue;
+    std::optional<int64_t> sc = pulse::startCycles(c);
+    llvm::ArrayRef<int64_t> pb = pulse::periodCycles(b);
+    llvm::ArrayRef<int64_t> pc = pulse::periodCycles(c);
+    if (!sc || pb.size() != level + 1 || pc.size() != level ||
+        pb.take_front(level) != pc)
+      return false;
+    int64_t apart = *sb - *sc;
+    if (*trips > 1 ? apart != pb[level] : apart <= 0)
+      return false;
+    moved[k] = {*sc, apart};
+  }
+  for (auto [k, b] : llvm::enumerate(body)) {
+    if (!pulse::startCycles(b))
+      continue;
+    pulse::setStartCycles(b, moved[k].first);
+    llvm::SmallVector<int64_t, 4> periods(pulse::periodCycles(b));
+    periods[level] = moved[k].second;
+    pulse::setPeriodCycles(b, periods);
+  }
+  mlir::OpBuilder builder(loop);
+  loop.getInitArgsMutable().assign(took);
+  mlir::Value from = loop.getLowerBound();
+  loop.setLowerBound(indexConstant(builder, loop.getLoc(), *lb - *step));
+  for (mlir::Operation *c : llvm::reverse(round))
+    c->erase();
+  if (auto constant = from.getDefiningOp<mlir::arith::ConstantOp>();
+      constant && constant->use_empty())
+    constant->erase();
+  return true;
+}
+
+/// Write out `loop`, a loop of one round, in place, its ops keeping their
+/// starts without the loop's period.
+static void writeOutOneRound(mlir::scf::ForOp loop, size_t level) {
+  mlir::Operation *before = loop->getPrevNode();
+  mlir::Operation *after = loop->getNextNode();
+  mlir::Block *block = loop->getBlock();
+  llvm::SmallVector<mlir::Value, 3> bounds{
+      loop.getLowerBound(), loop.getUpperBound(), loop.getStep()};
+  peelFront(loop);
+  for (mlir::Operation *op = before ? before->getNextNode() : &block->front();
+       op && op != after;) {
+    mlir::Operation *next = op->getNextNode();
+    op->walk([&](mlir::Operation *inner) {
+      if (!pulse::startCycles(inner))
+        return;
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(inner);
+      if (periods.size() <= level)
+        return;
+      llvm::SmallVector<int64_t, 4> kept(periods);
+      kept.erase(kept.begin() + static_cast<std::ptrdiff_t>(level));
+      pulse::setPeriodCycles(inner, kept);
+    });
+    if (mlir::isa<mlir::arith::ConstantOp>(op) && op->use_empty())
+      op->erase();
+    op = next;
+  }
+  for (mlir::Value bound : bounds)
+    if (auto constant = bound.getDefiningOp<mlir::arith::ConstantOp>();
+        constant && constant->use_empty())
+      constant->erase();
+}
+
+/// The smallest form of the loops of `region` once its schedule is
+/// written: rounds written out before a loop that repeat as its rounds do
+/// are taken back into it, and a loop of one round is written out.
+static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
+  llvm::SmallVector<mlir::scf::ForOp, 8> loops;
+  region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+    if (mlir::isa<pulse::ScheduleBlockOp>(op))
+      return mlir::WalkResult::skip();
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+      loops.push_back(loop);
+    return mlir::WalkResult::advance();
+  });
+  // Inner loops first: taking rounds back changes the body around them.
+  for (mlir::scf::ForOp loop : llvm::reverse(loops)) {
+    if (!loop->getPrevNode() && pulse::constantTripCount(loop) != 1)
+      continue;
+    size_t level = pulse::enclosingLoops(loop, root).size();
+    while (loop->getPrevNode() && takeRoundBack(loop, level)) {
+    }
+    if (pulse::constantTripCount(loop) == 1 &&
+        loop->getDiscardableAttrDictionary().empty() &&
+        llvm::all_of(loop.getBody()->without_terminator(),
+                     [&](mlir::Operation &op) {
+                       return !pulse::startCycles(&op) ||
+                              pulse::periodCycles(&op).size() == level + 1;
+                     }))
+      writeOutOneRound(loop, level);
+  }
+}
+
 template <bool Gridded, bool Stated>
 static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
@@ -12702,6 +12927,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     }
   }
 
+  smallestLoops(region, root);
   return mlir::success();
 }
 
