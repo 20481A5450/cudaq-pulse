@@ -423,15 +423,15 @@ class _NotMeasurement(_UndecidableComparisons):
             fix="use it directly as an if condition",
         )
 
-    def __eq__(self, other: object) -> UndecidableComparison:  # type: ignore[override]
-        from ._conditions import negated
+    def __eq__(self, other: object) -> Any:
+        from ._conditions import not_compared
 
-        return UndecidableComparison(negated(self), "==", other)
+        return not_compared(self, "==", other)
 
-    def __ne__(self, other: object) -> UndecidableComparison:  # type: ignore[override]
-        from ._conditions import negated
+    def __ne__(self, other: object) -> Any:
+        from ._conditions import not_compared
 
-        return UndecidableComparison(negated(self), "!=", other)
+        return not_compared(self, "!=", other)
 
     def __repr__(self) -> str:
         return f"(not {self.value!r})"
@@ -3788,6 +3788,10 @@ class PulseIREmitter:
                     or _uses_pulse_ops(call, owner=callable_val, strict=True)
                 )
             ):
+                if call.__module__ == "cudaq_pulse.kernel._kernel":
+                    from ._emit_errors import compiled_kernel_call
+
+                    raise compiled_kernel_call(callable_val)
                 if self._dict_items is not None:
                     self._dict_items.setdefault(call, call)
                 self._inline_helper(call, [callable_val, *call_args], kwargs)
