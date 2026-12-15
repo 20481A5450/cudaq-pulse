@@ -2102,6 +2102,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The driven oscillator example has its own number, 34.** Two examples
+  were numbered 33, so "example 33" could mean either. The driven
+  oscillator is now `examples/34_driven_oscillator_with_loss.py`, with the
+  same content; the examples page, `examples/README.md` and the API
+  reference name the new file (#952).
+
 - **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
   They replace the one abi3 wheel per platform, so the extension is built
   against the full C API and reads lists and tuples in place, which a
@@ -3088,6 +3094,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   sets and what its default is, and the description of `classical_calls.py` is
   a whole sentence instead of stopping mid-sentence.
   `tests/test_benchmark_scripts.py` checks this for every script (#903).
+- **`detail().lines` gives each line its native frequency in a program with
+  runtime qudits.** `ScheduledKernel.detail()` left `native_frequency_hz` out
+  of the lines of a program whose qudits are bound per call (a `pulse.Qudit`
+  argument), so a controller backend could not reset each tone at the start of
+  a shot from `detail()` alone. Each line now has the frequency of its tone, as
+  the plain kernel on that qudit gives it. `export_to_controller()` is
+  unchanged: it still names the frequency as a symbol (#959).
 
 ### Fixed
 
@@ -3096,6 +3109,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   failed to trace with "a measurement result is known only when the program
   runs", though the same test written with `^`, or with its operands swapped,
   compiled. They now compile to the condition Python gives.
+- **A classical function declared again reads the alias its string type hint
+  names as it is bound then.** Under `from __future__ import annotations`, a
+  hint's value was cached per module and annotation text for the life of the
+  process, so a notebook cell or a reloaded module that rebound an alias such
+  as `Syndrome = pulse.Length[pulse.Bits, 8]` and declared the function again
+  kept the old wire types, with no error.
 
 - **A pinned compile of a kernel with a `Qudit` or `Register` parameter says
   why `.schedule`, `.metrics` and `.mlir()` need a call.** It said the kernel
