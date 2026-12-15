@@ -2102,6 +2102,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
+  They replace the one abi3 wheel per platform, so the extension is built
+  against the full C API and reads lists and tuples in place, which a
+  kernel's call guard does on every warm call. The free-threaded 3.14t
+  wheels are unchanged.
 - **`Link` and `Processor` print only what is not a default.** A `Link` with
   one field set printed all seven, and a `Processor` with two fields set
   printed all fifteen, again inside every `controller.usage(...)`. A `Link`
@@ -3091,6 +3096,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   about 6,400 copies failed to compile with "would play more than 65536
   copies of rolled loops one by one", at any limit.
 
+- **A kernel call refuses a `bool` for a `float` argument.** `k(q, True)` was
+  taken as an amplitude of 1.0, while `bind()` refuses a `bool`. A `bool` or
+  a NumPy bool is now an `InvalidTypeError` naming the argument, as a `str`
+  is.
+- **Calling a `cudaq_pulse.compile()` result in a kernel names the kernel to
+  call.** The tracer inlined `CompiledKernel.__call__` and the library code
+  under it, and failed with an error from that code: that the call had no
+  qudit handles, or, for a pinned compile, that `try` statements are not
+  supported. It is now a `CompilationError` at the call that says to call
+  the kernel itself.
+
+- **A compiled kernel is retraced when a global it read changes from `0.0`
+  to `-0.0`.** Its call guard compared values with `==`, and `0.0 == -0.0`,
+  so a kernel that used `math.copysign(1, AMP)` kept the sign it was traced
+  with. A float, a complex number, a `Decimal`, or a tuple or frozenset of
+  them, is now compared with its signs of zero (and a zero `0` that becomes
+  `0.0` is a change), and so is a list, dict or set that holds one at any
+  depth (as items, values, members or keys); a float or complex NumPy array
+  is compared by its bytes, read in place, at any strides. Warm calls cost
+  no more than they did: a container without a zero is still compared by
+  `==`, one with some by the objects it holds, read natively (#676).
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
