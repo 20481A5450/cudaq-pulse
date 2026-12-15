@@ -282,7 +282,7 @@ def _rabi(q, amplitude: float):
 def _refused_rebind():
     program = _rabi.lower(pulse.quantum_system("transmon_surface17").qudits[0], 0.3)
     with pytest.raises(pulse.InvalidValueError) as caught:
-        program.rebind({"amplitud": 0.5})
+        program.rebind({"amplitud": 0.5})  # codespell:ignore amplitud
     return caught.value
 
 
