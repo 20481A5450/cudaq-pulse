@@ -3091,6 +3091,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A classical function declared again reads the alias its string type hint
+  names as it is bound then.** Under `from __future__ import annotations`, a
+  hint's value was cached per module and annotation text for the life of the
+  process, so a notebook cell or a reloaded module that rebound an alias such
+  as `Syndrome = pulse.Length[pulse.Bits, 8]` and declared the function again
+  kept the old wire types, with no error.
+
 - **A pinned compile of a kernel with a `Qudit` or `Register` parameter says
   why `.schedule`, `.metrics` and `.mlir()` need a call.** It said the kernel
   had no quantum system and to pin one with `compile(k, quantum_system=qs)`,
