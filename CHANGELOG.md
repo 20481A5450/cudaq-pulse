@@ -3085,6 +3085,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kernel call refuses a `bool` for a `float` argument.** `k(q, True)` was
+  taken as an amplitude of 1.0, while `bind()` refuses a `bool`. A `bool` or
+  a NumPy bool is now an `InvalidTypeError` naming the argument, as a `str`
+  is.
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
