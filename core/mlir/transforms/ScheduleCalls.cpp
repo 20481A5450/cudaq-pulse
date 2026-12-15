@@ -781,6 +781,29 @@ static mlir::BlockArgument changedTone(mlir::Operation *change,
                                                   : mlir::BlockArgument();
 }
 
+/// Whether `tone`, an argument of `body`, is a tone the definition only
+/// changes, and its changes reach the return, to be handed on after the
+/// call: one whose changes a call may write in place, by the definition
+/// alone (tonesWrittenInPlace).
+static bool onlyChanged(mlir::BlockArgument tone, mlir::Block &body) {
+  if (!mlir::isa<ToneType>(tone.getType()) || tone.use_empty() ||
+      usedBeyondChanges(tone))
+    return false;
+  for (mlir::Value value : body.getTerminator()->getOperands()) {
+    if (value == tone)
+      continue;
+    mlir::Value back = value;
+    while (mlir::Operation *def = back.getDefiningOp()) {
+      if (!isFrameChange(def))
+        break;
+      back = def->getOperand(0);
+    }
+    if (back == tone)
+      return true;
+  }
+  return false;
+}
+
 /// The tone arguments of `callee` whose changes `call` writes in place: a
 /// tone no pulse of the definition plays, whose line (the one the caller
 /// fetched it with) the definition does not use either, or does not take.
@@ -794,25 +817,8 @@ tonesWrittenInPlace(CallOp call, mlir::func::FuncOp callee,
   mlir::Block &body = callee.getBody().front();
   if (body.getNumArguments() != call.getNumOperands())
     return tones;
-  auto returned = body.getTerminator()->getOperands();
   for (mlir::BlockArgument tone : body.getArguments()) {
-    if (!mlir::isa<ToneType>(tone.getType()) || usedBeyondChanges(tone) ||
-        tone.use_empty())
-      continue;
-    // The changes must reach the return, to be handed on after the call.
-    bool changed = false;
-    for (mlir::Value value : returned) {
-      if (value == tone)
-        continue;
-      mlir::Value back = value;
-      while (mlir::Operation *def = back.getDefiningOp()) {
-        if (!isFrameChange(def))
-          break;
-        back = def->getOperand(0);
-      }
-      changed |= back == tone;
-    }
-    if (!changed)
+    if (!onlyChanged(tone, body))
       continue;
     mlir::Operation *acquired = trace(call.getOperand(tone.getArgNumber()));
     if (!acquired)
@@ -840,12 +846,25 @@ tonesWrittenInPlace(CallOp call, mlir::func::FuncOp callee,
 /// (pulse.op_local), each held back as its pulse.local_holds gives. True
 /// when it wrote one.
 bool writeChangesInPlace(mlir::func::FuncOp function) {
+  auto module = function->getParentOfType<mlir::ModuleOp>();
+  if (!module)
+    return false;
+  // Only a definition that changes a tone it otherwise leaves alone has
+  // changes to write in place: a module without one is not walked for its
+  // calls, nor are they looked up.
+  auto mayWrite = [](mlir::func::FuncOp callee) {
+    if (callee.isExternal() || !callee.getBody().hasOneBlock())
+      return false;
+    mlir::Block &body = callee.getBody().front();
+    return llvm::any_of(body.getArguments(), [&](mlir::BlockArgument tone) {
+      return onlyChanged(tone, body);
+    });
+  };
+  if (llvm::none_of(module.getOps<mlir::func::FuncOp>(), mayWrite)) [[likely]]
+    return false;
   llvm::SmallVector<CallOp> calls;
   function.walk([&](CallOp call) { calls.push_back(call); });
   if (calls.empty())
-    return false;
-  auto module = function->getParentOfType<mlir::ModuleOp>();
-  if (!module)
     return false;
   mlir::SymbolTable symbols(module);
   AllocationTracer trace;
@@ -1084,12 +1103,14 @@ static mlir::DenseI64ArrayAttr readersOf(mlir::func::FuncOp runner) {
 /// function that returns a measurement is measured at each call, on the
 /// call's own lines, on the function the call runs, and the wrapper states
 /// which of its inputs reads each measurement (kCallReadersAttr). Fails,
-/// with an error, at a call the passes do not place.
+/// with an error, at a call the passes do not place. `held` is set when a
+/// wrapper is held back whole (pulse.hold_cycles), and left as it is
+/// otherwise.
 mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(ScheduleBlockOp)> writeShape,
           llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays,
-          bool uncertain) {
+          bool uncertain, bool &held) {
   llvm::SmallVector<CallOp> calls;
   function.walk([&](CallOp call) { calls.push_back(call); });
   if (calls.empty())
@@ -1132,6 +1153,10 @@ wrapCalls(mlir::func::FuncOp function,
   // its copy under the limits.
   llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
   mlir::UnitAttr unit = mlir::UnitAttr::get(function.getContext());
+  // Named once: each call's discardable attributes are then compared by
+  // name, not read by their text.
+  auto holdName =
+      mlir::StringAttr::get(function.getContext(), "pulse.hold_cycles");
   // The functions the calls name, in one table of the module: a lookup in
   // the module itself walks it, for each call.
   std::optional<mlir::SymbolTable> symbols;
@@ -1264,9 +1289,11 @@ wrapCalls(mlir::func::FuncOp function,
     block->setAttr(kCallPulsesAttr, footprint.pulses);
     block->setAttr(kCallProxyAttr, unit);
     // Held back whole by spacing for an update bus (holdOf).
-    if (mlir::Attribute hold = call->getDiscardableAttr("pulse.hold_cycles"))
-        [[unlikely]]
-      block->setAttr("pulse.hold_cycles", hold);
+    if (mlir::Attribute hold = call->getDiscardableAttr(holdName))
+        [[unlikely]] {
+      block->setAttr(holdName, hold);
+      held = true;
+    }
     if (readoutDelays && returnsRecord(runner)) [[unlikely]]
       block->setAttr(kCallReadersAttr, readersOf(runner));
   }
