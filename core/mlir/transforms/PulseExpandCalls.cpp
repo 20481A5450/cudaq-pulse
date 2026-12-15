@@ -161,10 +161,9 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   // module) is not read by name.
   mlir::DictionaryAttr discardable = call->getDiscardableAttrDictionary();
   const bool stated = !discardable.empty();
-  auto numbers =
-      stated ? mlir::dyn_cast_or_null<mlir::DenseI64ArrayAttr>(
-                   discardable.get("pulse.readout_numbers"))
-             : mlir::DenseI64ArrayAttr();
+  auto numbers = stated ? mlir::dyn_cast_or_null<mlir::DenseI64ArrayAttr>(
+                              discardable.get("pulse.readout_numbers"))
+                        : mlir::DenseI64ArrayAttr();
   // The loop iterations the kernel gave the call, where the passes copied
   // it out of or within a loop: its readouts take them.
   mlir::Attribute iterations =
