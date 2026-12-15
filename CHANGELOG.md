@@ -3090,6 +3090,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Calling a `cudaq_pulse.compile()` result in a kernel names the kernel to
+  call.** The tracer inlined `CompiledKernel.__call__` and the library code
+  under it, and failed with an error from that code: that the call had no
+  qudit handles, or, for a pinned compile, that `try` statements are not
+  supported. It is now a `CompilationError` at the call that says to call
+  the kernel itself.
+
 - **A compiled kernel is retraced when a global it read changes from `0.0`
   to `-0.0`.** Its call guard compared values with `==`, and `0.0 == -0.0`,
   so a kernel that used `math.copysign(1, AMP)` kept the sign it was traced

@@ -810,6 +810,28 @@ def test_a_pinned_compile_rejects_a_separate_device_with_its_definition():
     assert ck.lower(dev.qudits[0], 0.1) is not None
 
 
+def test_a_compiled_kernel_called_in_a_kernel_names_the_kernel_to_call():
+    @pulse.kernel
+    def x(q):
+        drive(get_drive_line(q), square(16, 0.5))
+
+    dev = _device()
+    compiled = pulse.compile(x)
+    pinned = pulse.compile(x, quantum_system=dev)
+
+    @pulse.kernel
+    def calls_compiled(q):
+        compiled(q)
+
+    @pulse.kernel
+    def calls_pinned(q):
+        pinned(q)
+
+    for outer in (calls_compiled, calls_pinned):
+        with pytest.raises(CompilationError, match=r"call the kernel itself, x\(\.\.\.\)"):
+            outer.lower(dev.qudits[0])
+
+
 def test_a_call_without_a_device_raises(monkeypatch):
     monkeypatch.delenv(ENV_VAR)
     with pytest.raises(pulse.NoQuantumSystemError, match="without qudit handles"):
