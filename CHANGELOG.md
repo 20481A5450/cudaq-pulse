@@ -3085,6 +3085,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`not` of a measurement result compares with `==` and `!=`.**
+  `(not s0) == (not s1)`, `(not s1) != (s0 or s1)` and `flag == (not s1)`
+  failed to trace with "a measurement result is known only when the program
+  runs", though the same test written with `^`, or with its operands swapped,
+  compiled. They now compile to the condition Python gives.
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel

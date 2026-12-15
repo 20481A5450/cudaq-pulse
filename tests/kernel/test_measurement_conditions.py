@@ -282,6 +282,9 @@ _KEPT += [
     (_REGISTER + "    x = s0 and s1\n    if (lo + hi) & x:\n" + _FLAG, lambda a, b: a and b),
     (_REGISTER + "    x = s0 and s1\n    if x << hi == 4:\n" + _FLAG, lambda a, b: a and b),
     ("    x = s0 and s1\n    if x in (True,):\n" + _FLAG, lambda a, b: a and b),
+    # `not` of a result compared with a condition.
+    ("    x = (not s0) == (not s1)\n    if x:\n" + _FLAG, lambda a, b: a == b),
+    ("    x = (not s1) != (s0 or s1)\n    if x:\n" + _FLAG, lambda a, b: (not b) != (a or b)),
     # Kept in a name, and as the alternatives of a match.
     (_REGISTER + "    x = lo + hi in (1, 2)\n    if not x:\n" + _FLAG, lambda a, b: a == b),
     (_REGISTER + "    match lo + hi:\n        case 1 | 2:\n    " + _FLAG, lambda a, b: a != b),
