@@ -13,7 +13,6 @@ SHIPPED = {"atom_array", "cat_chain", "transmon_lattice", "transmon_surface17"}
 REGISTRY = {"available_quantum_systems", "register_quantum_system", "UnknownQuantumSystemError"}
 
 
-@pytest.mark.level0
 def test_each_function_gives_the_system_its_name_gives():
     forms = [
         (pulse.systems.transmon_surface17, (), {}, "transmon_surface17"),
@@ -34,7 +33,6 @@ def test_each_function_gives_the_system_its_name_gives():
     assert {spec.partition(":")[0] for *_, spec in forms} == SHIPPED
 
 
-@pytest.mark.level0
 def test_the_shipped_systems_are_in_systems_and_not_in_quantum_systems():
     assert set(pulse.systems.__all__) == SHIPPED | REGISTRY
     assert dir(pulse.systems) == sorted(SHIPPED | REGISTRY)
