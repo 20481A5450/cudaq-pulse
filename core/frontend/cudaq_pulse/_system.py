@@ -3671,6 +3671,14 @@ def _parse_description(path: str, text: str) -> Controller:
                 )
             )
     given = {k: v for k, v in data.items() if k in known}
+    # A good description is checked once, by the constructor; only one that
+    # fails is checked again, for every bad value.
+    first: Exception | None = None
+    if not problems:
+        try:
+            return Controller(**given)
+        except (TypeError, ValueError) as bad:
+            first = bad
     from ._controller_checks import collect
 
     # Every bad value too, each at its key (_controller_checks); a model or
@@ -3678,23 +3686,21 @@ def _parse_description(path: str, text: str) -> Controller:
     checked = {
         k: v for k, v in given.items() if k not in ("model", "version") or isinstance(v, str)
     }
-    for at, bad in collect(checked):
+    found = collect(checked)
+    for at, bad in found:
         at, message = _field_problem(at, str(bad))
         problems.append(Problem(message, path=at, file=path, line=_toml_path_line(text, at, given)))
-    if not problems:
-        try:
-            return Controller(**given)
-        except (TypeError, ValueError) as bad:
-            # A check the constructor runs after the table (its line programs).
-            at, message = _field_problem("", str(bad))
-            problems.append(
-                Problem(
-                    message,
-                    path=at,
-                    file=path,
-                    line=_toml_path_line(text, at, given) if at else None,
-                )
+    if first is not None and not found:
+        # A check the constructor runs after the table (its line programs).
+        at, message = _field_problem("", str(first))
+        problems.append(
+            Problem(
+                message,
+                path=at,
+                file=path,
+                line=_toml_path_line(text, at, given) if at else None,
             )
+        )
     # From the top of the file down; a problem of no line (no model) last.
     problems.sort(key=_by_line)
     raise QuantumSystemDefinitionError(
@@ -4500,16 +4506,22 @@ class _Reader:
                 if None in read:
                     return None
                 given[name] = read
-        from ._controller_checks import collect
+        # A good controller is checked once, by the constructor; only one that
+        # fails is checked again, for every bad value, each at its key
+        # (_controller_checks).
+        controller: Controller | None
+        try:
+            controller = Controller(**given)
+        except (TypeError, ValueError):
+            from ._controller_checks import collect
 
-        # Every bad value, each at its key (_controller_checks).
-        found = collect(given)
-        for where, error in found:
-            where, message = _field_problem(where, str(error))
-            self.problem(f"{path}.{where}", message)
-        if found:
-            return None
-        controller: Controller | None = self.build(path, Controller, **given)
+            found = collect(given)
+            for where, error in found:
+                where, message = _field_problem(where, str(error))
+                self.problem(f"{path}.{where}", message)
+            if found:
+                return None
+            controller = self.build(path, Controller, **given)
         if controller is not None:
             _notice_version(controller, path if self.file is None else f"{self.file}: {path}")
         return controller

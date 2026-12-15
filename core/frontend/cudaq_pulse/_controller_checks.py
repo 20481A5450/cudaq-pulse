@@ -274,6 +274,8 @@ def _processors(value: Any) -> Any:
 
 def _output_limit(name: str, *, zero: bool) -> Callable[[Any], Any]:
     def check(value: Any) -> Any:
+        if value is None:
+            return None
         from ._line_limits import _checked
 
         return _checked(value, name, "Controller", zero=zero)
