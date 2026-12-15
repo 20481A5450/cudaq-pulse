@@ -477,12 +477,11 @@ def test_a_loop_irregular_at_its_ends_lowers_to_the_same_program_at_more_trips(s
     assert grow == []
 
 
-def test_a_loop_that_drifts_then_locks_peels_the_shorter_part():
+def test_a_loop_that_drifts_then_locks_rolls_both_parts_at_any_trip_count():
     # Its drive moves by its own 10 cycles for 20 iterations, then by the
-    # readout's 40: of 30 iterations the last 10 are peeled and the drift
-    # rolled, of 100 the drift is peeled.
-    shorter = _size(_kernels(30)["drifts_then_locks"], "asap")
-    assert shorter < _size(_kernels(100)["drifts_then_locks"], "asap")
+    # readout's 40: each part is a loop of its own, whatever the count.
+    sizes = {_size(_kernels(trips)["drifts_then_locks"], "asap") for trips in (30, 100, 1000)}
+    assert len(sizes) == 1
 
 
 @functools.cache
