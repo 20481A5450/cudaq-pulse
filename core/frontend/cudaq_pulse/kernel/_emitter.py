@@ -2801,7 +2801,7 @@ class PulseIREmitter:
                             lines.join_name(
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
-                    elif a.vtype == b.vtype and a.vtype != "qref":
+                    elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         results.append((name, a, b))
                     else:

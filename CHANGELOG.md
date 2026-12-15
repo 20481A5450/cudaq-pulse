@@ -3085,6 +3085,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A measurement-conditioned `if` chooses between two waveforms its arms
+  name.** `if m: w = x` / `else: w = y`, then `drive(d, w)`, with `x` and
+  `y` made before the `if`, failed to compile with `RuntimeError: pulse
+  scheduling failed`. The drive now plays `x` or `y`, as one written in each
+  arm does. A waveform made inside an arm and played after the `if` is a
+  `CompilationError` that says to make it before the `if`.
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
