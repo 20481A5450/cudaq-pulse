@@ -25,7 +25,14 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import cudaq_pulse.classical as classical
 
-from ._errors import InvalidTypeError, InvalidValueError, PulseError, _closest, _short_traceback
+from ._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    PulseError,
+    _closest,
+    _hide,
+    _short_traceback,
+)
 from ._native import PackedValueError, PulseModuleBuilder
 from ._units import Time, _time
 from .kernel._bytecode_normalize import UnsupportedInterpreterError
@@ -36,6 +43,9 @@ from .kernel._unroll import (
     resolve_unroll_threshold,
 )
 from .kernel.ir_builder import CompilationError, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Callable

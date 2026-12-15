@@ -458,9 +458,20 @@ class _DressedLayoutWarning(PulseWarning, RuntimeWarning):
     dressed frequencies they have on the whole system."""
 
 
-# The public classes show as ``cudaq_pulse.CompilationError`` in a traceback,
-# and pickle by that name, which the package exports.
-for _public in (
+# The module each class that shows by its public name is written in, by
+# name: the docs' source links follow it (docs/conf.py).
+_DEFINED_IN: dict[str, str] = {}
+
+
+def _public_name(*classes: type) -> None:
+    """Show *classes* as ``cudaq_pulse.CompilationError`` in a traceback,
+    and pickle them by that name, which the package exports."""
+    for cls in classes:
+        _DEFINED_IN[cls.__qualname__] = cls.__module__
+        cls.__module__ = "cudaq_pulse"
+
+
+_public_name(
     PulseError,
     QuantumSystemDefinitionError,
     InvalidValueError,
@@ -474,16 +485,34 @@ for _public in (
     IndexOutOfRangeError,
     PulseWarning,
     UpgradeNotice,
-):
-    _public.__module__ = "cudaq_pulse"
-del _public
+)
 
 # The variable that, set to ``full``, keeps cudaq-pulse's own lines in the
 # traceback of a PulseError.
 _TRACEBACK_VARIABLE: Final = "CUDAQ_PULSE_TRACEBACK"
 _HIDDEN_NOTE: Final = (
-    f"(cudaq-pulse's own lines are left out; {_TRACEBACK_VARIABLE}=full shows them)"
+    f"(most of cudaq-pulse's own lines are left out; {_TRACEBACK_VARIABLE}=full shows them)"
 )
+
+
+def _full() -> bool:
+    import os
+
+    return os.environ.get(_TRACEBACK_VARIABLE, "").strip().lower() == "full"
+
+
+def _hide(excinfo: Any) -> bool:
+    """Whether pytest leaves a line of cudaq-pulse's code out of the
+    traceback of *excinfo*'s error: each module of the package names this
+    its ``__tracebackhide__``, which pytest reads from a line's globals and
+    calls only when it shows a traceback. A PulseError hides them, unless
+    it is an InternalError (a bug, whose report needs them) or
+    ``CUDAQ_PULSE_TRACEBACK=full``; any other error shows them all."""
+    error = getattr(excinfo, "value", None)
+    return isinstance(error, PulseError) and not isinstance(error, InternalError) and not _full()
+
+
+__tracebackhide__ = _hide
 
 
 def _ours(tb: types.TracebackType) -> bool:
@@ -522,23 +551,23 @@ def _short_traceback(error: PulseError) -> None:
 
     cudaq-pulse's own entries leave the traceback; the error that caused it
     leaves the chain when it is a PulseError cudaq-pulse raised and this
-    message already says what it says; and a note says how to see
+    message starts or ends with its message; and a note says how to see
     everything. Any other cause stays as it was raised, with every line: a
     Python error (a bug's, or one the caller's code raised in a classical
-    function or a callback). ``CUDAQ_PULSE_TRACEBACK=full`` keeps it all as
-    it was raised."""
-    import os
-
-    if os.environ.get(_TRACEBACK_VARIABLE, "").strip().lower() == "full":
+    function or a callback). An InternalError, a bug, is left whole, and
+    ``CUDAQ_PULSE_TRACEBACK=full`` leaves every error as it was raised."""
+    if isinstance(error, InternalError) or _full():
         return
     seen: set[int] = set()
     hidden = False
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if current is not error and not isinstance(current, PulseError):
+        if current is not error and (
+            not isinstance(current, PulseError) or isinstance(current, InternalError)
+        ):
             # An error that is not one of ours, such as a bug's TypeError,
-            # keeps every line.
+            # or a bug of ours, keeps every line.
             break
         tb, dropped = _without_ours(current.__traceback__)
         if dropped:
@@ -547,9 +576,14 @@ def _short_traceback(error: PulseError) -> None:
         cause = current.__cause__
         if cause is None and not current.__suppress_context__:
             cause = current.__context__
-        if isinstance(cause, PulseError) and _raised_by_us(cause):
+        if (
+            isinstance(cause, PulseError)
+            and not isinstance(cause, InternalError)
+            and _raised_by_us(cause)
+        ):
             said = str(cause)
-            if said and said in str(current):
+            message = str(current)
+            if said and (message.startswith(said) or message.endswith(said)):
                 current.__cause__ = None
                 current.__suppress_context__ = True
                 hidden = True

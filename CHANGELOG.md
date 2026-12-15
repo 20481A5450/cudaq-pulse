@@ -2103,17 +2103,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 ### Changed
 
 - **An error from your own code reads short: its traceback shows your lines
-  only.** A `PulseError` that leaves a public call (calling a kernel,
-  `lower`, `compile`, `simulate`, `simulate_map`, `emulate`, `load`,
-  `quantum_system`, `export_to_controller`, `export_to_emulator`) leaves
-  cudaq-pulse's own lines out of its traceback, and drops the `PulseError`
-  that caused it when its message repeats that one's: a kernel that reads a
-  calibration its qudit does not publish printed about 30 lines over two
-  chained tracebacks, and now prints the calling line, the error, the
+  only.** An error that is not a `PulseError` keeps its whole traceback, as
+  does an `InternalError` (a bug); a `PulseError` keeps your lines. One that
+  leaves a public call (calling a kernel, `lower`, `compile`, `simulate`,
+  `simulate_map`, `emulate`, `load`, `quantum_system`,
+  `export_to_controller`, `export_to_emulator`) leaves cudaq-pulse's own
+  lines out of its traceback, and drops the `PulseError` of cudaq-pulse that
+  caused it when its message begins or ends with that one's: a kernel that
+  reads a calibration its qudit does not publish printed about 30 lines over
+  two chained tracebacks, and now prints the calling line, the error, the
   kernel line and one line saying that `CUDAQ_PULSE_TRACEBACK=full` shows
-  everything. Any other error, such as a `TypeError` from a bug, or one
-  your own code raises in a classical function, keeps its whole
-  traceback. The error classes show and pickle by their public names,
+  everything. Under pytest, a failing test's `PulseError` leaves
+  cudaq-pulse's lines out wherever it was raised (`bind` and `rebind`
+  included): each module of the package names a `__tracebackhide__`, which
+  pytest reads only when it shows a traceback. An error your own code
+  raises, in a classical function, a callback or a quantum system factory,
+  keeps your lines. The error classes show and pickle by their public names,
   `cudaq_pulse.CompilationError` rather than
   `cudaq_pulse._errors.CompilationError`. The shortening runs only when an
   error is raised: on a call that raises nothing, calling a kernel, `lower`

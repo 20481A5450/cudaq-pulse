@@ -19,8 +19,19 @@ import threading
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, PulseError, _closest
+from .._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    NotFoundError,
+    PulseError,
+    _closest,
+    _hide,
+    _public_name,
+)
 from .base import _Description
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem
@@ -35,8 +46,7 @@ class NoProcessQuantumSystemError(PulseError, RuntimeError):
     names no process quantum system."""
 
 
-# Shown and pickled as the name the package exports.
-NoProcessQuantumSystemError.__module__ = "cudaq_pulse"
+_public_name(NoProcessQuantumSystemError)
 
 
 class UnknownQuantumSystemError(NotFoundError):

@@ -13,7 +13,7 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from .._device import Qudit, Register
-from .._errors import InvalidTypeError
+from .._errors import InvalidTypeError, _hide
 from .._programs import _PLACEMENTS, _Role, _structure
 from .._units import Time
 from ..compiler import CompileOptions, ScheduledKernel, build
@@ -33,6 +33,9 @@ from ._kernel import (
     _ticks,
 )
 from .ir_builder import Parameter
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem

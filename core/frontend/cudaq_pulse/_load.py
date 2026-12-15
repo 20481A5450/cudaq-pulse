@@ -11,7 +11,10 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
 from ._dialect_source import DIALECT_SOURCE
-from ._errors import PulseError, _short_traceback
+from ._errors import PulseError, _hide, _short_traceback
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._device import Qudit

@@ -57,9 +57,13 @@ from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
+from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, Parameter, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 CACHE_SIZE_ENV = "CUDAQ_PULSE_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = 32

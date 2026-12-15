@@ -122,3 +122,113 @@ def test_a_shortened_error_pickles_by_its_public_name():
     assert str(back) == str(error)
     assert back.__notes__ == error.__notes__
     assert back.code == error.code
+
+
+def _ours(error):
+    """The traceback entries of *error* in cudaq-pulse's own code."""
+    tb, found = error.__traceback__, []
+    while tb is not None:
+        if tb.tb_frame.f_globals["__name__"].startswith("cudaq_pulse"):
+            found.append(tb.tb_frame.f_code.co_name)
+        tb = tb.tb_next
+    return found
+
+
+def _raising_execute(monkeypatch, source):
+    """Make a kernel call's run raise from cudaq-pulse's own code: *source*
+    defines ``_execute`` in the module that calls it."""
+    from cudaq_pulse.kernel import _kernel
+
+    namespace = {**vars(_kernel), "pulse": pulse}
+    exec(textwrap.dedent(source), namespace)
+    monkeypatch.setattr(_kernel, "_execute", namespace["_execute"])
+
+
+@pulse.kernel
+def _waits(q):
+    wait(get_drive_line(q), 8)
+
+
+def _note_count(error):
+    return sum("CUDAQ_PULSE_TRACEBACK=full" in note for note in getattr(error, "__notes__", ()))
+
+
+def test_an_error_through_two_public_calls_gets_one_note():
+    # simulate lowers the kernel: the error leaves lower(), then simulate().
+    @pulse.kernel
+    def k(q):
+        d0 = get_drive_line(q)
+        drive(d0, d0.get_calibration(pulse.gates.X))
+
+    with pytest.raises(pulse.CompilationError) as caught:
+        pulse.simulate(k, pulse.quantum_system("cat_chain:1").qudits[0])
+    assert _note_count(caught.value) == 1
+    assert _ours(caught.value) == []
+
+
+def test_a_pulse_error_the_caller_s_factory_raises_keeps_the_caller_s_lines():
+    def refusing_factory(argument):
+        raise pulse.InvalidValueError("my factory refuses " + str(argument))
+
+    pulse.quantum_systems.register_quantum_system("refusing_factory_tb", refusing_factory)
+    with pytest.raises(pulse.InvalidValueError) as caught:
+        pulse.quantum_system("refusing_factory_tb:3")
+    names = []
+    tb = caught.value.__traceback__
+    while tb is not None:
+        names.append(tb.tb_frame.f_code.co_name)
+        tb = tb.tb_next
+    assert "refusing_factory" in names
+    assert _ours(caught.value) == []
+
+
+def test_a_cause_whose_message_is_not_repeated_stays_without_our_lines(monkeypatch):
+    _raising_execute(
+        monkeypatch,
+        """
+        def _inner():
+            raise pulse.NotFoundError("no table for the readout")
+
+        def _execute(*args):
+            try:
+                _inner()
+            except pulse.NotFoundError as error:
+                raise pulse.ExecutionError("the shot could not run") from error
+        """,
+    )
+    with pytest.raises(pulse.ExecutionError) as caught:
+        _waits(pulse.quantum_system("cat_chain:1").qudits[0])
+    cause = caught.value.__cause__
+    assert isinstance(cause, pulse.NotFoundError)
+    assert _ours(caught.value) == [] and _ours(cause) == []
+
+
+def test_an_internal_error_keeps_every_line(monkeypatch):
+    _raising_execute(
+        monkeypatch,
+        """
+        def _execute(*args):
+            raise pulse.InternalError("a check failed")
+        """,
+    )
+    with pytest.raises(pulse.InternalError) as caught:
+        _waits(pulse.quantum_system("cat_chain:1").qudits[0])
+    assert "_execute" in _ours(caught.value) and "__call__" in _ours(caught.value)
+    assert _note_count(caught.value) == 0
+
+
+class _Info:
+    def __init__(self, value):
+        self.value = value
+
+
+def test_pytest_hides_our_lines_only_for_a_pulse_error_that_is_not_a_bug(monkeypatch):
+    from cudaq_pulse._errors import _hide
+
+    monkeypatch.delenv("CUDAQ_PULSE_TRACEBACK", raising=False)
+    assert _hide(_Info(pulse.CompilationError("x")))
+    assert not _hide(_Info(pulse.InternalError("x")))
+    assert not _hide(_Info(TypeError("x")))
+    assert not _hide(None)
+    monkeypatch.setenv("CUDAQ_PULSE_TRACEBACK", "full")
+    assert not _hide(_Info(pulse.CompilationError("x")))

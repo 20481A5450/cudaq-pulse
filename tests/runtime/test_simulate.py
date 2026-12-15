@@ -450,7 +450,7 @@ def test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them():
         (2.9, "got 2.9"),
         (True, "got True"),
         ("3", "got '3'"),
-        ([2, 3], r"got \[2, 3\]"),
+        ([2, 3], "got [2, 3]"),
         ({0: 2.0}, "got 2.0 for qudit 0"),
         ({0: 2, 1: False}, "got False for qudit 1"),
         ({1: "3"}, "got '3' for qudit 1"),
@@ -458,14 +458,12 @@ def test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them():
     ids=["float", "fractional", "bool", "str", "list", "dict-float", "dict-bool", "dict-str"],
 )
 def test_levels_that_are_not_ints_are_refused(levels, message):
-    # (?m): pytest's match reads the notes too, and an error that leaves
-    # simulate has one saying how to see every line.
     lowered = on(_target(2), conditional_flip, Q[0], Q[1])
-    with pytest.raises(
-        pulse.InvalidTypeError,
-        match=f"(?m)^levels must be an int or a dict of ints by qudit index, {message}$",
-    ):
+    with pytest.raises(pulse.InvalidTypeError) as caught:
         pulse.simulate(lowered, levels=levels)
+    assert str(caught.value) == (
+        f"levels must be an int or a dict of ints by qudit index, {message}"
+    )
 
 
 @pytest.mark.parametrize(
@@ -505,8 +503,10 @@ def test_a_qudit_handle_as_a_levels_key_sets_that_qudit_s_levels():
 )
 def test_a_levels_key_that_names_no_qudit_of_the_system_is_refused(key, error, message):
     lowered = on(_target(2), conditional_flip, Q[0], Q[1])
-    with pytest.raises(error, match=rf"(?m)^{re.escape(message)}.* has qudits 0\.\.1$"):
+    with pytest.raises(error) as caught:
         pulse.simulate(lowered, levels={key: 3})
+    text = str(caught.value)
+    assert text.startswith(message) and text.endswith(" has qudits 0..1")
 
 
 def test_a_levels_key_of_a_qudit_the_program_does_not_use_is_ignored():
@@ -523,10 +523,9 @@ def test_simulate_map_takes_a_qudit_handle_and_refuses_an_unknown_qudit():
 
 
 def test_levels_below_two_are_still_refused_as_values():
-    with pytest.raises(
-        pulse.InvalidValueError, match="(?m)^qudit 0 has 1 level; every qudit needs at least two$"
-    ):
+    with pytest.raises(pulse.InvalidValueError) as caught:
         _run(_rabi(_HALF_PI), levels=1)
+    assert str(caught.value) == "qudit 0 has 1 level; every qudit needs at least two"
 
 
 def test_level_populations_are_the_diagonal_of_a_qudit_s_reduced_state():

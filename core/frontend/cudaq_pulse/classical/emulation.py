@@ -40,6 +40,7 @@ from .._errors import (
     UnsupportedError,
     _CallTimeoutError,
     _count,
+    _hide,
     _positive_int,
     _short_traceback,
 )
@@ -53,6 +54,9 @@ from . import (
     _NotReadyError,
     wire,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     import numpy as np

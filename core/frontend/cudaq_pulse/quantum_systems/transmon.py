@@ -14,7 +14,7 @@ import numbers
 import threading
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from . import _transmon_surface17 as _k
 from .base import (
     _DRIVE_GATES,
@@ -29,6 +29,9 @@ from .base import (
     _Description,
     _two_state_confusion,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from collections.abc import Mapping

@@ -25,15 +25,17 @@ An error that finds several problems at once, such as
 Tracebacks
 ----------
 
-A ``PulseError`` that leaves a public call (calling a kernel, ``lower``,
-``compile``, ``simulate``, ``simulate_map``, ``emulate``, ``load``,
-``quantum_system``, ``export_to_controller``, ``export_to_emulator``) shows
-your own lines only: cudaq-pulse's own lines are left out of its traceback,
-and so is the error that caused it when that is a ``PulseError`` of
-cudaq-pulse whose message it repeats. A kernel's error still names the
-kernel line under ``while tracing the kernel:``, and a last line says how to
-see everything. For a kernel that reads a calibration its qudit does not
-publish:
+An error that is not a ``PulseError`` keeps its whole traceback, and so
+does an ``InternalError``, a bug in cudaq-pulse, whose report needs it. A
+``PulseError`` keeps your lines: when it leaves a public call (calling a
+kernel, ``lower``, ``compile``, ``simulate``, ``simulate_map``,
+``emulate``, ``load``, ``quantum_system``, ``export_to_controller``,
+``export_to_emulator``), cudaq-pulse's own lines are left out of its
+traceback, and so is the ``PulseError`` of cudaq-pulse that caused it when
+its message begins or ends with that one's. A kernel's error still names
+the kernel line under ``while tracing the kernel:``, and a last line says
+how to see everything. For a kernel that reads a calibration its qudit does
+not publish:
 
 .. code-block:: text
 
@@ -45,7 +47,12 @@ publish:
    while tracing the kernel:
      File "my_first_program.py", line 10, in my_first_kernel
        drive(d0, d0.get_calibration(pulse.gates.X))
-   (cudaq-pulse's own lines are left out; CUDAQ_PULSE_TRACEBACK=full shows them)
+   (most of cudaq-pulse's own lines are left out; CUDAQ_PULSE_TRACEBACK=full shows them)
+
+Other calls, such as ``bind`` and ``rebind``, raise from a line or two of
+cudaq-pulse's code, which plain Python shows. pytest leaves cudaq-pulse's
+lines out of a failing test's ``PulseError`` wherever it was raised;
+IPython and Jupyter show those lines.
 
 Set the environment variable ``CUDAQ_PULSE_TRACEBACK`` to ``full`` to keep
 every line and every chained error, as when reporting a bug:
@@ -54,10 +61,11 @@ every line and every chained error, as when reporting a bug:
 
    CUDAQ_PULSE_TRACEBACK=full python my_first_program.py
 
-Any other error keeps its whole traceback: an error of Python's own (such
-as a ``TypeError`` from a bug in cudaq-pulse) and an error your own code
-raises, in a classical function or a callback, together with its lines.
-The error's class shows by its public name, ``cudaq_pulse.CompilationError``,
+A debugger started after the error, ``pdb.pm()``, ``pytest --pdb`` or
+``%debug``, lands in your code; set ``CUDAQ_PULSE_TRACEBACK=full`` to reach
+the line that raised. An error your own code raises, in a classical
+function, a callback or a quantum system factory, keeps your lines. The
+error's class shows by its public name, ``cudaq_pulse.CompilationError``,
 and pickles by it.
 
 Arguments and names

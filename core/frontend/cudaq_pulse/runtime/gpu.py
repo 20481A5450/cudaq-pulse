@@ -32,7 +32,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .. import _build_config
-from .._errors import ExecutionError
+from .._errors import ExecutionError, _hide, _public_name
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = [
     "GpuDeviceUnavailableError",
@@ -89,8 +92,7 @@ class GpuRuntimeError(ExecutionError):
     """Base class for every reason GPU execution cannot proceed."""
 
 
-# Shown and pickled as the name the package exports.
-GpuRuntimeError.__module__ = "cudaq_pulse"
+_public_name(GpuRuntimeError)
 
 
 class GpuSupportNotBuiltError(GpuRuntimeError):

@@ -39,6 +39,7 @@ from .._errors import (
     PulseError,
     UnsupportedError,
     _count,
+    _hide,
     _positive_int,
     _short_traceback,
 )
@@ -53,6 +54,9 @@ from ._attributes import (
     _level_attributes,
 )
 from ._calls import CallRecord
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).

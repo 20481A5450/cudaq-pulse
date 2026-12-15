@@ -33,6 +33,8 @@ from ._errors import (
     QuantumSystemDefinitionError,
     _closest,
     _count,
+    _hide,
+    _public_name,
     _ranges,
     _short_traceback,
 )
@@ -52,6 +54,9 @@ from .quantum_systems.base import (
     dressed_frequencies,
 )
 from .quantum_systems.models import SimulationModel
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).
@@ -97,8 +102,7 @@ class QuantumSystemMismatchError(PulseError, RuntimeError):
     """A kernel call mixes handles of different quantum systems, or of an unpinned one."""
 
 
-# Shown and pickled as the name the package exports.
-NoQuantumSystemError.__module__ = QuantumSystemMismatchError.__module__ = "cudaq_pulse"
+_public_name(NoQuantumSystemError, QuantumSystemMismatchError)
 
 
 _CARRIER = "qudit"

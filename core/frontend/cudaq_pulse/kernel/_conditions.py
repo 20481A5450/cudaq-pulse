@@ -14,6 +14,7 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from .._errors import _hide
 from ._bytecode_normalize import FOR_ITER, LOAD_CONST, POP_TOP
 from ._emitter import (
     _CHOICE_COMPARE,
@@ -48,6 +49,9 @@ from .ir_builder import (
     shared_text,
     written_together,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._bytecode_normalize import DecodedCode
