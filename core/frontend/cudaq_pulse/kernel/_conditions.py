@@ -533,6 +533,16 @@ def compared(other: Any) -> Any:
     return other
 
 
+def not_compared(value: _NotMeasurement, symbol: str, other: Any) -> Any:
+    """``value == other`` or ``value != other`` (*symbol*) for *value*,
+    ``not`` of a measurement result or of a condition on answers: the
+    result's truth compares as a condition kept in a value does."""
+    held = compared(value)
+    if held is value:
+        return UndecidableComparison(negated(value), symbol, other)
+    return held == other if symbol == "==" else held != other
+
+
 def _truth_logic(symbol: str, lhs: Any, rhs: Any) -> Any:
     """``lhs & rhs``, ``lhs | rhs`` or ``lhs ^ rhs`` of conditions, one at
     least kept in a value; None for anything else, such as a measurement

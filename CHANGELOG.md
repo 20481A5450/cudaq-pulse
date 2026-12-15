@@ -3104,6 +3104,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`not` of a measurement result compares with `==` and `!=`.**
+  `(not s0) == (not s1)`, `(not s1) != (s0 or s1)` and `flag == (not s1)`
+  failed to trace with "a measurement result is known only when the program
+  runs", though the same test written with `^`, or with its operands swapped,
+  compiled. They now compile to the condition Python gives.
 - **A classical function declared again reads the alias its string type hint
   names as it is bound then.** Under `from __future__ import annotations`, a
   hint's value was cached per module and annotation text for the life of the

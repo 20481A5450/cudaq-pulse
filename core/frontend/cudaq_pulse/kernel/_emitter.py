@@ -423,15 +423,15 @@ class _NotMeasurement(_UndecidableComparisons):
             fix="use it directly as an if condition",
         )
 
-    def __eq__(self, other: object) -> UndecidableComparison:  # type: ignore[override]
-        from ._conditions import negated
+    def __eq__(self, other: object) -> Any:
+        from ._conditions import not_compared
 
-        return UndecidableComparison(negated(self), "==", other)
+        return not_compared(self, "==", other)
 
-    def __ne__(self, other: object) -> UndecidableComparison:  # type: ignore[override]
-        from ._conditions import negated
+    def __ne__(self, other: object) -> Any:
+        from ._conditions import not_compared
 
-        return UndecidableComparison(negated(self), "!=", other)
+        return not_compared(self, "!=", other)
 
     def __repr__(self) -> str:
         return f"(not {self.value!r})"
