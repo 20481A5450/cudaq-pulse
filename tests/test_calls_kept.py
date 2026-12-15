@@ -169,6 +169,61 @@ def test_the_schedule_read_through_calls_is_the_written_out_schedule(policy, sys
         assert kept.latest_end(timed_only=True) == kept.latest_end()
 
 
+# Rounds of a call of x and of rz, which tests/test_program_tree.py reads.
+_D, _T = "!pulse.drive_line", "!pulse.tone"
+_TIMED = "pulse.schedule_state = #pulse.schedule_state<timed>"
+_DRIVES = f"{_D}, !pulse.waveform, {_T} -> {_D}, {_T}"
+_SQUARE = "i64, f64, f64 -> !pulse.waveform"
+
+
+def _square(name: str, cycles: int) -> str:
+    return (
+        f"    %n{name} = arith.constant {cycles} : i64\n"
+        f"    %a{name} = arith.constant 0.25 : f64\n"
+        f"    %z{name} = arith.constant 0.0 : f64\n"
+        f"    %w{name} = pulse.square %n{name}, %a{name}, %z{name} : {_SQUARE}\n"
+    )
+
+
+def _at(start: int, cycles: int) -> str:
+    return f"<{{duration_cycles = {cycles} : i64, start_cycles = {start} : i64}}>"
+
+
+X40 = (
+    f"  func.func private @x(%d: {_D}, %t: {_T}) -> ({_D}, {_T}) attributes"
+    f" {{pulse.length_cycles = 40 : i64, {_TIMED}}} {{\n"
+    + _square("", 40)
+    + f"    %d1, %t1 = pulse.drive %d, %w, %t {_at(0, 40)} : {_DRIVES}\n"
+    f"    return %d1, %t1 : {_D}, {_T}\n  }}\n"
+)
+# A function that only changes a tone: it lasts no time.
+RZ = (
+    f"  func.func private @rz(%d: {_D}, %t: {_T}) -> ({_D}, {_T}) attributes"
+    f" {{pulse.length_cycles = 0 : i64, {_TIMED}}} {{\n"
+    "    %p = arith.constant 0.5 : f64\n"
+    f"    %t1 = pulse.shift_phase %t, %p {_at(0, 0)} : {_T}, f64 -> {_T}\n"
+    f"    return %d, %t1 : {_D}, {_T}\n  }}\n"
+)
+
+
+def _rounds_of_x_and_rz(rounds: int) -> str:
+    return (
+        "module {\n" + X40 + RZ + "  func.func @kernel(%q: !pulse.qudit, %other: !pulse.qudit) {\n"
+        f"    %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> ({_D}, {_T})\n"
+        f"    %b, %bt = pulse.get_drive_line %other : (!pulse.qudit) -> ({_D}, {_T})\n"
+        "    %c0 = arith.constant 0 : index\n    %c1 = arith.constant 1 : index\n"
+        f"    %cn = arith.constant {rounds} : index\n"
+        f"    %out:4 = scf.for %i = %c0 to %cn step %c1 iter_args(%l = %a, %lt = %at, %m = %b,"
+        f" %mt = %bt) -> ({_D}, {_T}, {_D}, {_T}) {{\n"
+        f"      %x:2 = pulse.call @x(%l, %lt) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+        f"      %z:2 = pulse.call @rz(%x#0, %x#1) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+        # A change on a tone whose line the loop leaves alone.
+        f"      %y:2 = pulse.call @rz(%m, %mt) : ({_D}, {_T}) -> ({_D}, {_T})\n"
+        f"      scf.yield %z#0, %z#1, %y#0, %y#1 : {_D}, {_T}, {_D}, {_T}\n"
+        "    }\n    return\n  }\n}\n"
+    )
+
+
 def _most_at_once(module, kind: str) -> int:
     """The most operations of *kind* a scheduled module without calls has
     at one instant."""

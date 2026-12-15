@@ -149,8 +149,8 @@ for budget in (1, 2, 16, 1024):
 # CHECK-NEXT:  = pulse.drive([[D]],
 # CHECK-NEXT:  = pulse.sync(
 # CHECK-NEXT:  = scf.yield(
-# CHECK-NEXT:  [[DOUT:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
-# CHECK-NEXT:  = pulse.wait([[DOUT]])
+# CHECK-NEXT:  [[DOUTV:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
+# CHECK-NEXT:  = pulse.wait([[DOUTV]])
 # CHECK-NOT:   {{= scf.for\(|= scf.if\(}}
 # CHECK:       // END: reset budget=1{{$}}
 
@@ -165,8 +165,8 @@ for budget in (1, 2, 16, 1024):
 # CHECK-NEXT:  = pulse.drive([[D]],
 # CHECK-NEXT:  = pulse.sync(
 # CHECK-NEXT:  = scf.yield(
-# CHECK-NEXT:  [[DOUT:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
-# CHECK-NEXT:  = pulse.wait([[DOUT]])
+# CHECK-NEXT:  [[DOUTV:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
+# CHECK-NEXT:  = pulse.wait([[DOUTV]])
 # CHECK-NOT:   {{= scf.for\(|= scf.if\(}}
 # CHECK:       // END: reset budget=2{{$}}
 
@@ -181,8 +181,8 @@ for budget in (1, 2, 16, 1024):
 # CHECK-NEXT:  = pulse.drive([[D]],
 # CHECK-NEXT:  = pulse.sync(
 # CHECK-NEXT:  = scf.yield(
-# CHECK-NEXT:  [[DOUT:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
-# CHECK-NEXT:  = pulse.wait([[DOUT]])
+# CHECK-NEXT:  [[DOUTV:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
+# CHECK-NEXT:  = pulse.wait([[DOUTV]])
 # CHECK-NOT:   {{= scf.for\(|= scf.if\(}}
 # CHECK:       // END: reset budget=16{{$}}
 
@@ -197,8 +197,8 @@ for budget in (1, 2, 16, 1024):
 # CHECK-NEXT:  = pulse.drive([[D]],
 # CHECK-NEXT:  = pulse.sync(
 # CHECK-NEXT:  = scf.yield(
-# CHECK-NEXT:  [[DOUT:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
-# CHECK-NEXT:  = pulse.wait([[DOUT]])
+# CHECK-NEXT:  [[DOUTV:%[0-9]+]]:drive_line, {{.*}} = scf.for_end(%{{-?[0-9]+}}, [[DT]], %{{-?[0-9]+}}, %{{-?[0-9]+}}, %{{-?[0-9]+}}) {iter_args: ['d', 'd.tone', 'm', 'r', 'r.tone']}
+# CHECK-NEXT:  = pulse.wait([[DOUTV]])
 # CHECK-NOT:   {{= scf.for\(|= scf.if\(}}
 # CHECK:       // END: reset budget=1024{{$}}
 
