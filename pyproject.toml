@@ -321,6 +321,8 @@ ignore = ["UP018"]
 
 [tool.ruff.lint.per-file-ignores]
 "test/**/lit*.cfg.py" = ["F821"]
+# The lit tests of the frontend: FileCheck lines quote whole lines of IR.
+"test/Python/**" = ["E501"]
 # Short corpus constructors (_C, _O, ...).
 "tests/workloads/bug_corpus.py" = ["N802"]
 # Column-aligned report tables.
