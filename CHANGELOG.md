@@ -2102,6 +2102,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The driven oscillator example has its own number, 34.** Two examples
+  were numbered 33, so "example 33" could mean either. The driven
+  oscillator is now `examples/34_driven_oscillator_with_loss.py`, with the
+  same content; the examples page, `examples/README.md` and the API
+  reference name the new file (#952).
+
 - **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
   They replace the one abi3 wheel per platform, so the extension is built
   against the full C API and reads lists and tuples in place, which a
