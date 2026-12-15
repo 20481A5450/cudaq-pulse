@@ -1171,6 +1171,54 @@ def test_an_object_copied_by_its_instance_s_deepcopy_is_guarded(kind):
         HELD.clear()
 
 
+class _Posing:
+    # Answers isinstance as the object it wraps does (through __class__).
+    def __init__(self, wrapped):
+        self.wrapped = wrapped
+
+    @property
+    def __class__(self):
+        return type(self.wrapped)
+
+
+def test_how_a_value_is_compared_is_not_kept_for_a_type_its_objects_pose_as():
+    # Compared as main compares them: by value when they pose as immutable.
+    assert _guard._equal_how(_Posing(0.0)) == _guard._EQUAL_VALUE
+    assert _guard._equal_how(_Posing([1.5])) == 0
+    assert _Posing not in _guard._HOW_OF_TYPE
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        0,
+        1,
+        False,
+        0.0,
+        -0.0,
+        2.5,
+        0j,
+        1 + 0j,
+        "",
+        "a",
+        None,
+        range(0),
+        (0.0, "a"),
+        (1, (2, -0.0)),
+        frozenset({0, 1.5}),
+        (1, [2.0]),
+        _Spot(0.0, 1.0),
+        _Kind.A,
+        [0.0],
+        {},
+        object(),
+    ],
+)
+def test_how_a_value_is_compared_matches_whether_it_is_immutable_and_holds_a_zero(value):
+    expected = _guard._zero_how(value) if _guard._immutable(value) else 0
+    assert _guard._equal_how(value) == _guard._equal_how(value) == expected
+
+
 def test_the_native_copy_of_containers_other_threads_change_holds():
     # Copies made while other threads change the very containers (on a
     # free-threaded build with the GIL off): no crash, and each copy of an

@@ -1005,7 +1005,9 @@ struct GuardCopier {
     PyObject *table = PyTuple_GetItem(hooks, 4);
     PyObject *type = reinterpret_cast<PyObject *>(Py_TYPE(v));
     nb::object reductor;
-#if PY_VERSION_HEX >= 0x030D0000
+    // (PyDict_GetItemRef is in the limited API from 3.13 only.)
+#if PY_VERSION_HEX >= 0x030D0000 &&                                            \
+    (!defined(Py_LIMITED_API) || Py_LIMITED_API >= 0x030D0000)
     PyObject *found = nullptr;
     if (PyDict_GetItemRef(table, type, &found) < 0)
       return nullptr;
