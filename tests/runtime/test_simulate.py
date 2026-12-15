@@ -458,10 +458,12 @@ def test_each_qudit_has_its_model_s_levels_unless_simulate_sets_them():
     ids=["float", "fractional", "bool", "str", "list", "dict-float", "dict-bool", "dict-str"],
 )
 def test_levels_that_are_not_ints_are_refused(levels, message):
+    # (?m): pytest's match reads the notes too, and an error that leaves
+    # simulate has one saying how to see every line.
     lowered = on(_target(2), conditional_flip, Q[0], Q[1])
     with pytest.raises(
         pulse.InvalidTypeError,
-        match=f"^levels must be an int or a dict of ints by qudit index, {message}$",
+        match=f"(?m)^levels must be an int or a dict of ints by qudit index, {message}$",
     ):
         pulse.simulate(lowered, levels=levels)
 
@@ -503,7 +505,7 @@ def test_a_qudit_handle_as_a_levels_key_sets_that_qudit_s_levels():
 )
 def test_a_levels_key_that_names_no_qudit_of_the_system_is_refused(key, error, message):
     lowered = on(_target(2), conditional_flip, Q[0], Q[1])
-    with pytest.raises(error, match=rf"^{re.escape(message)}.* has qudits 0\.\.1$"):
+    with pytest.raises(error, match=rf"(?m)^{re.escape(message)}.* has qudits 0\.\.1$"):
         pulse.simulate(lowered, levels={key: 3})
 
 
@@ -522,7 +524,7 @@ def test_simulate_map_takes_a_qudit_handle_and_refuses_an_unknown_qudit():
 
 def test_levels_below_two_are_still_refused_as_values():
     with pytest.raises(
-        pulse.InvalidValueError, match="^qudit 0 has 1 level; every qudit needs at least two$"
+        pulse.InvalidValueError, match="(?m)^qudit 0 has 1 level; every qudit needs at least two$"
     ):
         _run(_rabi(_HALF_PI), levels=1)
 
@@ -766,7 +768,9 @@ def test_a_step_that_diverges_raises_naming_the_qudit_and_a_step_that_works(
         f"frame the coherence of {spread}, and a step of 1 ns takes {steps} steps per period"
     )
     assert f"Pass {suggested}" in message
-    (note,) = caught.value.__notes__
+    # The second note says how to see the lines simulate left out.
+    note, hidden = caught.value.__notes__
+    assert "CUDAQ_PULSE_TRACEBACK=full" in hidden
     assert note.startswith(f'simulate was called at File "{__file__}", line ')
     assert caught.value.__cause__ is None
     with warnings.catch_warnings():

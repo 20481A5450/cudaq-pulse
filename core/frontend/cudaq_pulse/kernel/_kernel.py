@@ -45,7 +45,7 @@ from .._device import (
     Qudit,
     Register,
 )
-from .._errors import InvalidTypeError
+from .._errors import InvalidTypeError, PulseError, _short_traceback
 from ..compiler import (
     _DEFAULT_MACHINE,
     CompileOptions,
@@ -776,11 +776,25 @@ class Kernel[**P]:
         returns ``None``. One call is one shot: for many, pass
         ``k.lower(*args)`` to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """Compile for these arguments without running; see ``ScheduledKernel``."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def cache_info(self) -> CacheInfo:
         """Specializations held, compiled and evicted by ``k(...)`` calls."""
@@ -1091,11 +1105,25 @@ class CompiledKernel[**P]:
         returns ``None``. One call is one shot: for many, pass what
         ``.lower(*args)`` returns to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """The module for these arguments, specialized and scheduled."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def _view(self) -> ScheduledKernel:
         general = self._dispatch.general

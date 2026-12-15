@@ -36,9 +36,11 @@ from .._errors import (
     InvalidTypeError,
     InvalidValueError,
     NotFoundError,
+    PulseError,
     UnsupportedError,
     _count,
     _positive_int,
+    _short_traceback,
 )
 from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
@@ -728,51 +730,56 @@ def simulate(
     """
     from ..compiler import ScheduledKernel
 
-    shots_count = _checked_options(
-        shots_count, seed, backend, integrator, dephasing, handlers, latency_branching, branches
-    )
+    # An error leaves with the caller's own lines.
+    try:
+        shots_count = _checked_options(
+            shots_count, seed, backend, integrator, dephasing, handlers, latency_branching, branches
+        )
 
-    if isinstance(program, ScheduledKernel):
-        if not args:
-            lowered = program
-        elif program.parameters:
-            lowered = program.bind(args)
+        if isinstance(program, ScheduledKernel):
+            if not args:
+                lowered = program
+            elif program.parameters:
+                lowered = program.bind(args)
+            else:
+                raise InvalidTypeError(
+                    "simulate() got arguments with the module of a call, which has its "
+                    "arguments already; pass the kernel and its arguments, as in "
+                    "simulate(kernel, q), or the module alone"
+                )
         else:
-            raise InvalidTypeError(
-                "simulate() got arguments with the module of a call, which has its "
-                "arguments already; pass the kernel and its arguments, as in "
-                "simulate(kernel, q), or the module alone"
-            )
-    else:
-        # Named here, where a kernel is compiled: a program compiled already
-        # does not ask for them.
-        from ..kernel._kernel import CompiledKernel, Kernel
+            # Named here, where a kernel is compiled: a program compiled already
+            # does not ask for them.
+            from ..kernel._kernel import CompiledKernel, Kernel
 
-        if not isinstance(program, (Kernel, CompiledKernel)):
-            raise InvalidTypeError(
-                "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
-                "a module and the values of its run-time parameters, as in "
-                "simulate(lowered.generic, 0.5), or the module of one call; "
-                f"got {type(program).__name__}"
-            )
-        lowered = program.lower(*args)
-    return _simulate_lowered(
-        lowered,
-        levels=levels,
-        initial_state=initial_state,
-        shots_count=shots_count,
-        seed=seed,
-        backend=backend,
-        t_end=t_end,
-        dt_ns=dt_ns,
-        integrator=integrator,
-        dephasing=dephasing,
-        handlers=handlers,
-        readout=readout,
-        latency_branching=latency_branching,
-        quantum_system=quantum_system,
-        branches=branches,
-    )
+            if not isinstance(program, (Kernel, CompiledKernel)):
+                raise InvalidTypeError(
+                    "simulate() expects a kernel and its arguments, as in simulate(kernel, q), "
+                    "a module and the values of its run-time parameters, as in "
+                    "simulate(lowered.generic, 0.5), or the module of one call; "
+                    f"got {type(program).__name__}"
+                )
+            lowered = program.lower(*args)
+        return _simulate_lowered(
+            lowered,
+            levels=levels,
+            initial_state=initial_state,
+            shots_count=shots_count,
+            seed=seed,
+            backend=backend,
+            t_end=t_end,
+            dt_ns=dt_ns,
+            integrator=integrator,
+            dephasing=dephasing,
+            handlers=handlers,
+            readout=readout,
+            latency_branching=latency_branching,
+            quantum_system=quantum_system,
+            branches=branches,
+        )
+    except PulseError as error:
+        _short_traceback(error)
+        raise
 
 
 def _simulate_lowered(

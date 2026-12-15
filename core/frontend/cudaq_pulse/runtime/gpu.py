@@ -89,6 +89,10 @@ class GpuRuntimeError(ExecutionError):
     """Base class for every reason GPU execution cannot proceed."""
 
 
+# Shown and pickled as the name the package exports.
+GpuRuntimeError.__module__ = "cudaq_pulse"
+
+
 class GpuSupportNotBuiltError(GpuRuntimeError):
     """This cudaq-pulse build does not contain the GPU runtime."""
 

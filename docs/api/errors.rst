@@ -22,6 +22,44 @@ An error that finds several problems at once, such as
 
 .. autoclass:: cudaq_pulse.Problem
 
+Tracebacks
+----------
+
+A ``PulseError`` that leaves a public call (calling a kernel, ``lower``,
+``compile``, ``simulate``, ``simulate_map``, ``emulate``, ``load``,
+``quantum_system``, ``export_to_controller``, ``export_to_emulator``) shows
+your own lines only: cudaq-pulse's own lines are left out of its traceback,
+and so is the error that caused it when that is a ``PulseError`` of
+cudaq-pulse whose message it repeats. A kernel's error still names the
+kernel line under ``while tracing the kernel:``, and a last line says how to
+see everything. For a kernel that reads a calibration its qudit does not
+publish:
+
+.. code-block:: text
+
+   Traceback (most recent call last):
+     File "my_first_program.py", line 14, in <module>
+       print(my_first_kernel(system.qudits[0]))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+   cudaq_pulse.CompilationError: qudit 0 (C0) publishes no pulse.gates.X calibration; it publishes none
+   while tracing the kernel:
+     File "my_first_program.py", line 10, in my_first_kernel
+       drive(d0, d0.get_calibration(pulse.gates.X))
+   (cudaq-pulse's own lines are left out; CUDAQ_PULSE_TRACEBACK=full shows them)
+
+Set the environment variable ``CUDAQ_PULSE_TRACEBACK`` to ``full`` to keep
+every line and every chained error, as when reporting a bug:
+
+.. code-block:: bash
+
+   CUDAQ_PULSE_TRACEBACK=full python my_first_program.py
+
+Any other error keeps its whole traceback: an error of Python's own (such
+as a ``TypeError`` from a bug in cudaq-pulse) and an error your own code
+raises, in a classical function or a callback, together with its lines.
+The error's class shows by its public name, ``cudaq_pulse.CompilationError``,
+and pickles by it.
+
 Arguments and names
 -------------------
 

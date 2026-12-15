@@ -35,6 +35,10 @@ class NoProcessQuantumSystemError(PulseError, RuntimeError):
     names no process quantum system."""
 
 
+# Shown and pickled as the name the package exports.
+NoProcessQuantumSystemError.__module__ = "cudaq_pulse"
+
+
 class UnknownQuantumSystemError(NotFoundError):
     """A quantum system name, given to ``quantum_system()``, in a system file or in
     ``CUDAQ_PULSE_QUANTUM_SYSTEM``, is not registered; the message lists the
