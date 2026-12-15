@@ -3082,6 +3082,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   sets and what its default is, and the description of `classical_calls.py` is
   a whole sentence instead of stopping mid-sentence.
   `tests/test_benchmark_scripts.py` checks this for every script (#903).
+- **`detail().lines` gives each line its native frequency in a program with
+  runtime qudits.** `ScheduledKernel.detail()` left `native_frequency_hz` out
+  of the lines of a program whose qudits are bound per call (a `pulse.Qudit`
+  argument), so a controller backend could not reset each tone at the start of
+  a shot from `detail()` alone. Each line now has the frequency of its tone, as
+  the plain kernel on that qudit gives it. `export_to_controller()` is
+  unchanged: it still names the frequency as a symbol (#959).
 
 ### Fixed
 
