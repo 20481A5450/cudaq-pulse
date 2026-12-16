@@ -3199,10 +3199,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and the check of a `dt_ns` passed counted it at the rate the operator
   turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
   `dt_ns=1.0` warned of it although the result differs from the default
-  step's by 1.2e-11. The same holds for the coupling of a buffer that
-  `CatModel(buffer="eliminated")` leaves out. A pulse on such a coupling's
-  line, where its term does turn, shortens the step where it plays to 20
-  steps per period of that term.
+  step's by 1.2e-11. The default step also leaves out the coupling of a
+  buffer that `CatModel(buffer="eliminated")` leaves out; a `dt_ns` given
+  there still warns of its rate. Where a pulse on a coupling line gives a
+  term that turns, at baseband or as a pump's kept half, which turns at
+  `|w| - f` and may be faster than the static term, the step where it plays
+  keeps 20 steps per period of that term.
 
 - **The slew check reads a kept loop that sets or turns its tone's phase
   from five rounds.** A `set_phase`, or a `shift_phase` not folded into the

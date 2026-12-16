@@ -995,7 +995,7 @@ def _step(
         step = given
         # A step of fewer than 20 per period of what the simulation holds
         # warns, as the default step keeps, at every call.
-        fastest, source = _fastest(target, lowered.qudits, levels)
+        fastest, source = _fastest(target, lowered.qudits, levels, given=True)
         if fastest and fastest * step > _MAX_HZ_NS:
             _warn_coarse_step(target, source, fastest, step, lowered.quantum_system.clock_ghz)
             return step
@@ -1183,7 +1183,10 @@ def _level_spread(
 
 
 def _fastest(
-    target: Any, active: tuple[int, ...], levels: int | dict[int, int] | None
+    target: Any,
+    active: tuple[int, ...],
+    levels: int | dict[int, int] | None,
+    given: bool = False,
 ) -> tuple[float, tuple[str, int, int]]:
     """The fastest frequency, in Hz, that a simulation of *active* on
     *target* holds, with its source: ``("levels", qudit, levels)``,
@@ -1196,7 +1199,10 @@ def _fastest(
     operator turns as that operator's parts do, where its static term is
     simulated: not at strength 0 (a pulse on its coupling line gives the
     term, and shortens the step itself, ``_coupled.mapped_step``), nor on a
-    buffer the model leaves out (``CatModel(buffer="eliminated")``)."""
+    buffer the model leaves out (``CatModel(buffer="eliminated")``) for the
+    default step. A step *given* to an elimination is checked against such
+    a coupling's rate: the pump moves the storage at it against the buffer
+    (``_cat_eliminated``), which the given step bounds."""
     fastest = 0.0
     source = ("", 0, 0)
     if levels.__class__ is not int or levels > 2:
@@ -1208,8 +1214,12 @@ def _fastest(
     for c in target.couplings:
         a, b = c.qudits
         if a in active and b in active:
-            if c.operator is not None and (c.strength_hz == 0 or a in left_out or b in left_out):
-                continue
+            if c.operator is not None:
+                if a in left_out or b in left_out:
+                    if not given:
+                        continue
+                elif c.strength_hz == 0:
+                    continue
             if c.operator is None:
                 detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
                 if detuning > fastest:
