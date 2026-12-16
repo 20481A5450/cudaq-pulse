@@ -831,6 +831,51 @@ def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
     assert check(lowered, Controller()) == []
 
 
+@pytest.mark.parametrize(
+    ("call", "fragment"),
+    [
+        (
+            lambda program: program.export_to_controller(version=True),
+            "version= is 1 or 2 (an int), got bool True",
+        ),
+        (
+            lambda program: program.export_to_controller(version=2.0),
+            "version= is 1 or 2 (an int), got float 2.0",
+        ),
+        (
+            lambda program: program.export_to_controller(version="2"),
+            "version= is 1 or 2 (an int), got str '2'",
+        ),
+        (
+            lambda program: program.export_to_controller(controller="0"),
+            "controller= is the index of a controller of the control system, got '0'",
+        ),
+        (
+            lambda program: controller_module.export(program.export_to_controller()),
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; "
+            "got dict (already an exported program)",
+        ),
+        (
+            lambda program: controller_module.export(None),
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; got NoneType",
+        ),
+    ],
+    ids=[
+        "bool-version",
+        "float-version",
+        "string-version",
+        "string-controller",
+        "exported-program",
+        "none",
+    ],
+)
+def test_export_refuses_wrong_argument_types(call, fragment):
+    program = pulse.compile(drive_and_branch, schedule="asap").lower(Q[0], Q[1])
+    with pytest.raises(pulse.InvalidTypeError) as info:
+        call(program)
+    assert fragment in str(info.value)
+
+
 def _reset_each(n):
     @pulse.kernel
     def reset_each(qudits):

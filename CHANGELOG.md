@@ -3153,6 +3153,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`export_to_controller()` refuses a `version=` that is not 1 or 2 of type
+  `int`, and `controller.export()` refuses a program that is not a scheduled
+  kernel.** A bool or float `version=` was taken as the number it equals, a
+  string gave `InvalidValueError`, and an exported program or `None` passed to
+  `controller.export()` failed with an `AttributeError`. The two calls now
+  raise `InvalidTypeError` (#950).
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the

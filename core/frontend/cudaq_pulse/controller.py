@@ -1366,6 +1366,14 @@ def export(
     ``pulse.probe`` and ``pulse.acquire`` is an ``UnsupportedError``: a
     backend reads it through the walk.
     """
+    from .compiler import ScheduledKernel
+
+    if not isinstance(lowered, ScheduledKernel):
+        already = " (already an exported program)" if isinstance(lowered, Mapping) else ""
+        raise InvalidTypeError(
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}{already}"
+        )
     if sample_rate_ghz is not None:
         _check_sample_rate(sample_rate_ghz)
     if lowered._module.holds_probes():
@@ -1426,6 +1434,10 @@ def _export(
     limits = machine.controller
     system = machine._system
     role = lowered._role
+    if isinstance(version, bool) or not isinstance(version, int):
+        raise InvalidTypeError(
+            f"version= is 1 or 2 (an int), got {type(version).__name__} {version!r}"
+        )
     if version != 1:
         if version != 2:
             raise InvalidValueError(f"version must be 1 or 2, got {version!r}")
