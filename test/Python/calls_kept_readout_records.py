@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# RUN: %python %s | FileCheck --strict-whitespace %s
+# RUN: %python %s | FileCheck --strict-whitespace --dump-input-context=100000 %s
 
 # Shots whose readouts are calls that return their measurements, written by
 # tests/test_calls_kept_records.py (imported from the source tree), under
