@@ -1,0 +1,193 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Adaptive steps for the CPU backend's default step.
+
+Where ``simulate`` is given no ``dt_ns``, the density matrix is stepped by
+the Dormand-Prince 5(4) pair: each step's fifth-order result is kept, and
+its difference from the embedded fourth-order one is the step's error
+estimate. A step is accepted when that error, in the largest entry, is at
+most ``atol + rtol * max|rho|``; the next step is sized from it (safety
+0.9, exponent 1/5, between 0.2 and 5 times the last). No step is capped by
+a fixed length. Three things bound a step instead, all taken from the
+program:
+
+- its edges: no step straddles the edge of a pulse or of a clock cycle in
+  which a pulse plays (its samples change there; a step ends on the edge,
+  and the next starts from the value after it);
+- the rate of a term a pulse switches on (``params[9]``, rad/ns, as the
+  lowering and ``_coupled`` write it): a step takes at most a quarter turn
+  of it, so that no step sees a turning term at one phase, as if resonant;
+- the step the error estimate gives.
+
+The first step of a stretch is the fixed default step (20 per period of the
+fastest rate the simulation holds), which the estimate then grows or shrinks.
+Stretches where nothing plays and the Lindbladian is constant are
+propagated exactly, as with the fixed step.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+
+from .._native._cudaq_pulse_native import evaluate_callback
+from . import _propagate
+
+# Defaults: an accepted step's error is at most ATOL + RTOL * max|rho|.
+RTOL = 1e-8
+ATOL = 1e-10
+
+# Dormand-Prince 5(4): nodes, stages, the fifth-order weights (= the last
+# stage's row, first same as last) and the error weights (fifth less fourth).
+_C = np.array([0.0, 1 / 5, 3 / 10, 4 / 5, 8 / 9, 1.0, 1.0])
+_A = (
+    (),
+    (1 / 5,),
+    (3 / 40, 9 / 40),
+    (44 / 45, -56 / 15, 32 / 9),
+    (19372 / 6561, -25360 / 2187, 64448 / 6561, -212 / 729),
+    (9017 / 3168, -355 / 33, 46732 / 5247, 49 / 176, -5103 / 18656),
+    (35 / 384, 0.0, 500 / 1113, 125 / 192, -2187 / 6784, 11 / 84),
+)
+_E = (
+    71 / 57600,
+    0.0,
+    -71 / 16695,
+    71 / 1920,
+    -17253 / 339200,
+    22 / 525,
+    -1 / 40,
+)
+_SAFETY, _SHRINK, _GROW = 0.9, 0.2, 5.0
+# The most of a turn a step takes of a term that turns: a quarter.
+_QUARTER = 0.5 * math.pi
+
+
+class Stats:
+    """Steps taken and rejected, for measurement."""
+
+    accepted = 0
+    rejected = 0
+    evaluations = 0
+
+
+def _edges(driven: list[tuple[int, Any, Any]], t0: float, t1: float, cycle: float) -> list[float]:
+    """The times in (t0, t1) a step must end on: the edges of each pulse,
+    and of each clock cycle in which one plays."""
+    found = {t1}
+    for _, params, _ in driven:
+        start, end = _propagate.support(params)
+        if end >= 1e300:
+            continue
+        lo, hi = max(start, t0), min(end, t1)
+        if hi <= lo:
+            continue
+        found.add(lo)
+        found.add(hi)
+        first = math.ceil(lo / cycle - 1e-9)
+        last = math.floor(hi / cycle + 1e-9)
+        found.update(k * cycle for k in range(first, last + 1))
+    return sorted(t for t in found if t0 < t <= t1)
+
+
+def evolve(
+    rho: npt.NDArray[np.complex128],
+    static: npt.NDArray[np.complex128],
+    driven: list[tuple[int, Any, Any]],
+    jumps: list[npt.NDArray[np.complex128]],
+    decay: npt.NDArray[np.complex128],
+    t0: float,
+    t1: float,
+    first: float,
+    cycle: float,
+    rtol: float = RTOL,
+    atol: float = ATOL,
+) -> npt.NDArray[np.complex128]:
+    """*rho* from *t0* to *t1* under ``static + sum_k c_k(t) op_k`` (each
+    driven term's callback times its operator) and the jumps, in adaptive
+    Dormand-Prince steps; *first*: the first step's length, *cycle*: the
+    clock cycle (ns)."""
+    stack = np.stack(jumps) if jumps else None
+    adjoints = stack.conj().transpose(0, 2, 1) if stack is not None else None
+    half_decay = 0.5 * decay if jumps else None
+    terms = [(kind, params, op) for kind, params, op in driven]
+    supports = [_propagate.support(params) for _, params, _ in terms]
+    rates = [abs(float(params[9])) if len(params) > 9 else 0.0 for _, params, _ in terms]
+
+    def generator(t: float, values: npt.NDArray[np.float64], index: int) -> Any:
+        hamiltonian = static.copy()
+        for k, (_, _, op) in enumerate(terms):
+            value = values[k, index]
+            if value:
+                hamiltonian += value * op
+        a = -1j * hamiltonian
+        b = 1j * hamiltonian
+        if half_decay is not None:
+            a -= half_decay
+            b -= half_decay
+        return a, b
+
+    def lindblad(r: Any, ab: Any) -> Any:
+        a, b = ab
+        out = a @ r
+        out += r @ b
+        if stack is not None:
+            out += (stack @ r @ adjoints).sum(axis=0)
+        return out
+
+    def coefficients(t: float, h: float, active: list[int]) -> npt.NDArray[np.float64]:
+        # The stages' times; the last two just inside the step, so that a
+        # pulse that ends on its edge is seen, as _step_times does.
+        inside = t + h - max(h * 1e-9, 8 * np.finfo(float).eps * max(1.0, abs(t + h)))
+        times = [t + c * h for c in _C[:5]] + [inside, inside]
+        values = np.zeros((len(terms), len(times)))
+        for k in active:
+            values[k] = np.asarray(evaluate_callback(terms[k][0], terms[k][1], times), dtype=float)
+        return values
+
+    edges = _edges(terms, t0, t1, cycle)
+    t = t0
+    h = first
+    start = rho
+    with np.errstate(over="ignore", invalid="ignore"):
+        for edge in edges:
+            active = [k for k, (lo, hi) in enumerate(supports) if lo < edge and hi > t]
+            most = min((_QUARTER / rates[k] for k in active if rates[k] > 0.0), default=math.inf)
+            k1 = None
+            while t < edge - 1e-12 * max(1.0, abs(edge)):
+                h = min(h, most, edge - t)
+                values = coefficients(t, h, active)
+                stages = [generator(t, values, i) for i in range(7)]
+                k = [lindblad(rho, stages[0]) if k1 is None else k1]
+                for i in range(1, 7):
+                    y = rho
+                    for j, a in enumerate(_A[i]):
+                        if a:
+                            y = y + (h * a) * k[j]
+                    if i == 6:
+                        new = y
+                    k.append(lindblad(y, stages[i]))
+                Stats.evaluations += 6 if k1 is not None else 7
+                error = sum((h * e) * kj for e, kj in zip(_E, k, strict=True) if e)
+                scale = atol + rtol * max(float(np.abs(rho).max()), float(np.abs(new).max()))
+                err = float(np.abs(error).max()) / scale
+                if not math.isfinite(err):
+                    err = 1e10
+                if err <= 1.0:
+                    Stats.accepted += 1
+                    t += h
+                    rho = new
+                    k1 = k[6]
+                else:
+                    Stats.rejected += 1
+                factor = _GROW if err == 0.0 else _SAFETY * err**-0.2
+                h *= min(_GROW, max(_SHRINK, factor))
+            t = edge
+    from .simulate import _bounded, _DivergedError
+
+    if not _bounded(rho, start):
+        raise _DivergedError(h)
+    return rho

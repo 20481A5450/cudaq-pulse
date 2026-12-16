@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import numbers
 import operator
+import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1135,6 +1136,8 @@ def _frames_differ(compiled: Any, simulated: Any) -> InvalidValueError:
 
 
 _DEFAULT_STEP_NS = 0.05
+# Whether the CPU backend adapts the default step (``_adaptive``).
+_ADAPTIVE = os.environ.get("CUDAQ_PULSE_FIXED_STEP") is None
 _STEPS_PER_PERIOD = 20
 
 
@@ -1428,8 +1431,73 @@ class _CpuBackend(_Backend):
         super().__init__(module, dims, dt_ns, base, lock)
         self.arguments = arguments
 
+    # Set by _simulate_compiled: the default step, adapted (``_adaptive``),
+    # and the clock cycle in ns.
+    adaptive = False
+    cycle_ns = 1.0
+
     def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
         return self.density(state)
+
+    def _adaptive(
+        self,
+        rho: Any,
+        static: Any,
+        driven: list[tuple[int, Any, Any]],
+        jumps: list[Any],
+        decay: Any,
+        t0: float,
+        t1: float,
+    ) -> Any:
+        """*rho* from *t0* to *t1* with the default step adapted: the
+        stretches where no pulse plays as with the fixed step (exactly where
+        that pays), the pulses in adaptive steps (``_adaptive.evolve``)."""
+        from . import _adaptive
+        from ._idle import plays_throughout
+
+        throughout = [d for d in driven if plays_throughout(d[0], d[1])]
+        pulses = [d for d in driven if not plays_throughout(d[0], d[1])]
+        windows: list[list[float]] = []
+        for _, params, _ in pulses:
+            lo, hi = _propagate.support(params)
+            lo, hi = max(lo, t0), min(hi, t1)
+            if hi <= lo:
+                continue
+            if windows and lo <= windows[-1][1]:
+                windows[-1][1] = max(windows[-1][1], hi)
+            else:
+                windows.append([lo, hi])
+        windows.sort()
+        merged: list[list[float]] = []
+        for lo, hi in windows:
+            if merged and lo <= merged[-1][1]:
+                merged[-1][1] = max(merged[-1][1], hi)
+            else:
+                merged.append([lo, hi])
+        t = t0
+        for lo, hi in [*merged, [t1, t1]]:
+            if lo > t:
+                # Nothing plays: the fixed step's machinery, exact where it pays.
+                n = self.steps(t, lo)
+                stepper = _Stepper(self.dims, static, throughout, jumps, decay, (lo - t) / n)
+                done = None
+                if throughout:
+                    from ._idle import step_through
+
+                    done = step_through(stepper, self.dims, rho, t, n, self.dt_ns)
+                elif stepper._exact_pays(n, static):
+                    done = stepper.idle(rho, n)
+                if done is None:
+                    done = _adaptive.evolve(
+                        rho, static, throughout, jumps, decay, t, lo, self.dt_ns, self.cycle_ns
+                    )
+                rho = done
+            if hi > lo:
+                rho = _adaptive.evolve(
+                    rho, static, driven, jumps, decay, lo, hi, self.dt_ns, self.cycle_ns
+                )
+            t = max(t, hi)
+        return rho
 
     def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
         steps = self.steps(t0, t1)
@@ -1452,6 +1520,8 @@ class _CpuBackend(_Backend):
         decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
         if t1 <= t0:
             return state
+        if self.adaptive:
+            return self._adaptive(state, static, driven, jumps, decay, t0, t1)
         h = (t1 - t0) / steps
         stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
         if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
@@ -1644,6 +1714,9 @@ def _simulate_compiled(
     engine: _Backend
     if backend == "cpu":
         engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
+        if isinstance(engine, _CpuBackend) and not getattr(_FOUND, "dt_given", True):
+            engine.adaptive = _ADAPTIVE
+            engine.cycle_ns = 1.0 / clock_ghz
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
