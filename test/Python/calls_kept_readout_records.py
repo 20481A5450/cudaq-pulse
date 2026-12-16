@@ -145,8 +145,10 @@ for policy in POLICIES:
 # CHECK-NEXT:  {{^}}[[#CALLS1:]]{{$}}
 # CHECK-NEXT:  {{^}}[[#KEPT1:]]{{$}}
 # CHECK-NEXT:  {{^}}[[#max(CALLS1,KEPT1)]]{{$}}
-# CHECK-NEXT:  {{^}}[[#LOOPS1:]]{{$}}
-# CHECK-NEXT:  {{^}}[[#LOOPS1]]{{$}}
+# The three rounds come out apart and are written out: no loop is left of
+# the shot's one.
+# CHECK-NEXT:  {{^}}0{{$}}
+# CHECK-NEXT:  {{^}}1{{$}}
 # CHECK-LABEL: // CASE: read_through_entry_rounds_of_gates_and_a_readout_asap{{$}}
 # CHECK-NOT:   pulse.drive{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
@@ -217,8 +219,10 @@ for policy in POLICIES:
 # CHECK-NEXT:  {{^}}[[#CALLS9:]]{{$}}
 # CHECK-NEXT:  {{^}}[[#KEPT9:]]{{$}}
 # CHECK-NEXT:  {{^}}[[#max(CALLS9,KEPT9)]]{{$}}
-# CHECK-NEXT:  {{^}}[[#LOOPS9:]]{{$}}
-# CHECK-NEXT:  {{^}}[[#LOOPS9]]{{$}}
+# The three rounds come out apart and are written out: no loop is left of
+# the shot's one.
+# CHECK-NEXT:  {{^}}0{{$}}
+# CHECK-NEXT:  {{^}}1{{$}}
 # CHECK-LABEL: // CASE: read_through_entry_rounds_of_gates_and_a_readout_rcp{{$}}
 # CHECK-NOT:   pulse.drive{{ }}
 # CHECK-NOT:   pulse.readout{{ }}
