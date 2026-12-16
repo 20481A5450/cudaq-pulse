@@ -226,8 +226,10 @@ jobs:
         run: >
           uv run --no-sync python "$GITHUB_WORKSPACE/tests/_run.py" "$GITHUB_WORKSPACE/tests" -q
           -m "not gpu" --shard="$SHARD" --durations-log="$RUNNER_TEMP/durations.tsv"
+      # Informational: a failed upload (a reset connection) fails no job.
       - name: Upload the tests' times
         if: always() && (env.PART == 'tests' || env.PART == 'all')
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-durations-${{ matrix.platform }}-py${{ matrix.python }}-${{ matrix.shard || 1 }}
@@ -305,9 +307,13 @@ jobs:
       # (test-free-threaded) included, and on macOS (another allocator and
       # libc). The Linux aarch64 legs run versions an x86-64 leg runs, on
       # the same libc and allocator; no guard depends on the architecture
-      # (a guard that did would be marked to run there too).
+      # (a guard that did would be marked to run there too). On macOS they
+      # run with the checks of a push to main and a manual run, not on a
+      # pull request: about 5 minutes of a macOS runner, which queue.
       - name: Perf guard (scaling and memory)
-        if: (env.PART == 'checks' || env.PART == 'all') && matrix.platform != 'linux-aarch64'
+        if: >-
+          (env.PART == 'checks' || (env.PART == 'all' && matrix.platform != 'macos-aarch64'))
+          && matrix.platform != 'linux-aarch64'
         run: >
           PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
           tests/test_perf_guard.py --run-benchmarks -m scaling -q
@@ -428,12 +434,13 @@ jobs:
       matrix:
         platform: [macos-aarch64]
         python: ["3.12"]
-        # As the test job's.
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        # 0 to SHARDS: fewer parts than the test job's, as macOS runners
+        # are few and queue.
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
       PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}
-      SHARDS: 16
+      SHARDS: 8
     steps: *leg-steps
 
   # The instructions executed by fixed compile, bind, submit, export and
@@ -748,8 +755,10 @@ jobs:
         run: >
           uv run --no-sync python "$GITHUB_WORKSPACE/tests/_run.py" "$GITHUB_WORKSPACE/tests" -q
           -m "not gpu" --shard="$SHARD" --durations-log="$RUNNER_TEMP/durations.tsv"
+      # Informational: a failed upload (a reset connection) fails no job.
       - name: Upload the tests' times
         if: always() && (env.PART == 'tests' || env.PART == 'all')
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-durations-linux-x86_64-py3.14t-${{ matrix.shard || 1 }}

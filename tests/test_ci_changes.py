@@ -244,19 +244,20 @@ def _job_text(workflow, job):
     return text[start : start + 1 + end.start()] if end else text[start:]
 
 
-# Each test job's matrix of parts: 0 is the leg's checks, 1 to SHARDS its
-# pytest suite (tests/_shard.py).
-_SHARDED = {"test": 0, "test-macos": 0, "test-free-threaded": 1}
-_SHARDS = 16
+# Each test job's matrix of parts, (first, SHARDS): 0 is the leg's checks,
+# 1 to SHARDS its pytest suite (tests/_shard.py). macOS runners are few and
+# queue, so its leg has fewer parts.
+_SHARDED = {"test": (0, 16), "test-macos": (0, 8), "test-free-threaded": (1, 16)}
 
 
 @pytest.mark.parametrize("job", sorted(_SHARDED))
 def test_each_test_job_runs_every_part_of_its_leg_once(job):
     text = _job_text("ci.yml", job)
-    assert re.search(r"(?m)^      SHARDS: (\d+)$", text).group(1) == str(_SHARDS)
+    first, count = _SHARDED[job]
+    assert re.search(r"(?m)^      SHARDS: (\d+)$", text).group(1) == str(count)
     shards = re.search(r"(?m)^        shard: \[([\d, ]+)\]$", text).group(1)
-    assert [int(part) for part in shards.split(",")] == list(range(_SHARDED[job], _SHARDS + 1))
-    if _SHARDED[job] == 0:
+    assert [int(part) for part in shards.split(",")] == list(range(first, count + 1))
+    if first == 0:
         assert "PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}" in text
     # The parts' pytest runs take --shard I/SHARDS, and each part's times
     # go to an artifact of its own.
@@ -264,6 +265,25 @@ def test_each_test_job_runs_every_part_of_its_leg_once(job):
     assert ci.count("format('{0}/{1}', matrix.shard, env.SHARDS)") == 2
     assert ci.count('--shard="$SHARD"') == 2
     assert ci.count("-${{ matrix.shard || 1 }}\n") == 2
+
+
+def test_the_macos_pull_request_leg_leaves_the_scaling_guards_to_main():
+    """About 5 minutes of a macOS runner: on macOS the scaling guards run
+    with the checks of a push to main and a manual run; the Linux x86-64
+    legs run them on a pull request too, and the aarch64 legs not at all."""
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    step = ci.split("- name: Perf guard (scaling and memory)\n", 1)[1].split("run:", 1)[0]
+    condition = " ".join(step.split()).removeprefix("if: >- ")
+
+    def runs(part, platform):
+        text = condition.replace("&&", " and ").replace("||", " or ")
+        text = text.replace("env.PART", repr(part)).replace("matrix.platform", repr(platform))
+        return eval(text, {"__builtins__": {}}, {})
+
+    assert not runs("all", "macos-aarch64") and runs("checks", "macos-aarch64")
+    assert runs("all", "linux-x86_64") and runs("checks", "linux-x86_64")
+    assert not runs("all", "linux-aarch64") and not runs("checks", "linux-aarch64")
+    assert not runs("tests", "linux-x86_64") and not runs("build", "macos-aarch64")
 
 
 def test_only_a_push_to_main_saves_the_compiler_cache():
