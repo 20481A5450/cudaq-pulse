@@ -2102,6 +2102,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **RK4 on the density matrix takes fewer array operations a step.** A
+  register too large for a kept map (more than 4 levels in all) steps its
+  driven stretches with RK4 on the state; each Lindbladian there is now
+  `a r + r b` and one stacked sum over the jump operators, with `a` and `b`
+  formed for a block of steps at once, instead of a few products per jump.
+  A step costs about a third of the array operations it did, the same
+  arithmetic to rounding: a flux CZ of two transmons at three levels each
+  simulates in less time.
+
 - **The shipped quantum systems are functions in a new namespace,
   `pulse.systems`.** `pulse.systems.transmon_surface17(calibration=...)`,
   `pulse.systems.transmon_lattice(qudit_count, topology="linear")`,
