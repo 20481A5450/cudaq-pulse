@@ -15,10 +15,11 @@ Two ways to ask for it:
   decorators. Each decorator is one factor. ``together=("a", "b")`` makes
   the decorators of ``a`` and ``b`` one factor, so each combination of the
   two meets every value of the others: for a pair of parameters the code
-  under test is known to read together. ``keep=["id", ...]`` keeps the
-  combinations of those ids as well (a case the level table names, say).
-* ``select(cases, key)`` for a list of cases built as a product: *key*
-  gives the factors of a case.
+  under test is known to read together. ``keep=["id", ...]`` runs the
+  combinations of those ids beside the all-pairs ones: a case the level
+  table names, or one that alone catches a fault the pairs miss.
+* ``select(cases, key, keep)`` for a list of cases built as a product:
+  *key* gives the factors of a case.
 
 ``pytest --full-products`` runs every combination, as before the cut.
 
@@ -91,13 +92,17 @@ def cover_pairs(rows: Sequence[Sequence[Hashable]], seeds: Iterable[int] = ()) -
     return sorted(chosen)
 
 
-def select[T](cases: Sequence[T], key: Callable[[T], Sequence[Hashable]]) -> list[T]:
+def select[T](
+    cases: Sequence[T], key: Callable[[T], Sequence[Hashable]], keep: Iterable[T] = ()
+) -> list[T]:
     """The cases, in order, whose factors (``key(case)``) hold every pair
-    of values found together among *cases*; all of them under
-    ``--full-products``."""
+    of values found together among *cases*, and the cases in *keep*; all
+    of them under ``--full-products``."""
     if FULL:
         return list(cases)
-    return [cases[index] for index in cover_pairs([tuple(key(case)) for case in cases])]
+    picked = set(cover_pairs([tuple(key(case)) for case in cases]))
+    kept = set(keep)
+    return [case for index, case in enumerate(cases) if index in picked or case in kept]
 
 
 def _factors(item: pytest.Item, together: Sequence[Sequence[str]]) -> list[tuple[str, ...]]:
@@ -153,7 +158,7 @@ def _pairwise(items: list[pytest.Item]) -> list[pytest.Item]:
             raise pytest.UsageError(
                 f"{first.nodeid}: pairwise(keep=...) names no case {sorted(keep - found)}"
             )
-        picked = set(cover_pairs(rows, seeds))
+        picked = set(cover_pairs(rows)) | set(seeds)
         dropped |= {index for n, index in enumerate(indices) if n not in picked}
     return [item for index, item in enumerate(items) if index not in dropped]
 

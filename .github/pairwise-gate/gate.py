@@ -110,6 +110,8 @@ def plan(out: str, shards: int) -> None:
     data = coverage.CoverageData(basename=str(o / ".coverage"))
     data.read()
     mutants = []
+    focus_file = os.environ.get("GATE_FOCUS")
+    focus = set(json.loads(Path(focus_file).read_text())) if focus_file else None
     per_module = collections.Counter()
     skipped = []
     for filename in sorted(data.measured_files()):
@@ -133,6 +135,8 @@ def plan(out: str, shards: int) -> None:
         rel = real.split("/cudaq_pulse/", 1)[1]
         for mid in ids:
             if mid.line_number + 1 not in lines:
+                continue
+            if focus is not None and f"{rel}:{mid.line_number}:{mid.index}" not in focus:
                 continue
             k, r = lines[mid.line_number + 1]
             mutants.append(
@@ -160,36 +164,44 @@ def plan(out: str, shards: int) -> None:
         print("skipped", s)
 
 
-def _run(ids: list[str], timeout: float, argfile: Path) -> str:
+def _limit() -> None:
+    import resource
+
+    # A mutant that grows without bound fails its run, not the runner.
+    resource.setrlimit(resource.RLIMIT_AS, (16 << 30, 16 << 30))
+
+
+def _run(ids: list[str], timeout: float, argfile: Path, attribute: bool = False):
+    """The verdict of the cases *ids* on the mutant, and with *attribute*
+    the cases that failed (every case runs)."""
     argfile.write_text("\n".join(ids) + "\n")
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-    command = [
-        sys.executable,
-        "-m",
-        "pytest",
-        "-q",
-        "-x",
-        "-p",
-        "no:cacheprovider",
-        "--full-products",
-        "-m",
-        "not gpu",
-        "--no-header",
-        "-o",
-        "addopts=",
-        f"@{argfile}",
-    ]
+    command = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "--full-products"]
+    command += ["-m", "not gpu", "--no-header", "-o", "addopts=", f"@{argfile}"]
+    command += ["-v"] if attribute else ["-q", "-x"]
+    failed: list[str] = []
     try:
         done = subprocess.run(
-            command, env=env, timeout=timeout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+            command, env=env, timeout=timeout, capture_output=True, text=True, preexec_fn=_limit
         )
-    except subprocess.TimeoutExpired:
-        return "timeout"
-    if done.returncode == 0:
-        return "survived"
-    if done.returncode == 5:
-        return "error"
-    return "killed"
+        out, code = done.stdout, done.returncode
+    except subprocess.TimeoutExpired as error:
+        out, code = (error.stdout or b""), None
+        if isinstance(out, bytes):
+            out = out.decode(errors="replace")
+    for line in out.splitlines():
+        for word in (" FAILED", " ERROR"):
+            if word in line and line.rstrip().endswith("%]"):
+                failed.append(line.rsplit(word, 1)[0].strip())
+    if code is None:
+        verdict = "timeout"
+    elif code == 0:
+        verdict = "survived"
+    elif code == 5:
+        verdict = "error"
+    else:
+        verdict = "killed"
+    return (verdict, failed) if attribute else verdict
 
 
 def shard(out: str, k: int, total: int, budget_s: float) -> None:
@@ -201,6 +213,12 @@ def shard(out: str, k: int, total: int, budget_s: float) -> None:
     mutants = [m for m in json.loads((o / "mutants.json").read_text()) if m["id"] % total == k]
     results = o / f"results-{k}.jsonl"
     argfile = o / f"args-{k}.txt"
+    # The unmutated source passes the cases the first mutants run, under
+    # the same limits: otherwise every verdict below would be "killed".
+    for m in mutants[:3]:
+        for ids in (m["kept"], m["removed"]):
+            if ids and _run(ids[:20], 900, argfile) != "survived":
+                raise SystemExit(f"the unmutated source fails {ids[:20]}")
     with results.open("w") as sink:
         for m in mutants:
             if time.monotonic() - start > budget_s:
@@ -222,7 +240,10 @@ def shard(out: str, k: int, total: int, budget_s: float) -> None:
                 before = "killed" if after in ("killed", "timeout") else after
                 if after == "survived":
                     t = sum(durations.get(i, 1.0) for i in m["removed"])
-                    before = _run(m["removed"], 60 + 4 * t, argfile)
+                    if os.environ.get("GATE_ATTRIBUTE"):
+                        before, m["killers"] = _run(m["removed"], 120 + 6 * t, argfile, True)
+                    else:
+                        before = _run(m["removed"], 60 + 4 * t, argfile)
             finally:
                 path.write_text(original)
             m["after"], m["before"] = after, before

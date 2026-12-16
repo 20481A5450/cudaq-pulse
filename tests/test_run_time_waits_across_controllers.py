@@ -145,7 +145,6 @@ def test_a_stated_peer_latency_of_none_adds_nothing(kind, per_controller):
 
 
 # Level 0 holds each kind of wait under asap; the other schedules are at level 1.
-@pytest.mark.pairwise
 @pytest.mark.parametrize(
     "schedule",
     [s if s == "asap" else pytest.param(s, marks=pytest.mark.level1) for s in SCHEDULES],
