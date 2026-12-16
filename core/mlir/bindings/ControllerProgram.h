@@ -2391,15 +2391,25 @@ struct ControllerWalk : ControllerExpressions {
   /// reach the loop leaves it at is only known to lie between the reach
   /// moved so (`tone.reach`) and the last walked one moved by the period
   /// (`walked` plus `periods`). A later change before that takes effect at
-  /// an unknown cycle (`low`).
-  /// `moved`: the tones of the changes moved (movedRoots).
+  /// an unknown cycle (`low`). Where no change of the tone was held back in
+  /// the last round walked, none is in the rounds after it either: each
+  /// starts a period later than the one before, which did not hold it.
+  /// The loop leaves the tone at the last walked reach moved by the period,
+  /// exactly.
+  /// `moved`: the tones of the changes moved (movedRoots); `heldLast`: the
+  /// tones of the changes held back in the last round walked.
   LLVM_ATTRIBUTE_NOINLINE void
   heldBackReach(mlir::Operation *root, Frame &tone, int64_t walked,
                 int64_t periods,
-                const llvm::SmallPtrSetImpl<mlir::Operation *> &moved) {
+                const llvm::SmallPtrSetImpl<mlir::Operation *> &moved,
+                const llvm::SmallPtrSetImpl<mlir::Operation *> &heldLast) {
     if (!moved.contains(root))
       return;
     int64_t latest = std::max(tone.reach, walked + periods);
+    if (!heldLast.contains(root)) {
+      tone.reach = walked + periods;
+      return;
+    }
     if (latest > tone.reach) {
       tone.earlier = true;
       tone.reach = latest;
@@ -2411,8 +2421,9 @@ struct ControllerWalk : ControllerExpressions {
   /// `more` rounds on as round `first + 1` moved from round `first`. A
   /// change held back in both by as many cycles is held back so in every
   /// round; one in the loop's own body held back in both to one reach stays
-  /// so while that reach is ahead of its start in the last round. Any other in
-  /// those rounds is `moved`; a round before `first` is exported as walked.
+  /// so while its start in the last round is not past that reach (a change
+  /// that starts at the reach takes effect there too). Any other in those
+  /// rounds is `moved`; a round before `first` is exported as walked.
   LLVM_ATTRIBUTE_NOINLINE void heldBackMoved(size_t mark, size_t depth,
                                              int64_t first, int64_t more) {
     for (auto &[op, pair] : heldBackByOp(mark, depth, first, false)) {
@@ -2421,13 +2432,13 @@ struct ControllerWalk : ControllerExpressions {
         const HeldBack &a = *pair.one[k], &b = *pair.two[k];
         int64_t step = b.start - a.start, span = 0;
         // Held to one reach while the last round it stands for, in a loop
-        // inside, starts before it.
+        // inside, starts at it or before.
         bool oneReach =
             b.reach == a.reach && step >= 0 && sameRoundInside(a, b, depth);
         if (__builtin_mul_overflow(more, step, &span))
           oneReach = false;
         alike = b.reach - b.start == a.reach - a.start ||
-                (oneReach && b.reach - b.lastStart > span);
+                (oneReach && b.reach - b.lastStart >= span);
       }
       if (alike)
         continue;
@@ -2897,9 +2908,13 @@ struct ControllerWalk : ControllerExpressions {
     if (more > 0 && heldBackTones.size() > heldBackMark) [[unlikely]]
       rollOverHeldBack(heldBackMark, depth, base + first + 1, more);
     auto framesAfter = frames;
-    llvm::SmallPtrSet<mlir::Operation *, 8> movedTones;
-    if (heldBackTones.size() > heldBackMark) [[unlikely]]
+    llvm::SmallPtrSet<mlir::Operation *, 8> movedTones, heldLast;
+    if (heldBackTones.size() > heldBackMark) [[unlikely]] {
       movedTones = movedRoots(heldBackMark);
+      for (size_t i = heldBackMark; i < heldBackTones.size(); ++i)
+        if (heldBackTones[i].iteration[depth] == base + first + 1)
+          heldLast.insert(heldBackTones[i].root);
+    }
     for (auto &[root, frame] : framesAfter) {
       auto found = framesNext.find(root);
       Frame before =
@@ -2917,7 +2932,7 @@ struct ControllerWalk : ControllerExpressions {
       frame.reach = reach;
       if (heldBackTones.size() > heldBackMark) [[unlikely]]
         heldBackReach(root, frame, walked, more * std::max<int64_t>(*period, 0),
-                      movedTones);
+                      movedTones, heldLast);
     }
     // A line's reach moves as from the next-to-last iteration walked to the
     // last: a line first played in the loop has no reach before it.

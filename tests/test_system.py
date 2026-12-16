@@ -1803,6 +1803,75 @@ def test_a_change_held_back_in_round_zero_of_many_rounds_is_known_to_lower_and_e
     assert last["tones"][0]["phase_rad"] == pytest.approx(one[-1]["phase_rad"], abs=1e-9)
 
 
+def _phase_shift_held_back_in_early_rounds(a, b, f: float):
+    # da's long drive holds back the phase shift of its detuned tone in the
+    # first rounds only: the shift turns the tone by the same amount
+    # whenever it takes effect.
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    shift_frequency(da.tone, f)
+    drive(da, square(88, 0.1))
+    for _ in range(100):
+        shift_phase(da.tone, 0.1)
+        drive(db, square(16, 0.1))
+    drive(da, square(16, 0.1))
+
+
+def test_a_summarized_loop_leaves_a_detuned_tone_held_back_in_its_first_rounds_at_its_phase():
+    from cudaq_pulse.controller import _walk
+
+    lowered = _kept_program(_phase_shift_held_back_in_early_rounds, values=(1e6,))
+    repeats, periods = [], []
+    _, summarized, *_ = _walk(lowered, True, None, True, summary=(repeats, periods))
+    _, every, *_ = _walk(lowered, True, None, True)
+    assert len(repeats) == 1
+    want = [e for e in every if e["kind"] == "drive" and e["line"] == 0]
+    got = [e for e in summarized if e["kind"] == "drive" and e["line"] == 0]
+    assert got[-1]["start_cycles"] == want[-1]["start_cycles"]
+    assert got[-1]["phase_rad"] is not None
+    assert math.remainder(got[-1]["phase_rad"] - want[-1]["phase_rad"], 2 * math.pi) == (
+        pytest.approx(0, abs=1e-9)
+    )
+
+
+def _phase_shift_held_back_then_retuned(hold):
+    # da's drive of *hold* cycles is scheduled to end with the loop, at
+    # 1584, where the last round starts: every round's phase shift of its
+    # tone takes effect at 1584, the last one at its start. The retune after
+    # the loop starts there too.
+    def k(a, b, f: float):
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        drive(da, square(hold, 0.1))
+        for _ in range(100):
+            shift_phase(da.tone, 0.1)
+            drive(db, square(16, 0.1))
+        shift_frequency(da.tone, f)
+        drive(da, square(16, 0.1))
+
+    return k
+
+
+@pytest.mark.parametrize("hold", [8, 88])
+def test_rounds_held_to_one_reach_their_last_round_starts_at_keep_the_tone_known(hold):
+    # lower() and version=2 accept a controller without runtime_frame_update
+    # alike, the last drive at the phase version=1 gives it.
+    kernel = _phase_shift_held_back_then_retuned(hold)
+    one = [
+        e
+        for e in _kept_program(kernel).export_to_controller()["events"]
+        if e["kind"] == "drive" and e["line"] == 0
+    ]
+    lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES)
+    (*_, last) = [
+        e for e in _plays(lacking.export_to_controller(version=2)["events"], []) if e["line"] == 0
+    ]
+    assert last["start_cycles"] == one[-1]["start_cycles"] == 1584
+    assert math.remainder(last["tones"][0]["phase_rad"] - one[-1]["phase_rad"], 2 * math.pi) == (
+        pytest.approx(0, abs=1e-9)
+    )
+
+
 def test_a_kept_loop_that_sets_a_phase_then_retunes_starts_from_round_2():
     # Round 1's drive reads the phase set in round 0 at round 0's starting
     # frequency; from round 2 on every drive reads 0.5.

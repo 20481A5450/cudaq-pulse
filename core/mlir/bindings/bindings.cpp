@@ -5042,7 +5042,8 @@ struct ControllerEventWalk : ControllerExpressions {
   /// and `base + 2` of the loop at `depth` are held back alike in the
   /// `more` iterations after them, which a summary moves on as the second
   /// moved from the first: each held back by as many cycles in both, or to
-  /// one cycle that stays ahead of its start in the last.
+  /// one cycle its start in the last is not past (a change that starts at
+  /// that cycle takes effect there too).
   bool heldBackAlike(size_t mark, size_t depth, int64_t base,
                      int64_t more) const {
     for (const auto &[op, pair] : heldBackByOp(mark, depth, base))
@@ -5057,13 +5058,13 @@ struct ControllerEventWalk : ControllerExpressions {
       const HeldBack &a = *pair.one[k], &b = *pair.two[k];
       int64_t step = b.start - a.start, span = 0;
       // Held to one cycle while the last copy it stands for, in a loop
-      // inside, starts before it.
+      // inside, starts at it or before.
       bool oneCycle =
           b.cycles == a.cycles && step >= 0 && sameRoundInside(a, b, depth);
       if (__builtin_mul_overflow(more, step, &span))
         oneCycle = false;
       if (b.cycles - b.start != a.cycles - a.start &&
-          !(oneCycle && b.cycles - b.lastStart > span))
+          !(oneCycle && b.cycles - b.lastStart >= span))
         return false;
     }
     return true;
@@ -5116,25 +5117,43 @@ struct ControllerEventWalk : ControllerExpressions {
   /// `period` cycles: the cycle it holds at lies between the one the
   /// summary moved it to and the one it held at before, moved by the
   /// period. A later change before that takes effect at an unknown cycle
-  /// (`low`).
+  /// (`low`). The bound is the later of the last two iterations walked
+  /// (`framesOne` holds the tones after the first of them), each moved on
+  /// to the end: the export bounds the reach from the last iteration it
+  /// walks, which may be the first of them, so the check is never less
+  /// sure of a tone than the export.
   LLVM_ATTRIBUTE_NOINLINE void
   heldBackCycles(llvm::ArrayRef<std::pair<mlir::Operation *, int64_t>> loose,
-                 int64_t later, int64_t period) {
+                 int64_t later, int64_t period,
+                 const llvm::DenseMap<mlir::Operation *, Frame> &framesOne) {
+    auto overflowed = [] {
+      return std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                 "branches");
+    };
     for (const auto &[root, walked] : loose) {
       auto found = frames.find(root);
       if (found == frames.end())
         continue;
       int64_t span = 0, latest = 0;
       if (__builtin_mul_overflow(later, period, &span))
-        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
-                                  "branches");
+        throw overflowed();
       if (__builtin_add_overflow(walked, span, &latest))
-        throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
-                                  "branches");
+        throw overflowed();
+      if (auto one = framesOne.find(root); one != framesOne.end()) {
+        int64_t fromOne = 0;
+        if (__builtin_add_overflow(one->second.cycles, span, &fromOne))
+          throw overflowed();
+        if (__builtin_add_overflow(fromOne, period, &fromOne))
+          throw overflowed();
+        latest = std::max(latest, fromOne);
+      }
       if (latest <= found->second.cycles)
         continue;
+      // The phase is the tone's at its cycle: moving the cycle moves the
+      // phase of a detuned tone with it.
       Frame tone = found->second;
       tone.low = std::min(tone.lowest(), tone.cycles);
+      tone.phase = phaseAt(tone, latest);
       tone.cycles = latest;
       setFrame(root, tone);
     }
@@ -5308,7 +5327,8 @@ struct ControllerEventWalk : ControllerExpressions {
         loose = heldBackLoose(passMark, depth, base, end - base - 3);
       advanceTones(framesOne, end - base - 3);
       if (!loose.empty()) [[unlikely]]
-        heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0));
+        heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0),
+                       framesOne);
     }
     // The changes held back in the last iteration walked stand for those
     // of the copies too: a loop around this one holds them back until the
