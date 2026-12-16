@@ -3162,6 +3162,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A measured if in an inner loop schedules 1e8 rounds in the time of a
+  few, and format /2 refuses a loop it would write out past 4,194,304
+  events.** A loop whose lines move by periods of their own (a drive line
+  that waits for each readout falls further behind the readout line every
+  round) and that holds another loop was scheduled round by round: the
+  scheduler's test that such a loop is steady compared an op of the inner
+  loop as if it were one of the body, and never held. At 1e8 rounds the
+  schedule ran out of memory. The test now compares each op of an inner
+  loop at every iteration of that loop the two rounds simulated, and the
+  loop is steady after a few rounds, as one without an inner loop was.
+  Format /2 keeps a loop rolled only where every event moves by one period,
+  and writes out any other once per iteration: `export_to_controller(version=2)`
+  of such a loop of 1e8 rounds ran out of memory (`std::bad_alloc`). It now
+  raises `ValueError` before it walks a loop whose iterations would take
+  the events past 4,194,304, the bound the controller check already has;
+  a loop that syncs its lines every round stays one loop event at any
+  number of rounds.
+
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
   relaxation in it included, and IQ points were drawn at that level: under

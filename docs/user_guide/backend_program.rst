@@ -499,7 +499,10 @@ length; for one on its own clock, or with line delays, export
     event in the body of loops starts ``start_cycles`` plus, for each loop
     around it, the iterations since its first times its period. A first
     iteration that differs from the rest is exported before its loop; a
-    loop that does not repeat is exported once per iteration, as in ``/1``.
+    loop that does not repeat is exported once per iteration, as in ``/1``,
+    and the export raises ``ValueError`` for one whose iterations would take
+    the events past 4,194,304 (a loop whose lines move by periods of their
+    own, for one: sync them every iteration to keep it one ``loop``).
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``

@@ -1,0 +1,243 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Loops of 1e8 rounds schedule and export in the time and memory of a few.
+
+Two kinds of loop grew with their rounds. A measured if inside an inner loop,
+whose lines then move by periods of their own (the drive line waits for each
+readout and falls further behind the readout line every round), was
+scheduled round by round: the scheduler's test that such a loop is steady
+compared an op of the inner loop only as an op of the body. And format /2,
+which keeps a loop rolled only where every event moves by one period, wrote
+such a loop out once per round. The scheduler now finds the loop steady
+after a few rounds; the export refuses a loop it would write out past a
+bound, before it walks it.
+
+Each program runs in a child process stopped past a CPU, wall and memory
+limit, at 1e3, 2e3 and 1e8 rounds: what it schedules and exports is the
+same at each, but for numbers affine in the rounds (starts after the loop,
+the loop's trips and length, and the phases a tone turns by meanwhile).
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import subprocess
+import sys
+from typing import Any
+
+import pytest
+
+from tests import _child
+
+# A program of a few rounds compiles and exports in well under a second and
+# a hundred MB; a round-by-round walk of 1e8 rounds takes minutes and tens of
+# GB.
+CPU_S = 30
+RSS_MB = 600
+ROUNDS = (1000, 2000, 10**8)
+
+# The probe programs: a measured if in an inner loop while two detuned tones
+# take a phase every round (G1c d2_mif), and a tone retuned (or set a phase)
+# every round while its own drive of the round before holds it (G1b
+# self_held and self_held_sp). Their lines move by periods of their own;
+# each has a twin that syncs its lines every round.
+_PROGRAMS = {
+    "measured_if": """
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(3)]
+    r = get_readout_line(qs[0])
+    shift_frequency(d[0].tone, 1e5)
+    shift_frequency(d[1].tone, 1.01e5)
+    drive(d[0], square(200, 0.05))
+    drive(d[1], square(700, 0.05))
+    for _ in range(ROUNDS):
+        for _ in range(2):
+            wait(d[2], 7)
+            set_phase(d[0].tone, 0.654)
+            set_phase(d[1].tone, 0.654)
+            m = readout(r, square(10, 0.05))
+            if m:
+                drive(d[2], square(9, 0.1))
+        SYNC(d[2], r)
+    sync(*d, r)
+    wait(d[0], 5)
+    drive(d[0], square(4, 0.1))
+    wait(d[1], 8)
+    drive(d[1], square(4, 0.1))
+""",
+    "self_held": """
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(2)]
+    shift_frequency(d[0].tone, 1e5)
+    for _ in range(ROUNDS):
+        set_frequency(d[0].tone, 5.1e9)
+        wait(d[1], 5)
+        drive(d[0], square(30, 0.1))
+        wait(d[1], 20)
+        SYNC(*d)
+    sync(*d)
+    drive(d[0], square(4, 0.1))
+""",
+    "self_held_sp": """
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(2)]
+    shift_frequency(d[0].tone, 1e5)
+    for _ in range(ROUNDS):
+        set_phase(d[0].tone, 0.4)
+        wait(d[1], 5)
+        drive(d[0], square(30, 0.1))
+        wait(d[1], 20)
+        SYNC(*d)
+    sync(*d)
+    drive(d[0], square(4, 0.1))
+""",
+}
+
+_CHILD = """
+import json
+import cudaq_pulse as pulse
+from cudaq_pulse.compiler import DEFAULT_PASSES
+from tests._handles import ladder_target
+
+source = {source!r}
+scope = {{}}
+exec("from cudaq_pulse.ops import *\\n"
+     "from cudaq_pulse.ops import set_phase, set_frequency, shift_frequency\\n" + source, scope)
+n = source.count("get_drive_line") and int(source.split("range(")[1].split(")")[0])
+target = ladder_target(n, clock_ghz=1.0)
+system = pulse.ControlSystem(
+    controllers=[pulse.Controller(drive_lines=list(range(n)), readout_lines=list(range(n)))]
+)
+passes = [p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES]
+lowered = pulse.compile(
+    pulse.kernel(scope["k"], unroll_threshold=0),
+    control_system=system, quantum_system=target, passes=passes, schedule="asap",
+).lower(target.qudits[:n])
+out = {{"mlir": lowered.mlir()}}
+try:
+    out["events"] = lowered.export_to_controller(version=2)["events"]
+except ValueError as refused:
+    out["refused"] = str(refused)
+print(json.dumps(out))
+"""
+
+
+def _source(name: str, rounds: int, synced: bool) -> str:
+    """Program *name* of *rounds* rounds; *synced*, the twin that syncs."""
+    source = _PROGRAMS[name].replace("ROUNDS", str(rounds))
+    if synced:
+        return source.replace("SYNC(", "sync(")
+    return re.sub(r"\n *SYNC\(.*\)", "", source)
+
+
+def _in_a_child(name: str, rounds: int, synced: bool) -> dict[str, Any]:
+    """What lowering and exporting program *name* of *rounds* rounds gives,
+    in a child process that is stopped past CPU_S seconds or RSS_MB MB."""
+    code = _child.limits(CPU_S, RSS_MB) + _CHILD.format(source=_source(name, rounds, synced))
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    out = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=root,
+        env=env,
+        timeout=4 * CPU_S,
+    )
+    assert out.returncode == 0, f"the child exited {out.returncode}: {out.stderr[-2000:]}"
+    result: dict[str, Any] = json.loads(out.stdout.splitlines()[-1])
+    return result
+
+
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?(?:e[+-]?\d+)?")
+
+
+def _mlir_leaves(text: str) -> tuple[str, list[float]]:
+    """The scheduled module's text with each number taken out, and the numbers."""
+    return _NUMBER.sub("#", text), [float(x) for x in _NUMBER.findall(text)]
+
+
+def _leaves(value: Any, path: str = "") -> tuple[list[str], list[Any]]:
+    """The places and the values of the leaves of an export's events."""
+    if isinstance(value, dict):
+        places, leaves = [], []
+        for key in sorted(value):
+            p, v = _leaves(value[key], f"{path}.{key}")
+            places += p
+            leaves += v
+        return places, leaves
+    if isinstance(value, list):
+        places, leaves = [f"{path}[]"], [len(value)]
+        for i, item in enumerate(value):
+            p, v = _leaves(item, f"{path}[{i}]")
+            places += p
+            leaves += v
+        return places, leaves
+    return [path], [value]
+
+
+def _affine(few: Any, more: Any, most: Any, phase: bool) -> bool:
+    """Whether a leaf at ROUNDS is the same at each, or moves with the rounds
+    as from the first to the second (a phase modulo a turn)."""
+    if few == more == most:
+        return True
+    if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (few, more, most)):
+        return False
+    a, b, c = ROUNDS
+    ratio = (c - a) // (b - a)
+    assert ratio * (b - a) == c - a
+    if phase:
+        return abs(math.remainder(most - few - ratio * (more - few), 2 * math.pi)) < 1e-6
+    return most - few == ratio * (more - few)
+
+
+def _same_but_rounds(name: str, synced: bool) -> list[dict[str, Any]]:
+    """Program *name* at each of ROUNDS, checked to schedule the same but for
+    numbers affine in the rounds."""
+    runs = [_in_a_child(name, rounds, synced) for rounds in ROUNDS]
+    skeletons, numbers = zip(*(_mlir_leaves(run["mlir"]) for run in runs), strict=True)
+    assert skeletons[0] == skeletons[1] == skeletons[2]
+    moved = [
+        i for i, leaf in enumerate(zip(*numbers, strict=True)) if not _affine(*leaf, phase=False)
+    ]
+    assert not moved, [tuple(n[i] for n in numbers) for i in moved[:5]]
+    return runs
+
+
+def _events_same_but_rounds(runs: list[dict[str, Any]]) -> None:
+    places, leaves = zip(*(_leaves(run["events"]) for run in runs), strict=True)
+    assert places[0] == places[1] == places[2]
+    moved = [
+        (place, leaf)
+        for place, *leaf in zip(places[0], *leaves, strict=True)
+        if not _affine(*leaf, phase=place.endswith("phase_rad"))
+    ]
+    assert not moved, moved[:5]
+
+
+@pytest.mark.parametrize("name", sorted(_PROGRAMS))
+def test_a_loop_whose_lines_move_apart_schedules_1e8_rounds_as_1e3(name):
+    big = _same_but_rounds(name, synced=False)[2]
+    # Format /2 has no loop of several periods: it refuses to write 1e8
+    # rounds out one by one, at once.
+    assert "refused" in big, big.get("events", [])[:3]
+    assert "iterations do not repeat one period apart" in big["refused"]
+    assert "100000000 iterations" in big["refused"]
+
+
+@pytest.mark.parametrize("name", sorted(_PROGRAMS))
+def test_a_loop_synced_every_round_exports_1e8_rounds_as_1e3(name):
+    runs = _same_but_rounds(name, synced=True)
+    assert all("events" in run for run in runs), [run.get("refused") for run in runs]
+    _events_same_but_rounds(runs)
+    (loop,) = [e for e in runs[2]["events"] if e["kind"] == "loop"]
+    assert loop["trips"] in (10**8, 10**8 - 1)
+
+
+def test_the_export_writes_out_a_loop_of_a_few_rounds_whose_lines_move_apart():
+    few = _in_a_child("self_held", 1000, synced=False)
+    assert "events" in few, few.get("refused")
+    assert sum(e["kind"] == "play" for e in few["events"]) == 1001

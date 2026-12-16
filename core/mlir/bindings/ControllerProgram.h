@@ -32,6 +32,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -331,6 +332,12 @@ struct ControllerWalk : ControllerExpressions {
   /// summarizing walk keeps it rolled from this many trips on.
   static constexpr int64_t kDeclineAfter = 64;
   bool declined = false;
+  /// Rolled, for the export: a loop that does not repeat is written out
+  /// iteration by iteration only while the records stay at most
+  /// kMostWrittenOut; past that the walk refuses it (refuseWrittenOut)
+  /// before it walks the iterations, in memory and time of one.
+  bool boundWrittenOut = false;
+  static constexpr size_t kMostWrittenOut = size_t(1) << 22;
   /// With `track`: see `dependencies`.
   bool track = false;
   /// Whether the module can compute something at run time (see "Run-time
@@ -1952,6 +1959,24 @@ struct ControllerWalk : ControllerExpressions {
 
   // ── Loops ────────────────────────────────────────────────────────────
 
+  /// Refuses a loop of `trips` that does not repeat, `each` records an
+  /// iteration, when writing it out would take the records past
+  /// kMostWrittenOut: format /2 keeps a loop rolled only where every event
+  /// moves by one period per iteration, and has no other form for one
+  /// whose lines move by periods of their own.
+  void refuseWrittenOut(int64_t trips, size_t each) const {
+    size_t left = kMostWrittenOut - std::min(result.size(), kMostWrittenOut);
+    if (each == 0 || static_cast<uint64_t>(trips) <= left / each)
+      return;
+    throw std::length_error(
+        "format /2 writes out a loop whose iterations do not repeat one "
+        "period apart once per iteration, and this one's " +
+        std::to_string(trips) + " iterations make more than " +
+        std::to_string(kMostWrittenOut) +
+        " events; give the loop fewer iterations, or sync its lines so that "
+        "every iteration plays alike");
+  }
+
   void everyIteration(mlir::scf::ForOp loop, int64_t trips) {
     iteration.push_back(0);
     for (int64_t k = 0; k < trips; ++k) {
@@ -2342,8 +2367,12 @@ struct ControllerWalk : ControllerExpressions {
         stepTurns.push_back(step);
     }
     if (!period) {
+      // The records of the longest iteration walked.
+      size_t each = std::max(a1 - a0, a2 - a1);
       iteration.pop_back();
       restore(entry);
+      if (boundWrittenOut)
+        refuseWrittenOut(trips, each);
       return everyIteration(loop, trips);
     }
     // The state after the last iteration: every number moves by the same
