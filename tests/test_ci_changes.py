@@ -237,6 +237,55 @@ def test_a_failed_build_leg_leaves_the_other_legs_tests_running():
     assert condition.startswith("${{ !cancelled() && "), condition
 
 
+def _job_text(workflow, job):
+    text = (_WORKFLOWS / workflow).read_text(encoding="utf-8")
+    start = text.index(f"\n  {job}:\n") + 1
+    end = re.search(r"(?m)^  [A-Za-z][\w-]*:\n", text[start + 1 :])
+    return text[start : start + 1 + end.start()] if end else text[start:]
+
+
+# Each test job's matrix of parts: 0 is the leg's checks, 1 to SHARDS its
+# pytest suite (tests/_shard.py).
+_SHARDED = {"test": 0, "test-macos": 0, "test-free-threaded": 1}
+_SHARDS = 16
+
+
+@pytest.mark.parametrize("job", sorted(_SHARDED))
+def test_each_test_job_runs_every_part_of_its_leg_once(job):
+    text = _job_text("ci.yml", job)
+    assert re.search(r"(?m)^      SHARDS: (\d+)$", text).group(1) == str(_SHARDS)
+    shards = re.search(r"(?m)^        shard: \[([\d, ]+)\]$", text).group(1)
+    assert [int(part) for part in shards.split(",")] == list(range(_SHARDED[job], _SHARDS + 1))
+    if _SHARDED[job] == 0:
+        assert "PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}" in text
+    # The parts' pytest runs take --shard I/SHARDS, and each part's times
+    # go to an artifact of its own.
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert ci.count("format('{0}/{1}', matrix.shard, env.SHARDS)") == 2
+    assert ci.count('--shard="$SHARD"') == 2
+    assert ci.count("-${{ matrix.shard || 1 }}\n") == 2
+
+
+def test_only_a_push_to_main_saves_the_compiler_cache():
+    """Every build restores main's last compiler cache; a pull request or a
+    manual run on a branch writes none (.github/actions/ccache)."""
+    action = (_ROOT / ".github" / "actions" / "ccache" / "action.yml").read_text(encoding="utf-8")
+    saves = action.split("- name: Save the compiler cache\n", 1)[1]
+    condition = " ".join(saves.split("uses:", 1)[0].split())
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in condition
+    assert action.count("actions/cache/save@") == 1
+    assert "actions/cache@" not in action
+    # Each build that compiles the package sets the cache up before it
+    # configures.
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    for job in ("build", "build-free-threaded", "old-compilers", "perf-gate", "test-docs"):
+        text = _job_text("ci.yml", job) if job != "build" else ci[ci.index("\n  build:\n") :]
+        setup = text.index("uses: ./.github/actions/ccache\n")
+        assert "step: setup" in text[setup : setup + 120], job
+        build = min(text.index(word) for word in ("cmake", "perf-gate.py --build") if word in text)
+        assert setup < build, job
+
+
 def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     """It is steps of the legs' jobs (the build job's, which the test job
     runs too), so the summary waits for it with them: on the Linux x86-64,
