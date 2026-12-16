@@ -1596,6 +1596,16 @@ def _simulate_compiled(
         # measurement, at the time the schedule gave it.
         module = module.resolve_selects()
         lock = threading.RLock()
+    if batch:
+        # A program that takes expectations, or measures before it ends,
+        # runs simulate_map's states one at a time: refused as soon as its
+        # module is chosen.
+        try:
+            found = module.next_measurement([])
+        except _ExpectationsHeldError:
+            raise _UnbatchedError from None
+        if found is not None and (t_end is None or found[4] <= t_end):
+            raise _UnbatchedError
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -1608,16 +1618,6 @@ def _simulate_compiled(
         levels=level_fields,
         module=module,
     )
-    if batch:
-        # A program that takes expectations, or measures before it ends,
-        # runs simulate_map's states one at a time: refused before its events
-        # are listed.
-        try:
-            found = module.next_measurement([])
-        except _ExpectationsHeldError:
-            raise _UnbatchedError from None
-        if found is not None and (t_end is None or found[4] <= t_end):
-            raise _UnbatchedError
 
     path_end = t_end is None and bool(functions)
     if t_end is None:
@@ -2488,6 +2488,7 @@ class _Stepper:
                 else:
                     # A batch of states (simulate_map): one jump at a time,
                     # so that no stack of a jump per state is formed.
+                    assert adjoints is not None
                     for c, cd in zip(jumps, adjoints, strict=True):
                         out += c @ r @ cd
             return out

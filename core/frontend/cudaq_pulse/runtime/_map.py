@@ -551,7 +551,7 @@ def simulate_map(
         # it runs.
         pairs = [(i, j) for i in range(dim) for j in range(i + 1, dim)]
 
-        def state(k: int) -> npt.NDArray[np.complex128]:
+        def state(k: int) -> Any:
             if k < dim:
                 return basis[k]
             i, j = pairs[(k - dim) // 2]

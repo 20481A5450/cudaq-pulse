@@ -522,8 +522,10 @@ def test_the_map_of_a_program_that_holds_a_coupling_line_evolves_its_states_toge
     with monkeypatch.context() as m:
         m.setattr(simulate_module, "_batched", counted)
         together = pulse.simulate_map(compiled, levels=levels)
-    assert [size for size, _ in backends] == [36]
-    assert backends[0][1] is not simulate_module._CpuBackend
+    # The lowering every other program takes refuses it first, before its
+    # backend evolves anything; the coupling line's backend then runs it.
+    assert {size for size, _ in backends} == {36}
+    assert backends[-1][1] is not simulate_module._CpuBackend
     with monkeypatch.context() as m:
         m.setattr(simulate_module, "_batched", refused)
         alone = pulse.simulate_map(compiled, levels=levels)

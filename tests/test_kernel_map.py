@@ -22,7 +22,7 @@ PI_AMP = math.pi / 20
 I2 = np.eye(2)
 
 
-def _target(t1_us=0.0, qudit_count=1, offset_hz=0.0):
+def _target(t1_us=0.0, qudit_count=1, offset_hz=0.0, couplings=()):
     qudits = {
         i: PhysicalQudit(
             index=i,
@@ -33,6 +33,8 @@ def _target(t1_us=0.0, qudit_count=1, offset_hz=0.0):
         )
         for i in range(qudit_count)
     }
+    if couplings:
+        return pulse.quantum_system(name="sim", qudits=qudits, couplings=list(couplings))
     return pulse.quantum_system(name="sim", qudits=qudits)
 
 
@@ -938,10 +940,7 @@ def test_coupled_qudits_idle_as_a_batch_as_they_would_one_at_a_time(monkeypatch)
     from cudaq_pulse.quantum_systems import Coupling
     from cudaq_pulse.runtime import _idle
 
-    plain = _target(t1_us=30.0, qudit_count=2)
-    qs = pulse.quantum_system(
-        name="coupled", qudits=dict(plain.qudits), couplings=[Coupling((0, 1), 5.0e6)]
-    )
+    qs = _target(t1_us=30.0, qudit_count=2, couplings=[Coupling((0, 1), 5.0e6)])
     program = drive_then_idle.lower(qs.qudits[0], qs.qudits[1])
     advanced: list[int] = []
     advance = _idle.Idle.advance
