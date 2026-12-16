@@ -205,6 +205,7 @@ def test_no_definition_gives_the_program_itself(system, policy):
 # ── Loop periods ────────────────────────────────────────────────────────────
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("synced", [True, False], ids=["synced", "free"])
 @pytest.mark.parametrize("cycles", [32, 64], ids=["shorter", "longer"])
@@ -252,6 +253,7 @@ def two_controllers(clock_ghz: float | None):
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("clock_ghz", [None, 1.0], ids=["one_clock", "1ghz"])
 @pytest.mark.parametrize("swap", [("y", 24), ("x", 32)], ids=["y24", "x32"])
