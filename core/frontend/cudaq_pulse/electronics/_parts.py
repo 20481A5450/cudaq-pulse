@@ -239,15 +239,21 @@ class DigitalLink(Part):
 @dataclass(frozen=True, eq=False)
 class FineDelay(Part):
     """A delay an output adds below its sequencer's timestep: any whole
-    number of ``step_ns`` up to ``range_ns``. A line's delay goes on the
-    timestep grid in whole timesteps and the rest into this."""
+    number of ``step_ns`` up to ``range_ns`` (both positive, the step at
+    most the range). A line's delay goes on the timestep grid in whole
+    timesteps and the rest into this, at its nearest step."""
 
     step_ns: float
     range_ns: float
 
     def __post_init__(self) -> None:
         _set(self, "step_ns", _number("FineDelay", "step_ns", self.step_ns, positive=True))
-        _set(self, "range_ns", _number("FineDelay", "range_ns", self.range_ns))
+        _set(self, "range_ns", _number("FineDelay", "range_ns", self.range_ns, positive=True))
+        if self.step_ns > self.range_ns:
+            raise InvalidValueError(
+                f"FineDelay step_ns ({self.step_ns:g}) must be at most range_ns "
+                f"({self.range_ns:g}): it adds whole steps up to its range"
+            )
 
 
 @dataclass(frozen=True, eq=False)
@@ -664,18 +670,18 @@ def _follow_swaps(
     for key, (address, part) in homes.items():
         if key in swaps:
             continue
-        for at, new in swapped.items():
-            if address[: len(at)] != at or len(address) == len(at):
-                continue
-            dropped.add(key)
-            if not isinstance(part, Part):
-                break
-            counterpart = _at(new, address[len(at) :])
-            if isinstance(counterpart, type(part)):
-                memo[key] = counterpart
-            else:
-                missing[key] = (address, at)
-            break
+        # The swap it sits inside, if any: the one at a prefix of its address.
+        at = next((address[:n] for n in range(1, len(address)) if address[:n] in swapped), None)
+        if at is None:
+            continue
+        dropped.add(key)
+        if not isinstance(part, Part):
+            continue
+        counterpart = _at(swapped[at], address[len(at) :])
+        if isinstance(counterpart, type(part)):
+            memo[key] = counterpart
+        else:
+            missing[key] = (address, at)
     if not missing:
         return
     for user in _reachable(list(values.values())):
@@ -712,6 +718,20 @@ def _copy(values: dict[str, Any], swaps: dict[int, Any], where: str = "") -> dic
         memo.update(placed)
         _follow_swaps(values, placed, memo, where)
     return copy.deepcopy(values, memo)
+
+
+def _fresh(new: Any, kept: dict[int, Any]) -> Any:
+    """A copy of *new* of its own: of the parts it owns, keeping their
+    sharing; the parts in *kept* (by id) and those it only refers to stay
+    the same objects."""
+    memo = dict(kept)
+    its_own = _owned(_items(new))
+    for part in _reachable(_items(new)):
+        if id(part) not in its_own:
+            memo.setdefault(id(part), part)
+    for key in kept:
+        its_own.discard(key)
+    return copy.deepcopy(new, memo)
 
 
 def _placed(new: Any, owned: set[int], memo: dict[int, Any]) -> Any:
@@ -834,7 +854,10 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
             )
         news = list(new)
     elif several:
-        news = [_copy({"": new}, {})[""] for _ in spots]
+        # Each spot its own copy of *new*; a part of *obj* it uses stays
+        # that part (then the copy's, as _placed makes it).
+        kept = {id(part): part for part in _reachable([obj])}
+        news = [_fresh(new, kept) for _ in spots]
     else:
         news = [new]
     owned = _owned([obj])
@@ -856,15 +879,17 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
             )
         _check_swap(type(old).__name__, old, part)
         swaps[id(old)] = part
-    at = {key: homes[key][0] for key in swaps if key in homes}
-    for key, address in at.items():
-        for other, outer in at.items():
-            if other != key and len(outer) < len(address) and address[: len(outer)] == outer:
-                raise InvalidValueError(
-                    f"the selector picked {address_text(outer) or type(obj).__name__} and "
-                    f"{address_text(address)}, a part inside it; replace the one, or the other "
-                    "inside the part given for the one"
-                )
+    addresses = {homes[key][0] for key in swaps if key in homes}
+    for address in addresses:
+        outer = next(
+            (address[:n] for n in range(1, len(address)) if address[:n] in addresses), None
+        )
+        if outer is not None:
+            raise InvalidValueError(
+                f"the selector picked {address_text(outer) or type(obj).__name__} and "
+                f"{address_text(address)}, a part inside it; replace the one, or the other "
+                "inside the part given for the one"
+            )
     if id(obj) in swaps:
         return swaps[id(obj)]  # type: ignore[no-any-return]
     if isinstance(obj, Component):

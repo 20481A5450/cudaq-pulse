@@ -49,9 +49,9 @@ plays a line, with these fields.
    * - ``drive_lines`` and ``readout_lines``
      - A ``DriveLine`` for each output that drives and a ``ReadoutLine``
        for each output that probes, whose ``delay_ns`` is the sum of the
-       line's stages. A ``ReadoutLine``'s ``acquire_offset_ns`` is its
-       readout's round trip, the probe line and the return line: on a line
-       shared by several elements, the longest of theirs.
+       line's stages. A ``ReadoutLine``'s ``return_delay_ns`` holds each
+       element's return half, the return line (or what a measured round
+       trip leaves it), each element of a shared line its own.
    * - ``max_fine_delay_ns`` and ``fine_delay_step_ns``
      - The range and the step of its outputs' ``FineDelay`` parts (0
        without one).
@@ -251,8 +251,7 @@ Where each number comes from
    qa.sequencer -> controllers[1] at 0.5 GHz
      ...
      probe line of element 0: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns
-       round trip of element 0: 32 ns = probe 16 ns derived + return 16 ns derived
-       acquire offset 32 ns
+       round trip of element 0: 32 ns = probe 16 ns derived + return 16 ns derived; return delay 16 ns
      feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)
      wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 330 ns, 14 ns above the
      316 ns derived (return line 16 + ADC 60 + discriminator 140 + link 100); using 330 ns =
@@ -315,19 +314,23 @@ measured and which derived:
 .. code-block:: python
 
    q0 = QuantumElement(0)
-   halves = system.with_measured({q0.readout.probe: 18.0, q0.readout: 40.0})
+   halves = system.with_measured({q0.readout.probe: 24.0, q0.readout: 44.0})
    assert tuple(halves.control_system.controllers[1].readout_lines) == (
-       ReadoutLine(0, delay_ns=18.0, acquire_offset_ns=40.0),
+       ReadoutLine(0, delay_ns=24.0, return_delay_ns=20.0),
    )
 
 .. code-block:: text
 
-   round trip of element 0: 40 ns = probe 18 ns measured, 2 ns above the 16 ns derived
-   + return 22 ns of the measured round trip 40 ns, 6 ns above the 16 ns derived
+   round trip of element 0: 44 ns = probe 24 ns measured, 8 ns above the 16 ns derived
+   + return 20 ns of the measured round trip 44 ns, 4 ns above the 16 ns derived;
+   return delay 20 ns
 
-The round trip, measured or derived, is the ``ReadoutLine``'s
-``acquire_offset_ns``: each acquisition of the line's probes opens that
-much later than its offset, and ``ScheduledKernel.detail()`` places it so.
+The return half, measured or derived, is the element's ``return_delay_ns``
+on the ``ReadoutLine``. A schedule's times are times at the element, the
+probe's delay already in them, so a window of ``pulse.acquire`` opens the
+return delay after its offset, at the input: ``ScheduledKernel.detail()``
+places it so. A plain ``readout()`` has no window to place, and the
+feedback latency already counts the return.
 
 Latencies drift: ``system.with_measured({wire: ns})`` is the same system
 derived again with these values merged into its own. Re-measuring them as
@@ -356,15 +359,18 @@ fine delay, and ``explain()`` shows the split:
    drive line of element 0: delay 21.5 ns <- Cable 21.5 = 3 timesteps of 6.66667 ns + 1.5 ns
    fine delay (tuned.fine_delay)
 
-A delay the fine delay cannot reach, past its range or between its steps,
-is an ``InvalidValueError`` that gives the nearest delays that fit. Without
-a ``FineDelay``, a delay off the grid is a compile error, which gives the
-nearest delays that fit. A controller adds fine delay to all its lines or
-none, so an output without one beside an output with one must have its
-lines on the grid, and the fine delays of one sequencer come in one step.
-The controller states both, ``max_fine_delay_ns`` and
-``fine_delay_step_ns``, and the compiler checks every line's fine delay
-against them, as it does for a controller written by hand.
+The fine delay is the whole number of steps nearest the rest, up to the
+range in whole steps, and ``explain()`` shows what is left over. A rest
+more than half a step from every step the fine delay can add (past its
+range, say) is an ``InvalidValueError`` when the system is made, which
+gives the nearest delays that fit; so is a delay off the grid on an output
+without a ``FineDelay``. A ``FineDelay``'s step is at most its range. A
+controller adds fine delay to all its lines or none, so an output without
+one beside an output with one must have its lines on the grid; the range
+is the shortest of the sequencer's outputs, and their fine delays come in
+one step. The controller states both, ``max_fine_delay_ns`` and
+``fine_delay_step_ns``, and the compiler rounds every line's fine delay by
+the same rule, as it does for a controller written by hand.
 
 Clock rules
 -----------

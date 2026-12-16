@@ -1,29 +1,36 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""``ReadoutLine(..., acquire_offset_ns=...)``: how much later than its
-offset a readout's acquisition opens on the line.
+"""``ReadoutLine(..., return_delay_ns=...)``: where an acquisition of a
+readout line's probe opens.
 
-The probe a readout line plays reaches the input that acquires its signal
-that much after it leaves the line's output: the round trip through the
-readout resonator. ``pulse.acquire(probe, offset_cycles, ...)`` opens its
-window *offset_cycles* after the probe starts as the program schedules it;
-on a line that states an acquire offset the window opens that many ns later
-still, rounded up to whole program cycles. ``ScheduledKernel.detail()``
-places each acquisition so (``Acquisition.window_start_cycles``), and a
-shot lasts until the last window placed so ends (``shot_duration``).
+A schedule's times are times at the qudit: a line's ``delay_ns`` moves its
+output so that its probe reaches the qudit when the program says. What the
+qudit sends back then takes the line's return delay to reach the input that
+acquires it, each qudit its own on a feedline shared by several:
+``return_delay_ns=30.0`` for every qudit of the line, or ``{0: 30.0, 1:
+50.0}`` by qudit (a qudit left out returns at once). ``pulse.acquire(probe,
+offset_cycles, ...)`` opens its window *offset_cycles* after the probe
+starts at the qudit, and so that qudit's return delay later at the input,
+rounded up to whole cycles: ``ScheduledKernel.detail()`` gives each
+``Acquisition`` its ``window_start_cycles`` so, and a shot lasts until the
+last window so placed ends (``shot_duration``).
 
-The offset is not in the program's export, which is frozen: a backend reads
-it from ``detail()`` or from the line. The waits of measured branches on an
-acquisition, which the compiler places natively, do not count it yet.
+The controller's feedback latency (``Controller.feedback_latency_cycles``)
+is from the end of a readout to the first operation that may depend on it,
+the return included, so the waits of measured branches are as before. The
+export, which is frozen, does not carry the return delays; a backend reads
+them from ``detail()`` or from the line. A system file holds them.
 
 A line that states one is of a class of its own, made here; only a process
 that states one loads this module, and only a program compiled for a
-control system that states one looks the offsets up (``offset_cycles``).
+control system that states one looks them up (``return_cycles``).
 """
 
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ._errors import InvalidTypeError, InvalidValueError, _hide
@@ -34,38 +41,42 @@ __tracebackhide__ = _hide
 if TYPE_CHECKING:
     from .compiler import ScheduledKernel
 
-# By line class, the class of its lines that state an acquire offset.
+# By line class, the class of its lines that state return delays.
 _CLASSES: dict[type, type] = {}
 
 
-class _AcquireOffset(tuple[Any, ...]):
-    """What a readout line that states ``acquire_offset_ns`` adds to its
-    class: the offset, kept beside its items (``_acquire_offset``), and in
-    its equality, hash, repr and pickle; not in its export or system file
-    data. ``_inner`` is the class of the same line without it."""
+class _ReturnDelays(tuple[Any, ...]):
+    """What a readout line that states ``return_delay_ns`` adds to its
+    class: the delay of each qudit it reaches, in order, kept beside its
+    items (``_returns``), and in its equality, hash, repr, pickle and system
+    file data; not in its export. ``_inner`` is the class of the same line
+    without them."""
 
     __slots__ = ()
     _inner: type
 
     @property
-    def acquire_offset_ns(self) -> float:
-        ns: float = self.__dict__["_acquire_offset"]
-        return ns
+    def return_delay_ns(self) -> Mapping[int, float]:
+        return MappingProxyType(dict(self.__dict__["_returns"]))
 
     def _without(self) -> Any:
-        """The line without the offset."""
-        inner: Any = tuple.__new__(self._inner, tuple(self))
-        held = {k: v for k, v in self.__dict__.items() if k != "_acquire_offset"}
-        if held:
-            inner.__dict__.update(held)
+        """The line without them (made once, then kept)."""
+        held = self.__dict__
+        inner = held.get("_bare")
+        if inner is None:
+            inner = tuple.__new__(self._inner, tuple(self))
+            kept = {k: v for k, v in held.items() if k not in ("_returns", "_bare")}
+            if kept:
+                inner.__dict__.update(kept)
+            held["_bare"] = inner
         return inner
 
     def __eq__(self, other: object) -> bool:
         if other.__class__ is not self.__class__:
             return NotImplemented
-        assert isinstance(other, _AcquireOffset)
+        assert isinstance(other, _ReturnDelays)
         return bool(
-            self.acquire_offset_ns == other.acquire_offset_ns
+            self.__dict__["_returns"] == other.__dict__["_returns"]
             and self._without() == other._without()
         )
 
@@ -74,74 +85,104 @@ class _AcquireOffset(tuple[Any, ...]):
         return equal if equal is NotImplemented else not equal
 
     def __hash__(self) -> int:
-        return hash((hash(self._without()), self.acquire_offset_ns))
+        return hash((hash(self._without()), self.__dict__["_returns"]))
+
+    def _given(self) -> Any:
+        """The delays as written: one number where every qudit has it,
+        else ``{qudit: ns}``."""
+        returns = self.__dict__["_returns"]
+        values = {ns for _, ns in returns}
+        if len(values) == 1:
+            return returns[0][1]
+        return dict(returns)
 
     def __repr__(self) -> str:
-        return repr(self._without())[:-1] + f", acquire_offset_ns={self.acquire_offset_ns!r})"
+        return repr(self._without())[:-1] + f", return_delay_ns={self._given()!r})"
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return (offset_line, (self._without(), self.acquire_offset_ns))
+        return (return_line, (self._without(), dict(self.__dict__["_returns"])))
 
     def _undelayed(self) -> Any:
         inner = self._without()
         if len(inner) > 2:
-            return offset_line(inner._undelayed(), self.acquire_offset_ns)
-        # A line of one qudit: the same line at delay 0.
-        under: Any = tuple.__new__(type(inner), (inner[0], 0.0))
-        held = getattr(inner, "__dict__", None)
-        if held:
-            under.__dict__.update(held)
-        return offset_line(under, self.acquire_offset_ns)
+            under = inner._undelayed()
+        else:
+            # A line of one qudit: the same line at delay 0.
+            under = tuple.__new__(type(inner), (inner[0], 0.0))
+            held = getattr(inner, "__dict__", None)
+            if held:
+                under.__dict__.update(held)
+        return return_line(under, dict(self.__dict__["_returns"]))
 
     def _data(self) -> Any:
-        """The line as the controller exports list it: without the offset."""
+        """The line as the controller exports list it: without them."""
         return self._without()._data()
 
-    def _file_data(self) -> Any:
-        """The line as a system file holds it: without the offset, which
-        the Python view alone holds."""
+    def _file_data(self) -> dict[str, Any]:
+        """The line as a system file holds it, with them: a number, or
+        ``{"0": 30.0, "1": 50.0}`` by qudit."""
         inner = self._without()
         written = getattr(inner, "_file_data", None)
-        return inner._data() if written is None else written()
+        found = inner._data() if written is None else written()
+        data: dict[str, Any] = dict(found) if isinstance(found, dict) else {"qudit": found}
+        given = self._given()
+        data["return_delay_ns"] = (
+            {str(q): ns for q, ns in given.items()} if isinstance(given, dict) else given
+        )
+        return data
 
 
-def offset_line(line: Any, acquire_offset_ns: Any) -> Any:
-    """*line* (a ``ReadoutLine``, made with every other keyword it was
-    given) stating its acquire offset; 0 is the line as it is."""
+def _ns(value: Any, owner: str) -> float:
     from ._units import as_nanoseconds
 
-    if line._role != "readout":
-        raise InvalidValueError(
-            "DriveLine states no acquire_offset_ns: a readout line (ReadoutLine) says how "
-            "much later than its offset an acquisition of its probe opens"
-        )
-    ns = as_nanoseconds(acquire_offset_ns)
+    ns = as_nanoseconds(value)
     if isinstance(ns, bool) or not isinstance(ns, (int, float)):
-        raise InvalidTypeError(
-            f"ReadoutLine.acquire_offset_ns is a time or a number of ns, got {acquire_offset_ns!r}"
-        )
+        raise InvalidTypeError(f"{owner} is a time or a number of ns, got {value!r}")
     ns = float(ns)
     if not (math.isfinite(ns) and ns >= 0):
+        raise InvalidValueError(f"{owner} must be a finite time, 0 or more; got {value!r}")
+    return ns
+
+
+def return_line(line: Any, return_delay_ns: Any) -> Any:
+    """*line* (a ``ReadoutLine``, made with every other keyword it was
+    given) stating the return delays of its qudits: one time for all, or a
+    mapping by qudit; 0 for every qudit is the line as it is."""
+    if line._role != "readout":
         raise InvalidValueError(
-            f"ReadoutLine.acquire_offset_ns must be a finite time, 0 or more; got "
-            f"{acquire_offset_ns!r}"
+            "DriveLine states no return_delay_ns: a readout line (ReadoutLine) says how long "
+            "what each of its qudits sends back takes to reach the input that acquires it"
         )
-    if isinstance(line, _AcquireOffset):
+    if isinstance(line, _ReturnDelays):
         line = line._without()
-    if ns == 0:
+    qudits = tuple(line.qudits)
+    if isinstance(return_delay_ns, Mapping):
+        given = {}
+        for qudit, value in return_delay_ns.items():
+            if isinstance(qudit, bool) or not isinstance(qudit, int) or qudit not in qudits:
+                raise InvalidValueError(
+                    f"ReadoutLine.return_delay_ns is keyed by the qudits the line reaches "
+                    f"({', '.join(map(str, qudits))}), got {qudit!r}"
+                )
+            given[qudit] = _ns(value, f"ReadoutLine.return_delay_ns[{qudit}]")
+        returns = tuple((q, given.get(q, 0.0)) for q in qudits)
+    else:
+        ns = _ns(return_delay_ns, "ReadoutLine.return_delay_ns")
+        returns = tuple((q, ns) for q in qudits)
+    if not any(ns for _, ns in returns):
         return line
     base = type(line)
     cls = _CLASSES.get(base)
     if cls is None:
         cls = type(
             base.__name__,
-            (_AcquireOffset, base),
+            (_ReturnDelays, base),
             {"__module__": base.__module__, "__qualname__": base.__qualname__, "_inner": base},
         )
         _CLASSES[base] = cls
         from . import _system
 
-        _system._ACQUIRE_OFFSET.add(cls)
+        _system._RETURNING.add(cls)
         for registry in (_system._LIMITED, _system._REACHING, _system._PROGRAMMED):
             if base in registry:
                 registry.add(cls)
@@ -149,40 +190,54 @@ def offset_line(line: Any, acquire_offset_ns: Any) -> Any:
     held = getattr(line, "__dict__", None)
     if held:
         made.__dict__.update(held)
-    made.__dict__["_acquire_offset"] = ns
+    made.__dict__["_returns"] = returns
     return made
 
 
-def _cycles(ns: float, clock_ghz: float) -> int:
-    return max(0, math.ceil(ns * clock_ghz - 1e-9))
+def file_data(controller: Any, data: dict[str, Any]) -> None:
+    """*data*, ``controller.as_dict()``, with the return delays its readout
+    lines state, each such line written as a system file holds it."""
+    lines = controller.readout_lines
+    written = list(data["readout_lines"])
+    for index, line in enumerate(lines):
+        if isinstance(line, _ReturnDelays):
+            entry = written[index]
+            entry = dict(entry) if isinstance(entry, dict) else {"qudit": entry}
+            entry["return_delay_ns"] = line._file_data()["return_delay_ns"]
+            written[index] = entry
+    data["readout_lines"] = written
 
 
-def _offset_of(lines: list[Any], qudit: int, name: str | None) -> float:
-    """The acquire offset of the readout line of *qudit* named *name*; with
-    no name, of the qudit's own (unnamed) line, else the largest of the
-    lines that reach it."""
-    reach = [line for line in lines if qudit in line.qudits]
-    picked = [line for line in reach if getattr(line, "name", None) == name] or reach
-    return max((float(getattr(line, "acquire_offset_ns", 0.0)) for line in picked), default=0.0)
+def returns_by_qudit(machine: Any, controllers: Any) -> dict[int, float]:
+    """The return delay of each qudit of the control system *machine* stands
+    for (*controllers* its controllers), the longest where several readout
+    lines reach it: made once per control system, then kept on *machine*."""
+    held = getattr(machine, "__dict__", None)
+    found: dict[int, float] | None = None if held is None else held.get("_returns")
+    if found is not None:
+        return found
+    found = {}
+    for controller in controllers:
+        for line in controller.readout_lines:
+            if isinstance(line, _ReturnDelays):
+                for qudit, ns in line.__dict__["_returns"]:
+                    if ns > found.get(qudit, 0.0):
+                        found[qudit] = ns
+    if held is not None:
+        held["_returns"] = found
+    return found
 
 
-def offset_cycles(program: ScheduledKernel) -> dict[tuple[int, str | None], int] | None:
-    """By (qudit, line name), the program cycles its acquisitions open late
-    by; ``None`` where no line of the program's controllers states one
-    (nothing to look up)."""
+def return_cycles(program: ScheduledKernel, clock_ghz: float) -> dict[int, int] | None:
+    """By qudit, the cycles of *clock_ghz* after its window's offset that an
+    acquisition opens at the input: its return delay, rounded up; ``None``
+    where no readout line of the program's control system states one."""
     from . import _system
     from ._shot_time import _controllers
 
-    if not _system._ACQUIRE_OFFSET:
+    if not _system._RETURNING:
         return None
-    lines: list[Any] = [line for c in _controllers(program) for line in c.readout_lines]
-    if not any(type(line) in _system._ACQUIRE_OFFSET for line in lines):
+    found = returns_by_qudit(program.options.machine, _controllers(program))
+    if not found:
         return None
-    clock = program.quantum_system.clock_ghz
-    found: dict[tuple[int, str | None], int] = {}
-    for line in lines:
-        for qudit in line.qudits:
-            for key in ((qudit, getattr(line, "name", None)), (qudit, None)):
-                if key not in found:
-                    found[key] = _cycles(_offset_of(lines, *key), clock)
-    return found
+    return {q: max(0, math.ceil(ns * clock_ghz - 1e-9)) for q, ns in found.items()}

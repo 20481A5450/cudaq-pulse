@@ -110,10 +110,25 @@ _REACHING: set[type] = set()
 # The classes of lines that state the instructions they hold or the readout
 # lines they take feedback from (_line_programs).
 _PROGRAMMED: set[type] = set()
-# The classes of readout lines that state an acquire offset (_acquire_offsets).
-_ACQUIRE_OFFSET: set[type] = set()
+# The classes of readout lines that state the return delays of their qudits
+# (_acquire_offsets).
+_RETURNING: set[type] = set()
 # Those limits, the keywords a line and its controller state them by.
 _LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
+
+
+def _fine_step(rest: float, step: float, most: float) -> float | None:
+    """The fine delay that adds *rest* ns in whole *step*-ns steps: the
+    whole number of steps nearest it, at most *most* (the range) clipped to
+    whole steps; ``None`` where that is more than half a step from *rest*.
+    The compiler (``Controller.fine_delay_step_ns``) and ``pulse.electronics``
+    round by this one rule."""
+    tolerance = 1e-9 * max(1.0, abs(rest), most)
+    top = math.floor(most / step + 1e-9) * step
+    added = min(math.floor(rest / step + 0.5 + 1e-9) * step, top)
+    if abs(rest - added) > step / 2 + tolerance:
+        return None
+    return added
 
 
 def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
@@ -263,7 +278,6 @@ class _Line(tuple[Any, ...]):
             reaches_moving: bool = False,
             max_instructions: int | None = None,
             feedback_from: Iterable[str | int] | None = None,
-            acquire_offset_ns: float | Time = 0.0,
         ) -> Self: ...
 
     else:
@@ -381,13 +395,13 @@ class _Line(tuple[Any, ...]):
             **extras,
         ):
             if extras:
-                if "acquire_offset_ns" in extras:
-                    # How much later than its offset an acquisition opens: a
-                    # class of its own (_acquire_offsets), made around the
-                    # line the other keywords give.
-                    from ._acquire_offsets import offset_line
+                if "return_delay_ns" in extras:
+                    # The return delays of its qudits: a class of its own
+                    # (_acquire_offsets), made around the line the other
+                    # keywords give.
+                    from ._acquire_offsets import return_line
 
-                    offset = extras.pop("acquire_offset_ns")
+                    returns = extras.pop("return_delay_ns")
                     inner = cls(
                         qudits,
                         delay_ns,
@@ -398,7 +412,7 @@ class _Line(tuple[Any, ...]):
                         max_frequency_offset_hz=max_frequency_offset_hz,
                         **extras,
                     )
-                    return offset_line(inner, offset)  # type: ignore[no-any-return]
+                    return return_line(inner, returns)  # type: ignore[no-any-return]
                 if "max_instructions" in extras or "feedback_from" in extras:
                     # The instructions it holds and the readout lines it takes
                     # feedback from: a class of its own (_line_programs), made
@@ -612,30 +626,52 @@ class DriveLine(_Line):
 
 class ReadoutLine(_Line):
     """A readout line of a controller (``Controller.readout_lines``):
-    ``ReadoutLine(5, delay_ns=12.0)`` reads out qudit 5, its pulses played
-    12 ns early. A bare carrier index in ``readout_lines`` is an undelayed
-    ``ReadoutLine``. A feedline reading out several qudits is shared:
+    ``ReadoutLine(5, delay_ns=12.0)`` reads out qudit 5 over a line that
+    takes 12 ns to reach it: every operation on it starts that much later
+    than scheduled (see "Line delays" in the control systems guide). A bare
+    carrier index in ``readout_lines`` is an undelayed ``ReadoutLine``. A
+    feedline reading out several qudits is shared:
     ``ReadoutLine([0, 1, 2, 3], max_concurrent_tones=4)`` plays up to four
     readout tones at once (1 by default, at most the qudits it reaches).
     ``name=`` names it, as a ``DriveLine``'s: ``get_readout_line(q,
     line="feed")``; ``transition=`` says which levels its probe
-    distinguishes. ``acquire_offset_ns=`` is how much later than its offset
-    an acquisition of its probe opens (``pulse.acquire``): the time the
-    probe's signal takes from the line's output to the input that acquires
-    it. ``ScheduledKernel.detail()`` places each acquisition by it, rounded
-    up to whole program cycles, and a shot lasts until the last window so
-    placed ends; it is not in the export or the system file, and the waits
-    of measured branches on an acquisition do not count it yet. 0 by
-    default: the window opens at its offset."""
+    distinguishes. ``return_delay_ns=`` is the time from each qudit it
+    reaches to the input that acquires what the qudit sends back: one time
+    for all (``return_delay_ns=30.0``) or by qudit (``{0: 30.0, 1:
+    50.0}``, a qudit left out at 0). An acquisition of its probe
+    (``pulse.acquire``) opens that qudit's return delay after its offset,
+    rounded up to whole cycles: ``ScheduledKernel.detail()`` places each
+    window so, and a shot lasts until the last window so placed ends. The
+    controller's ``feedback_latency_cycles`` already counts the return, so
+    measured branches wait as before. A system file holds it; the export
+    does not. 0 by default: the window opens at its offset."""
 
     __slots__ = ()
     _role = "readout"
 
+    if TYPE_CHECKING:
+
+        def __new__(
+            cls,
+            qudits: int | Iterable[int],
+            delay_ns: float | Time = 0.0,
+            *,
+            max_concurrent_tones: int = 1,
+            broadcast: bool = False,
+            frequency_hz: float | None = None,
+            max_slew_per_ns: float | None = None,
+            max_frequency_offset_hz: float | None = None,
+            name: str | None = None,
+            transition: tuple[int, int] | None = None,
+            max_instructions: int | None = None,
+            return_delay_ns: float | Time | Mapping[int, float | Time] = 0.0,
+        ) -> Self: ...
+
     @property
-    def acquire_offset_ns(self) -> float:
-        """How much later than its offset an acquisition of its probe
-        opens, in ns; 0 on a line that states none."""
-        return 0.0
+    def return_delay_ns(self) -> Mapping[int, float]:
+        """The return delay of each qudit it reaches, in ns: read-only,
+        each 0 on a line that states none."""
+        return MappingProxyType(dict.fromkeys(self.qudits, 0.0))
 
 
 @_dataclass_when_used(frozen=True)
@@ -808,6 +844,10 @@ def _lines(value: Iterable[Any], name: str, cls: type[_Line]) -> tuple[Any, ...]
         return tuple(map(_UNDELAYED[cls], zip(given, _NO_DELAY, strict=False)))
     lines = []
     for line in given:
+        if isinstance(line, Mapping):
+            # A line as as_dict() writes it, read back as the system file
+            # reads it: Controller(**controller.as_dict()) is the controller.
+            line = _line_from_data(line, cls)
         if line.__class__ is not cls:
             if isinstance(line, _Line):
                 # A broadcast line is of a class of its own (_broadcast_lines).
@@ -843,6 +883,22 @@ def _lines(value: Iterable[Any], name: str, cls: type[_Line]) -> tuple[Any, ...]
                 return tuple(lines)
         raise InvalidValueError(f"Controller.{name} lists a carrier twice: {carriers}")
     return tuple(lines)
+
+
+def _line_from_data(data: Mapping[str, Any], cls: type[_Line]) -> Any:
+    """A line of *data*, as ``as_dict()`` writes one: ``{"qudit": 5,
+    "delay_ns": 4.0, ...}`` or ``{"qudits": [...], ...}``."""
+    given = dict(data)
+    if "qudit" in given:
+        given["qudits"] = given.pop("qudit")
+    if isinstance(given.get("transition"), list):
+        given["transition"] = tuple(given["transition"])
+    returns = given.get("return_delay_ns")
+    if isinstance(returns, Mapping):
+        given["return_delay_ns"] = {
+            int(k) if isinstance(k, str) and k.isdigit() else k: v for k, v in returns.items()
+        }
+    return cls(**_infinite_limits(given))
 
 
 # numpy's bools, which are not ints: like True, not a number of cycles.
@@ -1303,9 +1359,11 @@ class Controller:
     whole grid steps cannot. ``fine_delay_step_ns``: the step that fine
     delay comes in (0: any delay up to ``max_fine_delay_ns``), a time or a
     number of ns; each line's fine delay is the whole number of steps
-    nearest the rest of its delay (within half a step), as the line's
-    ``fine_delay_ns`` in the export. ``as_dict()`` and a system file do not
-    hold it yet, and no export lists it.
+    nearest the rest of its delay, up to the range in whole steps, as the
+    line's ``fine_delay_ns`` in the export; a rest more than half a step from
+    every step it can add is refused. The step is at most the range, and a
+    step needs a range. ``as_dict()`` and a system file hold it where it is
+    set; no export lists it.
     ``alignment_tolerance_cycles``: how far its pulses may land from where
     they are meant to be on other controllers, and, without fine delay, how
     far a line's delay may be from a whole number of grid steps (the
@@ -1660,6 +1718,12 @@ class Controller:
                 raise InvalidValueError(
                     f"Controller.{name} must be a finite number >= 0, got {value!r}"
                 )
+        if self.fine_delay_step_ns > self.max_fine_delay_ns:
+            raise InvalidValueError(
+                f"Controller.fine_delay_step_ns ({self.fine_delay_step_ns:g}) must be at most "
+                f"max_fine_delay_ns ({self.max_fine_delay_ns:g}): a fine delay adds whole steps "
+                "up to its range, and a step needs a range"
+            )
         peak = self.max_amplitude
         if peak is not None and (
             isinstance(peak, bool)
@@ -1868,6 +1932,9 @@ class Controller:
             data["backend"] = {"name": backend.name, "id": str(ident)}
         if self.peer_latency_cycles is None:
             del data["peer_latency_cycles"]
+        if self.fine_delay_step_ns:
+            # In no export: the compiler rounds each line's fine delay by it.
+            data["fine_delay_step_ns"] = self.fine_delay_step_ns
         if _Line._named and (self.drive_lines or self.readout_lines):
             # Lines with a name, transition, Rabi scale or calibrations
             # (_named_lines) write them here, never in the exports.
@@ -1890,6 +1957,10 @@ class Controller:
             from ._line_programs import file_data as programs_data
 
             programs_data(self, data)
+        if _RETURNING and not _RETURNING.isdisjoint(map(type, self.readout_lines)):
+            from ._acquire_offsets import file_data as returns_data
+
+            returns_data(self, data)
         return data
 
     def _as_limits(self) -> dict[str, Any]:
@@ -4667,6 +4738,8 @@ class _Reader:
         own: tuple[str, ...] = ("name", "transition")
         if cls is not ReadoutLine:
             own += ("amplitude_scale_rad_per_ns", "calibrations")
+        else:
+            own += ("return_delay_ns",)
         if "qudits" in data:
             known = (
                 "qudits",
@@ -4704,6 +4777,13 @@ class _Reader:
             given["qudits"] = given.pop("qudit")
         if "transition" in given and isinstance(given["transition"], list):
             given["transition"] = tuple(given["transition"])
+        returns = given.get("return_delay_ns")
+        if isinstance(returns, Mapping):
+            try:
+                given["return_delay_ns"] = {int(k): v for k, v in returns.items()}
+            except ValueError:
+                self.problem(f"{path}.return_delay_ns", "is keyed by qudits", dict(returns))
+                return None
         if "calibrations" in given:
             given["calibrations"] = self.calibrations(
                 given["calibrations"], f"{path}.calibrations", "qudit"

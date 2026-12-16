@@ -32,21 +32,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   from. A measured wire latency, readout round trip or probe half
   (`QuantumElement(k).readout.probe`) below what the parts add up to is an
   error naming the wire or the element; one above it is used and the gap
-  reported. A readout's round trip becomes its line's `acquire_offset_ns`. The clock rules (a sequencer's clock a whole
+  reported. Each element's return half becomes its line's
+  `return_delay_ns`. A line delay neither the timestep grid nor the
+  output's `FineDelay` can reach is refused when the system is made. The
+  clock rules (a sequencer's clock a whole
   multiple of its reference, a DAC's rate a ratio of small whole numbers to
   its sequencer's clock) are checked when the system is made. Lines that
   share a tone bank are each held to the bank's count; the bank-wide check
   of the tones they use at once comes in a later release. `pulse.electronics`
   loads on first use. Guide: "Compose Control Hardware from Parts"; example:
   `examples/35_compose_control_hardware.py`.
-- **`Controller.fine_delay_step_ns` and `ReadoutLine.acquire_offset_ns`.**
-  A controller whose fine delay comes in steps states the step, and each
-  line's fine delay is the whole number of steps nearest the rest of its
-  delay. A readout line states how much later than its offset an
-  acquisition of its probe opens (the probe's round trip to the input);
-  `ScheduledKernel.detail()` places each acquisition by it and a shot lasts
-  until the last window so placed ends. Both default to 0, today's
-  behaviour, and neither is in the export or the system file.
+- **`Controller.fine_delay_step_ns` and `ReadoutLine.return_delay_ns`.**
+  A controller whose fine delay comes in steps states the step (at most
+  its `max_fine_delay_ns`), and each line's fine delay is the whole number
+  of steps nearest the rest of its delay, up to the range in whole steps;
+  a rest more than half a step from those is refused. A readout line
+  states the time from each qudit it reaches to the input that acquires
+  what the qudit sends back, one for all or by qudit
+  (`return_delay_ns={0: 30.0, 1: 50.0}`); `ScheduledKernel.detail()` opens
+  each `pulse.acquire` window its qudit's return delay after its offset,
+  and a shot lasts until the last window so placed ends. Both default to
+  0, today's behaviour. A system file holds both, `Controller(**as_dict())`
+  reads them back, and the export does not list them.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned

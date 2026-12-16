@@ -285,16 +285,15 @@ def _windows(program: ScheduledKernel) -> tuple[int, dict[int, int]]:
     with program._lock:
         windows = module.acquisition_windows()
     dead = max((c.acquisition_stop_dead_cycles for c in _controllers(program)), default=0)
-    # A readout line's acquire offset opens its windows that much later
-    # (_acquire_offsets): a qudit's windows by the largest of its lines'.
+    # A qudit's return delay opens its windows that much later at the input
+    # (_acquire_offsets), in program cycles.
     opened: dict[int, int] = {}
     from . import _system
 
-    if _system._ACQUIRE_OFFSET:
-        from ._acquire_offsets import offset_cycles
+    if _system._RETURNING:
+        from ._acquire_offsets import return_cycles
 
-        for (qudit, _), cycles in (offset_cycles(program) or {}).items():
-            opened[qudit] = max(opened.get(qudit, 0), cycles)
+        opened = return_cycles(program, program.quantum_system.clock_ghz) or {}
     latest = 0
     counts: dict[int, int] = {}
     for qudit, end, trips, shifts in windows:

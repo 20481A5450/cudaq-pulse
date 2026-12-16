@@ -392,14 +392,6 @@ def made_for(sample_rate_ghz: Any, program_ghz: float) -> tuple[int, int]:
     return rate.numerator, rate.denominator
 
 
-def _nearest_step(rest: float, step: float, most: float) -> float:
-    """The whole number of *step* ns nearest *rest*, at most *most*."""
-    steps = math.floor(rest / step + 0.5 + _TOLERANCE)
-    if steps * step > most + _TOLERANCE:
-        steps = math.floor(most / step + _TOLERANCE)
-    return steps * step
-
-
 def line_delays(
     delays: Mapping[tuple[str, int], float],
     limits: Controller | None,
@@ -435,7 +427,22 @@ def line_delays(
         rest = ns - whole * step_ns
         if abs(rest) < _TOLERANCE:
             rest = 0.0
-        if fine_max > 0 and rest > fine_max + _TOLERANCE:
+        if fine_max > 0 and fine_step and rest:
+            # The fine delay comes in steps: the nearest it can add.
+            from ._system import _fine_step
+
+            added = _fine_step(rest, fine_step, fine_max)
+            if added is None:
+                top = math.floor(fine_max / fine_step + _TOLERANCE) * fine_step
+                raise InvalidValueError(
+                    f"the {role} line of qudit {qudit} is delayed {ns:g} ns (its delay_ns), "
+                    f"{rest:g} ns past a whole number of its {step_ns:g} ns timesteps, more "
+                    f"than half a step from the fine delay the controller adds, up to "
+                    f"{top:g} ns in steps of {fine_step:g} ns; calibrate the delay to "
+                    f"{whole * step_ns + top:g} or {(whole + 1) * step_ns:g} ns"
+                )
+            rest = added
+        elif fine_max > 0 and rest > fine_max + _TOLERANCE:
             raise InvalidValueError(
                 f"the {role} line of qudit {qudit} is delayed {ns:g} ns (its delay_ns), "
                 f"{rest:g} ns past a whole number of its {step_ns:g} ns timesteps, "
@@ -458,10 +465,6 @@ def line_delays(
                 f"the {role} line of qudit {qudit} is delayed {ns:g} ns (its delay_ns), more "
                 f"than a program lasts: at most 2**60 cycles, {2**60 / program_ghz:.3g} ns"
             )
-        if fine_max > 0 and fine_step and rest:
-            # The fine delay comes in steps: the nearest it can add, within
-            # half a step of the rest.
-            rest = _nearest_step(rest, fine_step, fine_max)
         fine[(role, qudit)] = rest if fine_max > 0 else 0.0
         if whole:
             shifts[(role, qudit)] = whole * grid

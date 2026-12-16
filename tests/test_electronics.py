@@ -401,8 +401,8 @@ def test_every_derived_number_says_where_it_comes_from():
         "  drive line of element 0: delay 20 ns <- Attenuator 0 + Cable 20 = 3 timesteps of "
         "6.66667 ns",
         "  probe line of elements 0, 1, 2: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns",
-        "    round trip of element 1: 32 ns = probe 16 ns derived + return 16 ns derived",
-        "    acquire offset 32 ns, the longest round trip of elements 0, 1, 2",
+        "    round trip of element 1: 32 ns = probe 16 ns derived + return 16 ns derived; "
+        "return delay 16 ns",
         "  feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)",
         "  waveform memory shared, 1048576 samples <- tile.memory used by tile.a, tile.b",
         "reference clock 0.1 GHz <- lab_clock, shared by every sequencer",
@@ -429,7 +429,7 @@ def test_the_system_lowers_to_todays_controllers():
     assert core.max_fine_delay_ns == 0
     assert (qa.clock_ghz, qa.sample_rate_ghz, qa.cycles_per_timestep) == (0.5, 2.0, 4)
     assert tuple(qa.readout_lines) == (
-        ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, acquire_offset_ns=32.0),
+        ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, return_delay_ns=16.0),
     )
     assert tile.waveform_memory == "shared" and tile.max_frequencies_per_line == 4
     assert tuple(tile.drive_lines) == (DriveLine(1, delay_ns=10.0), DriveLine(2, delay_ns=10.0))
@@ -696,8 +696,8 @@ def test_a_readout_line_takes_its_delay_from_the_probe_and_its_feedback_from_the
         lines=[Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)],
     )
     (unit,) = system.control_system.controllers
-    # The acquisition opens the round trip after the probe leaves.
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, acquire_offset_ns=64.0),)
+    # The return half: what the qudit sends back takes 40 ns to the input.
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, return_delay_ns=40.0),)
     assert unit.feedback_latency_cycles == 120  # 40 + 60 + 140 ns at 0.5 GHz
     assert (
         "round trip of element 0: 64 ns = probe 24 ns derived + return 40 ns derived"
@@ -717,7 +717,7 @@ def test_a_measured_round_trip_is_a_lower_bound_and_its_gap_goes_to_the_return()
         System(parts={"qa": qa}, lines=lines, measured={q0.readout: 60.0})
     system = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 84.0})
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, acquire_offset_ns=84.0),)
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, return_delay_ns=60.0),)
     assert unit.feedback_latency_cycles == 130  # a 60 ns return
     assert (
         "probe 24 ns derived + return 60 ns of the measured round trip 84 ns, 20 ns above "
@@ -734,7 +734,7 @@ def test_a_measured_probe_half_sets_the_probe_and_the_round_trip_the_return():
         parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 32.0, q0.readout: 84.0}
     )
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=32.0, acquire_offset_ns=84.0),)
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=32.0, return_delay_ns=52.0),)
     assert unit.feedback_latency_cycles == 126  # a 52 ns return
     text = system.explain()
     assert "probe line of element 0: delay 32 ns <- measured (its stages derive 24 ns)" in text
@@ -827,8 +827,9 @@ def test_a_fine_delay_takes_its_nearest_step_and_refuses_only_past_its_range():
     assert "+ 0.833333 ns fine delay" in _fine(14.2, FineDelay(1 / 2.4, 6.0)).explain()
     with pytest.raises(
         pulse.InvalidValueError,
-        match=r"1\.5 ns past 3 timesteps .* more than the 1 ns of fine delay its controller adds "
-        r"\(the range of out\.fine_delay, the shortest of its sequencer's\)",
+        match=r"1\.5 ns past 3 timesteps .* more than half a step from the fine delay its "
+        r"controller adds, up to 1 ns in steps of 0\.5 ns \(the range of out\.fine_delay, the "
+        r"shortest of its sequencer's\)",
     ):
         _fine(21.5, FineDelay(0.5, 1.0))
 
@@ -841,8 +842,8 @@ def test_the_shortest_fine_range_of_a_sequencer_is_its_controllers_and_named():
     lines = [Line(narrow, QuantumElement(1).drive)]
     with pytest.raises(
         pulse.InvalidValueError,
-        match=r"more than the 1 ns of fine delay its controller adds \(the range of "
-        r"narrow\.fine_delay, the shortest of its sequencer's\)",
+        match=r"more than half a step from the fine delay its controller adds, up to 1 ns in "
+        r"steps of 0\.5 ns \(the range of narrow\.fine_delay, the shortest of its sequencer's\)",
     ):
         System(
             parts={"wide": wide, "narrow": narrow},
@@ -904,8 +905,9 @@ def test_delays_that_differ_by_rounding_alone_are_one_delay():
     system = System(
         parts={"out": out},
         lines=[
-            Line(out, Cable(0.1), Cable(0.2), QuantumElement(0).drive),
-            Line(out, Cable(0.3), QuantumElement(1).drive),
+            # 0.1 + 2.7 + 0.2 is 3.0000000000000004 in floats.
+            Line(out, Cable(0.1), Cable(2.7), Cable(0.2), QuantumElement(0).drive),
+            Line(out, Cable(3.0), QuantumElement(1).drive),
         ],
     )
     assert len(system.control_system.controllers[0].drive_lines) == 1
@@ -945,7 +947,7 @@ def test_fine_delays_of_one_sequencer_come_in_one_step():
         )
 
 
-def test_without_fine_delay_the_compiler_still_refuses_an_off_grid_delay():
+def test_without_fine_delay_an_off_grid_delay_is_refused_when_the_system_is_made():
     @pulse.kernel
     def pulse_once(q):
         drive(get_drive_line(q), gaussian(40 * pulse.ns, 0.5, 10.0))  # noqa: F821
@@ -959,10 +961,13 @@ def test_without_fine_delay_the_compiler_still_refuses_an_off_grid_delay():
         )
         return pulse_once.lower(qs.qudits[0])
 
-    system = _fine(21.5)
-    assert "1.5 ns off the grid, with no fine delay" in system.explain()
-    with pytest.raises(pulse.CompilationError, match="the controller has no fine delay"):
-        lowered(system)
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"delayed 21\.5 ns, 1\.5 ns past 3 timesteps of 6\.66667 ns, and out has no "
+        r"FineDelay to add the rest; give it a FineDelay, or calibrate the delay to 20 or "
+        r"26\.6667 ns",
+    ):
+        _fine(21.5)
     assert lowered(_fine(21.5, FineDelay(0.5, 4.0))).schedule
 
 
@@ -1042,11 +1047,11 @@ def test_a_measured_round_trip_does_not_raise_the_bound_of_a_measured_wire():
         parts={"core": core, "qa": qa},
         lines=[
             Line(core.out, q0.drive),
-            Line(qa.probe, Cable(12.0), q0.readout),
+            Line(qa.probe, Cable(16.0), q0.readout),
             Line(q0.readout, Cable(18.5), qa.read),
         ],
         wires=[dio],
-        # The round trip leaves the return 28 ns; the wire's bound counts
+        # The round trip leaves the return 24 ns; the wire's bound counts
         # the return line's 18.5 ns: 318.5 ns.
         measured={q0.readout: 40.0, dio: 320.0},
     )
@@ -1083,3 +1088,98 @@ def test_stages_take_finite_numbers_and_a_well_formed_band():
         Stage(band_hz=(1.0,))  # type: ignore[arg-type]
     with pytest.raises(pulse.InvalidTypeError, match="Wire.source must be an Input or"):
         Wire(Tones(2), Sequencer(1.0))  # type: ignore[arg-type]
+
+
+def test_a_fine_delay_reaches_its_range_in_whole_steps_and_no_further():
+    # 3.8 ns past 3 timesteps: 3.75 ns of range in steps of 0.25 adds 3.75.
+    assert (
+        "+ 3.75 ns fine delay (out.fine_delay), 0.05 ns from the delay at its nearest step "
+        "of 0.25 ns" in _fine(23.8, FineDelay(0.25, 3.75)).explain()
+    )
+    # 3.9 ns of range in steps of 0.5 reaches 3.5 ns, 0.3 ns from the rest.
+    with pytest.raises(pulse.InvalidValueError, match=r"up to 3\.5 ns in steps of 0\.5 ns"):
+        _fine(23.8, FineDelay(0.5, 3.9))
+    with pytest.raises(pulse.InvalidValueError, match=r"step_ns \(0\.5\) must be at most range"):
+        FineDelay(0.5, 0.3)
+    with pytest.raises(pulse.InvalidValueError, match="range_ns must be positive"):
+        FineDelay(0.5, 0.0)
+
+
+def test_each_element_on_a_shared_feedline_keeps_its_own_return_delay():
+    qa = ReadoutUnit()
+    q0, q1 = QuantumElement(0), QuantumElement(1)
+    system = System(
+        parts={"qa": qa},
+        lines=[
+            Line(qa.probe, Cable(16.0), q0.readout),
+            Line(qa.probe, Cable(16.0), q1.readout),
+            Line(q0.readout, Cable(30.0), qa.read),
+            Line(q1.readout, Cable(50.0), qa.read),
+        ],
+    )
+    (unit,) = system.control_system.controllers
+    assert tuple(unit.readout_lines) == (
+        ReadoutLine(
+            [0, 1], delay_ns=16.0, max_concurrent_tones=2, return_delay_ns={0: 30.0, 1: 50.0}
+        ),
+    )
+    assert "round trip of element 1: 66 ns = probe 16 ns derived + return 50 ns derived; " in (
+        system.explain()
+    )
+
+
+def test_replace_with_one_part_for_several_keeps_the_parts_of_the_object_it_uses():
+    hd = FourCoreAWG()
+    new = Output(hd.cores[0].sequencer, (DAC(2.4, grid_samples=16),), Tones(4), Memory(1 << 20))
+    swapped = replace(hd, lambda h: [c.out for c in h.cores], new)
+    sequencer = swapped.cores[0].sequencer
+    assert all(core.out.sequencer is sequencer for core in swapped.cores)
+    assert len({id(core.out) for core in swapped.cores}) == 4
+    system = System(
+        parts={"hd": swapped},
+        lines=[Line(c.out, QuantumElement(k).drive) for k, c in enumerate(swapped.cores)],
+    )
+    assert len(system.control_system.controllers) == 1
+
+
+@pulse.kernel
+def _measure(qudit, threshold: float):
+    readout_line = get_readout_line(qudit)  # noqa: F821
+    p = probe(readout_line, square(200 * pulse.ns, 0.05))  # noqa: F821
+    weights = (square(320 * pulse.ns, 1.0), square(320 * pulse.ns, 0.0))  # noqa: F821
+    return acquire(p, 192, weights, ((0.0, 0.0, threshold), (1.0, 0.0, 0.0)))  # noqa: F821
+
+
+def test_a_window_opens_its_elements_return_delay_later_in_the_controllers_cycles():
+    import dataclasses
+
+    system, _, _ = _system()
+    control = system.control_system
+
+    def measured(controllers):
+        qs = pulse.quantum_system(
+            name="composed",
+            qudits={
+                k: PhysicalQudit(k, 5.0e9 + k * 1e8, 50.0, 30.0, anharmonicity_hz=-2.0e8)
+                for k in range(3)
+            },
+            clock_ghz=3.0,
+            control_system=pulse.ControlSystem(
+                controllers=controllers, reference_clock_ghz=control.reference_clock_ghz
+            ),
+        )
+        return _measure.lower(qs.qudits[0], 0.002)
+
+    readout = control.controllers[1]
+    plain = dataclasses.replace(
+        readout, readout_lines=[ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3)]
+    )
+    late = measured(list(control.controllers))
+    early = measured([control.controllers[0], plain, control.controllers[2]])
+    detail = late.detail(controller=1)
+    (window,) = detail.acquisitions
+    (before,) = early.detail(controller=1).acquisitions
+    # The 16 ns return at the readout unit's 0.5 GHz clock: 8 of its cycles.
+    assert detail.clock_ghz == 0.5
+    assert window.window_start_cycles - before.window_start_cycles == 8
+    assert float(late.shot_duration()) - float(early.shot_duration()) == pytest.approx(16.0)

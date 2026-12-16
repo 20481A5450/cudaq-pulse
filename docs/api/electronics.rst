@@ -52,6 +52,7 @@ Instrument parts
 .. autoclass:: cudaq_pulse.electronics.Wire
 
 .. autoclass:: cudaq_pulse.electronics.Port
+   :members: probe
 
 Lines and their stages
 ----------------------

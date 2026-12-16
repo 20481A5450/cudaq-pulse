@@ -116,10 +116,10 @@ assert core.cycles_per_timestep == 2 and core.min_pulse_cycles == 4
 # 216 ns at 0.5 GHz: the return line, the ADC and the discriminator.
 assert readout_unit.feedback_latency_cycles == 108
 assert readout_unit.peer_latency_cycles == {0: 57, 2: 15}
-# The probe line's delay, and the round trip (probe + return) after which
-# an acquisition of its probe opens.
+# The probe line's delay, and the return delay of each element: an
+# acquisition of its probe opens that long after its offset.
 assert tuple(readout_unit.readout_lines) == (
-    ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, acquire_offset_ns=32.0),
+    ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, return_delay_ns=16.0),
 )
 assert bespoke.waveform_memory == "shared" and bespoke.max_frequencies_per_line == 4
 

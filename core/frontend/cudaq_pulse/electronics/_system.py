@@ -41,10 +41,16 @@ _MAX_DENOMINATOR = 10_000
 _TOLERANCE = 1e-9
 
 
+def _slack(value: float) -> float:
+    """How far two numbers of the size of *value* may differ and be one:
+    1e-9 of it, and at least 1e-9."""
+    return _TOLERANCE * max(1.0, abs(value))
+
+
 def _ratio(a: float, b: float) -> Fraction | None:
     """``a / b`` as a fraction of small denominator, or ``None``."""
     ratio = Fraction(a / b).limit_denominator(_MAX_DENOMINATOR)
-    if abs(float(ratio) * b - a) > _TOLERANCE * a:
+    if abs(float(ratio) * b - a) > _slack(a):
         return None
     return ratio
 
@@ -55,7 +61,7 @@ def _ns(value: float) -> str:
 
 def _cycles(ns: float, clock_ghz: float) -> int:
     """The fewest whole cycles at *clock_ghz* that last *ns* or more."""
-    return max(0, math.ceil(ns * clock_ghz - _TOLERANCE * max(1.0, ns * clock_ghz)))
+    return max(0, math.ceil(ns * clock_ghz - _slack(ns * clock_ghz)))
 
 
 def _fraction_text(value: Fraction) -> str:
@@ -125,10 +131,9 @@ class System:
     that all its lines use at once, comes in a later release, as does any
     check of what one ``Memory`` holds for several lines beyond the
     controller's ``waveform_memory_samples``; a ``Memory`` used by outputs
-    of two sequencers is refused until then. A readout's round trip, its
-    probe line and its return line, is the ``ReadoutLine``'s
-    ``acquire_offset_ns``: on a line shared by several elements, the
-    longest of theirs.
+    of two sequencers is refused until then. Each element's return half,
+    measured or derived, is its ``return_delay_ns`` on the ``ReadoutLine``,
+    each element of a shared line its own.
 
     The clock rules are checked when the system is made, and an error names
     the part: a sequencer's clock must be a whole multiple of its
@@ -375,9 +380,10 @@ class System:
             text = self._wire_text(wire)
             self._require_named(wire.source, f"the source of wire {text}")
             self._require_named(wire.target, f"the target of wire {text}")
+        wires = set(self._wires)
         for key in self._measured:
             if isinstance(key, Wire):
-                if key not in self._wires:
+                if key not in wires:
                     raise InvalidValueError(
                         f"measured names wire {self._wire_text(key)}, which the system does not "
                         "have; give it in wires= or measure a wire of the system"
@@ -416,7 +422,7 @@ class System:
             probe_text = f"probe {_ns(probe.delay_ns)} derived"
             measured_probe = self._measured_value(port.probe, f"probe half of element {k}")
             if measured_probe is not None:
-                if measured_probe < probe.delay_ns - _TOLERANCE * max(1.0, probe.delay_ns):
+                if measured_probe < probe.delay_ns - _slack(probe.delay_ns):
                     raise InvalidValueError(
                         f"element {k}: measured probe {_ns(measured_probe)}, below the "
                         f"{_ns(probe.delay_ns)} its probe line takes; a measured probe is at "
@@ -435,7 +441,7 @@ class System:
                 back_text = f"return {_ns(back.delay_ns)} derived"
             else:
                 least = probe_ns[k] + back.delay_ns
-                if trip < least - _TOLERANCE * max(1.0, least):
+                if trip < least - _slack(least):
                     raise InvalidValueError(
                         f"element {k}: measured round trip {_ns(trip)}, below the "
                         f"{_ns(least)} its halves take ({probe_text} + return "
@@ -476,8 +482,14 @@ class System:
 
         # Every wire's latency, measured or derived, against its bound.
         wire_ns: dict[Wire, tuple[float, str, Input | None]] = {}
+        # The input whose bit a wire from a part carries: the input, or its
+        # discriminator; the first input where several use one.
+        reads: dict[int, Input] = {}
+        for i in all_inputs:
+            reads.setdefault(id(i), i)
+            reads.setdefault(id(i.discriminator), i)
         for wire in self._wires:
-            reader = _reader(wire, all_inputs)
+            reader = reads.get(id(wire.source))
             if reader is None:
                 raise InvalidValueError(
                     f"wire {self._wire_text(wire)}: its source {self._named(wire.source)} is the "
@@ -501,7 +513,7 @@ class System:
                 continue
             derived = bound
             parts_text = f"{bound_text} + link {link:g}"
-            if measured < derived - _TOLERANCE * max(1.0, derived):
+            if measured < derived - _slack(derived):
                 raise InvalidValueError(
                     f"wire {self._wire_text(wire)}: measured {_ns(measured)}, below the "
                     f"{_ns(derived)} its parts take ({parts_text}); a measured latency "
@@ -518,15 +530,32 @@ class System:
         outputs = [p for p in everything if isinstance(p, Output) and id(p) in by_output]
         inputs = [p for p in all_inputs if id(p) in by_input]
         ends: list[Output | Input] = [*outputs, *inputs]
-        sequencers: list[Sequencer] = []
-        for part in everything:
-            if isinstance(part, Sequencer) and any(h.sequencer is part for h in ends):
-                sequencers.append(part)
+        # The wires whose bit an input of each sequencer reads, in order.
+        wires_from: dict[int, list[Wire]] = {}
+        for wire in self._wires:
+            reader = wire_ns[wire][2]
+            if reader is not None and id(reader) in by_input:
+                wires_from.setdefault(id(reader.sequencer), []).append(wire)
+        # Each sequencer's outputs and inputs, grouped once.
+        outs_of: dict[int, list[Output]] = {}
+        ins_of: dict[int, list[Input]] = {}
+        for o in outputs:
+            outs_of.setdefault(id(o.sequencer), []).append(o)
+        for i in inputs:
+            ins_of.setdefault(id(i.sequencer), []).append(i)
+        sequencers: list[Sequencer] = [
+            part
+            for part in everything
+            if isinstance(part, Sequencer) and (id(part) in outs_of or id(part) in ins_of)
+        ]
         index = {id(s): k for k, s in enumerate(sequencers)}
 
         # The tone banks and memories that several lines use.
+        users_of_bank: dict[int, list[Output | Input]] = {}
+        for h in ends:
+            users_of_bank.setdefault(id(h.tones), []).append(h)
         for bank_name, bank in [(self._named(t), t) for t in everything if isinstance(t, Tones)]:
-            users = [h for h in ends if h.tones is bank]
+            users = users_of_bank.get(id(bank), [])
             if len(users) > 1:
                 explained.append(
                     f"{bank_name}: one bank of {bank.count} tones shared by "
@@ -534,8 +563,11 @@ class System:
                     f"{bank.count} (max_frequencies_per_line); the check of the tones they "
                     "use at once comes in a later release"
                 )
-        for memory in {id(o.memory): o.memory for o in outputs}.values():
-            users_of = [o for o in outputs if o.memory is memory]
+        readers_of: dict[int, list[Output]] = {}
+        for o in outputs:
+            readers_of.setdefault(id(o.memory), []).append(o)
+        for users_of in readers_of.values():
+            memory = users_of[0].memory
             on = list({id(o.sequencer): o.sequencer for o in users_of}.values())
             if len(on) > 1:
                 raise InvalidValueError(
@@ -550,8 +582,8 @@ class System:
         for seq in sequencers:
             k = index[id(seq)]
             name = self._named(seq)
-            outs = [o for o in outputs if o.sequencer is seq]
-            ins = [i for i in inputs if i.sequencer is seq]
+            outs = outs_of.get(id(seq), [])
+            ins = ins_of.get(id(seq), [])
             explained.append(f"{name} -> controllers[{k}] at {seq.clock_ghz:g} GHz")
             kw: dict[str, Any] = {"clock_ghz": seq.clock_ghz, "model": name}
 
@@ -673,10 +705,9 @@ class System:
                 if lines[0].kind == "drive":
                     drive_lines.append(self._lowered(DriveLine, lines, o, step_ns, fine_max, limit))
                 else:
-                    # The acquisition opens a round trip after the probe
-                    # leaves; on a shared line, the longest of its elements'.
-                    trips = {k: probe_ns[k] + back_ns[k] for k in (x.element for x in lines)}
-                    trip = max(trips.values())
+                    # Each element's return half: the time from it to the
+                    # input, after which an acquisition of its probe opens.
+                    return_delays = {line.element: back_ns[line.element] for line in lines}
                     readout_lines.append(
                         self._lowered(
                             ReadoutLine,
@@ -686,19 +717,15 @@ class System:
                             fine_max,
                             limit,
                             probe_ns,
-                            acquire_offset_ns=trip,
+                            return_delay_ns=return_delays,
                         )
                     )
                     for line in lines:
                         explained.append(
-                            f"    round trip of element {line.element}: {trip_text[line.element]}"
+                            f"    round trip of element {line.element}: "
+                            f"{trip_text[line.element]}; return delay "
+                            f"{_ns(back_ns[line.element])}"
                         )
-                    longest = (
-                        ""
-                        if len(trips) == 1
-                        else f", the longest round trip of elements {', '.join(map(str, trips))}"
-                    )
-                    explained.append(f"    acquire offset {_ns(trip)}{longest}")
             kw["drive_lines"] = drive_lines
             kw["readout_lines"] = readout_lines
 
@@ -708,10 +735,8 @@ class System:
                 why = f"{why} ({self._named(slowest)})"
                 peers: dict[int, int] = {}
                 wire_lines: list[str] = []
-                for wire in self._wires:
+                for wire in wires_from.get(id(seq), ()):
                     used, text, reader = wire_ns[wire]
-                    if reader is None or reader.sequencer is not seq or id(reader) not in by_input:
-                        continue
                     target = wire.target
                     if isinstance(target, Output):
                         target = target.sequencer
@@ -779,7 +804,7 @@ class System:
         **extra: Any,
     ) -> Any:
         given = [line.delay_ns if measured is None else measured[line.element] for line in lines]
-        if max(given) - min(given) > _TOLERANCE * max(1.0, max(given)):
+        if max(given) - min(given) > _slack(max(given)):
             raise InvalidValueError(
                 f"{self._named(output)} reaches elements "
                 f"{', '.join(str(line.element) for line in lines)} over {lines[0].kind} lines of "
@@ -823,7 +848,7 @@ class System:
             return ""
         whole = math.floor(delay / step_ns + _TOLERANCE)
         rest = delay - whole * step_ns
-        if rest < _TOLERANCE * max(1.0, delay):
+        if rest < _slack(delay):
             return f" = {whole} timesteps of {_ns(step_ns)}"
         low, high = whole * step_ns, (whole + 1) * step_ns
         on_grid = f"{whole} timesteps of {_ns(step_ns)}"
@@ -836,35 +861,28 @@ class System:
                     "sequencer has one: a controller adds fine delay to all its lines or none; "
                     f"give it a FineDelay, or calibrate the delay to {low:g} or {high:g} ns"
                 )
-            nearest = low if rest <= step_ns / 2 else high
-            return (
-                f" = {on_grid} + {_ns(rest)} off the grid, with no fine delay: the compiler "
-                f"rounds it to the nearest timestep, {nearest:g} ns, within the controller's "
-                "alignment tolerance, or refuses it"
+            raise InvalidValueError(
+                f"the {what} is delayed {_ns(delay)}, {_ns(rest)} past {on_grid}, and "
+                f"{self._named(output)} has no FineDelay to add the rest; give it a "
+                f"FineDelay, or calibrate the delay to {low:g} or {high:g} ns"
             )
-        if rest > fine_max + _TOLERANCE * max(1.0, fine_max):
+        from .._system import _fine_step
+
+        added = _fine_step(rest, fine.step_ns, fine_max)
+        if added is None:
+            top = math.floor(fine_max / fine.step_ns + _TOLERANCE) * fine.step_ns
             raise InvalidValueError(
                 f"the {what} is delayed {_ns(delay)}, {_ns(rest)} past {on_grid}, more than "
-                f"the {_ns(fine_max)} of fine delay its controller adds (the range of "
-                f"{self._named(limit.fine_delay)}, the shortest of its sequencer's); calibrate "
-                f"the delay to {low:g} or {high:g} ns, or give its outputs a FineDelay of a "
-                "longer range"
+                f"half a step from the fine delay its controller adds, up to {_ns(top)} in "
+                f"steps of {_ns(fine.step_ns)} (the range of {self._named(limit.fine_delay)}, "
+                f"the shortest of its sequencer's); calibrate the delay to {low + top:g} or "
+                f"{high:g} ns, or give its outputs a FineDelay of a longer range"
             )
-        added = _nearest_step(rest, fine.step_ns, fine_max)
         text = f" = {on_grid} + {_ns(added)} fine delay ({self._named(fine)})"
         residual = rest - added
-        if abs(residual) > _TOLERANCE * max(1.0, rest):
+        if abs(residual) > _slack(rest):
             text += f", {_ns(residual)} from the delay at its nearest step of {_ns(fine.step_ns)}"
         return text
-
-
-def _nearest_step(rest: float, step: float, most: float) -> float:
-    """The whole number of *step* ns nearest *rest*, at most *most*: what a
-    fine delay in steps adds, as the compiler rounds it."""
-    steps = math.floor(rest / step + 0.5 + _TOLERANCE)
-    if steps * step > most + _TOLERANCE:
-        steps = math.floor(most / step + _TOLERANCE)
-    return steps * step
 
 
 _PORT = {"drive": "drive", "probe": "readout"}
@@ -882,11 +900,3 @@ def _converters(part: Output | Input) -> tuple[Any, ...]:
 
 def _memory(part: Output | Input) -> tuple[Any, ...]:
     return (part.memory,) if isinstance(part, Output) else ()
-
-
-def _reader(wire: Wire, inputs: list[Input]) -> Input | None:
-    """The input of *inputs* whose measured bit *wire* carries."""
-    for i in inputs:
-        if wire.source is i or wire.source is i.discriminator:
-            return i
-    return None
