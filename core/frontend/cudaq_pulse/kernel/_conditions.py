@@ -424,8 +424,18 @@ def loaded() -> Any:
 # module, which puts what it stands for in its place, and calls it: a
 # kernel compiles to the same program whether it is the process's first
 # or not, and a process whose kernels only choose between values does not
-# import the module.
+# import the module. One thread at a time puts them in: a thread that
+# found the first of them in place before the last was would trace without
+# the rest (`n.bit_length()` with no __getattr__).
 def stand_ins() -> None:
+    with _standing_in:
+        _stand_ins()
+
+
+_standing_in = threading.Lock()
+
+
+def _stand_ins() -> None:
     cls: Any = _Choice
     if "__invert__" in cls.__dict__:
         return
