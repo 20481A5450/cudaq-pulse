@@ -3153,6 +3153,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Lattice names explain invalid counts and topologies.** `transmon_lattice`
+  requires a positive count in ASCII digits without leading zeroes, explains
+  an empty topology, and rejects rings with fewer than three qudits before
+  constructing couplings, including calls through `systems.transmon_lattice` (#951).
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
