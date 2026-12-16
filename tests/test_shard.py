@@ -174,7 +174,7 @@ def test_the_second_run_of_a_shard_runs_all_its_failed_tests(tmp_path):
         "import pytest\n\n"
         "@pytest.mark.parametrize('case', range(24))\n"
         "def test_swept(case):\n"
-        "    assert case % 4 != 1\n"
+        "    assert case % 4 == 0\n"
     )
     failed_anywhere = []
     for index in (1, 2, 3):
@@ -199,14 +199,15 @@ def test_the_second_run_of_a_shard_runs_all_its_failed_tests(tmp_path):
         )
         assert run.returncode == 1, run.stdout + run.stderr
         rows = [line.split("\t") for line in log.read_text().splitlines()]
-        # The first run logs its 8 tests (equal weights, 24 tests, 3 parts).
+        # The first run logs its 8 tests (equal weights, 24 tests, 3 parts),
+        # 2 or more of them failing: split again, they would not all stay.
         first, second = rows[:8], rows[8:]
         failed = sorted(row[0] for row in first if row[1] == "failed")
         again = sorted(row[0] for row in second)
-        assert failed and again == failed, run.stdout
+        assert len(failed) >= 2 and again == failed, run.stdout
         failed_anywhere += failed
     assert sorted(failed_anywhere) == sorted(
-        f"test_some.py::test_swept[{n}]" for n in range(1, 24, 4)
+        f"test_some.py::test_swept[{n}]" for n in range(24) if n % 4
     )
 
 
@@ -243,7 +244,7 @@ def test_ci_gives_each_shard_its_part_of_one_shard_count(job, build, first):
     count = int(re.search(r"\n      SHARDS: (\d+)\n", text).group(1))
     assert push == list(range(first, count + 1))
     assert "github.event_name != 'pull_request'" in text.split("\n    needs:")[0]
-    assert re.search(r"\n      PART: .*'tests'", text)
+    assert re.search(r"\n      PART: .*\btests\b", text)
     # The test job runs its build job's steps.
     built = _ci_job(build)
     anchor = re.search(r"\n    steps: &([\w-]+)\n", built)
