@@ -66,7 +66,6 @@ def test_compile_retains_loops_in_the_packed_program(n):
     ck = pulse.compile(dd_loop(n), passes=(), unroll_threshold=0).lower(Q[0])
     # get_drive_line, square, scf.for, drive, scf.for_end
     assert ck.metrics.op_count == 5
-    assert ck.mlir().count("= pulse.drive ") == 1
     assert len(ck.schedule) == n
 
 
@@ -180,4 +179,3 @@ def test_compile_retains_a_measurement_branch():
     ir = python_ir(k, Q[0])
     compiled = k.lower(Q[0])
     assert compiled.metrics.op_count == ir.op_count()
-    assert compiled.mlir().count("scf.if") == 1

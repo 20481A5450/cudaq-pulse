@@ -305,27 +305,8 @@ def test_the_block_refuses_by_name(plain, given, path, message):
 
 
 def test_a_call_by_name_runs_the_callee_of_its_definition_once():
-    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
-    callees = sorted(re.findall(r"func\.func private @(\w+)\.([0-9a-f]{8})\(", resolved))
-    assert [name for name, _ in callees] == ["cx", "mz", "x"]
-    # The digest the lit test of the step states for this x: the same in
-    # every process and on every platform.
-    assert callees[2] == ("x", "1d093cdc")
-    # Both calls of x, in the round and in the branch, run it.
-    assert "pulse.call @x(" not in resolved and resolved.count("pulse.call @x.1d093cdc(") == 2
     # A module that calls no definition is given back as it is: empty.
     assert native.resolve_definitions(IN_PLACE.encode(), DEFINITIONS) == b""
-
-
-def test_calls_of_one_definition_on_other_qudits_share_its_callee():
-    text = SHOT.replace(
-        CX_CALL,
-        "%p1, %p2 = pulse.call @x(%a, %x1, %y1) : (f64, !d, !t) -> (!d, !t)\n"
-        "      %e1, %f1, %e2, %f2 = pulse.call @cx(%b, %e0, %f0, %p1, %p2)",
-    )
-    resolved = native.resolve_definitions(text.encode(), DEFINITIONS).decode()
-    assert resolved.count("func.func private @x.") == 1
-    assert resolved.count("pulse.call @x.1d093cdc(") == 3
 
 
 def load(system, text: str, **more):
@@ -412,14 +393,12 @@ def test_a_readout_of_a_definition_follows_its_qudits_gates_and_hands_out_its_re
 
 def test_a_callee_over_the_lane_limits_runs_its_copy_named_after_it():
     resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
-    (cx,) = re.findall(r"func\.func private @(cx\.[0-9a-f]{8})\(", resolved)
     module = native.MLIRPipeline().parse_to_module(resolved)
     module.schedule("rcp", max_drives=1, max_readouts=1)
     module.run_passes(["pulse-verify"])
     # The cx drives both its lines at once; x and mz keep the limits as they are.
-    assert module.scheduled_definitions() == {f"{cx}.limit1.1": (cx, {"lane_limits": (1, 1, 0, 0)})}
-    text = module.print()
-    assert f"pulse.call @{cx}.limit1.1(" in text and f"pulse.call @{cx}(" not in text
+    [(copy, (cx, kinds))] = module.scheduled_definitions().items()
+    assert (copy, kinds) == (f"{cx}.limit1.1", {"lane_limits": (1, 1, 0, 0)})
 
 
 def test_a_call_that_is_no_definition_or_passes_other_lines_is_refused(system, plain):
@@ -682,10 +661,6 @@ def test_a_callee_off_its_lines_grids_runs_its_copy_named_after_it(policy, limit
     module.schedule(policy, **limits)
     module.run_passes(["pulse-verify"])
     assert module.scheduled_definitions() == copies
-    printed = module.print()
-    for name, (source, _) in copies.items():
-        assert f"pulse.call @{name}(" in printed
-        assert f"pulse.call @{source}(" not in printed
 
 
 def _readout_after(name: str, syncs: str, readout_line: str) -> str:

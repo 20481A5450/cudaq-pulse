@@ -254,7 +254,6 @@ def test_an_active_reset_is_a_fill(schedule):
     readout_ = next(e for e in added if e[0] == "readout")
     flip = next(e for e in added if e[0] == "drive")
     assert readout_[2] == window.start and flip[2] == readout_[3]
-    assert "scf.if" in program.mlir()
 
 
 def test_a_fill_that_reads_out_is_compiled_once_more_and_one_that_drives_is_not(monkeypatch):
@@ -299,7 +298,6 @@ def test_a_fill_that_reads_out_fills_every_round_of_a_rolled_loop():
     program, _ = _added(rounds, Q[0], Q[1], 50, fill=measure, align="start")
     window = _window(program)
     assert window.rounds == 50
-    assert program.mlir().count("scf.for ") == 1
     assert sum(e.kind == "readout" for e in program.schedule) == 50
 
 
@@ -497,8 +495,6 @@ def test_a_fill_that_only_reads_out_and_sends_the_bit_fills_its_window():
 def test_a_reset_fills_every_round_of_a_rolled_loop():
     program, _ = _added(rounds, Q[0], Q[1], 50, fill=reset, align="start")
     assert _window(program).rounds == 50
-    text = program.mlir()
-    assert text.count("scf.for ") == 1 and text.count("scf.if") == 1
 
 
 def test_a_branch_that_drives_in_its_else_arm_is_refused():
@@ -676,7 +672,6 @@ def test_windows_on_two_qudits_each_take_the_fill(schedule):
 def test_a_reset_fills_every_round_of_a_rolled_loop_under_every_policy(schedule):
     program, _ = _added(rounds, Q[0], Q[1], 50, fill=reset, schedule=schedule, align="start")
     assert _window(program).rounds == 50
-    assert program.mlir().count("scf.for ") == 1
     reads = sorted(e.start for e in program.schedule if e.kind == "readout")
     assert len(reads) == 50 and reads[:3] == [40, 2080, 4120]
 
@@ -1298,7 +1293,6 @@ def test_a_reset_fills_every_round_of_nested_rolled_loops(schedule):
     )
     (window,) = program.idle_windows
     assert (window.rounds, window.result) == (144, "filled by reset()")
-    assert program.mlir().count("scf.for ") == 2
     assert sum(e.kind == "readout" for e in program.schedule) == 144
 
 

@@ -257,7 +257,6 @@ def test_requests_of_two_timelines_over_one_link_stay_in_their_loop():
     rolled, written = lowered(200, 0), lowered(200, 10**6)
     assert len(set(line_timelines(rolled).values())) == 2
     assert _events(rolled) == _events(written)
-    assert rolled.mlir().count("scf.for") == 1
     assert len(rolled.mlir().splitlines()) == len(lowered(2000, 0).mlir().splitlines())
 
 

@@ -496,38 +496,14 @@ def test_a_call_on_lines_with_a_delay_runs_its_function_moved_by_them(policy):
     assert outcomes["equal"] > {"asap": 65, "rcp": 60}.get(policy, 50), outcomes
 
 
-def _starts(function: str) -> list[tuple[str, str]]:
-    return re.findall(r"duration_cycles = (\d+) : i64, start_cycles = (\d+)", function)
-
-
 def _copies(text: str) -> set[str]:
     return set(re.findall(r"func\.func private @([\w.]+\.grid[\w.]+)\(", text))
 
 
 def test_the_programs_cover_what_they_are_for():
+    # What their scheduled text covers: test/Python/calls_kept_controller_coverage.py.
     assert {len(machine.grids) for machine in MACHINES} == {2, 3}
     assert any(None in machine.owners for machine in MACHINES)
-    made, as_written, across = 0, 0, 0
-    for program, machine in zip(PROGRAMS, MACHINES, strict=True):
-        text = program.text("kept", machine)
-        printed = scheduled(text, "asap").print()
-        copies = _copies(printed)
-        made += bool(copies)
-        # A definition some call still runs as it was written.
-        names = set(re.findall(r"pulse\.call @([\w.]+)\(", printed))
-        as_written += bool(names - copies)
-        # A definition whose two lines are on different grids.
-        across += any(len(set(name.split(".grid")[1].split("."))) > 1 for name in copies)
-        # The definitions as written are all still there, with their own
-        # schedule.
-        for definition in re.findall(r"  func\.func private @\w+\(.*?\n  \}\n", text, flags=re.S):
-            name = re.match(r"  func\.func private @(\w+)\(", definition)[1]
-            again = printed[printed.index(f"func.func private @{name}(") :]
-            again = again[: again.index("\n  }\n")]
-            assert _starts(again) == _starts(definition)
-    assert made > 30
-    assert as_written > 100
-    assert across > 15
 
 
 def _two_kernels(one: Program, other: Program, machine: Machine) -> str:

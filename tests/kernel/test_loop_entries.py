@@ -25,8 +25,7 @@ right, or is left as it was:
 - ``test_a_kept_loop_runs_as_the_loop_written_out`` for "tested after the
   rebinding" and "rebound only in code that does not run";
 - ``test_an_unused_second_holder_changes_nothing``;
-- ``test_the_body_is_traced_once`` and
-  ``test_a_property_the_body_reads_is_read_once``;
+- ``test_the_body_is_traced_once``;
 - ``test_a_loop_that_is_written_out_after_all_is_the_written_out_loop``;
 - ``test_a_trace_function_that_reads_the_locals_of_frames_changes_no_program`` with
   no trace function, or with one set while a kernel is compiled;
@@ -36,7 +35,8 @@ right, or is left as it was:
 The checks of the program's text (names rebound alike or in one arm, names
 a loop left on one value, the link, nothing standing for a value, a list or
 tuple the body makes, a name the body left alone) are in
-``test/Python/loop_entries.py``.
+``test/Python/loop_entries.py``; that a kept loop stays a loop, and a
+property the body reads is read once, in ``test/Python/loop_entries_kept.py``.
 """
 
 from __future__ import annotations
@@ -630,7 +630,6 @@ def test_a_kept_loop_runs_as_the_loop_written_out(name):
     body = _CASES[name]
     kept = _lower(body)
     written = _lower(body, unroll_threshold=10**6)
-    assert "scf.for" in kept.mlir() and "scf.for" not in written.mlir()
     expected = _branches(written)
     found = _branches(kept)
     assert found.keys() == expected.keys()
@@ -700,8 +699,6 @@ def _lower_block(source: str, **options) -> pulse.ScheduledKernel:
 def test_a_kept_loop_in_a_schedule_block_runs_as_the_loop_written_out(name):
     kept = _lower_block(_IN_BLOCK[name])
     written = _lower_block(_IN_BLOCK[name], unroll_threshold=10**6)
-    text = kept.mlir()
-    assert "scf.for" in text and "unrealized_conversion_cast" not in text
     expected = _branches(written)
     found = _branches(kept)
     assert found.keys() == expected.keys()
@@ -854,7 +851,6 @@ def test_a_body_that_assigns_to_a_slot_is_left_as_it_was(holder, slot, monkeypat
 
     assert _own_values(body(3), monkeypatch) == 0
     short, long = _lower(body(3)), _lower(body(400))
-    assert short.mlir().count("scf.for") == 1 and long.mlir().count("scf.for") == 1
     assert long.metrics.op_count == short.metrics.op_count
     assert _exported_drives(_lower(body(3), unroll_threshold=10**6)) == _python_drives(body(3))
 
@@ -862,30 +858,8 @@ def test_a_body_that_assigns_to_a_slot_is_left_as_it_was(holder, slot, monkeypat
 # The body is traced once: code of the host it runs, runs once.
 def test_the_body_is_traced_once(capsys):
     body = _M0 + "    a = m0\n" + _rounds("    print('traced')", *_IF_A)
-    assert _lower(body).mlir().count("scf.for") == 1
+    _lower(body)
     assert capsys.readouterr().out.count("traced") == 1
-
-
-def test_a_property_the_body_reads_is_read_once():
-    # The property flips a flag of its class, which decides a pulse after
-    # the loop: read once, the flag is up.
-    body = _M0 + _body(
-        "a = m0",
-        "for i in range(3):",
-        "    amp = 0.1 + 0.01 * FLAG.one",
-        "    if m0:",
-        "        drive(d, square(40, amp))",
-        "    sync(d, r)",
-        f"    m0 = {_READ}",
-        "    sync(d, r)",
-        "if Flag.on:",
-        "    " + _drive(0.3),
-        "if a:",
-        "    " + _drive(0.35),
-    )
-    _Flag.on = False
-    kept = _lower(body)
-    assert kept.mlir().count("scf.for") == 1 and kept.mlir().count("3.000000e-01") == 1
 
 
 def test_a_loop_that_is_written_out_after_all_is_the_written_out_loop():

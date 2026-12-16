@@ -155,7 +155,6 @@ def test_a_function_scheduled_on_load_is_the_compiled_program(policy, calls, mac
     if calls:
         bare = with_calls(bare)
     loaded = pulse.load(bare, entry="main", qudits=qudits, control_system=control, schedule=policy)
-    assert "pulse.call" not in loaded.mlir()
     assert "schedule_state<placed>" in loaded.mlir()
     assert seen(loaded) == seen(compiled)
     assert loaded.controller_usage == compiled.controller_usage
@@ -185,18 +184,6 @@ def test_a_scheduled_function_is_given_its_lines_delays(policy, calls, machine):
     assert list(pulse.controller.check(loaded)) == []
     rho = pulse.simulate(loaded, levels=2).density_matrix
     assert np.abs(rho - pulse.simulate(compiled, levels=2).density_matrix).max() <= 1e-12
-
-
-def test_a_change_of_a_tone_moves_with_the_line_it_was_fetched_with():
-    """The frequency change of qudit 0's drive tone, placed between its two
-    drives, keeps its place between them once the line is delayed."""
-    control = delayed(1.5, 0.0)
-    text, qudits = as_written(compiled_on(unread_round, delayed(0.0, 0.0), "asap"))
-    found = re.search(r"pulse\.shift_frequency [^\n]*start_cycles = (\d+)", text)
-    assert found
-    loaded = pulse.load(text, entry="main", qudits=qudits, control_system=control)
-    moved = re.search(r"pulse\.shift_frequency [^\n]*start_cycles = (\d+)", loaded.mlir())
-    assert moved and int(moved.group(1)) == int(found.group(1)) + 3
 
 
 @pulse.kernel

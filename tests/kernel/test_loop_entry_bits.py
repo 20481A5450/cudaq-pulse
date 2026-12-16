@@ -365,16 +365,12 @@ def _combinations(source: str) -> list[list[int]]:
 
 @pytest.mark.parametrize("name", list(_SOURCES))
 def test_a_kept_loop_drives_what_python_drives_for_every_combination_of_answers(name):
-    source, loops = _SOURCES[name]
+    source, _ = _SOURCES[name]
     combinations = _combinations(source)
     assert len(combinations) > 1
+    # The loops each program keeps: test/Python/loop_entry_bits_kept.py.
     for options in ({"unroll_threshold": 0}, {}, {"unroll_threshold": 10**6}):
         low = _compiled(source, **options)
-        kept = low.mlir().count("scf.for ")
-        if options == {"unroll_threshold": 0}:
-            assert kept == loops
-        elif options:
-            assert kept == 0
         for answers in combinations:
             padded = answers + answers[:1] * 8
             assert _plays_answers(low, padded) == _python(source, padded)[0], (options, answers)
@@ -450,7 +446,6 @@ def test_a_name_that_leaves_the_loop_on_the_bit_it_entered_on_is_not_carried(nam
             assert _plays_answers(low, padded) == _python(source, padded)[0], (options, answers)
     without_passes = _compiled(source, passes=(), unroll_threshold=0).mlir()
     assert without_passes == _compiled(without, passes=(), unroll_threshold=0).mlir()
-    assert "unrealized_conversion_cast" not in without_passes
 
 
 # A value made in one round of a loop that stays a loop, read after the

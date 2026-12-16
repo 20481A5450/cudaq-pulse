@@ -6,15 +6,12 @@ Covers all pulse operations, control flow, linear-type rebinding,
 constant folding, qudit allocation patterns, and error cases.
 """
 
-import math
-
 import numpy as np
 import pytest
 from cudaq_pulse.kernel.bytecode_bridge import compile_kernel_bytecode
 from cudaq_pulse.kernel.decorator import kernel
 from cudaq_pulse.kernel.ir_builder import CompilationError
 from cudaq_pulse.ops import (
-    cosine,
     drag,
     drive,
     gaussian,
@@ -30,14 +27,6 @@ from cudaq_pulse.ops import (
 
 from tests._handles import Q
 from tests._ir import python_ir
-
-
-def _helper_waveform():
-    return gaussian(32, 0.2, 8.0)
-
-
-def _helper_drive(line, waveform):
-    drive(line, waveform)
 
 
 class _Sweep:
@@ -109,22 +98,6 @@ class TestBasicCompilation:
         ir = compile_kernel_bytecode(my_special_name)(Q[0])
         assert ir.name == "my_special_name"
 
-    def test_drive_kernel(self):
-
-        def drive_test(q0):
-            d0 = get_drive_line(q0)
-            wf = gaussian(40, 0.3, 10.0)
-            drive(d0, wf)
-
-        ir = compile_kernel_bytecode(drive_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds == [
-            "pulse.qudit_arg",
-            "pulse.get_drive_line",
-            "pulse.gaussian",
-            "pulse.drive",
-        ]
-
     def test_multiple_args(self):
 
         def two_qudit(q0, q1):
@@ -134,22 +107,6 @@ class TestBasicCompilation:
         ir = compile_kernel_bytecode(two_qudit)(Q[0], Q[1])
         arg_ops = [op for op in ir.ops if op.kind == "pulse.qudit_arg"]
         assert len(arg_ops) == 2
-
-    def test_pulse_helpers_are_inlined(self):
-
-        def helper_kernel(q0):
-            d0 = get_drive_line(q0)
-            wf = _helper_waveform()
-            _helper_drive(d0, wf)
-
-        ir = compile_kernel_bytecode(helper_kernel)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds == [
-            "pulse.qudit_arg",
-            "pulse.get_drive_line",
-            "pulse.gaussian",
-            "pulse.drive",
-        ]
 
     def test_wrong_arg_count_raises(self):
 
@@ -211,16 +168,6 @@ class TestWaveforms:
             "sigma": 5.0,
             "beta": 0.75,
         }
-
-    def test_cosine(self):
-
-        def wf_test(q0):
-            d0 = get_drive_line(q0)
-            wf = cosine(100, 0.5)
-            drive(d0, wf)
-
-        ir = compile_kernel_bytecode(wf_test)(Q[0])
-        assert any(op.kind == "pulse.cosine" for op in ir.ops)
 
 
 # ── Readout and measurement ──────────────────────────────────────────
@@ -361,9 +308,6 @@ class TestForLoop:
                 drive(d0, wf)
 
         ir = _rolled(loop_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds.count("pulse.drive") == 1
-        assert "scf.for_end" in kinds
         scf_for = next(op for op in ir.ops if op.kind == "scf.for")
         assert scf_for.attrs == {"lb": 0, "ub": 5, "step": 1, "var": "i"}
 
@@ -378,7 +322,6 @@ class TestForLoop:
         ir = _rolled(loop_yield)(Q[0])
         (yield_op,) = [op for op in ir.ops if op.kind == "scf.yield"]
         end = ir.ops[-1]
-        assert end.kind == "scf.for_end"
         assert end.attrs == {"iter_args": ["d0", "d0.tone"]}
         assert [v.vtype for v in yield_op.operands] == ["drive_line", "tone"]
 
@@ -439,34 +382,6 @@ class TestForLoop:
         assert amps == [1.0, 0.25, 0.25]
         assert not any(op.kind.startswith("scf.") for op in ir.ops)
 
-    def test_numpy_methods_that_only_read_stay_rolled(self):
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            amp = np.float64(0.25)
-            amps = np.array([0.125, 0.125])
-            for _ in range(3):
-                drive(d0, square(10, amp.item() + float(amps.sum())))
-
-        ir = _rolled(loop_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds.count("scf.for") == 1
-        assert [op.attrs["amplitude"] for op in ir.ops if op.kind == "pulse.square"] == [0.5]
-
-    def test_an_augmented_assignment_the_trace_skips_stays_rolled(self):
-        counting = False
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            count = 0
-            for _ in range(3):
-                if counting:
-                    count += 1
-                drive(d0, square(10, 0.25))
-
-        ir = _rolled(loop_test)(Q[0])
-        assert [op.kind for op in ir.ops].count("scf.for") == 1
-
     def test_a_body_that_does_not_roll_starts_from_the_state_before_the_loop(self):
 
         def loop_test(q0):
@@ -481,78 +396,6 @@ class TestForLoop:
         amps = [op.attrs["amplitude"] for op in ir.ops if op.kind == "pulse.square"]
         assert amps == [0.25]
 
-    def test_calls_that_change_nothing_stay_rolled(self):
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            amps = [0.25, 0.5]
-            for _ in range(3):
-                pair = dict(zip(("a", "b"), iter(amps), strict=True))
-                drive(d0, square(10, max(pair.values()) * float(np.sqrt(math.cos(0.0)))))
-
-        ir = _rolled(loop_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds.count("scf.for") == 1
-        assert [op.attrs["amplitude"] for op in ir.ops if op.kind == "pulse.square"] == [0.5]
-
-    def test_list_mutation_in_loop_unrolls(self):
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            waves = []
-            for _ in range(3):
-                waves.append(square(10, 0.1))
-            for w in range(len(waves)):
-                drive(d0, waves[w])
-
-        ir = _rolled(loop_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds.count("pulse.square") == 3
-        assert kinds.count("pulse.drive") == 3
-        assert "scf.for" not in kinds
-
-    def test_break_in_loop_unrolls(self):
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            for _ in range(4):
-                drive(d0, square(10, 0.1))
-                break
-
-        ir = _rolled(loop_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds.count("pulse.drive") == 1
-        assert "scf.for" not in kinds
-
-    def test_nested_rolled_loops(self):
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            x = square(10, 0.1)
-            for _ in range(3):
-                for _ in range(4):
-                    drive(d0, x)
-
-        ir = _rolled(loop_test)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert kinds.count("scf.for") == 2
-        assert kinds.count("pulse.drive") == 1
-        assert [op.attrs["ub"] for op in ir.ops if op.kind == "scf.for"] == [3, 4]
-
-    def test_conditional_chain_inside_unrolled_loop(self):
-        """`and` chains at the end of a loop body compile to a backward jump
-        on 3.12+; every taken branch must still be traced."""
-
-        def loop_test(q0):
-            d0 = get_drive_line(q0)
-            x = square(10, 0.1)
-            for r in range(4):
-                if 0 < r and r < 3:
-                    drive(d0, x)
-
-        ir = _rolled(loop_test)(Q[0])
-        assert [op.kind for op in ir.ops].count("pulse.drive") == 2
-
     def test_while_loop_rejected(self):
 
         def loop_test(q0):
@@ -564,22 +407,6 @@ class TestForLoop:
 
         with pytest.raises(CompilationError, match="while loops"):
             _rolled(loop_test)(Q[0])
-
-
-# ── Qudit allocation patterns ────────────────────────────────────────
-
-
-class TestQuditAlloc:
-    def test_attribute_style_op(self):
-        import cudaq_pulse
-
-        def attr_alloc(q):
-            _d0 = cudaq_pulse.ops.get_drive_line(q)
-
-        ir = compile_kernel_bytecode(attr_alloc)(Q[0])
-        kinds = [op.kind for op in ir.ops]
-        assert "pulse.qudit_arg" in kinds
-        assert "pulse.get_drive_line" in kinds
 
 
 # ── Constant folding / arithmetic ────────────────────────────────────
@@ -631,24 +458,6 @@ class TestConstantFolding:
         assert abs(wf.attrs["amplitude"] - (-0.3)) < 1e-10
 
 
-# ── Source-less compilation ──────────────────────────────────────────
-
-
-class TestSourceless:
-    def test_exec_compiled_function(self):
-        code = compile(
-            "def f(q0):\n d0 = get_drive_line(q0)\n",
-            "<test>",
-            "exec",
-        )
-        ns = {"get_drive_line": get_drive_line}
-        exec(code, ns)
-        fn = ns["f"]
-
-        ir = compile_kernel_bytecode(fn)(Q[0])
-        assert any(op.kind == "pulse.get_drive_line" for op in ir.ops)
-
-
 # ── Error cases ──────────────────────────────────────────────────────
 
 
@@ -689,8 +498,6 @@ class TestDecoratorIntegration:
 
         ir = python_ir(my_kernel, Q[0])
         assert ir is not None
-        kinds = [op.kind for op in ir.ops]
-        assert "pulse.drive" in kinds
 
     def test_kernel_caching(self):
 

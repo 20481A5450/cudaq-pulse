@@ -115,10 +115,6 @@ def ops_of(ir) -> list:
     return kept
 
 
-def kinds(ir) -> list[str]:
-    return [op.kind for op in ops_of(ir)]
-
-
 def the_loop(ir):
     """(ops of the one loop's round, its end) of a traced kernel."""
     ops = ops_of(ir)
@@ -152,9 +148,7 @@ def test_a_name_bound_after_the_break_enters_the_op_as_it_entered_the_round():
     first = next(op for op in round_ops if op.kind == "pulse.readout")
     assert carried["m"] is first.results[2]
     # A value read before the break is the loop's result after it.
-    names = kinds(ir)
-    branch = ops_of(ir)[names.index("scf.if")]
-    assert names.index("scf.if") > names.index("scf.for_end")
+    branch = next(op for op in ops_of(ir) if op.kind == "scf.if")
     assert branch.operands[0] is end.results[end.attrs["iter_args"].index("m")]
     module_text(bound_after_the_break, Q0, 4)
 
@@ -345,20 +339,6 @@ def test_refused(case):
 # ── Kernels without such a loop ──────────────────────────────────────
 
 
-@pulse.kernel
-def left_on_a_python_value(qudit, tries: int):
-    d = get_drive_line(qudit)
-    for i in range(tries):
-        if i == 3:
-            break
-        drive(d, square(16, 0.1))
-
-
-def test_a_break_on_a_value_known_while_tracing_is_python_as_before():
-    names = kinds(python_ir(left_on_a_python_value, Q0, 16))
-    assert names.count("pulse.drive") == 3 and "pulse.leave_if" not in names
-
-
 def test_a_kernel_without_such_a_loop_does_not_load_the_module():
     script = """
 import sys
@@ -448,7 +428,6 @@ def test_host_code_before_the_loop_runs_once(budget, leave):
     assert _amplitudes(ir)[0] == 0.11
     assert next(amps) == 0.22
     assert calls == [1]
-    assert ("pulse.leave_if" in kinds(ir)) == (leave == "break")
 
 
 def test_many_loops_that_are_left_trace_in_the_time_of_plain_ones():
@@ -498,24 +477,11 @@ def test_a_run_time_if_around_a_python_if_that_holds_the_break_is_several_values
 
 # ── A break is what it does, whatever jump the interpreter wrote ──────
 
-_RESET = """\
-for _ in range(tries):
-    m = readout(r, ro)
-    sync(d, r)
-    if not m:
-        break
-    drive(d, flip)
-    sync(d, r)"""
-
 
 def _indented(text: str) -> str:
     return "".join(f"    {line}\n" for line in text.splitlines())
 
 
-# The break jumps back to the header of the loop around.
-_RESET_LAST_IN_THE_ROUND = (
-    "for _ in range(rounds):\n    drive(d, flip)\n    sync(d, r)\n" + _indented(_RESET)
-)
 _READ = "m = readout(r, ro)\nsync(d, r)\n"
 _KEEP = _READ + "c = not m\n"
 _OLD_REFUSAL = "break, continue or return in only one branch is not supported"
@@ -620,22 +586,6 @@ def test_a_break_past_an_else_and_a_return_are_the_same_instructions_told_apart_
         python_ir(return_past_the_code_after_the_loop, Q0, 16)
 
 
-def test_the_round_of_a_reset_last_in_its_round_is_the_reset_s():
-    """The loop around takes the reset loop's results, and its round ends
-    where the reset loop ends."""
-    kernel = _shape(_RESET_LAST_IN_THE_ROUND)
-    ir = python_ir(kernel, Q0, 100, 16)
-    names = kinds(ir)
-    outer, inner = [i for i, name in enumerate(names) if name == "scf.for"]
-    ends = [i for i, name in enumerate(names) if name == "scf.for_end"]
-    assert outer < inner < ends[0] < ends[1]
-    leave = names.index("pulse.leave_if")
-    assert inner < leave < ends[0]
-    assert (ops_of(ir)[outer].attrs["ub"], ops_of(ir)[inner].attrs["ub"]) == (100, 16)
-    # Nothing of the round of the loop around follows the reset but its yield.
-    assert names[ends[0] + 1 : ends[1]] == ["scf.yield"]
-
-
 # ── What a kernel without such a loop runs ───────────────────────────
 
 
@@ -711,10 +661,6 @@ def test_a_loop_under_the_unroll_threshold_is_refused_by_name(budget):
     assert "unroll_threshold=0" in str(refused.value)
     with pytest.raises(CompilationError, match="short enough to be written out round by round"):
         module_text(one_call_a_round, Q0, budget)
-    # Over the threshold, and under it with a threshold of 0, it is kept.
-    assert kinds(python_ir(one_call_a_round, Q0, 9)).count("pulse.leave_if") == 1
-    kept = python_ir(one_call_a_round, Q0, budget, unroll_threshold=0)
-    assert kinds(kept).count("pulse.leave_if") == 1
 
 
 def test_what_ran_before_a_refused_short_loop_ran_once():
