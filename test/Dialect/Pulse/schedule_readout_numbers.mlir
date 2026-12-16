@@ -12,15 +12,16 @@
 // off the outer loop and, in both copies of it, off the inner loop. The
 // readouts carry no number: they are numbered in walk order before the
 // first copy. Inner loop of the peeled outer iteration: its depth moves
-// from 1 to 0, iteration k + 1.
+// from 1 to 0, iteration k + 1. The outer loop's one round left is written
+// out too: its readouts are of the outer loop's iteration 1.
 // ASAP-LABEL: module @nested_loops
 // ASAP: pulse.readout {{.*}}{pulse.readout_iteration = array<i64: -1, 0, 0, -1, 0, 0>, pulse.readout_number = 0 : i64}
 // ASAP: scf.for %{{.*}} = %c1{{.*}} to %c3
 // ASAP: pulse.readout {{.*}}{pulse.readout_iteration = array<i64: -1, 0, 0, 0, 1, 1>, pulse.readout_number = 0 : i64}
-// ASAP: scf.for %{{.*}} = %c1{{.*}} to %c2
-// ASAP: pulse.readout {{.*}}{pulse.readout_iteration = array<i64: 0, 1, 1, -1, 0, 0>, pulse.readout_number = 0 : i64}
+// ASAP-NOT: scf.for %{{.*}} = %c1{{.*}} to %c2
+// ASAP: pulse.readout {{.*}}{pulse.readout_iteration = array<i64: -1, 0, 1, -1, 0, 0>, pulse.readout_number = 0 : i64}
 // ASAP: scf.for %{{.*}} = %c1{{.*}} to %c3
-// ASAP: pulse.readout {{.*}}{pulse.readout_iteration = array<i64: 0, 1, 1, 1, 1, 1>, pulse.readout_number = 0 : i64}
+// ASAP: pulse.readout {{.*}}{pulse.readout_iteration = array<i64: -1, 0, 1, 0, 1, 1>, pulse.readout_number = 0 : i64}
 // ASAP: pulse.readout {{.*}}{pulse.readout_number = 1 : i64}
 // ASAP-NOT: pulse.readout_iteration
 // ASAP-LABEL: module @answered

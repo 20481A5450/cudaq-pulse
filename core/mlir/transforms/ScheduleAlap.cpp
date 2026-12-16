@@ -12537,7 +12537,11 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // (1); where neither can be, the forward schedule that keeps each loop's
   // period stands (2).
   [[maybe_unused]] int statedStage = 0;
+  // The rounds gone through: past the first, a loop may have been peeled,
+  // split or written out.
+  int64_t rounds = 0;
   while (true) {
+    ++rounds;
     // Dropped before the round peels or unrolls a loop, which erases ops.
     ArithmeticCycles::Scope arithmeticCycles;
     Scheduler<Gridded> scheduler(region, resources, classical, grid,
@@ -12927,7 +12931,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     }
   }
 
-  smallestLoops(region, root);
+  // Only a region whose loops were reshaped has rounds written out or a
+  // loop of one round left to take in.
+  if (rounds > 1)
+    smallestLoops(region, root);
   return mlir::success();
 }
 
