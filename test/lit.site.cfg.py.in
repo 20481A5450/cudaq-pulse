@@ -10,6 +10,8 @@ config.pulse_example_plugin = "@CUDAQ_PULSE_EXAMPLE_PLUGIN@"
 # The interpreter and the built package the Python tests (test/Python) run.
 config.python_executable = "@Python_EXECUTABLE@"
 config.cudaq_pulse_pythonpath = "@CUDAQ_PULSE_PYTHONPATH@"
+# The sanitizers the build is instrumented with, if any (CUDAQ_PULSE_SANITIZERS).
+config.cudaq_pulse_sanitizers = "@CUDAQ_PULSE_SANITIZERS@"
 
 import lit.llvm
 lit.llvm.initialize(lit_config, config)
