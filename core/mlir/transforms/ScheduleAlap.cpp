@@ -13000,7 +13000,10 @@ static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
                        return !pulse::startCycles(&op) ||
                               pulse::periodCycles(&op).size() == level + 1;
                      }))
-      writeOutOneRound(loop, level);
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) { // TEMPORARY
+        llvm::errs() << "  written out one round\n";
+      }
+    writeOutOneRound(loop, level);
   }
 }
 
@@ -13104,6 +13107,12 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       }
     }
     auto regrouped = [&] {
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS") &&
+          (scheduler.headPeel || scheduler.regroup ||
+           scheduler.jumpSplit)) // TEMPORARY
+        llvm::errs() << "T" << rounds << " head=" << bool(scheduler.headPeel)
+                     << " regroup=" << bool(scheduler.regroup)
+                     << " jump=" << bool(scheduler.jumpSplit) << "\n";
       if (scheduler.headPeel || scheduler.regroup || scheduler.jumpSplit)
         arithmeticCycles.drop();
       if (scheduler.jumpSplit) [[unlikely]] {
@@ -13219,6 +13228,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       // A round under the last end that cannot be written or does not keep
       // to it is scheduled again without it, as before it; only where that
       // cannot be written either does the forward schedule stand.
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "T" << rounds
+                     << " lastEnd=" << (scheduler.lastEnd != kNever)
+                     << " fits=" << scheduler.backwardFits() << "\n";
       if (scheduler.lastEnd != kNever && !scheduler.keepsLastEnd()) {
         uncapped = true;
         continue;
@@ -13382,6 +13395,13 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     };
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "T" << rounds << " p trips="
+                     << pulse::constantTripCount(problem.loop).value_or(-1)
+                     << " f=" << problem.peelFront << " b=" << problem.peelBack
+                     << " line=" << (problem.line != nullptr)
+                     << " narrow=" << narrow << " n=" << problems.size()
+                     << "\n";
       // A line of a loop whose ops still move apart once its first round is
       // peeled off moves apart in every round: where the rounds read an
       // outcome (readsAnOutcome), twice as many are peeled each time it
@@ -13463,6 +13483,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         peelFront(problem.loop);
       for (int64_t i = 0; i < problem.peelBack; ++i)
         peelBack(problem.loop);
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "  apply f=" << problem.peelFront
+                     << " b=" << problem.peelBack << " dbl=" << doubled << "\n";
       if (!problem.peelFront && !problem.peelBack)
         unrollFully(problem.loop);
     }
