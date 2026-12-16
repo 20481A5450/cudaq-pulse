@@ -373,12 +373,18 @@ for policy in ("rcp", "alap_rcp"):
 
 # CHECK-LABEL: // CASE: more lines than lanes rcp
 # CHECK:       timelines: [0]
-# CHECK-COUNT-2: classical.submit %
+# CHECK-NOT:   scf.for
+# CHECK:       classical.submit %
+# CHECK-NOT:   scf.for
+# CHECK:       classical.submit %
 # CHECK-NOT:   classical.submit %
 # CHECK:       scf.for
 # CHECK-LABEL: // CASE: more lines than lanes alap_rcp
 # CHECK:       timelines: [0]
-# CHECK-COUNT-2: classical.submit %
+# CHECK-NOT:   scf.for
+# CHECK:       classical.submit %
+# CHECK-NOT:   scf.for
+# CHECK:       classical.submit %
 # CHECK-NOT:   classical.submit %
 # CHECK:       scf.for
 
@@ -419,8 +425,8 @@ print(rolled.mlir())
 # CHECK:       apart: False
 # CHECK:       events equal: True
 # CHECK-LABEL: // CASE: rounds ahead not kept requests
-# CHECK-COUNT-3: = classical.submit
-# CHECK-NOT:   = classical.submit
+# CHECK-COUNT-3: {{ = classical.submit }}
+# CHECK-NOT:   {{ = classical.submit }}
 # CHECK-LABEL: // CASE: rounds ahead not kept loops
 # CHECK-COUNT-2: scf.for
 # CHECK-NOT:   scf.for
@@ -579,8 +585,9 @@ for policy in ("asap", "alap"):
 # CHECK-LABEL: // CASE: beside exchanged names asap two slots
 # CHECK:       no later: True
 # CHECK:       r and w joined: True
-# CHECK:       = classical.submit
-# CHECK-NOT:   = classical.submit
+# CHECK-NOT:   scf.for
+# CHECK:       {{ = classical.submit }}
+# CHECK-NOT:   {{ = classical.submit }}
 # CHECK:       scf.for
 # CHECK-LABEL: // CASE: beside exchanged names alap default
 # CHECK:       no later: True
@@ -588,8 +595,9 @@ for policy in ("asap", "alap"):
 # CHECK-LABEL: // CASE: beside exchanged names alap two slots
 # CHECK:       no later: True
 # CHECK:       r and w joined: True
-# CHECK:       = classical.submit
-# CHECK-NOT:   = classical.submit
+# CHECK-NOT:   scf.for
+# CHECK:       {{ = classical.submit }}
+# CHECK-NOT:   {{ = classical.submit }}
 # CHECK:       scf.for
 
 
