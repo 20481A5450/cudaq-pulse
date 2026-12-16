@@ -13117,7 +13117,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // On several controllers with calls a wait carries the outcomes its call
   // was sent (forwardOpOf): those keep the store.
   bool lazyOutcomes =
-      readsOutcomes && !(classical && Gridded && controllers.enabled());
+      readsOutcomes && !(classical && Gridded && controllers.enabled()) &&
+      !std::getenv("CUDAQ_PULSE_SCHEDULE_OUTCOME_STORE"); // TEMPORARY
   bool inRoundOutcomes = lazyOutcomes && outcomesStayInRound(region);
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
   // The loops a line's ops moved apart in (periodMismatch), with the line

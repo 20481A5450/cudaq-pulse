@@ -43,6 +43,7 @@ import gc
 import importlib.util
 import itertools
 import json
+import os
 import sys
 import types
 from collections.abc import Callable
@@ -695,6 +696,62 @@ def _load_kept_loop() -> Op:
     return lambda i: pulse.load(text, entry="shot", qudits=qudits, schedule="asap", values=values)
 
 
+def _carried_loop(trips: int) -> str:
+    """TEMPORARY measurement: a loop of *trips* rounds that carries the
+    record of its readout to the next round, which drives qudit 0 if it is
+    set."""
+    lines = f"{_D}, {_T}, {_R}, {_T}, i1"
+    return f"""module attributes {{pulse.param_names = ["amplitude", "readout_amplitude"]}} {{
+  func.func @shot(%amp: f64, %ra: f64, %q0: !pulse.qudit, %q1: !pulse.qudit) {{
+    %zero = arith.constant 0.0 : f64
+    %false = arith.constant false
+    %n40 = arith.constant 40 : i64
+    %n64 = arith.constant 64 : i64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %trips = arith.constant {trips} : index
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})
+    %r1, %rt1 = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({_R}, {_T})
+    %w = pulse.square %n40, %amp, %zero : {_SQUARE}
+    %v = pulse.square %n64, %ra, %zero : {_SQUARE}
+    %o:5 = scf.for %i = %c0 to %trips step %c1
+        iter_args(%x = %d0, %y = %t0, %r = %r1, %rt = %rt1, %b = %false) -> ({lines}) {{
+      %k:2 = scf.if %b -> ({_D}, {_T}) {{
+        %z0, %z1 = pulse.drive %x, %w, %y : {_DRIVE}
+        scf.yield %z0, %z1 : {_D}, {_T}
+      }} else {{
+        scf.yield %x, %y : {_D}, {_T}
+      }}
+      %s:2 = pulse.sync %k#0, %r : {_D}, {_R} -> {_D}, {_R}
+      %r2, %rt2, %m = pulse.readout %s#1, %v, %rt, iq
+          : {_R}, !pulse.waveform, {_T} -> {_R}, {_T}, !pulse.measurement
+      %u:2 = pulse.sync %s#0, %r2 : {_D}, {_R} -> {_D}, {_R}
+      %bit = pulse.is_set %m : !pulse.measurement -> i1
+      scf.yield %u#0, %k#1, %u#1, %rt2, %bit : {lines}
+    }}
+    return
+  }}
+}}"""
+
+
+def _load_carried_loop(store: bool) -> Op:
+    text = _carried_loop(1000)
+    qudits = (Q[0], Q[1])
+    values = {"amplitude": 0.25, "readout_amplitude": 0.1}
+
+    def run(i: int) -> Any:
+        if store:
+            os.environ["CUDAQ_PULSE_SCHEDULE_OUTCOME_STORE"] = "1"
+        try:
+            return pulse.load(text, entry="shot", qudits=qudits, schedule="asap", values=values)
+        except Exception:  # noqa: BLE001 - a base that cannot schedule it
+            return None
+        finally:
+            os.environ.pop("CUDAQ_PULSE_SCHEDULE_OUTCOME_STORE", None)
+
+    return run
+
+
 def _rebind_amplitude() -> Op:
     program = _load_calls_asap()(0)
     # A new amplitude in every repetition: nothing is scheduled again.
@@ -1051,6 +1108,18 @@ CASES: tuple[Case, ...] = (
         _load_kept_loop,
         3,
         sizes=_op_count,
+    ),
+    Case(
+        "load_carried_loop",
+        "TEMPORARY: a loop of 1000 rounds carrying its record to the next (asap)",
+        lambda: _load_carried_loop(False),
+        3,
+    ),
+    Case(
+        "load_carried_loop_store",
+        "TEMPORARY: the same, with the outcome store (asap)",
+        lambda: _load_carried_loop(True),
+        3,
     ),
     Case(
         "rebind_amplitude",
