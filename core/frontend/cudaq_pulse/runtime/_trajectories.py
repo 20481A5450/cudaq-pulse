@@ -913,7 +913,14 @@ class _Operators:
     matrix per mode, applied as one product along that axis (``dim * d``
     multiplications per column); a product of diagonal factors on several
     modes (a ZZ term) into one diagonal over the register (``dim``); any
-    other product of several modes is applied factor by factor."""
+    other product of several modes is applied factor by factor.
+
+    Where those products take at least ``dim * dim`` multiplications per
+    column (a small register with a coupling of two modes), ``H_eff`` is
+    instead one ``dim x dim`` matrix, the static part plus each driven row's
+    matrix at its coefficient, applied in one product: no more
+    multiplications, and one matrix product in place of several small ones
+    and their temporaries."""
 
     def __init__(
         self,
@@ -950,6 +957,50 @@ class _Operators:
             self._add(-0.5j * abs(c) ** 2, {m: f.conj().T @ f for m, f in on.items()})
         self.has_diagonal = bool(np.any(self.diagonal))
         self.used = [m for m, matrix in enumerate(self.local) if np.any(matrix)]
+        # The dense form: the static matrix and one matrix per driven row,
+        # formed at the first product (_dense), for this many driven rows.
+        self._static: npt.NDArray[np.complex128] | None = None
+        self._row_matrices: list[npt.NDArray[np.complex128]] = []
+        self._dense_for: int | None = None
+
+    def _multiplications(self) -> int:
+        """The multiplications per column of ``H_eff psi`` mode by mode,
+        every driven row counted."""
+        dim, dims = self.dim, self.dims
+        count = dim if self.has_diagonal else 0
+        local = set(self.used)
+        for on in self.rows:
+            if len(on) == 1:
+                local.update(on)
+            else:
+                count += sum(dim * dims[m] for m in on)
+        count += sum(dim * dims[m] for m in local)
+        count += sum(dim * dims[m] for _, on in self.products for m in on)
+        return count
+
+    def _dense(self) -> bool:
+        """Whether ``H_eff`` is applied as one dense matrix (formed here,
+        once, the first time)."""
+        if self._dense_for != len(self.rows):
+            self._dense_for = len(self.rows)
+            self._static = None
+            if self.dim * self.dim <= self._multiplications():
+                eye = np.eye(self.dim, dtype=np.complex128)
+                self._static = self._mode_by_mode(eye, np.zeros(0))
+                self._row_matrices = [self._product(on, eye) for on in self.rows]
+        return self._static is not None
+
+    def _generator(self, coefficients: npt.NDArray[np.float64]) -> npt.NDArray[np.complex128]:
+        """``H_eff`` as a dense matrix at these coefficients of the driven
+        rows (none: the static part), from the matrices ``_dense`` formed."""
+        assert self._static is not None
+        out = self._static
+        if not coefficients.size:
+            return out
+        for value, matrix in zip(coefficients.tolist(), self._row_matrices, strict=True):
+            if value != 0.0:
+                out = out + value * matrix
+        return out
 
     def _add(self, coefficient: complex, on: dict[int, npt.NDArray[np.complex128]]) -> None:
         if len(on) == 1:
@@ -985,7 +1036,15 @@ class _Operators:
         self, psi: npt.NDArray[np.complex128], coefficients: npt.NDArray[np.float64]
     ) -> npt.NDArray[np.complex128]:
         """``H_eff psi`` for the columns of *psi*, at these coefficients of
-        the driven rows."""
+        the driven rows (none: the static part)."""
+        if self._dense():
+            out: npt.NDArray[np.complex128] = self._generator(coefficients) @ psi
+            return out
+        return self._mode_by_mode(psi, coefficients)
+
+    def _mode_by_mode(
+        self, psi: npt.NDArray[np.complex128], coefficients: npt.NDArray[np.float64]
+    ) -> npt.NDArray[np.complex128]:
         local = self.local
         used = self.used
         extra: list[tuple[complex, dict[int, npt.NDArray[np.complex128]]]] = []
@@ -1019,7 +1078,9 @@ class _Operators:
     def matrix(self, coefficients: npt.NDArray[np.float64]) -> npt.NDArray[np.complex128]:
         """``H_eff`` as a ``dim x dim`` matrix: only for a register small
         enough to diagonalize (``_EXACT_RUNS_UP_TO``)."""
-        return self.apply(np.eye(self.dim, dtype=np.complex128), coefficients)
+        if self._dense():
+            return self._generator(coefficients).copy()
+        return self._mode_by_mode(np.eye(self.dim, dtype=np.complex128), coefficients)
 
 
 class _Unravelling:

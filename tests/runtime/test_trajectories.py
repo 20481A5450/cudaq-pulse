@@ -630,6 +630,8 @@ def test_the_operators_apply_mode_by_mode_as_the_dense_matrices_do():
     jumps = [(re + 1j * im) * _full_operator(f, dims) for re, im, _, _, f in collapse]
     dense = dense - 0.5j * sum(c.conj().T @ c for c in jumps)
     psi = rng.normal(size=(24, 5)) + 1j * rng.normal(size=(24, 5))
+    # Fewer multiplications per column than one dense product: mode by mode.
+    assert not operators._dense()
     assert np.allclose(operators.apply(psi, np.zeros(0)), dense @ psi, rtol=0, atol=1e-12)
     assert np.allclose(operators.matrix(np.zeros(0)), dense, rtol=0, atol=1e-12)
     for c, jump in enumerate(jumps):
@@ -638,6 +640,34 @@ def test_the_operators_apply_mode_by_mode_as_the_dense_matrices_do():
     # product of two modes, and the jump on two, stay products.
     assert operators.has_diagonal
     assert len(operators.products) == 2
+
+
+@pytest.mark.parametrize(("dims", "dense"), [((8, 3), True), ((4, 4, 4), False)])
+def test_driven_rows_apply_as_one_dense_matrix_on_a_small_register_only(dims, dense):
+    """A driven exchange of modes 0 and 1 and a drive on mode 0: on 8 x 3
+    levels the mode-by-mode products take more multiplications than one
+    dense product and H_eff is applied dense; on 4 x 4 x 4, fewer, and it is
+    applied mode by mode. Both give the mode-by-mode result, the drive's
+    coefficient at zero (its row left out) included."""
+    rng = np.random.default_rng(5)
+    a, b = (np.diag(np.sqrt(np.arange(1, d)), 1).astype(complex) for d in dims[:2])
+    number = a.conj().T @ a
+    operators = _trajectories._Operators(
+        dims,
+        [(0.3, 0.0, 0, None, [_factor(0, number)])],
+        [(0.4, 0.0, 0, None, [_factor(1, b)])],
+        0.0,
+        1.0,
+    )
+    operators.rows += [{0: a @ a, 1: b.conj().T}, {0: a.conj().T @ a.conj().T, 1: b}, {0: a}]
+    assert operators._dense() is dense
+    dim = math.prod(dims)
+    psi = rng.normal(size=(dim, 7)) + 1j * rng.normal(size=(dim, 7))
+    for coefficients in (np.array([0.2, -0.7, 1.3]), np.array([0.2, -0.7, 0.0])):
+        expected = operators._mode_by_mode(psi, coefficients)
+        assert np.allclose(operators.apply(psi, coefficients), expected, rtol=0, atol=1e-12)
+        matrix = operators.matrix(coefficients)
+        assert np.allclose(matrix @ psi, expected, rtol=0, atol=1e-12)
 
 
 def _driven_decay(steps, window=12.0):
