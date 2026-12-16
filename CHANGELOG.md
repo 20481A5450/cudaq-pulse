@@ -3162,6 +3162,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Phases undone shift by shift come back to exactly 0 in the export.**
+  Two constant phase shifts before one drive were folded into it as their
+  sum in double. The export counts each phase value rounded once to 2^-128
+  turn, and a sum such as pi / 2 + pi / 2 = pi is one count off the two
+  values' counts, so undoing them one at a time later left a phase of
+  +-2 pi * 2^-128 (1.8e-38) where 0 is right. The memory-gadgets example
+  listed 25 of its 168 phases so. A second shift now folds into a drive
+  only when the sum is exact in those counts, and stays a shift otherwise.
+
 - **A `pulse.schedule_block` refuses a coupling line taken from outside
   it.** Its verifier checked lines, tones and measurements used across the
   block's boundary but not coupling lines, so a pulse on a coupling line
