@@ -3,22 +3,24 @@
 """Calls in nested loops in an arm of a branch, on two controllers: a
 loaded function reads out qudit 3, and in one arm of its outcome loops over
 @mix (a drive on qudit 0's line, then one on qudit 1's a few cycles into
-it) and @rz (a change of qudit 2's tone alone), carrying qudit 2's lines
-through the loops; then reads out qudit 2.
+it, optionally after a change of qudit 1's tone at the call's start) and
+@rz (a change of qudit 2's tone alone), carrying qudit 2's lines through
+the loops; then reads out qudit 2.
 
 The outcome reaches the controller of the reader at once and the other
-controller 2 cycles later. A call whose first drive is on the reader's
-controller may start there before the outcome reaches the other one, so
-long as its drive on the other controller starts after it, and @rz changes
-qudit 2's tone on its own controller only once the outcome is there.
-Under alap the readout of qudit 2, the last operation on its lines, ends
-where the program ends, on every layout, as it does with no control system.
+controller 2 cycles later. Every drive and every change of a tone in the
+arm starts once the outcome reaches its own controller, as written in place
+it would: a call whose first drive is on the reader's controller may start
+there before the outcome reaches the other one, but not change a tone of
+the other one then. Under alap the readout of qudit 2, the last operation
+on its lines, ends where the program ends, and no layout makes the program
+longer than with no control system by more than the outcome's way to the
+other controller.
 """
 
 from __future__ import annotations
 
 import random
-import re
 
 import cudaq_pulse as pulse
 import pytest
@@ -37,7 +39,13 @@ def _at(start: int, cycles: int) -> str:
     return f"<{{duration_cycles = {cycles} : i64, start_cycles = {start} : i64}}>"
 
 
-def functions(first: int, offset: int, second: int) -> str:
+def functions(first: int, offset: int, second: int, shifted: bool = False) -> str:
+    # With *shifted*, @mix changes qudit 1's tone at its start, before its
+    # drive on qudit 1's line plays it.
+    change = (
+        "    %p = arith.constant 0.25 : f64\n"
+        f"    %bs = pulse.shift_phase %bt, %p {_at(0, 0)} : {T}, f64 -> {T}\n"
+    )
     mix = (
         f"  func.func private @mix(%a: {D}, %at: {T}, %b: {D}, %bt: {T})"
         f" -> ({D}, {T}, {D}, {T}) attributes"
@@ -46,9 +54,10 @@ def functions(first: int, offset: int, second: int) -> str:
         "    %amp = arith.constant 0.1 : f64\n    %z = arith.constant 0.0 : f64\n"
         "    %w1 = pulse.square %n1, %amp, %z : i64, f64, f64 -> !pulse.waveform\n"
         "    %w2 = pulse.square %n2, %amp, %z : i64, f64, f64 -> !pulse.waveform\n"
-        f"    %a1, %at1 = pulse.drive %a, %w1, %at {_at(0, first)}"
+        + (change if shifted else "")
+        + f"    %a1, %at1 = pulse.drive %a, %w1, %at {_at(0, first)}"
         f" : {D}, !pulse.waveform, {T} -> {D}, {T}\n"
-        f"    %b1, %bt1 = pulse.drive %b, %w2, %bt {_at(offset, second)}"
+        f"    %b1, %bt1 = pulse.drive %b, %w2, {'%bs' if shifted else '%bt'} {_at(offset, second)}"
         f" : {D}, !pulse.waveform, {T} -> {D}, {T}\n"
         f"    return %a1, %at1, %b1, %bt1 : {D}, {T}, {D}, {T}\n  }}\n"
     )
@@ -81,6 +90,7 @@ def shot(
     second: int = 28,
     rz: bool = True,
     arm: str = "else",
+    shifted: bool = False,
 ) -> str:
     """mz on qudit 3; in the *arm* of its outcome, loops of *trips* rounds
     around @mix on qudits 0 and 1 and (with *rz*) @rz on qudit 2, qudit 2's
@@ -132,7 +142,7 @@ def shot(
     )
     return (
         "module {\n"
-        + functions(first, offset, second)
+        + functions(first, offset, second, shifted)
         + "  func.func @shot(%qa: !pulse.qudit, %qb: !pulse.qudit, %qc: !pulse.qudit,"
         " %qr: !pulse.qudit) {\n" + "\n".join(body) + "\n    return\n  }\n}\n"
     )
@@ -159,41 +169,83 @@ def readout_of_2(program) -> tuple[int, int]:
     return read.start_cycles, max(e.start_cycles + e.duration_cycles for e in events)
 
 
-def tone_changes(program) -> list[int]:
-    """The first start of each change of qudit 2's tone (the only changes)."""
-    return [
-        int(m.group(1))
-        for m in re.finditer(r"pulse\.shift_phase [^\n]*start_cycles = (\d+)", program.mlir())
-    ]
+def in_arm(program, layout) -> list[tuple[str, int, int, int]]:
+    """Each drive and each change of a tone of the scheduled program (all of
+    them are in the arm), round by round, from the export of the controller
+    of the qudit's lines: (kind, qudit, controller, start). A change is read
+    where the export times it, on the pulse that plays the tone next or on
+    an update of its own."""
+    groups = layout or [[0, 1, 2, 3]]
+    drives, changes = [], {}
+    for c, group in enumerate(groups):
+        export = program.export_to_controller(**({"controller": c} if layout else {}))
+        for e in export["events"]:
+            if e["qudit"] not in group:
+                continue
+            if e["kind"] == "drive":
+                drives.append(("drive", e["qudit"], c, e["start_cycles"]))
+            for change in e.get("frame_updates", ()):
+                changes[change["id"]] = ("change", e["qudit"], c, change["start_cycles"])
+    return drives + list(changes.values())
+
+
+def arrival(layout, controller: int) -> int:
+    """When the outcome of qudit 3's readout reaches `controller`."""
+    if layout is None or 3 in layout[controller]:
+        return OUTCOME
+    return OUTCOME + LATER
+
+
+def check(text: str, layout, policy: str, rounds: int, rz: bool, shifted: bool) -> None:
+    program = load(text, layout, policy)
+    events = in_arm(program, layout)
+    # Every drive and change of a tone waits for the outcome on its controller.
+    early = [e for e in events if e[3] < arrival(layout, e[2])]
+    assert not early, early
+    # Each round changes qudit 2's tone once with @rz and qudit 1's with a
+    # shifted @mix, and drives qudits 0 and 1 once each.
+    kinds = [(kind, q) for kind, q, _, _ in events]
+    assert kinds.count(("change", 2)) == rounds * rz
+    assert kinds.count(("change", 1)) == rounds * shifted
+    assert kinds.count(("drive", 0)) == kinds.count(("drive", 1)) == rounds
+    # No layout costs more than the outcome's way to the other controller.
+    end = readout_of_2(program)[1]
+    assert end <= readout_of_2(load(text, None, policy))[1] + LATER
+    if policy == "alap":
+        # The readout of qudit 2, last on its lines, ends with the program.
+        start, end = readout_of_2(program)
+        assert start + 64 == end
 
 
 # The reader and @mix's first qudit on one controller; @mix's second qudit
 # and qudit 2 on the other (the layout the case was found on).
 FOUND = [[0, 3], [1, 2]]
+POLICIES = ("asap", "alap", "alap_rcp")
+# Loops whose rounds the passes extrapolate: up to 16 rounds, and nested.
+TRIPS = [(2, 4), (8,), (16,), (2, 8), (4, 1, 2)]
 
 
-@pytest.mark.parametrize("trips", [(2, 4), (8,)], ids=["two loops", "one loop"])
-def test_a_tone_changed_by_calls_in_looped_arms_waits_for_the_outcome(trips):
-    text = shot(trips)
-    for policy in ("asap", "alap"):
-        program = load(text, FOUND, policy)
-        changes = tone_changes(program)
-        assert changes and min(changes) >= OUTCOME + LATER, changes
-        # @mix's drive on qudit 0 starts at the outcome, on qudit 1 after it.
-        drives = sorted((e.start_cycles, e.qudit) for e in program.schedule if e.kind == "drive")
-        assert drives[:2] == [(OUTCOME, 0), (OUTCOME + 20, 1)]
-    # Under alap the readout of qudit 2 ends with the program, as with no
-    # control system (it started where the outcome reached its controller,
-    # the schedule of asap, before).
-    for layout in (FOUND, None):
-        start, end = readout_of_2(load(text, layout, "alap"))
-        assert start + 64 == end
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("shifted", [False, True], ids=["mix", "shifted mix"])
+@pytest.mark.parametrize("trips", TRIPS, ids=str)
+def test_calls_in_looped_arms_wait_for_the_outcome_on_the_layout_found(trips, shifted, policy):
+    rounds = 1
+    for n in trips:
+        rounds *= n
+    check(shot(trips, shifted=shifted), FOUND, policy, rounds, True, shifted)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_call_that_changes_a_tone_before_it_plays_it_waits_outside_loops_too(policy):
+    """@mix changes qudit 1's tone at its start, 20 cycles before its drive
+    on qudit 1's line: on the controller of qudit 1, after the outcome."""
+    check(shot((), shifted=True, rz=False), FOUND, policy, 1, False, True)
 
 
 def _cases(count: int, seed: int):
     rng = random.Random(seed)
     for _ in range(count):
-        trips = tuple(rng.choice([1, 2, 3, 4]) for _ in range(rng.choice([1, 2, 2, 3])))
+        trips = tuple(rng.choice([1, 2, 3, 4, 8, 16]) for _ in range(rng.choice([1, 2, 2, 3])))
         side = [rng.randrange(2) for _ in range(4)]
         layout = [g for g in ([q for q in range(4) if side[q] == c] for c in (0, 1)) if g]
         yield (
@@ -203,18 +255,17 @@ def _cases(count: int, seed: int):
             rng.choice([8, 28]),
             rng.random() < 0.7,
             rng.choice(["else", "then"]),
+            rng.random() < 0.4,
             layout,
+            rng.choice(POLICIES),
         )
 
 
 @pytest.mark.parametrize("case", list(_cases(100, 2026_12_11)), ids=str)
-def test_calls_in_looped_arms_keep_alap_and_their_tones_waiting(case):
-    trips, first, offset, second, rz, arm, layout = case
-    text = shot(trips, first, offset, second, rz, arm)
-    program = load(text, layout, "alap")
-    start, end = readout_of_2(program)
-    assert start + 64 == end
-    # Qudit 2's tone changes once the outcome reaches its controller.
-    on_reader = len(layout) == 1 or any({2, 3} <= set(g) for g in layout)
-    arrives = OUTCOME + (0 if on_reader else LATER)
-    assert all(at >= arrives for at in tone_changes(program))
+def test_calls_in_looped_arms_wait_for_the_outcome(case):
+    trips, first, offset, second, rz, arm, shifted, layout, policy = case
+    rounds = 1
+    for n in trips:
+        rounds *= n
+    text = shot(trips, first, offset, second, rz, arm, shifted)
+    check(text, layout, policy, rounds, rz, shifted)

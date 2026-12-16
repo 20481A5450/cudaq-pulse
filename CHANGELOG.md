@@ -3169,9 +3169,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   rounds told the branch the call's start, not where it first needs each
   controller's line. A readout after the branch then started where the
   outcome arrived (66) instead of at the end of the program (244). A call
-  that changes a tone and plays no pulse on it (an `rz` as a tone change
-  alone) also changed the tone before the outcome reached that tone's
-  controller; it now waits, as the same change written in place does.
+  in an arm that changes a tone (an `rz` as a tone change alone, or a phase
+  shift before the pulse it turns) also changed the tone before the outcome
+  reached that tone's controller, in a loop or not; it now waits, as the
+  same change written in place does.
 
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
