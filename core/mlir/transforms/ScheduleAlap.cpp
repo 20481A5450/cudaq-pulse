@@ -11489,6 +11489,25 @@ static llvm::SmallVector<NotAffine> periodMismatch(mlir::Region &region,
 
 // ── Schedule blocks ──────────────────────────────────────────────────────
 
+/// region.walk<mlir::WalkOrder::PreOrder>(fn), each op visited in the same
+/// order, with `fn` compiled into the loop rather than called through a
+/// function_ref for every op; false where `fn` interrupts it.
+template <typename Fn>
+static bool walkPreOrder(mlir::Region &region, Fn &&fn) {
+  for (mlir::Block &block : region)
+    for (mlir::Operation &op : block) {
+      mlir::WalkResult result = fn(&op);
+      if (result.wasInterrupted())
+        return false;
+      if (result.wasSkipped())
+        continue;
+      for (mlir::Region &nested : op.getRegions())
+        if (!walkPreOrder(nested, fn))
+          return false;
+    }
+  return true;
+}
+
 /// The schedule blocks in `region` that no other block in it encloses, once
 /// each line in it, outside those blocks, has one timeline
 /// (checkOneAcquisition); and whether an op of `region` reads a readout
@@ -11510,30 +11529,29 @@ placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead) {
         if (mlir::isa<pulse::MeasurementType>(argument.getType()) &&
             measurementRead(argument))
           readsOutcomes = settled = true;
-  mlir::WalkResult walk =
-      region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-        if (!settled && readsReadout(op, region, outside))
-          readsOutcomes = settled = true;
-        if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
-          blocks.push_back(block);
-          if (!settled)
-            block.getBody().walk([&](mlir::Operation *inner) {
-              if (!settled && readsReadout(inner, region, outside))
-                readsOutcomes = settled = true;
-            });
-          return mlir::WalkResult::skip();
-        }
+  bool whole = walkPreOrder(region, [&](mlir::Operation *op) {
+    if (!settled && readsReadout(op, region, outside))
+      readsOutcomes = settled = true;
+    if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
+      blocks.push_back(block);
+      if (!settled)
+        block.getBody().walk([&](mlir::Operation *inner) {
+          if (!settled && readsReadout(inner, region, outside))
+            readsOutcomes = settled = true;
+        });
+      return mlir::WalkResult::skip();
+    }
 #if PULSE_COUPLED
-        if ((mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
-             (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(op))) &&
+    if ((mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+         (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(op))) &&
 #else
         if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
 #endif
-            mlir::failed(pulse::checkOneAcquisition(op)))
-          return mlir::WalkResult::interrupt();
-        return mlir::WalkResult::advance();
-      });
-  if (walk.wasInterrupted())
+        mlir::failed(pulse::checkOneAcquisition(op)))
+      return mlir::WalkResult::interrupt();
+    return mlir::WalkResult::advance();
+  });
+  if (!whole)
     return mlir::failure();
   return blocks;
 }
