@@ -11296,6 +11296,14 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
                  llvm::all_equal(llvm::ArrayRef(steps).drop_front());
     bool back = line.back().first == trips - 1 && steps.size() >= 2 &&
                 llvm::all_equal(llvm::ArrayRef(steps).drop_back());
+    if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) { // TEMPORARY
+      llvm::errs() << "  along " << op->getName() << " " << op->getLoc()
+                   << " period=" << periods[level] << " front=" << front
+                   << " back=" << back << " line:";
+      for (auto [k, c] : line)
+        llvm::errs() << " " << k << "@" << c;
+      llvm::errs() << "\n";
+    }
     if (front || back)
       return NotAffine{loops[level], front, !front && back};
     return peelAround(loops[level], line, trips, covered);
@@ -13382,6 +13390,14 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     };
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "B p trips="
+                     << pulse::constantTripCount(problem.loop).value_or(-1)
+                     << " f=" << problem.peelFront << " b=" << problem.peelBack
+                     << " line=" << (problem.line != nullptr) << " op="
+                     << (problem.op ? problem.op->getName().getStringRef()
+                                    : llvm::StringRef("-"))
+                     << "\n";
       // A line of a loop whose ops still move apart once its first round is
       // peeled off moves apart in every round: where the rounds read an
       // outcome (readsAnOutcome), twice as many are peeled each time it
