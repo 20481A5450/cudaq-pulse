@@ -241,3 +241,56 @@ def test_the_export_writes_out_a_loop_of_a_few_rounds_whose_lines_move_apart():
     few = _in_a_child("self_held", 1000, synced=False)
     assert "events" in few, few.get("refused")
     assert sum(e["kind"] == "play" for e in few["events"]) == 1001
+
+
+def _flat(name: str, rounds: int, synced: bool, unroll: int) -> list[tuple[Any, ...]]:
+    """The format /1 events of program *name*, its loops kept (*unroll* 0)
+    or unrolled, as (kind, line, start, duration, frequency, phase)."""
+    import cudaq_pulse as pulse
+    from cudaq_pulse.compiler import DEFAULT_PASSES
+
+    from tests._handles import ladder_target
+
+    source = _source(name, rounds, synced)
+    scope: dict[str, Any] = {}
+    exec(
+        "from cudaq_pulse.ops import *\n"
+        "from cudaq_pulse.ops import set_phase, set_frequency, shift_frequency\n" + source,
+        scope,
+    )
+    n = int(source.split("range(")[1].split(")")[0])
+    target = ladder_target(n, clock_ghz=1.0)
+    lowered = pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=unroll),
+        control_system=pulse.ControlSystem(
+            controllers=[pulse.Controller(drive_lines=list(range(n)), readout_lines=list(range(n)))]
+        ),
+        quantum_system=target,
+        passes=[p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES],
+        schedule="asap",
+    ).lower(target.qudits[:n])
+    return [
+        (
+            e["kind"],
+            e.get("line"),
+            e.get("start_cycles"),
+            e.get("duration_cycles"),
+            e.get("frequency_hz"),
+            None if e.get("phase_rad") is None else round(e["phase_rad"], 9),
+        )
+        for e in lowered.export_to_controller(version=1)["events"]
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(_PROGRAMS))
+def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name):
+    # The rounds the scheduler does not simulate land where simulating them
+    # puts them: the kept loop plays what the same loop unrolled plays, each
+    # phase too up to the sync after the loop. (After it a tone the loop set
+    # a phase on while a drive held it plays another phase kept than
+    # unrolled, on main as here: the tone timing work's.)
+    kept = _flat(name, 200, synced=False, unroll=0)
+    unrolled = _flat(name, 200, synced=False, unroll=10**6)
+    after = max(i for i, event in enumerate(kept) if event[0] == "sync")
+    assert kept[:after] == unrolled[:after]
+    assert [e[:5] for e in kept[after:]] == [e[:5] for e in unrolled[after:]]
