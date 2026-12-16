@@ -408,7 +408,7 @@ def _at(terms, times):
 
 
 # The cases beside the pairs each catch a fault the pairs miss.
-@pytest.mark.pairwise(keep=["1-3-fused"])
+@pytest.mark.pairwise(keep=["1-3-fused", "2-2-fused"])
 @pytest.mark.parametrize("operators", ["fused", "banded", "dense"])
 @pytest.mark.parametrize("levels", [2, 3, 5])
 @pytest.mark.parametrize("pulses", [1, 2])

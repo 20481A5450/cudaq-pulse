@@ -138,7 +138,8 @@ def placed_gate(text: str) -> str:
     )
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-in_place-fine"])
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("calls", (False, True), ids=("in_place", "as_calls"))
 @pytest.mark.parametrize("policy", POLICIES)
