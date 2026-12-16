@@ -511,15 +511,19 @@ def swapped_by(
     placement it writes the module out of, in a retired context: it then
     reads the module again or places the program as its first swap did
     (*first* times), and gives what a fresh load gives all the same."""
+    state = getattr(record(program), "state", None)
+    held = None if state is None else state.held
     before = schedules[0]
     swapped = program.rebind_definitions(definitions)
     count = schedules[0] - before
     # A budget below the default retires contexts often enough that a read or
-    # a placement made before this test may be in a retired one.
-    retired = native.shared_context_budget()[
-        0
-    ] < DEFAULT_CONTEXT_MODULES or native.shared_context_stats()[0] != getattr(
-        schedules, "contexts", None
+    # a placement made before this test may be in a retired one. Loads read
+    # into contexts of their own pool, which shared_context_stats() does not
+    # count: a swap that read the module again holds a new read.
+    retired = (
+        native.shared_context_budget()[0] < DEFAULT_CONTEXT_MODULES
+        or native.shared_context_stats()[0] != getattr(schedules, "contexts", None)
+        or (held is not None and record(program).state.held is not held)
     )
     if swapped is program:
         assert count == 0
