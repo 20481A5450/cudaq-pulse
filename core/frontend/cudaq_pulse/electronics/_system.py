@@ -77,18 +77,21 @@ class System:
     there too); a line's or a wire's ends must be among ``parts``.
     ``measured`` maps a wire to its measured latency in ns, from the end of
     a readout at the element to the first cycle the wire's target can act
-    on its bit, and an element's readout port
-    (``QuantumElement(k).readout``) to the readout's measured round trip in
-    ns, from the probe output to the input.
+    on its bit; an element's readout port (``QuantumElement(k).readout``)
+    to the readout's measured round trip in ns, from the probe output to
+    the input; and its probe half (``QuantumElement(k).readout.probe``) to
+    the measured delay of the probe line alone.
 
     The derivation is a lower bound: a wire's latency is at least what its
     parts add up to (the return line, the ADC's pipeline, the
     discriminator, the link), and a round trip at least its probe and
     return lines. A measured value below that bound is an
     ``InvalidValueError`` naming the wire or the element and both values;
-    one above it is used, and ``explain()`` reports the gap. A round trip
-    cannot tell its two halves apart: the probe line keeps its derived
-    delay and the return line takes the rest. Measurements drift: to follow
+    one above it is used, and ``explain()`` reports the gap. A measured
+    probe half is the probe line's delay; a measured round trip gives the
+    return line what it leaves after the probe, measured or derived, and
+    neither half may fall below its line's bound. ``explain()`` says which
+    halves were measured and which derived. Measurements drift: to follow
     them, ``system.with_measured({wire: ns})`` derives the system again
     with these values added to its own; re-calibrating them is not
     automatic.
@@ -380,49 +383,68 @@ class System:
             elif (
                 isinstance(key, Port)
                 and isinstance(key.part, QuantumElement)
-                and key.name == "readout"
+                and key.name in _HALVES
             ):
+                what = f"{_HALVES[key.name]} of element {key.part.index}"
                 if key.part.index not in probes:
                     raise InvalidValueError(
-                        f"measured names the round trip of element {key.part.index}, which has "
-                        "no probe and return lines"
+                        f"measured names the {what}, which has no probe and return lines"
                     )
-                self._measured_value(key, f"round trip of element {key.part.index}")
+                self._measured_value(key, what)
             else:
                 raise InvalidTypeError(
-                    "measured maps a Wire, or an element's readout port "
-                    f"(QuantumElement(k).readout) for its round trip, to ns; got {short(key)}"
+                    "measured maps a Wire, an element's readout port (QuantumElement(k).readout) "
+                    "for its round trip, or its probe half (QuantumElement(k).readout.probe) "
+                    f"for the probe line's delay, to ns; got {short(key)}"
                 )
 
-        # The return of each readout: derived from its line, or what a
-        # measured round trip leaves after the probe line.
+        # Each readout's probe and return: derived from their lines, or
+        # measured, the probe alone (readout.probe) or the round trip
+        # (readout), whose return is what it leaves after the probe.
+        probe_ns: dict[int, float] = {}
         back_ns: dict[int, float] = {}
         back_why: dict[int, str] = {}
-        trips: list[str] = []
+        trip_text: dict[int, str] = {}
         for k, probe in probes.items():
             back = returns[k]
-            derived = probe.delay_ns + back.delay_ns
-            parts_text = f"probe {probe.delay_ns:g} + return {back.delay_ns:g}"
-            measured = self._measured_value(QuantumElement(k).readout, f"round trip of element {k}")
-            if measured is None:
+            port = QuantumElement(k).readout
+            probe_ns[k] = probe.delay_ns
+            probe_text = f"probe {_ns(probe.delay_ns)} derived"
+            measured_probe = self._measured_value(port.probe, f"probe half of element {k}")
+            if measured_probe is not None:
+                if measured_probe < probe.delay_ns - _TOLERANCE * max(1.0, probe.delay_ns):
+                    raise InvalidValueError(
+                        f"element {k}: measured probe {_ns(measured_probe)}, below the "
+                        f"{_ns(probe.delay_ns)} its probe line takes; a measured probe is at "
+                        "least what the line derives: check the measurement or the line"
+                    )
+                probe_ns[k] = measured_probe
+                probe_text = (
+                    f"probe {_ns(measured_probe)} measured, "
+                    f"{_ns(measured_probe - probe.delay_ns)} above the {_ns(probe.delay_ns)} "
+                    "derived"
+                )
+            trip = self._measured_value(port, f"round trip of element {k}")
+            if trip is None:
                 back_ns[k] = back.delay_ns
                 back_why[k] = f"return line {back.delay_ns:g}"
-                trips.append(f"{_ns(derived)} derived ({parts_text}), not measured")
-            elif measured < derived - _TOLERANCE * max(1.0, derived):
-                raise InvalidValueError(
-                    f"element {k}: measured round trip {_ns(measured)}, below the "
-                    f"{_ns(derived)} its lines take ({parts_text}); a measured round trip is at "
-                    "least what the lines derive: check the measurement or the lines"
-                )
+                back_text = f"return {_ns(back.delay_ns)} derived"
             else:
-                back_ns[k] = max(back.delay_ns, measured - probe.delay_ns)
+                least = probe_ns[k] + back.delay_ns
+                if trip < least - _TOLERANCE * max(1.0, least):
+                    raise InvalidValueError(
+                        f"element {k}: measured round trip {_ns(trip)}, below the "
+                        f"{_ns(least)} its halves take ({probe_text} + return "
+                        f"{_ns(back.delay_ns)} derived); a measured round trip is at least "
+                        "what its halves take: check the measurements or the lines"
+                    )
+                back_ns[k] = max(back.delay_ns, trip - probe_ns[k])
                 back_why[k] = f"return {back_ns[k]:g} of the measured round trip"
-                trips.append(
-                    f"measured {_ns(measured)}, {_ns(measured - derived)} above the "
-                    f"{_ns(derived)} derived ({parts_text}); the probe keeps "
-                    f"{_ns(probe.delay_ns)}, the return takes {_ns(back_ns[k])}"
+                back_text = (
+                    f"return {_ns(back_ns[k])} of the measured round trip {_ns(trip)}, "
+                    f"{_ns(back_ns[k] - back.delay_ns)} above the {_ns(back.delay_ns)} derived"
                 )
-        trip_text = dict(zip(probes, trips, strict=True))
+            trip_text[k] = f"{_ns(probe_ns[k] + back_ns[k])} = {probe_text} + {back_text}"
 
         all_inputs = [p for p in everything if isinstance(p, Input)]
         returned: dict[int, tuple[float, str]] = {}
@@ -618,7 +640,9 @@ class System:
                     )
                 else:
                     readout_lines.append(
-                        self._lowered(ReadoutLine, lines, o, step_ns, fine_max, bool(fines))
+                        self._lowered(
+                            ReadoutLine, lines, o, step_ns, fine_max, bool(fines), probe_ns
+                        )
                     )
                     for line in lines:
                         explained.append(
@@ -714,22 +738,25 @@ class System:
         step_ns: float,
         fine_max: float,
         has_fine: bool,
+        measured: Mapping[int, float] | None = None,
     ) -> Any:
-        delays = {line.delay_ns for line in lines}
-        if len(delays) > 1:
+        given = [line.delay_ns if measured is None else measured[line.element] for line in lines]
+        if len(set(given)) > 1:
             raise InvalidValueError(
                 f"{self._named(output)} reaches elements "
                 f"{', '.join(str(line.element) for line in lines)} over {lines[0].kind} lines of "
-                f"different delays ({', '.join(_ns(line.delay_ns) for line in lines)}); one "
-                "line has one delay"
+                f"different delays ({', '.join(_ns(ns) for ns in given)}); one line has one "
+                "delay"
             )
-        delay = lines[0].delay_ns
+        delay = given[0]
         elements = [line.element for line in lines]
         what = (
             f"{lines[0].kind} line of element{'s' if len(elements) > 1 else ''} "
             f"{', '.join(map(str, elements))}"
         )
         stages = " + ".join(_stage_text(s) for s in lines[0].stages) or "no stages"
+        if delay != lines[0].delay_ns:
+            stages = f"measured (its stages derive {_ns(lines[0].delay_ns)})"
         split = self._split(what, delay, output, step_ns, fine_max, has_fine)
         self._explained.append(f"  {what}: delay {_ns(delay)} <- {stages}{split}")
         if len(elements) == 1:
@@ -792,6 +819,8 @@ class System:
 
 
 _PORT = {"drive": "drive", "probe": "readout"}
+# The measured keys of a readout's halves, by port name.
+_HALVES = {"readout": "round trip", "readout.probe": "probe half"}
 
 
 def _stage_text(stage: Stage) -> str:

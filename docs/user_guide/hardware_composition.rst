@@ -243,7 +243,7 @@ Where each number comes from
    qa.sequencer -> controllers[1] at 0.5 GHz
      ...
      probe line of element 0: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns
-       round trip of element 0: 32 ns derived (probe 16 + return 16), not measured; ...
+       round trip of element 0: 32 ns = probe 16 ns derived + return 16 ns derived; ...
      feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)
      wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 330 ns, 14 ns above the
      316 ns derived (return line 16 + ADC 60 + discriminator 140 + link 100); using 330 ns =
@@ -286,18 +286,33 @@ Measured latencies
 
 What the parts add up to is a lower bound. ``measured`` maps a wire to the
 time from the end of a readout to the first cycle the wire's target can act
-on its bit, and an element's readout port, ``QuantumElement(k).readout``,
-to the readout's round trip from the probe output to the input. Each must
-be a finite number of ns:
+on its bit; an element's readout port, ``QuantumElement(k).readout``, to
+the readout's round trip from the probe output to the input; and its probe
+half, ``QuantumElement(k).readout.probe``, to the delay of the probe line
+alone. Each must be a finite number of ns:
 
 - below the bound, it is an ``InvalidValueError`` that names the wire or
   the element and both values: a measurement or a part is wrong;
 - above it, the measured value is used, and ``explain()`` reports the gap.
 
-Every measured wire is checked, also one whose input reads no line. A round
-trip cannot tell its two halves apart: the probe line keeps its derived
-delay, and the return line takes the rest, which the feedback latency and
-the wires from that input then count. A ``pulse.Controller`` has no field
+Every measured wire is checked, also one whose input reads no line. A
+measured probe half is the probe line's delay, the ``ReadoutLine``'s. A
+round trip cannot tell its two halves apart: the probe keeps its delay,
+measured or derived, and the return line takes the rest, which the
+feedback latency and the wires from that input then count. Neither half may
+fall below its line's bound, and ``explain()`` says which halves were
+measured and which derived:
+
+.. code-block:: python
+
+   q0 = QuantumElement(0)
+   halves = system.with_measured({q0.readout.probe: 18.0, q0.readout: 40.0})
+   assert halves.control_system.controllers[1].readout_lines[0].delay_ns == 18.0
+
+.. code-block:: text
+
+   round trip of element 0: 40 ns = probe 18 ns measured, 2 ns above the 16 ns derived
+   + return 22 ns of the measured round trip 40 ns, 6 ns above the 16 ns derived A ``pulse.Controller`` has no field
 for the time from a readout's probe to its acquisition, so the round trip
 is shown by ``explain()`` and not lowered.
 

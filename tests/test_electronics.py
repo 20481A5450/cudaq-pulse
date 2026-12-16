@@ -242,7 +242,7 @@ def test_a_line_must_end_on_the_right_port():
     with pytest.raises(pulse.InvalidTypeError, match="from an Output to an element's port"):
         Line(qa.read, QuantumElement(0).drive)
     with pytest.raises(
-        pulse.InvalidValueError, match="a Line into an Input starts from an element's readout port"
+        pulse.InvalidValueError, match="one into an Input starts from its readout port"
     ):
         Line(QuantumElement(0).drive, qa.read)
     with pytest.raises(pulse.InvalidTypeError, match="stage 0 of a Line must be a Stage"):
@@ -401,7 +401,7 @@ def test_every_derived_number_says_where_it_comes_from():
         "  drive line of element 0: delay 20 ns <- Attenuator 0 + Cable 20 = 3 timesteps of "
         "6.66667 ns",
         "  probe line of elements 0, 1, 2: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns",
-        "    round trip of element 1: 32 ns derived (probe 16 + return 16), not measured; a "
+        "    round trip of element 1: 32 ns = probe 16 ns derived + return 16 ns derived; a "
         "Controller has no field for the time from probe to acquisition, so it is not lowered",
         "  feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)",
         "  waveform memory shared, 1048576 samples <- tile.memory used by tile.a, tile.b",
@@ -698,7 +698,10 @@ def test_a_readout_line_takes_its_delay_from_the_probe_and_its_feedback_from_the
     (unit,) = system.control_system.controllers
     assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0),)
     assert unit.feedback_latency_cycles == 120  # 40 + 60 + 140 ns at 0.5 GHz
-    assert "round trip of element 0: 64 ns derived (probe 24 + return 40)" in system.explain()
+    assert (
+        "round trip of element 0: 64 ns = probe 24 ns derived + return 40 ns derived"
+        in system.explain()
+    )
 
 
 def test_a_measured_round_trip_is_a_lower_bound_and_its_gap_goes_to_the_return():
@@ -707,15 +710,55 @@ def test_a_measured_round_trip_is_a_lower_bound_and_its_gap_goes_to_the_return()
     lines = [Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)]
     with pytest.raises(
         pulse.InvalidValueError,
-        match=r"element 0: measured round trip 60 ns, below the 64 ns its lines take "
-        r"\(probe 24 \+ return 40\)",
+        match=r"element 0: measured round trip 60 ns, below the 64 ns its halves take "
+        r"\(probe 24 ns derived \+ return 40 ns derived\)",
     ):
         System(parts={"qa": qa}, lines=lines, measured={q0.readout: 60.0})
     system = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 84.0})
     (unit,) = system.control_system.controllers
     assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0),)
     assert unit.feedback_latency_cycles == 130  # a 60 ns return
-    assert "the probe keeps 24 ns, the return takes 60 ns" in system.explain()
+    assert (
+        "probe 24 ns derived + return 60 ns of the measured round trip 84 ns, 20 ns above "
+        "the 40 ns derived" in system.explain()
+    )
+
+
+def test_a_measured_probe_half_sets_the_probe_and_the_round_trip_the_return():
+    qa = ReadoutUnit()
+    q0 = QuantumElement(0)
+    lines = [Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)]
+    assert repr(q0.readout.probe) == "QuantumElement(0).readout.probe"
+    system = System(
+        parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 32.0, q0.readout: 84.0}
+    )
+    (unit,) = system.control_system.controllers
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=32.0),)
+    assert unit.feedback_latency_cycles == 126  # a 52 ns return
+    text = system.explain()
+    assert "probe line of element 0: delay 32 ns <- measured (its stages derive 24 ns)" in text
+    assert (
+        "round trip of element 0: 84 ns = probe 32 ns measured, 8 ns above the 24 ns derived "
+        "+ return 52 ns of the measured round trip 84 ns, 12 ns above the 40 ns derived"
+    ) in text
+    alone = System(parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 32.0})
+    assert "probe 32 ns measured, 8 ns above the 24 ns derived + return 40 ns derived" in (
+        alone.explain()
+    )
+    with pytest.raises(
+        pulse.InvalidValueError, match="element 0: measured probe 20 ns, below the 24 ns"
+    ):
+        System(parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 20.0})
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"measured round trip 70 ns, below the 72 ns its halves take \(probe 32 ns "
+        r"measured, .* \+ return 40 ns derived\)",
+    ):
+        System(parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 32.0, q0.readout: 70.0})
+    with pytest.raises(pulse.InvalidValueError, match="only an element's readout port has one"):
+        q0.drive.probe  # noqa: B018
+    with pytest.raises(pulse.InvalidValueError, match="ends on an element's drive or readout"):
+        Line(qa.probe, q0.readout.probe)
 
 
 def test_a_readout_needs_its_probe_and_its_return_on_one_sequencer():

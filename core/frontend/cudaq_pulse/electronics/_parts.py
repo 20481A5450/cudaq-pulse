@@ -97,6 +97,19 @@ class Port:
         at = "" if self.index is None else f"[{self.index}]"
         return f"{self.part!r}.{self.name}{at}"
 
+    @property
+    def probe(self) -> Port:
+        """The probe half of an element's readout port,
+        ``QuantumElement(k).readout.probe``: the key of the probe line's
+        measured delay in ``System(measured=...)``. Only a readout port has
+        one."""
+        if not isinstance(self.part, QuantumElement) or self.name != "readout":
+            raise InvalidValueError(
+                f"{self!r} has no probe half: only an element's readout port has one, "
+                "QuantumElement(k).readout.probe"
+            )
+        return Port(self.part, "readout.probe")
+
 
 # ---- leaves -----------------------------------------------------------------
 
@@ -450,10 +463,11 @@ class Line:
         assert isinstance(port, Port)
         if not isinstance(port.part, QuantumElement):
             raise InvalidTypeError(f"a Line ends on an element's port, got {short(port)}")
-        if back and port.name != "readout":
+        if port.name not in ("drive", "readout") or (back and port.name != "readout"):
             raise InvalidValueError(
-                "a Line into an Input starts from an element's readout port; got "
-                f"{short(source)} to {short(target)}"
+                "a Line from an Output ends on an element's drive or readout port, and one "
+                f"into an Input starts from its readout port; got {short(source)} to "
+                f"{short(target)}"
             )
         object.__setattr__(self, "source", source)
         object.__setattr__(self, "stages", tuple(stages))
