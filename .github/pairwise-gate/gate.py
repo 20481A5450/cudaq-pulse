@@ -143,23 +143,26 @@ def plan(out: str, shards: int) -> None:
                 continue
             if focus is not None and f"{rel}:{mid.line_number}:{mid.index}" not in focus:
                 continue
-            for test, k, r in lines[mid.line_number + 1]:
-                mutants.append(
-                    {
-                        "test": test,
-                        "file": real,
-                        "module": rel,
-                        "line": mid.line,
-                        "index": mid.index,
-                        "line_number": mid.line_number,
-                        "kept": k,
-                        "removed": r,
-                    }
-                )
-                per_module[rel] += 1
+            # One mutant, judged by the cases of every cut test that run
+            # its line: killed before (kept and removed) against after (kept).
+            here = lines[mid.line_number + 1]
+            kept_ids = sorted({c for _, k, _ in here for c in k}, key=lambda c: durations.get(c, 1.0))
+            mutants.append(
+                {
+                    "tests": sorted({t for t, _, _ in here}),
+                    "file": real,
+                    "module": rel,
+                    "line": mid.line,
+                    "index": mid.index,
+                    "line_number": mid.line_number,
+                    "kept": kept_ids,
+                    "removed": sorted({c for _, _, r in here for c in r}),
+                }
+            )
+            per_module[rel] += 1
     for n, m in enumerate(mutants):
         m["id"] = n
-    cost = sum(6 + sum(durations.get(t, 0.0) for t in m["kept"]) for m in mutants)
+    cost = sum(6 + min(120.0, sum(durations.get(t, 0.0) for t in m["kept"])) for m in mutants)
     (o / "mutants.json").write_text(json.dumps(mutants))
     count = max(1, min(shards, len(mutants)))
     (o / "shards.json").write_text(json.dumps(list(range(count))))
@@ -269,7 +272,7 @@ def merge(out: str) -> int:
     per = collections.defaultdict(collections.Counter)
     lost, not_run = [], 0
     for r in rows:
-        c = per[r.get("test", r["module"])]
+        c = per[r["module"]]
         c["mutants"] += 1
         killed_before = r["before"] in ("killed", "timeout")
         killed_after = r["after"] in ("killed", "timeout")
@@ -281,12 +284,12 @@ def merge(out: str) -> int:
         if killed_before and not killed_after:
             lost.append(r)
     lines = [
-        "| test or module | mutants | killed before | killed after | lost | not run |",
+        "| module | mutants | killed before | killed after | lost | not run |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     total = collections.Counter()
     for module, c in sorted(per.items()):
-        lost_here = sum(1 for r in lost if r.get("test", r["module"]) == module)
+        lost_here = sum(1 for r in lost if r["module"] == module)
         total.update(c)
         total["lost"] += lost_here
         lines.append(
@@ -299,7 +302,10 @@ def merge(out: str) -> int:
     )
     lines += ["", f"lost mutants: {len(lost)}"]
     for r in lost:
-        lines.append(f"- {r['module']}:{r['line_number'] + 1} {r.get('diff')}")
+        lines.append(
+            f"- {r['module']}:{r['line_number'] + 1} {r.get('diff')} "
+            f"killed only by {r.get('killers', [])[:6]}"
+        )
     (o / "gate.md").write_text("\n".join(lines) + "\n")
     (o / "lost.json").write_text(json.dumps(lost, indent=1))
     print("\n".join(lines))
