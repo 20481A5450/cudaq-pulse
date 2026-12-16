@@ -4048,16 +4048,12 @@ def _model_data(model: Any) -> dict[str, Any] | None:
         return None
     from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
-    made = type(model)
-    plain_kind = (
-        "transmon"
-        if made is TransmonModel
-        else "generic"
-        if made is SimulationModel
-        else "oscillator"
-        if made is OscillatorModel
-        else None
-    )
+    # By the exact type: a subclass is no plain kind, and is refused below.
+    plain_kind = {
+        TransmonModel: "transmon",
+        SimulationModel: "generic",
+        OscillatorModel: "oscillator",
+    }.get(type(model))
     if plain_kind is not None:
         # The models every installation has: no other kind is looked up.
         plain: dict[str, Any] = {"kind": plain_kind}

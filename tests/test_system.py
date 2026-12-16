@@ -1632,6 +1632,42 @@ def test_example_34s_oscillator_system_round_trips_and_simulates_the_same():
     assert after.level_populations() == before.level_populations()
 
 
+@pytest.mark.parametrize(
+    ("model", "path", "said"),
+    [
+        ({"kind": "oscillator", "levels": {"x": 4}}, "model.levels", "keys must be qudit indices"),
+        (
+            {"kind": "oscillator", "levels": {"0": 4}, "photons": 3},
+            "model.photons",
+            "is not a known key; the keys are kind, levels",
+        ),
+    ],
+)
+def test_a_malformed_oscillator_model_entry_is_refused_by_path(model, path, said):
+    target = pulse.quantum_system(
+        name="mode",
+        qudits={0: PhysicalQudit(0, 4e9, 1.0, 2.0)},
+        model=OscillatorModel(levels={0: 4}),
+    )
+    data = json.loads(json.dumps(target.as_dict()))
+    data["model"] = model
+    with pytest.raises(QuantumSystemDefinitionError) as error:
+        pulse.QuantumSystem.from_dict(data)
+    assert [p.path for p in error.value.problems] == [path]
+    assert f"{path}: {said}" in str(error.value)
+
+
+def test_a_subclass_of_the_oscillator_model_is_not_written_as_one():
+    class Mode(OscillatorModel):
+        pass
+
+    target = pulse.quantum_system(
+        name="sub-mode", qudits={0: PhysicalQudit(0, 4e9, 1.0, 2.0)}, model=Mode()
+    )
+    with pytest.raises(InvalidValueError, match="Mode is none of them"):
+        target.as_dict()
+
+
 def test_a_system_file_names_a_model_it_cannot_hold():
     class Custom(SimulationModel):
         pass
