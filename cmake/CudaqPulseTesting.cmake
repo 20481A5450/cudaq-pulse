@@ -50,9 +50,10 @@ set(_cudaq_pulse_pytest_command
   ${Python_EXECUTABLE} ${CUDAQ_PULSE_SOURCE_DIR}/tests/_run.py
   ${CUDAQ_PULSE_SOURCE_DIR}/tests -q)
 
+# test/Python runs the frontend of the built package (%python).
 add_custom_target(check-pulse-mlir
   COMMAND ${_cudaq_pulse_lit_command}
-  DEPENDS cudaq-pulse-opt PulseExamplePlugin
+  DEPENDS cudaq-pulse-opt PulseExamplePlugin pulse
   COMMENT "Running cudaq-pulse MLIR tests"
   USES_TERMINAL)
 
