@@ -856,8 +856,9 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
     if (callee.isExternal() || !callee.getBody().hasOneBlock())
       return false;
     mlir::Block &body = callee.getBody().front();
+    // The type first, here: most arguments are lines and numbers.
     return llvm::any_of(body.getArguments(), [&](mlir::BlockArgument tone) {
-      return onlyChanged(tone, body);
+      return mlir::isa<ToneType>(tone.getType()) && onlyChanged(tone, body);
     });
   };
   if (llvm::none_of(module.getOps<mlir::func::FuncOp>(), mayWrite)) [[likely]]
@@ -1153,10 +1154,6 @@ wrapCalls(mlir::func::FuncOp function,
   // its copy under the limits.
   llvm::DenseMap<mlir::Operation *, mlir::func::FuncOp> runs;
   mlir::UnitAttr unit = mlir::UnitAttr::get(function.getContext());
-  // Named once: each call's discardable attributes are then compared by
-  // name, not read by their text.
-  auto holdName =
-      mlir::StringAttr::get(function.getContext(), "pulse.hold_cycles");
   // The functions the calls name, in one table of the module: a lookup in
   // the module itself walks it, for each call.
   std::optional<mlir::SymbolTable> symbols;
@@ -1288,11 +1285,15 @@ wrapCalls(mlir::func::FuncOp function,
     block->setAttr("out_source", footprint.source);
     block->setAttr(kCallPulsesAttr, footprint.pulses);
     block->setAttr(kCallProxyAttr, unit);
-    // Held back whole by spacing for an update bus (holdOf).
-    if (mlir::Attribute hold = call->getDiscardableAttr(holdName))
-        [[unlikely]] {
-      block->setAttr(holdName, hold);
-      held = true;
+    // Held back whole by spacing for an update bus (holdOf). A call that
+    // states no attribute of its own (one of a loaded module or a kernel
+    // without spacing) is not searched for it by name.
+    if (mlir::DictionaryAttr own = call->getDiscardableAttrDictionary();
+        !own.empty()) [[unlikely]] {
+      if (mlir::Attribute hold = own.get("pulse.hold_cycles")) {
+        block->setAttr("pulse.hold_cycles", hold);
+        held = true;
+      }
     }
     if (readoutDelays && returnsRecord(runner)) [[unlikely]]
       block->setAttr(kCallReadersAttr, readersOf(runner));
@@ -1317,7 +1318,8 @@ void unwrapCall(ScheduleBlockOp block) {
   llvm::SmallVector<mlir::Value> results(yield->getOperands());
   yield->erase();
   mlir::IRRewriter rewriter(block.getContext());
-  rewriter.inlineBlockBefore(&body, block, block.getInputs());
+  // Its operands are its inputs, the op's one operand group.
+  rewriter.inlineBlockBefore(&body, block, block->getOperands());
   rewriter.replaceOp(block, results);
 }
 
