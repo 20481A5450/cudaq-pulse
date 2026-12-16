@@ -468,13 +468,14 @@ def test_a_function_the_module_holds_is_not_swapped(plain, policy):
 
 class _Schedules(list):
     """The count of a test's schedules (``[n]``), and how many MLIR contexts
-    had been made when the test began: for compiles (``contexts``) and for
-    the modules loads read (``load_contexts``)."""
+    had been retired when the test began: for compiles (``contexts``) and
+    for the modules loads read (``load_contexts``). A pool's first context
+    retires none, so a test that makes it still counts a swap exactly."""
 
     def __init__(self, counts: list[int]) -> None:
         super().__init__(counts)
-        self.contexts = native.shared_context_stats()[0]
-        self.load_contexts = native.shared_load_context_stats()[0]
+        self.contexts = native.shared_context_stats()[3]
+        self.load_contexts = native.shared_load_context_stats()[3]
 
 
 @pytest.fixture
@@ -523,8 +524,8 @@ def swapped_by(
     # placements the programs made from it share.
     retired = (
         native.shared_context_budget()[0] < DEFAULT_CONTEXT_MODULES
-        or native.shared_context_stats()[0] != getattr(schedules, "contexts", None)
-        or native.shared_load_context_stats()[0] != getattr(schedules, "load_contexts", None)
+        or native.shared_context_stats()[3] > getattr(schedules, "contexts", -1)
+        or native.shared_load_context_stats()[3] > getattr(schedules, "load_contexts", -1)
     )
     if swapped is program:
         assert count == 0
