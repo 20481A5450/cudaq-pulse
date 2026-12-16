@@ -19,10 +19,10 @@
 //
 // A loop that does not repeat, and one holding a segment boundary, is walked
 // at every iteration in every way, so all three describe the same program.
-// A loop whose lines fall into groups that move by different periods, with
-// nothing in the body ordering one group against another, is walked one
-// group at a time in all three (splitOf): each group's rounds in turn, as
-// two loops one after the other.
+// In the walks of an export, a loop whose lines fall into groups that move
+// by different periods, with nothing in the body ordering one group against
+// another, is walked one group at a time (splitOf): each group's rounds in
+// turn, as two loops one after the other.
 
 #pragma once
 
@@ -542,6 +542,11 @@ struct ControllerWalk : ControllerExpressions {
     int32_t groups = 0;
   };
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<Split>> splits;
+  // Whether loops are split: in the walks of an export (/1 and /2), whose
+  // two formats list a split loop alike; and how many executions of a loop
+  // were. A check walks every loop whole.
+  bool splitLoops = false;
+  int64_t loopsSplit = 0;
   mlir::Block *groupBody = nullptr;
   llvm::DenseMap<mlir::Operation *, int32_t> groupOf;
   int32_t group = 0;
@@ -1893,7 +1898,7 @@ struct ControllerWalk : ControllerExpressions {
         else
           rolled(loop, trips);
       };
-      const Split *split = trips >= 2 ? splitOf(loop) : nullptr;
+      const Split *split = splitLoops && trips >= 2 ? splitOf(loop) : nullptr;
       if (!split) {
         iterations();
       } else {
@@ -1901,6 +1906,7 @@ struct ControllerWalk : ControllerExpressions {
         mlir::Block *outerBody = groupBody;
         auto outerGroupOf = std::move(groupOf);
         int32_t outerGroup = group;
+        ++loopsSplit;
         groupBody = loop.getBody();
         groupOf = split->groupOf;
         for (group = 0; group < split->groups; ++group)

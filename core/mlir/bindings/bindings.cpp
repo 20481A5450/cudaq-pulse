@@ -8096,7 +8096,8 @@ public:
   controller_program(nb::handle parameters, nb::handle amplitudes,
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
-                     nb::object slots, bool exportable, nb::object ids) {
+                     nb::object slots, bool exportable, nb::object ids,
+                     nb::object split) {
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -8106,6 +8107,7 @@ public:
       refuseMoves();
     ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
                                          : ControllerWalk::Walk::Every);
+    walk.splitLoops = !split.is_none();
     // detail() names the windows each branch reads (measurements).
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
@@ -8130,6 +8132,8 @@ public:
     }
     if (exportable && (*module_)->hasAttr(pulse::kTransitionTonesAttr))
       refuseTransitionTones(walk);
+    if (!split.is_none())
+      nb::borrow<nb::list>(split).append(walk.loopsSplit);
     if (!slots.is_none()) {
       auto out = nb::borrow<nb::list>(slots);
       for (int64_t slot : found)
@@ -16188,9 +16192,12 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("rolled") = false, nb::arg("waveform").none() = nb::none(),
            nb::arg("own") = nb::none(), nb::arg("slots").none() = nb::none(),
            nb::arg("exportable") = true, nb::arg("ids").none() = nb::none(),
+           nb::arg("split").none() = nb::none(),
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
-           "each event's op number (with_holds)")
+           "each event's op number (with_holds); with a list `split`, a loop "
+           "whose lines repeat at different periods is walked one group of "
+           "lines at a time (an export's walk), and the list gets how many")
       .def("coupled_controller_events", &PulseModule::coupled_controller_events,
            nb::arg("parameters"), nb::arg("amplitudes"),
            nb::arg("slots").none() = nb::none(),

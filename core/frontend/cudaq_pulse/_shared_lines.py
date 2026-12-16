@@ -1045,17 +1045,13 @@ def _walked_order(
     """The key that sorts played events ((start, end, event, copy)) by their
     starts and, of those that start together, as a walk of every iteration
     lists them: by the loops they are in, outermost first, each by where it
-    begins, then by its place in the program (a walk lists every round of a
-    loop before the loop after it, which may begin at the same cycle on
-    other lines), and then by its copy."""
-    begins: dict[int, tuple[int, int]] = {}
-    places: dict[int, int] = {}
+    begins and then by its copy."""
+    begins: dict[int, int] = {}
 
     def note(nodes: list[Any]) -> None:
         for node in nodes:
             if type(node) is not int:
-                key = id(node.orig)
-                begins[key] = (node.begin, places.setdefault(key, len(places)))
+                begins[id(node.orig)] = node.begin
                 note(node.body)
 
     note(nodes)
@@ -1064,9 +1060,9 @@ def _walked_order(
         key = [item[0]]
         for loop in item[3]:
             if type(loop) is tuple:
-                key += (*begins[loop[0]], loop[1])
+                key += (begins[loop[0]], loop[1])
             else:
-                key += (*begins[loop], 0)
+                key += (begins[loop], 0)
         key.append(item[2]["index"])
         return tuple(key)
 

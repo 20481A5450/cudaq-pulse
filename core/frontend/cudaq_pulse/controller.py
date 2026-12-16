@@ -1142,6 +1142,7 @@ def _walk(
     summary: tuple[list[tuple[int, ...]], list[tuple[int, int, int]] | None] | None = None,
     segments: list[Any] | None = None,
     phases: list[Any] | None = None,
+    split: list[int] | None = None,
 ) -> tuple[
     list[Any],
     list[dict[str, Any]],
@@ -1170,7 +1171,10 @@ def _walk(
     violations of what they compute at run time. *slots* gets the
     runtime-qudit slot of each line (-1 for none). With *summary* and no
     *own*, a list *phases* gets each drive's phase in exact turns
-    (``_line_limits._Phases``)."""
+    (``_line_limits._Phases``). With a list *split* and no *summary*, the
+    walk of an export: a loop whose lines fall into groups that repeat at
+    different periods lists each group's rounds in turn, and *split* gets
+    how many it walked so (a check walks every loop whole)."""
     if values:
         if lowered.parameters:
             raise InvalidValueError(
@@ -1217,6 +1221,7 @@ def _walk(
                         lowered.classical != (),
                         slots=slots,
                         exportable=values,
+                        split=split,
                     )
                 else:
                     ratio = own.ratio
@@ -1227,6 +1232,7 @@ def _walk(
                         own=(ratio.numerator, ratio.denominator, own.grid),
                         slots=slots,
                         exportable=values,
+                        split=split,
                     )
     except ValueError as refused:
         _infinite_waveform(refused)
@@ -1293,6 +1299,7 @@ def _walk_structured(
             True,
             table,
             slots=slots,
+            split=[],
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
@@ -1458,11 +1465,15 @@ def _export(
     clocks = (lowered._generic or lowered).clocks
     native = None if clocks is None else _native_clock(clocks)
     # In the controller's own cycles from here on.
-    lines, events, frames, off, problems = _walk(lowered, True, native, True, slots)
+    # A loop split by the walk is listed one group of lines at a time, as
+    # format /2 writes it; the checks walk it whole.
+    split: list[int] | None = [] if system is None or system._one_box else None
+    lines, events, frames, off, problems = _walk(lowered, True, native, True, slots, split=split)
+    walked = None if split and split[0] else (lines, events, frames, off, problems)
     if system is not None:
         if system._one_box:
             assert limits is not None
-            _check_at_export(lowered, limits, clocks, (lines, events, frames, off, problems))
+            _check_at_export(lowered, limits, clocks, walked)
         else:
             violations = system._violations(
                 lowered, lines, events, clocks, off, problems, True, None, None
@@ -1472,7 +1483,7 @@ def _export(
         if system._shares:
             tone_slots = system._shares.flat(system, lines, events, lowered)
     elif limits is not None:
-        _check_at_export(lowered, limits, clocks, (lines, events, frames, off, problems))
+        _check_at_export(lowered, limits, clocks, walked)
     if clocks is None:
         clock = lowered.quantum_system.clock_ghz
     else:

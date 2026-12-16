@@ -217,6 +217,10 @@ def _drives(program) -> list[tuple[int, int, float]]:
     ]
 
 
+def _by_qudit(drives: list[tuple[int, int, float]]) -> list[tuple[int, int, float]]:
+    return sorted(drives, key=lambda drive: drive[1])
+
+
 def _train(rounds: int, clock_ghz: str = "2.0"):
     """A tone detuned by 3 MHz, then a kept loop: a drive and a shift of
     0.37 rad each round."""
@@ -583,7 +587,10 @@ def _check(seed: int) -> int:
     listed = 0
     for lowered in (kept, flat):
         drives = _drives(lowered.export_to_controller(version=1))
-        assert drives == _reference(lowered.mlir(), ring), (seed, source)
+        # Each qudit's drives in the order they run: an export lists the
+        # rounds of a loop whose lines repeat at different periods one group
+        # of lines at a time (tests/test_split_loops.py).
+        assert _by_qudit(drives) == _by_qudit(_reference(lowered.mlir(), ring)), (seed, source)
         assert all(-math.pi < phase <= math.pi for _, _, phase in drives), seed
         listed += len(drives)
     written = sorted(_drives(unroll(kept.export_to_controller(version=2))))

@@ -175,7 +175,11 @@ class _PlainView:
         slots: list[int] | None = None,
         exportable: bool = True,
         ids: Any = None,
+        split: list[int] | None = None,
     ) -> tuple[Any, ...]:
+        # The walk of a program that holds a coupling line splits no loop.
+        if split is not None:
+            split.append(0)
         if rolled or waveform is not None or ids is not None:
             raise UnsupportedError(
                 "the check of a program that holds a coupling line reads every execution of "

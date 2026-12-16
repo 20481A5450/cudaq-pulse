@@ -313,21 +313,20 @@ def _echo(qudit, window):
     wait(line, window - 40 - lead)  # noqa: F821
 
 
-def test_the_readers_of_format_2_take_sibling_loops():
+def test_the_readers_of_the_walks_take_a_split_loop():
     from cudaq_pulse import controller
     from cudaq_pulse._program_pieces import at_round_starts
     from cudaq_pulse.controller import DriveLine
 
     lowered = _lower(_source(_BODIES["base"], 6))
     flat = lowered.export_to_controller()
-    # Instruction counts: every execution, and the first round's.
+    # The checks walk every loop whole: the instruction counts are every
+    # execution and the first round's, and with no loop of round starts
+    # left, a shot may be cut anywhere, as before.
     total, held = controller._rolled_counts(controller._rolled_walk(lowered)[1], True)
     assert total == len(flat["events"])
     assert held == sum(not any(e["iteration"]) for e in flat["events"])
-    # A shot is cut only where a round of every group starts: line 0's loop
-    # runs from cycle 30 (its first round is listed apart) in rounds of 30,
-    # line 1's from 0 to 150 in rounds of 25.
-    assert at_round_starts(lowered, [0, 30, 50, 60, 150]) == [0, 150]
+    assert at_round_starts(lowered, [0, 30, 50, 60, 150]) == [0, 30, 50, 60, 150]
 
     # Two lines that are tones of one shared physical line.
     shared = pulse.quantum_system(
@@ -340,7 +339,7 @@ def test_the_readers_of_format_2_take_sibling_loops():
     scope: dict = {}
     exec(_source(_BODIES["noset"], 6, before=()), scope)
     kernel = pulse.kernel(scope["k"], unroll_threshold=0)
-    on_shared = pulse.compile(kernel, quantum_system=shared).lower(*shared.qudits[:2])
+    on_shared = pulse.compile(kernel, quantum_system=shared).lower(shared.qudits[:2])
     structured = on_shared.export_to_controller(version=2)
     assert len(_loops(structured["events"])) == 2
     assert unroll(structured)["events"] == on_shared.export_to_controller()["events"]
@@ -353,7 +352,7 @@ def test_the_readers_of_format_2_take_sibling_loops():
         pulse.kernel(scope["k"], unroll_threshold=0), quantum_system=_TARGET, schedule="asap"
     )
     filled = compiled.replace_idle(pulse.IdleReplacement(_echo, threshold=100)).lower(
-        *_TARGET.qudits[:2]
+        _TARGET.qudits[:2]
     )
     structured = filled.export_to_controller(version=2)
     assert sorted(loop["period_cycles"] for loop in _loops(structured["events"])) == [100, 150]
