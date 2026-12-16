@@ -7,7 +7,9 @@ Describe Your Control System
 
 This page covers how to describe control electronics to the compiler: each
 controller, its lines, its clocks, its waveform memory and its limits. It
-is for people who own the control electronics.
+is for people who own the control electronics. To derive these fields from
+the parts of your instruments instead (sequencers, converters, tone banks,
+cables and wires), see :doc:`hardware_composition`.
 
 .. contents:: On this page
    :local:

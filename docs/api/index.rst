@@ -12,6 +12,7 @@ API Reference
    simulation
    classical
    controller
+   hw
    quantum_systems
    quantum_system_components
    calibration_database

@@ -516,3 +516,24 @@ assert_type(Table((0.0, 1.0), (1e6, 2e6))(0.5), Any)
 assert_type(flux.frequency_at(0.1), Any)
 PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=3)  # type: ignore[arg-type]
 pulse.quantum_system("transmon_lattice:3", tunings={0: flux})  # type: ignore[call-arg]
+
+
+# Control hardware composed from parts (pulse.hw).
+class TypedCore(pulse.hw.Component):
+    sequencer = pulse.hw.Sequencer(0.3, reference=pulse.hw.Reference(0.1))
+    tones = pulse.hw.Tones(4)
+    out = pulse.hw.Output(
+        sequencer, (pulse.hw.DAC(2.4, grid_samples=16),), tones, pulse.hw.Memory(64)
+    )
+
+
+typed_core = TypedCore(tones=pulse.hw.Tones(8))
+assert_type(typed_core.tones[1], pulse.hw.Port)
+assert_type(pulse.hw.replace(typed_core, lambda c: c.tones, pulse.hw.Tones(16)), TypedCore)
+typed_line = pulse.hw.Line(typed_core.out, pulse.hw.Cable(20.0, loss_db=2), pulse.hw.Qudit(0).drive)
+assert_type(typed_line.delay_ns, float)
+typed_hw = pulse.hw.System(parts={"core": typed_core}, lines=[typed_line])
+assert_type(typed_hw.control_system, pulse.ControlSystem)
+assert_type(typed_hw.explain(), str)
+pulse.hw.Tones("4")  # type: ignore[arg-type]
+pulse.hw.Line(typed_core.out, typed_core.tones, pulse.hw.Qudit(0).drive)  # type: ignore[arg-type]

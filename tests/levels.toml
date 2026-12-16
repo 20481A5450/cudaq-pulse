@@ -109,7 +109,6 @@
 "tests/test_workloads.py::test_workload_compiles_and_schedules[w2_cnot_cr]" = "a cross-resonance workload compiles and schedules"
 "tests/test_workloads.py::test_workload_compiles_and_schedules[w3_qaoa4]" = "a four-qudit workload"
 "tests/test_workloads.py::test_workload_compiles_and_schedules[w4_syndrome]" = "a measured workload"
-"tests/test_workloads.py::test_workload_compiles_and_schedules[w5_dd_cpmg8]" = "a dynamical decoupling workload"
 "tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[python_expressions_packed]" = "compile() builds the kernel IR: Python expressions"
 "tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[readout_and_algebra_packed]" = "readouts and waveform algebra"
 "tests/kernel/test_packed_parity.py::test_compile_builds_the_kernel_ir[feedback_in_loop]" = "feedback in a loop"
