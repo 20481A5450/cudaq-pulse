@@ -584,38 +584,28 @@ static bool isLineType(mlir::Type type) {
 #endif
 }
 
-/// Whether a value of `region` may come from a readout: some op of it,
-/// the function's return apart, reads a measurement, or a value of no time
-/// of its own from outside the region that is not a constant. Where none
-/// does, no value has an entry in the outcome store and none may come from
-/// a readout (Scheduler::readsOutcomes): the passes skip that work. Peeling
-/// and writing out rounds copy ops, so the answer holds for every round.
-static bool mayReadOutcomes(mlir::Region &region) {
-  // In a function, isolated from above, every value is the region's own.
-  bool outside =
-      !region.getParentOp()->hasTrait<mlir::OpTrait::IsIsolatedFromAbove>();
-  llvm::SmallVector<mlir::Region *, 8> todo{&region};
-  while (!todo.empty()) {
-    for (mlir::Block &block : *todo.pop_back_val())
-      for (mlir::Operation &op : block) {
-        for (mlir::Region &nested : op.getRegions())
-          todo.push_back(&nested);
-        if (mlir::isa<mlir::func::ReturnOp>(op))
-          continue;
-        for (mlir::Value operand : op.getOperands()) {
-          mlir::Type type = operand.getType();
-          if (mlir::isa<pulse::MeasurementType>(type))
-            return true;
-          if (!outside || isTimedType(type) ||
-              mlir::isa<classical::LinkType>(type))
-            continue;
-          mlir::Operation *def = operand.getDefiningOp();
-          if ((def && def->getNumOperands() == 0) ||
-              region.isAncestor(operand.getParentRegion()))
-            continue;
-          return true;
-        }
-      }
+/// Whether `op` of `region` reads a measurement (the function's return
+/// apart) or, where values from outside the region may be read
+/// (`outside`), one of no time of its own from there that is not a
+/// constant. Where no op of a region does, no value of it may come from a
+/// readout, and the outcome store stays empty (Scheduler::readsOutcomes):
+/// the passes skip that work. Peeling and writing out rounds copy ops, so
+/// the answer holds for every round. placeableBlocks asks each op.
+static bool readsReadout(mlir::Operation *op, mlir::Region &region,
+                         bool outside) {
+  if (mlir::isa<mlir::func::ReturnOp>(op))
+    return false;
+  for (mlir::Value operand : op->getOperands()) {
+    mlir::Type type = operand.getType();
+    if (mlir::isa<pulse::MeasurementType>(type))
+      return true;
+    if (!outside || isTimedType(type) || mlir::isa<classical::LinkType>(type))
+      continue;
+    mlir::Operation *def = operand.getDefiningOp();
+    if ((def && def->getNumOperands() == 0) ||
+        region.isAncestor(operand.getParentRegion()))
+      continue;
+    return true;
   }
   return false;
 }
@@ -2353,7 +2343,7 @@ public:
   /// the pass, to be run that many iterations at a time (`regroup`).
   bool mayRegroup = true;
   /// Whether a value of the region may come from a readout
-  /// (mayReadOutcomes). Where none may, the outcome store stays empty and
+  /// (readsReadout). Where none may, the outcome store stays empty and
   /// the passes skip it, as before outcomes were carried.
   bool readsOutcomes = true;
   /// Such a loop and how many iterations it repeats after, found when it
@@ -11429,15 +11419,26 @@ static llvm::SmallVector<NotAffine> periodMismatch(mlir::Region &region,
 
 /// The schedule blocks in `region` that no other block in it encloses, once
 /// each line in it, outside those blocks, has one timeline
-/// (checkOneAcquisition).
+/// (checkOneAcquisition); and whether an op of `region` reads a readout
+/// (readsReadout).
 [[gnu::always_inline]] static inline mlir::FailureOr<
     llvm::SmallVector<pulse::ScheduleBlockOp>>
-placeableBlocks(mlir::Region &region) {
+placeableBlocks(mlir::Region &region, bool &readsOutcomes) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
+  // A function's body reads nothing from outside it (readsReadout).
+  bool outside = !mlir::isa<mlir::func::FuncOp>(region.getParentOp());
+  readsOutcomes = false;
   mlir::WalkResult walk =
       region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+        if (!readsOutcomes && readsReadout(op, region, outside))
+          readsOutcomes = true;
         if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
           blocks.push_back(block);
+          if (!readsOutcomes)
+            block.getBody().walk([&](mlir::Operation *inner) {
+              if (!readsOutcomes && readsReadout(inner, region, outside))
+                readsOutcomes = true;
+            });
           return mlir::WalkResult::skip();
         }
 #if PULSE_COUPLED
@@ -12594,7 +12595,7 @@ static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers) {
+               const pulse::Controllers &controllers, bool readsOutcomes) {
   // Each round either writes an affine schedule, removes an iteration from
   // a loop, (a bounded number of times) regroups one, or schedules the same
   // round once more without the alap last end, so this terminates.
@@ -12654,8 +12655,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // The rounds gone through: past the first, a loop may have been peeled,
   // split or written out.
   int64_t rounds = 0;
-  // Once for every round: none adds a read of a readout.
-  bool readsOutcomes = mayReadOutcomes(region);
   while (true) {
     ++rounds;
     // Dropped before the round peels or unrolls a loop, which erases ops.
@@ -13086,7 +13085,8 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
                  Resources resources, bool isAlap, bool classical,
                  const Timelines &timelines, const pulse::LineGrid &grid,
                  const pulse::Controllers &controllers) {
-  auto blocks = placeableBlocks(region);
+  bool readsOutcomes = true;
+  auto blocks = placeableBlocks(region, readsOutcomes);
   if (mlir::failed(blocks))
     return mlir::failure();
   for (pulse::ScheduleBlockOp block : *blocks) {
@@ -13108,20 +13108,20 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
   bool traced = grid.enabled() || controllers.enabled();
   if (mlir::failed(traced ? scheduleRounds<true, false>(
                                 region, root, resources, isAlap, classical,
-                                timelines, grid, controllers)
+                                timelines, grid, controllers, readsOutcomes)
                           : scheduleRounds<false, false>(
                                 region, root, resources, isAlap, classical,
-                                timelines, grid, controllers))) {
+                                timelines, grid, controllers, readsOutcomes))) {
     // A region that holds a loop that states its period is scheduled by the
     // code that knows of them.
     if (!std::exchange(statedRegionMet, false)) [[likely]]
       return mlir::failure();
     if (mlir::failed(traced ? scheduleRounds<true, true>(
                                   region, root, resources, isAlap, classical,
-                                  timelines, grid, controllers)
+                                  timelines, grid, controllers, readsOutcomes)
                             : scheduleRounds<false, true>(
                                   region, root, resources, isAlap, classical,
-                                  timelines, grid, controllers)))
+                                  timelines, grid, controllers, readsOutcomes)))
       return mlir::failure();
   }
 
