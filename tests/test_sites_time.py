@@ -726,7 +726,25 @@ def test_segments_hold_no_more_as_the_rounds_grow():
 
 @pytest.mark.level2
 def test_segments_of_a_million_rounds_hold_no_more():
-    peak, count = _held_while_reading(10**6)
+    # In a process of its own: tracemalloc counts every thread's allocations,
+    # and in a pytest-xdist worker execnet's thread allocates while this runs
+    # (1.17 MB peak on free-threaded 3.14).
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    code = (
+        f"import sys; sys.path.insert(0, {str(root)!r}); "
+        "from tests.test_sites_time import _held_while_reading; "
+        "print(*_held_while_reading(10**6))"
+    )
+    run = subprocess.run(
+        [sys.executable, "-c", code], env=dict(os.environ), capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr
+    peak, count = (int(word) for word in run.stdout.split()[-2:])
     assert count == 4 * 10**6 + 1
     assert peak < 1_000_000
 
