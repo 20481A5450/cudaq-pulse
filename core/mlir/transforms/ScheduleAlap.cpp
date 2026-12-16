@@ -596,26 +596,16 @@ static bool isLineType(mlir::Type type) {
 /// for every round. placeableBlocks asks each op.
 [[gnu::always_inline]] static inline bool
 readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
-  // A readout, an acquisition, a call (kept as a call, or its wrapper) or
-  // a wait gives each measurement, or the function takes it; one a loop
-  // carries, a branch yields or an op hands on is read where it is given
-  // to them.
-  // (pulse.call by name: this file does not declare its class.)
-  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp, pulse::ScheduleBlockOp,
-                classical::WaitOp>(op) ||
-      op->getName().getStringRef() == "pulse.call")
-    for (mlir::Value result : op->getResults())
-      if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
-          measurementRead(result))
-        return true;
-  if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
-    return false;
-  // A block's body may also take a measurement in its own arguments or
-  // from ops of another kind outside it.
+  // A measurement is a result of any op that gives one (a readout, an
+  // acquisition, a call or its wrapper, a wait) or a function's argument;
+  // one a loop carries or a block is handed is read where it is given. A
+  // result's type alone tells, with no test of the op's kind.
   for (mlir::Value result : op->getResults())
     if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
         measurementRead(result))
       return true;
+  if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
+    return false;
   for (mlir::Value operand : op->getOperands()) {
     mlir::Type type = operand.getType();
     if (isTimedType(type) || mlir::isa<classical::LinkType>(type))
@@ -8361,7 +8351,8 @@ private:
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
         readyAt[arg] = time;
-      startRoundOutcomes(loopFacts, offsets, carried);
+      if (!outcomes.empty())
+        startRoundOutcomes(loopFacts, offsets, carried);
       if (mlir::failed(forwardBlock(*loop.getBody())))
         return mlir::failure();
       lanesLeft = count - 1 - k;
@@ -8630,7 +8621,8 @@ private:
     iteration.pop_back();
     for (auto [result, time] : llvm::zip(loop.getResults(), carried))
       readyAt[result] = time;
-    endOutcomes(loopFacts, carried, offsets);
+    if (readsOutcomes)
+      endOutcomes(loopFacts, carried, offsets);
     return mlir::success();
   }
 
@@ -8759,7 +8751,8 @@ private:
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
         readyAt[arg] = time;
-      startRoundOutcomes(loopFacts, offsets, carried);
+      if (!outcomes.empty())
+        startRoundOutcomes(loopFacts, offsets, carried);
       // Each op of a round starts no earlier than a period after it did in
       // the round before (roundCaps).
       [[maybe_unused]] const StatedRounds *capsBefore = roundCaps;
@@ -9015,7 +9008,8 @@ private:
     iteration.pop_back();
     for (auto [result, time] : llvm::zip(loop.getResults(), carried))
       readyAt[result] = time;
-    endOutcomes(loopFacts, carried, offsets);
+    if (readsOutcomes)
+      endOutcomes(loopFacts, carried, offsets);
     return mlir::success();
   }
 
@@ -9785,7 +9779,9 @@ private:
              (classical && !mlir::matchPattern(operand, mlir::m_Constant())) ||
              // A value computed from a measurement before the loop, which
              // a branch in the body waits for.
-             mayHaveOutcome(operand)))
+             (readsOutcomes
+                  ? mayHaveOutcome(operand)
+                  : mlir::isa<pulse::MeasurementType>(operand.getType()))))
           readsOutside = true;
     });
     // The values carried from a measurement: each bounds the measurements
@@ -11499,26 +11495,31 @@ static llvm::SmallVector<NotAffine> periodMismatch(mlir::Region &region,
 /// (readsReadout).
 [[gnu::always_inline]] static inline mlir::FailureOr<
     llvm::SmallVector<pulse::ScheduleBlockOp>>
-placeableBlocks(mlir::Region &region, bool &readsOutcomes) {
+placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
   // A function's body reads nothing from outside it (readsReadout).
   bool outside = !mlir::isa<mlir::func::FuncOp>(region.getParentOp());
   readsOutcomes = false;
-  for (mlir::Block &block : region)
-    for (mlir::BlockArgument argument : block.getArguments())
-      if (mlir::isa<pulse::MeasurementType>(argument.getType()) &&
-          measurementRead(argument))
-        readsOutcomes = true;
+  // The body of a block in a region that reads no readout reads none
+  // either: that region's walk went through it (`mayRead` false), and
+  // nothing it reads from that region comes from one.
+  bool settled = !mayRead;
+  if (!settled)
+    for (mlir::Block &block : region)
+      for (mlir::BlockArgument argument : block.getArguments())
+        if (mlir::isa<pulse::MeasurementType>(argument.getType()) &&
+            measurementRead(argument))
+          readsOutcomes = settled = true;
   mlir::WalkResult walk =
       region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-        if (!readsOutcomes && readsReadout(op, region, outside))
-          readsOutcomes = true;
+        if (!settled && readsReadout(op, region, outside))
+          readsOutcomes = settled = true;
         if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
           blocks.push_back(block);
-          if (!readsOutcomes)
+          if (!settled)
             block.getBody().walk([&](mlir::Operation *inner) {
-              if (!readsOutcomes && readsReadout(inner, region, outside))
-                readsOutcomes = true;
+              if (!settled && readsReadout(inner, region, outside))
+                readsOutcomes = settled = true;
             });
           return mlir::WalkResult::skip();
         }
@@ -13150,12 +13151,13 @@ static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers);
+               const pulse::Controllers &controllers, bool mayRead = true);
 static mlir::LogicalResult
 scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
                         Resources resources, bool isAlap, bool classical,
                         const Timelines &timelines, const pulse::LineGrid &grid,
-                        const pulse::Controllers &controllers);
+                        const pulse::Controllers &controllers,
+                        bool mayRead = true);
 
 /// `Calls` where the region's function holds wrappers of pulse.call ops
 /// (pulse::wrapCalls): scheduleRegionWithCalls; a function without calls is
@@ -13165,9 +13167,9 @@ template <bool Calls>
 scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
                  Resources resources, bool isAlap, bool classical,
                  const Timelines &timelines, const pulse::LineGrid &grid,
-                 const pulse::Controllers &controllers) {
+                 const pulse::Controllers &controllers, bool mayRead) {
   bool readsOutcomes = true;
-  auto blocks = placeableBlocks(region, readsOutcomes);
+  auto blocks = placeableBlocks(region, readsOutcomes, mayRead);
   if (mlir::failed(blocks))
     return mlir::failure();
   for (pulse::ScheduleBlockOp block : *blocks) {
@@ -13177,7 +13179,7 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
     if (mlir::failed((Calls ? scheduleRegionWithCalls : scheduleRegion)(
             block.getBody(), block, latencyOf(resources),
             block.getPolicy() == pulse::SchedulePolicy::ALAP, classical,
-            timelines, grid, controllers)))
+            timelines, grid, controllers, readsOutcomes)))
       return mlir::failure();
     writeShape(block, classical, readinessOf(resources, controllers));
     if (mlir::failed(
@@ -13220,18 +13222,18 @@ static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers) {
+               const pulse::Controllers &controllers, bool mayRead) {
   return scheduleRegionOf<false>(region, root, resources, isAlap, classical,
-                                 timelines, grid, controllers);
+                                 timelines, grid, controllers, mayRead);
 }
 
 static mlir::LogicalResult
 scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
                         Resources resources, bool isAlap, bool classical,
                         const Timelines &timelines, const pulse::LineGrid &grid,
-                        const pulse::Controllers &controllers) {
+                        const pulse::Controllers &controllers, bool mayRead) {
   return scheduleRegionOf<true>(region, root, resources, isAlap, classical,
-                                timelines, grid, controllers);
+                                timelines, grid, controllers, mayRead);
 }
 
 /// Whether `function` holds a pulse.call.
