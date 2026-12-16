@@ -2049,7 +2049,7 @@ constexpr char kWrittenCalls[] = "pulse.written-calls=";
 constexpr char kKernelCalls[] = "pulse.kernel-calls";
 // A module whose source holds a kernel's calls not written out
 // (sourceCalls_); kCallSource: the source written is the module before its
-// calls were written out, and the module has no other (callSource_).
+// calls were written out, and the module has no other (KernelCalls).
 constexpr char kSourceCalls[] = "pulse.source-calls";
 constexpr char kCallSource[] = "pulse.call-source";
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
@@ -6272,7 +6272,7 @@ public:
   resolve_definitions(const std::map<std::string, std::string> &definitions,
                       const std::vector<std::pair<bool, bool>> &lines) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    pendingDefinitions_ =
+    kernel().pendingDefinitions =
         std::make_shared<std::pair<std::map<std::string, std::string>,
                                    std::vector<std::pair<bool, bool>>>>(
             definitions, lines);
@@ -6283,7 +6283,7 @@ public:
   /// timed for it, and main marked as a loaded entry, whose calls schedule()
   /// writes out once they are placed.
   void resolvePending() {
-    auto pending = std::move(pendingDefinitions_);
+    auto pending = std::move(kernel_->pendingDefinitions);
     if (cudaq_pulse::resolveDefinitionsIn(*module_, pending->first, "main",
                                           pending->second))
       cudaq_pulse::loader::retimeCalls(*module_);
@@ -6471,10 +6471,10 @@ public:
     result.rewrites_ = rewrites_;
     if (source_)
       result.source_ = resolve(*source_);
-    result.sourceCalls_ = sourceCalls_ && !callSource_;
-    if (callSource_ && !source_) [[unlikely]] {
-      result.callSource_ = std::make_shared<CallSource>();
-      result.callSource_->module = resolve(source());
+    result.sourceCalls_ = sourceCalls_ && !hasCallSource();
+    if (hasCallSource() && !source_) [[unlikely]] {
+      result.kernel().callSource = std::make_shared<CallSource>();
+      result.kernel_->callSource->module = resolve(source());
       result.sourceCalls_ = true;
     }
     return result;
@@ -6527,9 +6527,9 @@ public:
     if (sourceCalls_) [[unlikely]]
       rewrites.push_back(source_ ? kSourceCalls : kCallSource);
     return {write(*module_),
-            source_       ? write(*source_)
-            : callSource_ ? write(source())
-                          : std::string(),
+            source_           ? write(*source_)
+            : hasCallSource() ? write(source())
+                              : std::string(),
             runTime_, std::move(rewrites)};
   }
 
@@ -6571,7 +6571,7 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     changed();
     programs_.clear();
-    if (pendingDefinitions_) [[unlikely]]
+    if (kernel_ && kernel_->pendingDefinitions) [[unlikely]]
       resolvePending();
     keepSource();
     keepUnscheduled();
@@ -6650,9 +6650,9 @@ public:
         if (!source_) {
           // Kept as bytecode, a fraction of the module's size in memory,
           // and read back when it is first scheduled again.
-          callSource_ = std::make_shared<CallSource>();
-          callSource_->bytes = bytecodeOf(*before);
-          callValues_.reset();
+          kernel().callSource = std::make_shared<CallSource>();
+          kernel_->callSource->bytes = bytecodeOf(*before);
+          kernel_->callValues.reset();
         }
         sourceCalls_ = true;
         // The waits spacing placed pulses with (withHeldCalls) stay in the
@@ -9109,7 +9109,7 @@ public:
     result.rewrites_ = rewrites_;
     result.runTime_ = runTime_;
     result.keepSource();
-    result.heldCalls_ = std::move(spans);
+    result.kernel().heldCalls = std::move(spans);
     scheduleAgain(result, true, policy, maxDrives, maxReadouts, readoutLatency,
                   switchPenalty, "pulse scheduling failed");
     // The numbers of a call's changes the schedule wrote in place: held
@@ -9117,7 +9117,7 @@ public:
     (*result.module_)->walk([&](mlir::Operation *op) {
       if (op->hasAttr("pulse.in_place"))
         if (auto id = op->getAttrOfType<mlir::IntegerAttr>("pulse.op_id"))
-          result.inPlace_.push_back(id.getInt());
+          result.kernel().inPlace.push_back(id.getInt());
     });
     result.verified();
     return result;
@@ -9141,11 +9141,15 @@ public:
 
   /// Of each call with_holds held back whole, the number of its first
   /// operation and how many it has, flat; empty for a module without calls.
-  const std::vector<int64_t> &held_calls() const { return heldCalls_; }
+  const std::vector<int64_t> &held_calls() const {
+    return kernel_ ? kernel_->heldCalls : noCalls();
+  }
 
   /// Of the numbers held_calls() spans, those of a call's changes written in
   /// place before the schedule (each held on its own).
-  const std::vector<int64_t> &written_in_place() const { return inPlace_; }
+  const std::vector<int64_t> &written_in_place() const {
+    return kernel_ ? kernel_->inPlace : noCalls();
+  }
 
   PulseModule with_holds(const std::map<int64_t, int64_t> &holds,
                          const std::string &policy, int64_t maxDrives,
@@ -9385,7 +9389,7 @@ public:
               bindInWindow(index, values, *path, policy, maxDrives, maxReadouts,
                            readoutLatency, switchPenalty))
         return std::move(*window);
-    bool unscheduled = source_ || callSource_;
+    bool unscheduled = source_ || hasCallSource();
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     classical::SubmitOp found;
     int64_t seen = 0;
@@ -10336,10 +10340,11 @@ public:
     PulseModule result(ctx_, std::move(owning));
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
-    bindCallSource(result, slots, true);
+    if (kernel_) [[unlikely]]
+      bindCallSource(result, slots, true);
     if (source_) {
       result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
-      result.sourceCalls_ = sourceCalls_ && !callSource_;
+      result.sourceCalls_ = sourceCalls_ && !hasCallSource();
       bindSlots(*result.source_, slots);
       dropQrefArguments(*result.source_);
     }
@@ -10447,7 +10452,8 @@ public:
     result.shape_ = shape_;
     result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
-    shareCallSource(result, f64_args, {});
+    if (kernel_) [[unlikely]]
+      shareCallSource(result, f64_args, {});
     if (verified_ == version_.load())
       result.verified();
     return result;
@@ -10481,10 +10487,11 @@ public:
       result.shape_ = shape_;
       result.saysCouplingLines_ = saysCouplingLines_;
       if (!listed) {
-        bindCallSource(result, slots, false);
+        if (kernel_) [[unlikely]]
+          bindCallSource(result, slots, false);
         if (source_) {
           result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
-          result.sourceCalls_ = sourceCalls_ && !callSource_;
+          result.sourceCalls_ = sourceCalls_ && !hasCallSource();
           bindSlots(*result.source_, slots);
           dropArguments(*result.source_);
         }
@@ -10581,10 +10588,11 @@ public:
     result.saysCouplingLines_ = saysCouplingLines_;
     result.runTime_ = runTime_;
     if (scheduled) {
-      shareCallSource(result, f64_args, i64_args);
+      if (kernel_) [[unlikely]]
+        shareCallSource(result, f64_args, i64_args);
       if (source_) {
         result.source_ = mlir::OwningOpRef<mlir::ModuleOp>(source_->clone());
-        result.sourceCalls_ = sourceCalls_ && !callSource_;
+        result.sourceCalls_ = sourceCalls_ && !hasCallSource();
         if (placed)
           bindSlots(*result.source_, slots);
       }
@@ -12157,14 +12165,15 @@ private:
   /// What a module scheduled again starts from: the module before it was
   /// scheduled, if it had blocks, else the module.
   /// For a kernel's module whose calls schedule() wrote out, the module
-  /// before it did (callSource_, or source_ with its blocks), its calls not
-  /// written out: what is scheduled again places them again, through
-  /// scheduleAgain(), so that each definition is placed whole.
+  /// before it did (its KernelCalls' callSource, or source_ with its
+  /// blocks), its calls not written out: what is scheduled again places
+  /// them again, through scheduleAgain(), so that each definition is placed
+  /// whole.
   mlir::ModuleOp source() {
-    if (callSource_) [[unlikely]] {
-      if (callValues_)
+    if (hasCallSource()) [[unlikely]] {
+      if (kernel_->callValues)
         putCallValues();
-      return callSource_->of(ctx_.get());
+      return kernel_->callSource->of(ctx_.get());
     }
     return source_ ? *source_ : *module_;
   }
@@ -12196,18 +12205,18 @@ private:
     return bytes;
   }
 
-  /// callSource_ with the values of callValues_ put in for main's float
+  /// The callSource with the values of callValues put in for main's float
   /// and int arguments, in order, as this module's: a copy of its own,
   /// made when first asked for.
   [[gnu::cold, gnu::noinline]] void putCallValues() {
-    auto copy =
-        mlir::OwningOpRef<mlir::ModuleOp>(callSource_->of(ctx_.get()).clone());
+    auto copy = mlir::OwningOpRef<mlir::ModuleOp>(
+        kernel_->callSource->of(ctx_.get()).clone());
     auto main = copy->lookupSymbol<mlir::func::FuncOp>("main");
     mlir::Block &entry = main.getBody().front();
     mlir::OpBuilder builder(ctx_.get());
     builder.setInsertionPointToStart(&entry);
     size_t f = 0, n = 0;
-    const auto &[floats, ints] = *callValues_;
+    const auto &[floats, ints] = *kernel_->callValues;
     for (mlir::BlockArgument arg : entry.getArguments()) {
       if (mlir::isa<pulse::QuditType>(arg.getType()))
         continue;
@@ -12223,22 +12232,23 @@ private:
         arg.replaceAllUsesWith(constant);
     }
     dropArguments(main);
-    callSource_ = std::make_shared<CallSource>();
-    callSource_->module = std::move(copy);
-    callValues_.reset();
+    kernel_->callSource = std::make_shared<CallSource>();
+    kernel_->callSource->module = std::move(copy);
+    kernel_->callValues.reset();
   }
 
   /// `result`, made from this module with its schedule as it stands and
   /// `floats` and `ints` put in, schedules again from this module's
-  /// source() with them: shared, the values put in when it is asked for.
+  /// source() with them: shared, the values put in when it is asked for. Called
+  /// only for a module that keeps KernelCalls, as bindCallSource is.
   void shareCallSource(PulseModule &result, const std::vector<double> &floats,
                        const std::vector<int64_t> &ints) {
-    if (!callSource_ || source_) [[likely]]
+    if (!hasCallSource() || source_) [[likely]]
       return;
-    if (callValues_)
+    if (kernel_->callValues)
       putCallValues();
-    result.callSource_ = callSource_;
-    result.callValues_ = std::make_shared<
+    result.kernel().callSource = kernel_->callSource;
+    result.kernel_->callValues = std::make_shared<
         const std::pair<std::vector<double>, std::vector<int64_t>>>(floats,
                                                                     ints);
     result.sourceCalls_ = true;
@@ -12247,7 +12257,7 @@ private:
   /// `result`, made from this module with its schedule as it stands and
   /// `slots` bound, schedules again from source() with them bound.
   void bindCallSource(PulseModule &result, const Slots &slots, bool qrefs) {
-    if (!callSource_ || source_) [[likely]]
+    if (!hasCallSource() || source_) [[likely]]
       return;
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     bindSlots(*copy, slots);
@@ -12255,8 +12265,8 @@ private:
       dropQrefArguments(*copy);
     else
       dropArguments(*copy);
-    result.callSource_ = std::make_shared<CallSource>();
-    result.callSource_->module = std::move(copy);
+    result.kernel().callSource = std::make_shared<CallSource>();
+    result.kernel_->callSource->module = std::move(copy);
     result.sourceCalls_ = true;
   }
 
@@ -12392,12 +12402,8 @@ private:
   // controller_program() looks for them only where there can be any.
   bool runTime_ = true;
   // For a module a kernel built with calls of definitions by name
-  // (kOpCallDefinition): the definitions and the lines of each qudit that
-  // resolve_definitions gave, until schedule() makes their callees; and
-  // whether the module holds such calls, until schedule() writes them out.
-  std::shared_ptr<std::pair<std::map<std::string, std::string>,
-                            std::vector<std::pair<bool, bool>>>>
-      pendingDefinitions_;
+  // (kOpCallDefinition): whether the module holds such calls, until
+  // schedule() writes them out.
   bool kernelCalls_ = false;
   // Whether schedule() wrote a kernel's calls out: serialize() keeps the
   // schedule it recorded (kWrittenCalls).
@@ -12436,17 +12442,39 @@ private:
   // The module before scheduling, while it has schedule blocks (see
   // keepSource).
   mlir::OwningOpRef<mlir::ModuleOp> source_;
-  // A kernel's module before schedule() wrote its calls out, where it has
-  // no source_ (which then holds them): source().
-  std::shared_ptr<CallSource> callSource_;
-  // The calls with_holds held back whole: of each, the number of its first
-  // operation and how many it has (withHeldCalls).
-  std::vector<int64_t> heldCalls_;
-  std::vector<int64_t> inPlace_;
-  // Values a module made from another puts into its callSource_, shared
-  // with that one, when it is first asked for (putCallValues).
-  std::shared_ptr<const std::pair<std::vector<double>, std::vector<int64_t>>>
-      callValues_;
+  // What a module of a kernel's calls of definitions keeps, made when
+  // first written (kernel()): one pointer, null in every other module, so
+  // that those move and are destroyed as a module without it is.
+  struct KernelCalls {
+    // The definitions and the lines of each qudit that resolve_definitions
+    // gave, until schedule() makes their callees.
+    std::shared_ptr<std::pair<std::map<std::string, std::string>,
+                              std::vector<std::pair<bool, bool>>>>
+        pendingDefinitions;
+    // The module before schedule() wrote its calls out, where it has no
+    // source_ (which then holds them): source().
+    std::shared_ptr<CallSource> callSource;
+    // The calls with_holds held back whole: of each, the number of its
+    // first operation and how many it has (withHeldCalls); and the numbers
+    // of the changes written in place (written_in_place).
+    std::vector<int64_t> heldCalls;
+    std::vector<int64_t> inPlace;
+    // Values a module made from another puts into its callSource, shared
+    // with that one, when it is first asked for (putCallValues).
+    std::shared_ptr<const std::pair<std::vector<double>, std::vector<int64_t>>>
+        callValues;
+  };
+  std::unique_ptr<KernelCalls> kernel_;
+  KernelCalls &kernel() {
+    if (!kernel_) [[unlikely]]
+      kernel_ = std::make_unique<KernelCalls>();
+    return *kernel_;
+  }
+  bool hasCallSource() const { return kernel_ && kernel_->callSource; }
+  static const std::vector<int64_t> &noCalls() {
+    static const std::vector<int64_t> none;
+    return none;
+  }
   // The module before scheduling, its uses in their order, for a module
   // compiled for line delays (see keepUnscheduled): what with_line_delays
   // schedules again.
@@ -15255,11 +15283,12 @@ public:
       }
       if (name == kSourceCalls || name == kCallSource) [[unlikely]] {
         if (name == kCallSource && result.source_) {
-          result.callSource_ = std::make_shared<PulseModule::CallSource>();
-          result.callSource_->module = std::move(result.source_);
+          result.kernel().callSource =
+              std::make_shared<PulseModule::CallSource>();
+          result.kernel_->callSource->module = std::move(result.source_);
         }
         result.sourceCalls_ =
-            static_cast<bool>(result.source_) || result.callSource_;
+            static_cast<bool>(result.source_) || result.hasCallSource();
         continue;
       }
       if (name == kKernelCalls) [[unlikely]] {
