@@ -97,8 +97,7 @@ runs:
     - name: Save the compiler cache
       if: >-
         inputs.step == 'save' && inputs.save == 'true'
-        && (github.event_name == 'push' && github.ref == 'refs/heads/main'
-        || github.ref == 'refs/heads/ci/under-20-min')
+        && github.event_name == 'push' && github.ref == 'refs/heads/main'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/.ccache
