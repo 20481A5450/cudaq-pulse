@@ -12441,12 +12441,40 @@ private:
     std::shared_ptr<const std::pair<std::vector<double>, std::vector<int64_t>>>
         callValues;
   };
-  std::unique_ptr<KernelCalls> kernel_;
-  KernelCalls &callState() {
-    if (!kernel_) [[unlikely]]
-      kernel_ = std::make_unique<KernelCalls>();
-    return *kernel_;
-  }
+  // Owns the KernelCalls, as a std::unique_ptr would, with its null test
+  // inlined into every module destroyed: GCC kept ~unique_ptr out of line,
+  // a call in each (without_coupling_lines_rolled: 40 a run).
+  class KernelCallsHolder {
+  public:
+    KernelCallsHolder() = default;
+    KernelCallsHolder(KernelCallsHolder &&other) noexcept
+        : held_(std::exchange(other.held_, nullptr)) {}
+    KernelCallsHolder &operator=(KernelCallsHolder &&other) noexcept {
+      std::swap(held_, other.held_);
+      return *this;
+    }
+    KernelCallsHolder(const KernelCallsHolder &) = delete;
+    KernelCallsHolder &operator=(const KernelCallsHolder &) = delete;
+    [[gnu::always_inline]] ~KernelCallsHolder() {
+      if (held_) [[unlikely]]
+        release(held_);
+    }
+    explicit operator bool() const { return held_ != nullptr; }
+    KernelCalls *operator->() const { return held_; }
+    KernelCalls &make() {
+      if (!held_) [[unlikely]]
+        held_ = new KernelCalls();
+      return *held_;
+    }
+
+  private:
+    [[gnu::cold, gnu::noinline]] static void release(KernelCalls *held) {
+      delete held;
+    }
+    KernelCalls *held_ = nullptr;
+  };
+  KernelCallsHolder kernel_;
+  KernelCalls &callState() { return kernel_.make(); }
   bool hasCallSource() const { return kernel_ && kernel_->callSource; }
   static const std::vector<int64_t> &noCalls() {
     static const std::vector<int64_t> none;
