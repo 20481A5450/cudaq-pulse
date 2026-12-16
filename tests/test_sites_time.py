@@ -14,10 +14,7 @@ numbered, and its node read back as the move node the move op will give.
 
 from __future__ import annotations
 
-import json
 import math
-import subprocess
-import sys
 
 import cudaq_pulse as pulse
 import pytest
@@ -28,6 +25,8 @@ from cudaq_pulse.controller import DriveLine
 from cudaq_pulse.kernel import _emitter
 from cudaq_pulse.kernel.packed_ir_builder import _SITE
 from cudaq_pulse.quantum_systems import PhysicalQudit
+
+from tests import _seeds
 
 # ── Scheduled programs given as trees ──────────────────────────────────────
 #
@@ -593,9 +592,10 @@ def _violates(path):
     return None
 
 
-@pytest.mark.parametrize(
-    "seed", [*range(40), *(pytest.param(s, marks=pytest.mark.level2) for s in range(40, 2000))]
-)
+_EXECUTION_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _EXECUTION_SEEDS)
 def test_generated_programs_against_every_execution_of_every_path(seed):
     import random
 
@@ -608,6 +608,15 @@ def test_generated_programs_against_every_execution_of_every_path(seed):
         assert expected, (seed, str(e))
     else:
         assert not expected, (seed, expected)
+
+
+@pytest.mark.level3
+def test_generated_programs_against_every_execution_of_every_path_at_every_seed():
+    _seeds.every_seed(
+        test_generated_programs_against_every_execution_of_every_path,
+        range(2000),
+        keep="_EXECUTION_SEEDS",
+    )
 
 
 # Segments: where the qudits are over one run.
@@ -715,26 +724,27 @@ def test_segments_hold_no_more_as_the_rounds_grow():
     assert peak < 1_000_000
 
 
-# _held_while_reading in a process of its own. tracemalloc counts what
-# every thread holds, and on a free-threaded Python a process with other
-# threads (an xdist worker's, a pool a test left) frees what segments() let
-# go only later, so the peak there counts memory segments() no longer holds.
-_HELD = """
-import json, sys
-sys.path.insert(0, {root!r})
-from tests import test_sites_time as t
-print(json.dumps(t._held_while_reading({rounds})))
-"""
-
-
 @pytest.mark.level2
-def test_segments_of_a_million_rounds_hold_no_more(pytestconfig):
-    script = _HELD.format(root=str(pytestconfig.rootpath), rounds=10**6)
-    done = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", script], capture_output=True, text=True, timeout=600, check=False
+def test_segments_of_a_million_rounds_hold_no_more():
+    # In a process of its own: tracemalloc counts every thread's allocations,
+    # and in a pytest-xdist worker execnet's thread allocates while this runs
+    # (1.17 MB peak on free-threaded 3.14).
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    code = (
+        f"import sys; sys.path.insert(0, {str(root)!r}); "
+        "from tests.test_sites_time import _held_while_reading; "
+        "print(*_held_while_reading(10**6))"
     )
-    assert done.returncode == 0, done.stderr[-2000:]
-    peak, count = json.loads(done.stdout.splitlines()[-1])
+    run = subprocess.run(
+        [sys.executable, "-c", code], env=dict(os.environ), capture_output=True, text=True
+    )
+    assert run.returncode == 0, run.stderr
+    peak, count = (int(word) for word in run.stdout.split()[-2:])
     assert count == 4 * 10**6 + 1
     assert peak < 1_000_000
 
@@ -806,9 +816,10 @@ def _segments_by_hand(tree, start, choose):
     return out
 
 
-@pytest.mark.parametrize(
-    "seed", [*range(40), *(pytest.param(s, marks=pytest.mark.level2) for s in range(40, 2000))]
-)
+_SEGMENTS_SEEDS = list(range(20))
+
+
+@pytest.mark.parametrize("seed", _SEGMENTS_SEEDS)
 def test_generated_segments_against_a_run_written_out(seed):
     import random
 
@@ -821,6 +832,15 @@ def test_generated_segments_against_a_run_written_out(seed):
     start = {0: 0, 1: 1, 2: 2}
     found = list(_sites_time.segments(tree, start, _choices(seed)))
     assert found == _segments_by_hand(tree, start, _choices(seed)), seed
+
+
+@pytest.mark.level3
+def test_generated_segments_against_a_run_written_out_at_every_seed():
+    _seeds.every_seed(
+        test_generated_segments_against_a_run_written_out,
+        range(2000),
+        keep="_SEGMENTS_SEEDS",
+    )
 
 
 # ── Real schedules ─────────────────────────────────────────────────────────
