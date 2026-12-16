@@ -127,7 +127,7 @@ run_pytest() {
   # have no C compiler. Without these, their tests skip here instead of failing.
   (cd "$dir" && PATH="${venv}/bin:${PATH}" VIRTUAL_ENV="$venv" \
     CUDAQ_PULSE_OPTIONAL_TOOLS="pyright,mypy,matplotlib,cc" \
-    python -m pytest -p no:cacheprovider -m "$markers")
+    python tests/_run.py -m "$markers")
 }
 
 cat >"${work}/smoke_compile.py" <<'EOF'
