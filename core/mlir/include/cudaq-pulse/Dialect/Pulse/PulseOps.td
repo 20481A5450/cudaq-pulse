@@ -833,12 +833,13 @@ def MoveOp : PulseOp<"move", []> {
 def SyncOp : PulseOp<"sync", []> {
   let summary = "Synchronize multiple lines to the same time";
   let description = [{
-    Aligns the time of two or more lines: every returned line is at
+    Aligns the time of one or more lines: every returned line is at
     max(T1, ..., Tk), the latest of their times, and is of the kind of the
-    line it returns. Tones pass through unchanged: a change of a tone made
-    before a sync applies to the next pulse on the tone after it. The
-    verifier requires at least two lines and one result of the same type
-    per line.
+    line it returns. A sync of one line does nothing, and
+    pulse-simplify-control-flow removes it. Tones pass through unchanged: a
+    change of a tone made before a sync applies to the next pulse on the
+    tone after it. The verifier requires at least one line and one result
+    of the same type per line.
 
     ```mlir
     %q0 = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit

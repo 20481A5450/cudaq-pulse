@@ -2102,6 +2102,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`sync()` of one line does nothing.** A line is already in step with
+  itself, so `sync(d)`, `sync([d])` and generic code such as
+  `sync(*[get_drive_line(q) for q in qudits])` given one qudit compile and
+  emit no `pulse.sync`; before, they were a `CompilationError`. `sync()`
+  with no lines is still an error. The `pulse.sync` verifier accepts one
+  line too (`pulse-simplify-control-flow` removes such a sync) and refuses
+  only a sync of none.
+
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
   driven stretches with RK4 on the state; each Lindbladian there is now
