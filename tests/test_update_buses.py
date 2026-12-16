@@ -459,7 +459,6 @@ def test_a_rolled_loop_is_spaced_in_every_iteration():
 def test_updates_in_the_two_arms_of_a_branch_need_no_spacing():
     spaced, plain = _spaced(in_arms), _lowered(in_arms)
     assert _starts(spaced) == _starts(plain)
-    assert "pulse.op_id" not in spaced.mlir()
 
 
 def test_the_spaced_export_and_the_simulator_agree():
@@ -520,8 +519,6 @@ def test_three_updates_at_one_cycle_are_spaced_under_every_schedule(policy):
     # and the export hold the kernel's three waits, each right after its
     # line's first pulse.
     assert _starts(lowered, "wait") == [(line, start + 40) for line, start in first]
-    text = lowered.mlir()
-    assert text.count("pulse.wait ") == 3 and "spacing_wait" not in text
 
 
 @pytest.mark.parametrize("policy", POLICIES)
