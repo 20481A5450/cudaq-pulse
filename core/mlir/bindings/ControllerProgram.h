@@ -19,6 +19,10 @@
 //
 // A loop that does not repeat, and one holding a segment boundary, is walked
 // at every iteration in every way, so all three describe the same program.
+// A loop whose lines fall into groups that move by different periods, with
+// nothing in the body ordering one group against another, is walked one
+// group at a time in all three (splitOf): each group's rounds in turn, as
+// two loops one after the other.
 
 #pragma once
 
@@ -528,6 +532,19 @@ struct ControllerWalk : ControllerExpressions {
   std::vector<std::pair<int64_t, int8_t>> sampling;
   int64_t nextInstance = 0;
   llvm::DenseMap<mlir::Operation *, bool> boundaries;
+  // A loop whose lines fall into groups that move by different periods is
+  // walked one group at a time (`splitOf`): while one is walked, the ops of
+  // `groupBody` in another group are passed over.
+  struct Split {
+    // Each op of the body in a group, and its group (from 0, in the order
+    // the groups first appear); an op in none belongs to every group.
+    llvm::DenseMap<mlir::Operation *, int32_t> groupOf;
+    int32_t groups = 0;
+  };
+  llvm::DenseMap<mlir::Operation *, std::unique_ptr<Split>> splits;
+  mlir::Block *groupBody = nullptr;
+  llvm::DenseMap<mlir::Operation *, int32_t> groupOf;
+  int32_t group = 0;
   // The segment of each event, when the program has classical calls. A loop
   // holding a segment boundary is sampled at every iteration, so that the
   // walk visits the boundaries in program order; one rolled counts the
@@ -1364,6 +1381,12 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   void block(mlir::Block &body) {
+    if (&body == groupBody) [[unlikely]] {
+      for (mlir::Operation &op : body)
+        if (!groupOf.count(&op) || groupOf.lookup(&op) == group)
+          step(&op);
+      return;
+    }
     for (mlir::Operation &op : body)
       step(&op);
   }
@@ -1859,15 +1882,33 @@ struct ControllerWalk : ControllerExpressions {
       if (ids)
         for (int64_t id : ids.asArrayRef())
           sizes.push_back(carried[id].size());
-      // A sampled walk that counts segments visits each boundary; a rolled one
-      // counts those of the iterations it does not walk.
-      if (walk == Walk::Every || trips < 2 ||
-          (segments && walk == Walk::Sampled && holdsBoundary(loop)))
-        everyIteration(loop, trips);
-      else if (walk == Walk::Sampled)
-        sampled(loop, trips);
-      else
-        rolled(loop, trips);
+      auto iterations = [&] {
+        // A sampled walk that counts segments visits each boundary; a rolled
+        // one counts those of the iterations it does not walk.
+        if (walk == Walk::Every || trips < 2 ||
+            (segments && walk == Walk::Sampled && holdsBoundary(loop)))
+          everyIteration(loop, trips);
+        else if (walk == Walk::Sampled)
+          sampled(loop, trips);
+        else
+          rolled(loop, trips);
+      };
+      const Split *split = trips >= 2 ? splitOf(loop) : nullptr;
+      if (!split) {
+        iterations();
+      } else {
+        // Each group's rounds in turn, as consecutive loops are walked.
+        mlir::Block *outerBody = groupBody;
+        auto outerGroupOf = std::move(groupOf);
+        int32_t outerGroup = group;
+        groupBody = loop.getBody();
+        groupOf = split->groupOf;
+        for (group = 0; group < split->groups; ++group)
+          iterations();
+        groupBody = outerBody;
+        groupOf = std::move(outerGroupOf);
+        group = outerGroup;
+      }
       if (ids)
         lastIteration(ids, sizes);
       if (loop->hasAttr("pulse.exit_updates"))
@@ -1959,6 +2000,185 @@ struct ControllerWalk : ControllerExpressions {
       block(*loop.getBody());
     }
     iteration.pop_back();
+  }
+
+  /// Whether a value is plain data (a number, a length or a waveform),
+  /// which orders nothing.
+  static bool plainData(mlir::Type type) {
+    return type.isIntOrIndexOrFloat() ||
+           mlir::isa<pulse::DurationType, pulse::WaveformType>(type);
+  }
+
+  /// The groups of the body of `loop` (walked at depth `depth`) when they
+  /// move by different periods, else null. Two ops are in one group when a
+  /// value ties them: a line, tone or other resource both use (a sync
+  /// takes several lines), or a value one computes that the other reads (a
+  /// readout's result that a branch tests), within an iteration or carried
+  /// to the next. Plain data computed from the iteration number or from
+  /// constants ties nothing. Groups of one period are one group; a body
+  /// with one group, an op of unknown effect that uses no such value, a
+  /// segment boundary or an op without a period is not split. Each group
+  /// then runs as a loop of its own: the walks list its rounds in turn.
+  const Split *splitOf(mlir::scf::ForOp loop) {
+    auto [found, inserted] = splits.try_emplace(loop);
+    if (!inserted)
+      return found->second.get();
+    size_t depth = iteration.size();
+    mlir::Block *body = loop.getBody();
+    // The period of each timed op of the body at this loop's depth: a body
+    // whose ops all move alike is not split, without looking further.
+    auto periodAt = [&](mlir::Operation *op) -> std::optional<int64_t> {
+      llvm::ArrayRef<int64_t> periods = line_timing::periodCycles(op);
+      if (!line_timing::startCycles(op) || periods.size() <= depth)
+        return std::nullopt;
+      return periods[depth];
+    };
+    std::optional<int64_t> first;
+    bool differ = false;
+    body->walk([&](mlir::Operation *op) {
+      if (auto period = periodAt(op)) {
+        if (first && *first != *period)
+          differ = true;
+        first = first ? first : period;
+      }
+    });
+    if (!differ || holdsBoundary(loop))
+      return nullptr;
+
+    mlir::Value index = loop.getInductionVar();
+    llvm::DenseMap<void *, bool> ties;
+    // Whether `value` ties the ops that use it.
+    std::function<bool(mlir::Value)> tie = [&](mlir::Value value) -> bool {
+      if (value == index)
+        return false;
+      if (!plainData(value.getType()))
+        return true;
+      auto [at, fresh] = ties.try_emplace(value.getAsOpaquePointer(), false);
+      if (!fresh)
+        return at->second;
+      bool tied = false;
+      if (mlir::Operation *def = value.getDefiningOp()) {
+        if (loop->isProperAncestor(def))
+          for (mlir::Value operand : def->getOperands())
+            if (tie(operand)) {
+              tied = true;
+              break;
+            }
+      } else {
+        // A value carried from the round before, or an argument of a region
+        // inside the body.
+        tied = loop->isAncestor(
+            mlir::cast<mlir::BlockArgument>(value).getOwner()->getParentOp());
+      }
+      ties[value.getAsOpaquePointer()] = tied;
+      return tied;
+    };
+    // Union-find over the tying values.
+    llvm::DenseMap<void *, void *> parent;
+    std::function<void *(void *)> root = [&](void *v) -> void * {
+      auto [at, fresh] = parent.try_emplace(v, v);
+      if (at->second == v)
+        return v;
+      void *top = root(at->second);
+      parent[v] = top;
+      return top;
+    };
+    auto join = [&](void *a, void *b) {
+      a = root(a);
+      b = root(b);
+      if (a != b)
+        parent[a] = b;
+    };
+    std::vector<std::pair<mlir::Operation *, void *>> members;
+    for (mlir::Operation &op : body->without_terminator()) {
+      void *own = nullptr;
+      auto add = [&](mlir::Value value) {
+        if (!tie(value))
+          return;
+        void *v = value.getAsOpaquePointer();
+        if (own)
+          join(own, v);
+        else
+          own = root(v);
+        // Every version of a line, tone or link is one with the physical
+        // line it is on: a line and its own tone are one, whatever ops use
+        // them. Tagged apart from the values (an op is aligned).
+        if (plainData(value.getType()))
+          return;
+        mlir::Operation *physical = trace(value);
+        if (!physical && mlir::isa<pulse::ToneType>(value.getType()))
+          physical = toneRoots(value);
+        if (physical)
+          join(own, reinterpret_cast<char *>(physical) + 1);
+      };
+      op.walk([&](mlir::Operation *nested) {
+        for (mlir::Value operand : nested->getOperands())
+          add(operand);
+        for (mlir::Value result : nested->getResults())
+          add(result);
+        for (mlir::Region &region : nested->getRegions())
+          for (mlir::Block &inner : region)
+            for (mlir::BlockArgument argument : inner.getArguments())
+              add(argument);
+      });
+      if (own) {
+        members.emplace_back(&op, own);
+        continue;
+      }
+      if (op.getNumRegions() != 0 || !mlir::isMemoryEffectFree(&op))
+        return nullptr;
+    }
+    // A value carried to the next round ties the op that yields it to those
+    // that read it.
+    mlir::Operation *yield = body->getTerminator();
+    auto carriedIn = loop.getRegionIterArgs();
+    for (auto [out, in] : llvm::zip(yield->getOperands(), carriedIn))
+      if (tie(out) && tie(in))
+        join(out.getAsOpaquePointer(), in.getAsOpaquePointer());
+
+    // The groups in the order they first appear, each with its period.
+    llvm::DenseMap<void *, int32_t> number;
+    std::vector<std::optional<int64_t>> period;
+    std::vector<bool> timed;
+    auto made = std::make_unique<Split>();
+    for (auto [op, own] : members) {
+      auto [at, fresh] =
+          number.try_emplace(root(own), static_cast<int32_t>(period.size()));
+      if (fresh) {
+        period.emplace_back();
+        timed.push_back(true);
+      }
+      int32_t g = at->second;
+      made->groupOf[op] = g;
+      op->walk([&](mlir::Operation *nested) {
+        if (!line_timing::startCycles(nested))
+          return;
+        std::optional<int64_t> own = periodAt(nested);
+        if (!own || (period[g] && *period[g] != *own))
+          timed[g] = false;
+        else
+          period[g] = own;
+      });
+    }
+    // Groups of one period are walked as one, in the place of the first.
+    llvm::DenseMap<int64_t, int32_t> byPeriod;
+    std::vector<int32_t> merged(period.size());
+    for (size_t g = 0; g < period.size(); ++g) {
+      if (!timed[g] || !period[g])
+        return nullptr;
+      merged[g] =
+          byPeriod
+              .try_emplace(*period[g], static_cast<int32_t>(byPeriod.size()))
+              .first->second;
+    }
+    if (byPeriod.size() < 2)
+      return nullptr;
+    for (auto &[op, g] : made->groupOf)
+      g = merged[g];
+    made->groups = static_cast<int32_t>(byPeriod.size());
+    found = splits.find(loop);
+    found->second = std::move(made);
+    return found->second.get();
   }
 
   /// Whether `loop` holds a variable or blocking wait, which ends a segment

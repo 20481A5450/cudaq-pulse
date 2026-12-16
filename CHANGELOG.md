@@ -2102,6 +2102,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A kept loop whose lines repeat at different periods stays rolled in
+  format `/2`.** When nothing in a loop's body orders one group of its lines
+  against another (no sync, shared tone, or readout or value one reads from
+  the other) and the groups move by different periods, format `/2` writes
+  one `loop` event per group, one after the other, each with its own
+  `period_cycles`, where it wrote every round out. Format `/1` lists each
+  group's rounds in turn, as it lists two loops written one after the other,
+  so `unroll()` still gives format `/1` exactly; each line's events, times
+  and phases are the same as before. A loop of 1e8 rounds whose drive line
+  drives every 30 cycles while another line idles every 25 exported 3e8
+  events in 474-609 s; it now exports a handful at once. A loop of one
+  group, or whose groups share a period, exports as before.
+
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
   driven stretches with RK4 on the state; each Lindbladian there is now

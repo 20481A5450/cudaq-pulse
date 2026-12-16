@@ -500,6 +500,12 @@ length; for one on its own clock, or with line delays, export
     around it, the iterations since its first times its period. A first
     iteration that differs from the rest is exported before its loop; a
     loop that does not repeat is exported once per iteration, as in ``/1``.
+    A loop whose lines fall into groups that nothing in its body orders
+    against each other (no sync, shared tone, or value one group reads from
+    another), and that repeat at different periods, is one ``loop`` event
+    per group, one after the other, each with its own ``period_cycles``:
+    they overlap in time, as two loops of the kernel on other lines can.
+    ``/1`` lists each group's rounds in turn, as it lists two such loops.
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``
