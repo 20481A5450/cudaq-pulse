@@ -3162,6 +3162,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A call in a loop in an arm of a branch on another controller's readout
+  waits for the outcome on the controllers it plays on.** Under `alap`, a
+  loaded function whose calls of a definition on lines of two controllers
+  sat in loops in such an arm fell back to the `asap` schedule: the loop's
+  rounds told the branch the call's start, not where it first needs each
+  controller's line. A readout after the branch then started where the
+  outcome arrived (66) instead of at the end of the program (244). A call
+  that changes a tone and plays no pulse on it (an `rz` as a tone change
+  alone) also changed the tone before the outcome reached that tone's
+  controller; it now waits, as the same change written in place does.
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
