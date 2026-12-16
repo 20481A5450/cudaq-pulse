@@ -1,3 +1,0 @@
-tests/runtime/test_coupling.py::test_gpu_lowering_builds_the_cpu_operator
-tests/test_load_coupling_lines.py::test_a_function_scheduled_on_load_is_the_compiled_program
-tests/test_load_line_delays.py::test_a_function_scheduled_on_load_is_the_compiled_program
