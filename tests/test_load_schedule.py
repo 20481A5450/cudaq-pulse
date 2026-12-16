@@ -687,7 +687,8 @@ PLACED = {
 }
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["controller-asap-the_systems_own"])
 @pytest.mark.parametrize("own", (False, True), ids=("given", "the_systems_own"))
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("limited", LIMITED)

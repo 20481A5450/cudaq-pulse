@@ -331,7 +331,10 @@ def _kernels(trips: int) -> dict[str, Any]:
     }
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["alap-loop_in_the_arm-100-1", "alap_rcp-next_iteration-100-1", "rcp-next_iteration-100-1"]
+)
 @pytest.mark.parametrize("threshold", [1, 1000])
 @pytest.mark.parametrize("trips", [4, 100])
 @pytest.mark.parametrize("name", list(_kernels(1)))
@@ -992,7 +995,8 @@ def test_a_readout_that_outlasts_millions_of_nested_iterations_counts_them():
         )
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["False-384-16"])
 @pytest.mark.parametrize("recovery", [15, 16, 17, 100])
 @pytest.mark.parametrize("length", [384, 400, 2000])
 @pytest.mark.parametrize("nested", [False, True])

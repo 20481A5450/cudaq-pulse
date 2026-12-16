@@ -675,7 +675,8 @@ def _events(lowered):
     return sorted((e.kind, e.line, e.start_cycles, e.duration_cycles) for e in lowered.schedule)
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["40-30-one-alap"])
 @pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
 @pytest.mark.parametrize("system", ["one", "two"])
 @pytest.mark.parametrize(("outer", "inner"), [(20, 8), (40, 30), (12, 15)])

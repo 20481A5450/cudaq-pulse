@@ -1050,7 +1050,8 @@ def _outcome_of(call):
         return (type(error).__name__, str(error).split("\n")[0])
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-waveform-slew"])
 @pytest.mark.parametrize("limit", list(_COUPLING_LIMITS))
 @pytest.mark.parametrize("kernel", [_flux_length, _flux_wait], ids=["waveform", "wait"])
 @pytest.mark.parametrize("policy", POLICIES)

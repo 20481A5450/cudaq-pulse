@@ -35,8 +35,18 @@ def _factors(case):
     return (*dataclasses.astuple(case), case.blocks, refusal)
 
 
+# Cases beside the pairs, each of which catches a fault the pairs miss.
+_KEEP = {
+    "default-asap-callee-controller-timeout",
+    "default-asap-callee_float-controller-result",
+    "default-inline-callee_variable-controller-result",
+    "asap-inline-both_waits-controller-blocking",
+}
+
+
 def _params(cases):
-    return [pytest.param(c, id=c.id) for c in _pairwise.select(cases, _factors)]
+    keep = [c for c in cases if c.id in _KEEP]
+    return [pytest.param(c, id=c.id) for c in _pairwise.select(cases, _factors, keep)]
 
 
 CASES = matrix.all_cases()

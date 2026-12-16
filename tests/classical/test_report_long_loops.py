@@ -111,7 +111,8 @@ def _report(monkeypatch, lowered, listed):
     return entries
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["alap-before-64"])
 @pytest.mark.parametrize("trips", [1, 2, 7, 64])
 @pytest.mark.parametrize("name", ["before", "after", "nested", "unsynced", "waits"])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])

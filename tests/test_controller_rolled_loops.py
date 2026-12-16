@@ -846,7 +846,8 @@ def _runtime(n: int) -> dict[str, Any]:
     return {"drives": drives, "feedback": feedback, "tones": tones, "two_lines": two_lines}
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["rcp-two_lines-65-0"])
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_runtime(1)))

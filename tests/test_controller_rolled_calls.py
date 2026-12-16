@@ -496,7 +496,10 @@ def test_a_rolled_loop_branching_on_answers_has_every_iteration_s_events(name, s
     assert got == json.dumps(_every(lowered), sort_keys=True)
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["alap-timed_apart-None", "alap_rcp-nested_timed-1", "asap-nested_timed-2"]
+)
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])

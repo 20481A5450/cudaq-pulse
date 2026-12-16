@@ -164,7 +164,8 @@ def _every_iteration(monkeypatch: pytest.MonkeyPatch, lowered: Any, limits: Any)
         return list(check(lowered, limits))
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-loops_in_both-100"])
 @pytest.mark.parametrize("n", [10, 100])
 @pytest.mark.parametrize("name", list(_kernels(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap"])

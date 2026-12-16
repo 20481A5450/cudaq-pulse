@@ -547,7 +547,6 @@ def longest_program(duration: int):
     )
 
 
-@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("text", ["free", "synced", "period", "two_loops"])
 @pytest.mark.parametrize("limited", [False, True], ids=["unlimited", "longest_program"])

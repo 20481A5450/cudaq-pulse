@@ -427,7 +427,8 @@ def _both(kernel, trips, **options):
     )
 
 
-@pytest.mark.pairwise
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-read-1000"])
 @pytest.mark.parametrize("trips", (1, 2, 3, 5, 1000))
 @pytest.mark.parametrize("shape", APART)
 @pytest.mark.parametrize("policy", CARRIED_POLICIES)
