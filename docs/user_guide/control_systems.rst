@@ -93,6 +93,11 @@ limit is in its own clock cycles.
      - 0.0
      - The longest delay, below one grid step, each line can add to its
        output, a time or a number of ns; 0 is none.
+   * - ``fine_delay_step_ns``
+     - 0.0
+     - The step that fine delay comes in, a time or a number of ns: each
+       line's fine delay is the whole number of steps nearest the rest of
+       its delay; 0 is any delay up to ``max_fine_delay_ns``.
    * - ``alignment_tolerance_cycles``
      - 0
      - How far its pulses may land from where they are meant to be on
@@ -889,6 +894,18 @@ kernel written for those qudits has::
     control_system = pulse.ControlSystem(controllers=[box])
     # The drive line of qudit 0 moves 2 ns (4 cycles of a 2 GHz program
     # clock) and plays with fine_delay_ns = 0.3.
+
+A readout line's ``acquire_offset_ns`` is the time its probe's signal
+takes from the line's output to the input that acquires it, a time or a
+number of ns. An acquisition (``pulse.acquire``) on the line opens that
+much later than its offset puts it, rounded up to whole program cycles:
+``ScheduledKernel.detail()`` gives each ``Acquisition`` its
+``window_start_cycles`` so, and a shot lasts until the last window so
+placed ends. ``ReadoutLine(0, delay_ns=41.0, acquire_offset_ns=280.0)``
+opens each window 280 ns after its offset. The export does not carry it, so
+a backend reads it from ``detail()`` or from the line; the waits of
+measured branches on an acquisition do not count it yet. Neither it nor
+``fine_delay_step_ns`` is written to a system file.
 
 In a system file a delayed line is ``{"qudit": 0, "delay_ns": 2.3}`` and an
 undelayed one its carrier index. Compiling a kernel again with only other

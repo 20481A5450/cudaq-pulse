@@ -125,9 +125,10 @@ class System:
     that all its lines use at once, comes in a later release, as does any
     check of what one ``Memory`` holds for several lines beyond the
     controller's ``waveform_memory_samples``; a ``Memory`` used by outputs
-    of two sequencers is refused until then. A ``pulse.Controller`` has no
-    field for the time from a readout's probe to its acquisition, so the
-    round trip is shown by ``explain()`` and not lowered.
+    of two sequencers is refused until then. A readout's round trip, its
+    probe line and its return line, is the ``ReadoutLine``'s
+    ``acquire_offset_ns``: on a line shared by several elements, the
+    longest of theirs.
 
     The clock rules are checked when the system is made, and an error names
     the part: a sequencer's clock must be a whole multiple of its
@@ -672,15 +673,32 @@ class System:
                 if lines[0].kind == "drive":
                     drive_lines.append(self._lowered(DriveLine, lines, o, step_ns, fine_max, limit))
                 else:
+                    # The acquisition opens a round trip after the probe
+                    # leaves; on a shared line, the longest of its elements'.
+                    trips = {k: probe_ns[k] + back_ns[k] for k in (x.element for x in lines)}
+                    trip = max(trips.values())
                     readout_lines.append(
-                        self._lowered(ReadoutLine, lines, o, step_ns, fine_max, limit, probe_ns)
+                        self._lowered(
+                            ReadoutLine,
+                            lines,
+                            o,
+                            step_ns,
+                            fine_max,
+                            limit,
+                            probe_ns,
+                            acquire_offset_ns=trip,
+                        )
                     )
                     for line in lines:
                         explained.append(
-                            f"    round trip of element {line.element}: "
-                            f"{trip_text[line.element]}; a Controller has no field for the "
-                            "time from probe to acquisition, so it is not lowered"
+                            f"    round trip of element {line.element}: {trip_text[line.element]}"
                         )
+                    longest = (
+                        ""
+                        if len(trips) == 1
+                        else f", the longest round trip of elements {', '.join(map(str, trips))}"
+                    )
+                    explained.append(f"    acquire offset {_ns(trip)}{longest}")
             kw["drive_lines"] = drive_lines
             kw["readout_lines"] = readout_lines
 
@@ -758,6 +776,7 @@ class System:
         fine_max: float,
         limit: Output | None,
         measured: Mapping[int, float] | None = None,
+        **extra: Any,
     ) -> Any:
         given = [line.delay_ns if measured is None else measured[line.element] for line in lines]
         if max(given) - min(given) > _TOLERANCE * max(1.0, max(given)):
@@ -779,9 +798,12 @@ class System:
         split = self._split(what, delay, output, step_ns, fine_max, limit)
         self._explained.append(f"  {what}: delay {_ns(delay)} <- {stages}{split}")
         if len(elements) == 1:
-            return cls(elements[0], delay_ns=delay)
+            return cls(elements[0], delay_ns=delay, **extra)
         return cls(
-            elements, delay_ns=delay, max_concurrent_tones=min(len(elements), output.tones.count)
+            elements,
+            delay_ns=delay,
+            max_concurrent_tones=min(len(elements), output.tones.count),
+            **extra,
         )
 
     def _split(

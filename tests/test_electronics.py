@@ -401,8 +401,8 @@ def test_every_derived_number_says_where_it_comes_from():
         "  drive line of element 0: delay 20 ns <- Attenuator 0 + Cable 20 = 3 timesteps of "
         "6.66667 ns",
         "  probe line of elements 0, 1, 2: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns",
-        "    round trip of element 1: 32 ns = probe 16 ns derived + return 16 ns derived; a "
-        "Controller has no field for the time from probe to acquisition, so it is not lowered",
+        "    round trip of element 1: 32 ns = probe 16 ns derived + return 16 ns derived",
+        "    acquire offset 32 ns, the longest round trip of elements 0, 1, 2",
         "  feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)",
         "  waveform memory shared, 1048576 samples <- tile.memory used by tile.a, tile.b",
         "reference clock 0.1 GHz <- lab_clock, shared by every sequencer",
@@ -429,7 +429,7 @@ def test_the_system_lowers_to_todays_controllers():
     assert core.max_fine_delay_ns == 0
     assert (qa.clock_ghz, qa.sample_rate_ghz, qa.cycles_per_timestep) == (0.5, 2.0, 4)
     assert tuple(qa.readout_lines) == (
-        ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3),
+        ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, acquire_offset_ns=32.0),
     )
     assert tile.waveform_memory == "shared" and tile.max_frequencies_per_line == 4
     assert tuple(tile.drive_lines) == (DriveLine(1, delay_ns=10.0), DriveLine(2, delay_ns=10.0))
@@ -696,7 +696,8 @@ def test_a_readout_line_takes_its_delay_from_the_probe_and_its_feedback_from_the
         lines=[Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)],
     )
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0),)
+    # The acquisition opens the round trip after the probe leaves.
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, acquire_offset_ns=64.0),)
     assert unit.feedback_latency_cycles == 120  # 40 + 60 + 140 ns at 0.5 GHz
     assert (
         "round trip of element 0: 64 ns = probe 24 ns derived + return 40 ns derived"
@@ -716,7 +717,7 @@ def test_a_measured_round_trip_is_a_lower_bound_and_its_gap_goes_to_the_return()
         System(parts={"qa": qa}, lines=lines, measured={q0.readout: 60.0})
     system = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 84.0})
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0),)
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, acquire_offset_ns=84.0),)
     assert unit.feedback_latency_cycles == 130  # a 60 ns return
     assert (
         "probe 24 ns derived + return 60 ns of the measured round trip 84 ns, 20 ns above "
@@ -733,7 +734,7 @@ def test_a_measured_probe_half_sets_the_probe_and_the_round_trip_the_return():
         parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 32.0, q0.readout: 84.0}
     )
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=32.0),)
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=32.0, acquire_offset_ns=84.0),)
     assert unit.feedback_latency_cycles == 126  # a 52 ns return
     text = system.explain()
     assert "probe line of element 0: delay 32 ns <- measured (its stages derive 24 ns)" in text

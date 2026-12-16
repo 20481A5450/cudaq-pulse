@@ -29,15 +29,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   sample rate, timestep, shortest pulse, memory, tones per line, line
   delays split between the timestep grid and fine delay, feedback latency
   and per-wire peer latency) and `explain()` says where each number comes
-  from. A measured wire latency or readout round trip below what the parts
-  add up to is an error naming the wire or the element; one above it is
-  used and the gap reported. The clock rules (a sequencer's clock a whole
+  from. A measured wire latency, readout round trip or probe half
+  (`QuantumElement(k).readout.probe`) below what the parts add up to is an
+  error naming the wire or the element; one above it is used and the gap
+  reported. A readout's round trip becomes its line's `acquire_offset_ns`. The clock rules (a sequencer's clock a whole
   multiple of its reference, a DAC's rate a ratio of small whole numbers to
   its sequencer's clock) are checked when the system is made. Lines that
   share a tone bank are each held to the bank's count; the bank-wide check
   of the tones they use at once comes in a later release. `pulse.electronics`
   loads on first use. Guide: "Compose Control Hardware from Parts"; example:
   `examples/35_compose_control_hardware.py`.
+- **`Controller.fine_delay_step_ns` and `ReadoutLine.acquire_offset_ns`.**
+  A controller whose fine delay comes in steps states the step, and each
+  line's fine delay is the whole number of steps nearest the rest of its
+  delay. A readout line states how much later than its offset an
+  acquisition of its probe opens (the probe's round trip to the input);
+  `ScheduledKernel.detail()` places each acquisition by it and a shot lasts
+  until the last window so placed ends. Both default to 0, today's
+  behaviour, and neither is in the export or the system file.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned

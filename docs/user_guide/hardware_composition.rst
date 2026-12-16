@@ -49,7 +49,9 @@ plays a line, with these fields.
    * - ``drive_lines`` and ``readout_lines``
      - A ``DriveLine`` for each output that drives and a ``ReadoutLine``
        for each output that probes, whose ``delay_ns`` is the sum of the
-       line's stages.
+       line's stages. A ``ReadoutLine``'s ``acquire_offset_ns`` is its
+       readout's round trip, the probe line and the return line: on a line
+       shared by several elements, the longest of theirs.
    * - ``max_fine_delay_ns`` and ``fine_delay_step_ns``
      - The range and the step of its outputs' ``FineDelay`` parts (0
        without one).
@@ -248,7 +250,8 @@ Where each number comes from
    qa.sequencer -> controllers[1] at 0.5 GHz
      ...
      probe line of element 0: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns
-       round trip of element 0: 32 ns = probe 16 ns derived + return 16 ns derived; ...
+       round trip of element 0: 32 ns = probe 16 ns derived + return 16 ns derived
+       acquire offset 32 ns
      feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)
      wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 330 ns, 14 ns above the
      316 ns derived (return line 16 + ADC 60 + discriminator 140 + link 100); using 330 ns =
@@ -317,9 +320,11 @@ measured and which derived:
 .. code-block:: text
 
    round trip of element 0: 40 ns = probe 18 ns measured, 2 ns above the 16 ns derived
-   + return 22 ns of the measured round trip 40 ns, 6 ns above the 16 ns derived A ``pulse.Controller`` has no field
-for the time from a readout's probe to its acquisition, so the round trip
-is shown by ``explain()`` and not lowered.
+   + return 22 ns of the measured round trip 40 ns, 6 ns above the 16 ns derived
+
+The round trip, measured or derived, is the ``ReadoutLine``'s
+``acquire_offset_ns``: each acquisition of the line's probes opens that
+much later than its offset, and ``ScheduledKernel.detail()`` places it so.
 
 Latencies drift: ``system.with_measured({wire: ns})`` is the same system
 derived again with these values merged into its own. Re-measuring them as

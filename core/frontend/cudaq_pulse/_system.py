@@ -110,6 +110,8 @@ _REACHING: set[type] = set()
 # The classes of lines that state the instructions they hold or the readout
 # lines they take feedback from (_line_programs).
 _PROGRAMMED: set[type] = set()
+# The classes of readout lines that state an acquire offset (_acquire_offsets).
+_ACQUIRE_OFFSET: set[type] = set()
 # Those limits, the keywords a line and its controller state them by.
 _LINE_LIMITS = ("max_slew_per_ns", "max_frequency_offset_hz")
 
@@ -261,6 +263,7 @@ class _Line(tuple[Any, ...]):
             reaches_moving: bool = False,
             max_instructions: int | None = None,
             feedback_from: Iterable[str | int] | None = None,
+            acquire_offset_ns: float | Time = 0.0,
         ) -> Self: ...
 
     else:
@@ -378,6 +381,24 @@ class _Line(tuple[Any, ...]):
             **extras,
         ):
             if extras:
+                if "acquire_offset_ns" in extras:
+                    # How much later than its offset an acquisition opens: a
+                    # class of its own (_acquire_offsets), made around the
+                    # line the other keywords give.
+                    from ._acquire_offsets import offset_line
+
+                    offset = extras.pop("acquire_offset_ns")
+                    inner = cls(
+                        qudits,
+                        delay_ns,
+                        max_concurrent_tones=max_concurrent_tones,
+                        broadcast=broadcast,
+                        frequency_hz=frequency_hz,
+                        max_slew_per_ns=max_slew_per_ns,
+                        max_frequency_offset_hz=max_frequency_offset_hz,
+                        **extras,
+                    )
+                    return offset_line(inner, offset)  # type: ignore[no-any-return]
                 if "max_instructions" in extras or "feedback_from" in extras:
                     # The instructions it holds and the readout lines it takes
                     # feedback from: a class of its own (_line_programs), made
@@ -598,10 +619,23 @@ class ReadoutLine(_Line):
     readout tones at once (1 by default, at most the qudits it reaches).
     ``name=`` names it, as a ``DriveLine``'s: ``get_readout_line(q,
     line="feed")``; ``transition=`` says which levels its probe
-    distinguishes."""
+    distinguishes. ``acquire_offset_ns=`` is how much later than its offset
+    an acquisition of its probe opens (``pulse.acquire``): the time the
+    probe's signal takes from the line's output to the input that acquires
+    it. ``ScheduledKernel.detail()`` places each acquisition by it, rounded
+    up to whole program cycles, and a shot lasts until the last window so
+    placed ends; it is not in the export or the system file, and the waits
+    of measured branches on an acquisition do not count it yet. 0 by
+    default: the window opens at its offset."""
 
     __slots__ = ()
     _role = "readout"
+
+    @property
+    def acquire_offset_ns(self) -> float:
+        """How much later than its offset an acquisition of its probe
+        opens, in ns; 0 on a line that states none."""
+        return 0.0
 
 
 @_dataclass_when_used(frozen=True)

@@ -134,6 +134,15 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     _native_frequencies(program, lowered.quantum_system)
     events: list[Pulse | Wait | ToneChange] = []
     acquisitions: list[Acquisition] = []
+    # Where a readout line states an acquire offset, its windows open that
+    # much later (_acquire_offsets).
+    late = None
+    from . import _system
+
+    if _system._ACQUIRE_OFFSET:
+        from ._acquire_offsets import offset_cycles
+
+        late = offset_cycles(lowered)
     for event in program["events"]:
         kind = event["kind"]
         conditions = tuple(event.get("conditions") or ())
@@ -181,6 +190,10 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
             conditions,
         )
         events.append(pulse)
+        opened = 0
+        if late is not None and event.get("acquisitions"):
+            name = program["lines"][pulse.line].get("name")
+            opened = late.get((pulse.qudit, name), late.get((pulse.qudit, None), 0))
         for found in event.get("acquisitions", ()):
             offset = found["offset_cycles"]
             acquisitions.append(
@@ -188,7 +201,7 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                     pulse,
                     found["index"],
                     offset,
-                    pulse.start_cycles + offset,
+                    pulse.start_cycles + offset + opened,
                     found["window_cycles"],
                     found["weights"],
                     tuple(tuple(row) for row in found["levels"]),

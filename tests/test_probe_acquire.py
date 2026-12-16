@@ -507,3 +507,57 @@ def test_every_condition_of_a_probe_program_names_its_measurements():
     conditions = [e.conditions[0] for e in detail.events if getattr(e, "kind", None) == "drive"]
     assert [c["measurements"] for c in conditions] == [[0], [window.index]]
     assert window.index == 1
+
+
+def test_a_readout_lines_acquire_offset_opens_its_windows_later():
+    """``ReadoutLine(..., acquire_offset_ns=...)``: the time the probe's
+    signal takes to the input that acquires it. ``detail()`` opens each
+    window that much later, rounded up to whole program cycles, and a shot
+    lasts to the window so placed; the export and the system file do not
+    carry it."""
+    import pickle
+
+    from cudaq_pulse.controller import DriveLine, ReadoutLine
+
+    line = ReadoutLine(0, delay_ns=4.0, acquire_offset_ns=30 * pulse.ns)
+    assert line.acquire_offset_ns == 30.0 and line.delay_ns == 4.0
+    assert ReadoutLine(0).acquire_offset_ns == 0.0
+    assert ReadoutLine(0, acquire_offset_ns=0.0) == ReadoutLine(0)
+    assert repr(line) == "ReadoutLine(0, delay_ns=4.0, acquire_offset_ns=30.0)"
+    assert line == ReadoutLine(0, delay_ns=4.0, acquire_offset_ns=30.0)
+    assert line != ReadoutLine(0, delay_ns=4.0, acquire_offset_ns=31.0)
+    assert line != ReadoutLine(0, delay_ns=4.0)
+    assert hash(line) == hash(ReadoutLine(0, delay_ns=4.0, acquire_offset_ns=30.0))
+    assert pickle.loads(pickle.dumps(line)) == line
+    assert line._undelayed() == ReadoutLine(0, acquire_offset_ns=30.0)
+    assert line._data() == ReadoutLine(0, delay_ns=4.0)._data()
+    named = ReadoutLine(0, name="feed", max_instructions=64, acquire_offset_ns=30.0)
+    assert (named.name, named.max_instructions, named.acquire_offset_ns) == ("feed", 64, 30.0)
+    assert pickle.loads(pickle.dumps(named)) == named
+    with pytest.raises(pulse.InvalidValueError, match="DriveLine states no acquire_offset_ns"):
+        DriveLine(0, acquire_offset_ns=10.0)
+    for bad in (-1.0, float("inf"), float("nan")):
+        with pytest.raises(pulse.InvalidValueError, match="finite time, 0 or more"):
+            ReadoutLine(0, acquire_offset_ns=bad)
+    with pytest.raises(pulse.InvalidTypeError, match="a time or a number of ns"):
+        ReadoutLine(0, acquire_offset_ns="30")
+
+    def offset_system(ns):
+        ctrl = Controller(drive_lines=[0], readout_lines=[ReadoutLine(0, acquire_offset_ns=ns)])
+        return pulse.quantum_system(
+            name="acquire",
+            qudits={0: PhysicalQudit(0, 4.6e9, 40.0, 20.0, anharmonicity_hz=-2e8)},
+            control_system=ControlSystem(controllers=[ctrl]),
+        )
+
+    clock = system().clock_ghz
+    text = acquired(20, tail=2)  # the window ends at 28, the line at 18
+    late = offset_system(10.5 / clock)  # 10.5 cycles: opens 11 cycles late
+    program = load(text, late)
+    (window,) = program.detail().acquisitions
+    assert (window.offset_cycles, window.window_start_cycles) == (20, 31)
+    assert float(program.shot_duration()) == pytest.approx(39 / clock)
+    (plain,) = load(text).detail().acquisitions
+    assert plain.window_start_cycles == 20
+    # Not in the system file: it reads back without the offset.
+    assert "acquire_offset_ns" not in str(late.control_system.controllers[0].as_dict())
