@@ -2143,9 +2143,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   itself, so `sync(d)`, `sync([d])` and generic code such as
   `sync(*[get_drive_line(q) for q in qudits])` given one qudit compile and
   emit no `pulse.sync`; before, they were a `CompilationError`. `sync()`
-  with no lines is still an error. The `pulse.sync` verifier accepts one
-  line too (`pulse-simplify-control-flow` removes such a sync) and refuses
-  only a sync of none.
+  with no lines is still an error, and so is a line passed twice
+  (`sync(d, d)`). The `pulse.sync` verifier accepts one line too and
+  refuses only a sync of none; MLIR read from text (`pulse.load`,
+  calibration definitions of a system file) has each one-line sync erased
+  as it is read, so it schedules and exports as the kernel does, with no
+  sync record.
 
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
