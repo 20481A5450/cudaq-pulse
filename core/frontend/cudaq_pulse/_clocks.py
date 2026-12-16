@@ -392,6 +392,14 @@ def made_for(sample_rate_ghz: Any, program_ghz: float) -> tuple[int, int]:
     return rate.numerator, rate.denominator
 
 
+def _nearest_step(rest: float, step: float, most: float) -> float:
+    """The whole number of *step* ns nearest *rest*, at most *most*."""
+    steps = math.floor(rest / step + 0.5 + _TOLERANCE)
+    if steps * step > most + _TOLERANCE:
+        steps = math.floor(most / step + _TOLERANCE)
+    return steps * step
+
+
 def line_delays(
     delays: Mapping[tuple[str, int], float],
     limits: Controller | None,
@@ -407,6 +415,7 @@ def line_delays(
     *controllers*, each line's limits are those of the one *owners*
     ((role, qudit) -> index) names."""
     fine_max = 0.0 if limits is None else limits.max_fine_delay_ns
+    fine_step = 0.0 if limits is None else limits.fine_delay_step_ns
     tolerance = 0.0 if limits is None else limits.alignment_tolerance_cycles
     shifts: dict[tuple[str, int], int] = {}
     fine: dict[tuple[str, int], float] = {}
@@ -415,6 +424,7 @@ def line_delays(
             owner = owners.get((role, qudit))
             own = None if owner is None else controllers[owner]
             fine_max = 0.0 if own is None else own.max_fine_delay_ns
+            fine_step = 0.0 if own is None else own.fine_delay_step_ns
             tolerance = 0.0 if own is None else own.alignment_tolerance_cycles
         controller = None if plan is None else plan.controller_of(role, qudit)
         grid = 1 if controller is None else controller.grid
@@ -448,6 +458,10 @@ def line_delays(
                 f"the {role} line of qudit {qudit} is delayed {ns:g} ns (its delay_ns), more "
                 f"than a program lasts: at most 2**60 cycles, {2**60 / program_ghz:.3g} ns"
             )
+        if fine_max > 0 and fine_step and rest:
+            # The fine delay comes in steps: the nearest it can add, within
+            # half a step of the rest.
+            rest = _nearest_step(rest, fine_step, fine_max)
         fine[(role, qudit)] = rest if fine_max > 0 else 0.0
         if whole:
             shifts[(role, qudit)] = whole * grid

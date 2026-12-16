@@ -113,7 +113,8 @@ class System:
     * a ``DriveLine`` for each output that drives and a ``ReadoutLine`` for
       each output that probes, whose delay is the sum of the line's stages,
       on the timestep grid in whole timesteps and the rest in the output's
-      ``FineDelay``, whose range is ``max_fine_delay_ns``;
+      ``FineDelay``, whose range is ``max_fine_delay_ns`` and whose step
+      is ``fine_delay_step_ns``;
     * its feedback latency, the return line, the ADC's pipeline and the
       discriminator's latency, and the latency to each controller its wires
       reach.
@@ -620,10 +621,27 @@ class System:
             step_ns = step / seq.clock_ghz
             fines = [o.fine_delay for o in outs if o.fine_delay is not None]
             fine_max = min((f.range_ns for f in fines), default=0.0)
+            limit = next(
+                (o for o in outs if o.fine_delay is not None and o.fine_delay.range_ns == fine_max),
+                None,
+            )
             if fines:
                 kw["max_fine_delay_ns"] = fine_max
+                steps = {f.step_ns for f in fines}
+                if len(steps) > 1:
+                    raise InvalidValueError(
+                        f"{name}: its outputs' fine delays come in different steps ("
+                        + ", ".join(
+                            f"{self._named(o.fine_delay)} {_ns(o.fine_delay.step_ns)}"
+                            for o in outs
+                            if o.fine_delay is not None
+                        )
+                        + "); a controller states one step (fine_delay_step_ns): give the "
+                        "outputs of one sequencer one step"
+                    )
+                kw["fine_delay_step_ns"] = fines[0].step_ns
                 explained.append(
-                    f"  fine delay up to {_ns(fine_max)} <- "
+                    f"  fine delay up to {_ns(fine_max)} in steps of {_ns(fines[0].step_ns)} <- "
                     + ", ".join(
                         f"{self._named(o.fine_delay)} ({_ns(o.fine_delay.range_ns)})"
                         for o in outs
@@ -635,14 +653,10 @@ class System:
             for o in outs:
                 lines = by_output[id(o)]
                 if lines[0].kind == "drive":
-                    drive_lines.append(
-                        self._lowered(DriveLine, lines, o, step_ns, fine_max, bool(fines))
-                    )
+                    drive_lines.append(self._lowered(DriveLine, lines, o, step_ns, fine_max, limit))
                 else:
                     readout_lines.append(
-                        self._lowered(
-                            ReadoutLine, lines, o, step_ns, fine_max, bool(fines), probe_ns
-                        )
+                        self._lowered(ReadoutLine, lines, o, step_ns, fine_max, limit, probe_ns)
                     )
                     for line in lines:
                         explained.append(
@@ -652,8 +666,6 @@ class System:
                         )
             kw["drive_lines"] = drive_lines
             kw["readout_lines"] = readout_lines
-            for i in ins:
-                self._check_return(by_input[id(i)])
 
             if ins:
                 slowest = max(ins, key=lambda i: local(i)[0])
@@ -720,16 +732,6 @@ class System:
             reference_clock_ghz=reference.ghz if isinstance(reference, Reference) else None,
         )
 
-    def _check_return(self, lines: list[Line]) -> None:
-        delays = {line.delay_ns for line in lines}
-        if len(delays) > 1:
-            raise InvalidValueError(
-                f"{self._named(lines[0].hardware)} is reached from elements "
-                f"{', '.join(str(line.element) for line in lines)} over return lines of "
-                f"different delays ({', '.join(_ns(line.delay_ns) for line in lines)}); one "
-                "line has one delay"
-            )
-
     def _lowered(
         self,
         cls: Any,
@@ -737,11 +739,11 @@ class System:
         output: Output,
         step_ns: float,
         fine_max: float,
-        has_fine: bool,
+        limit: Output | None,
         measured: Mapping[int, float] | None = None,
     ) -> Any:
         given = [line.delay_ns if measured is None else measured[line.element] for line in lines]
-        if len(set(given)) > 1:
+        if max(given) - min(given) > _TOLERANCE * max(1.0, max(given)):
             raise InvalidValueError(
                 f"{self._named(output)} reaches elements "
                 f"{', '.join(str(line.element) for line in lines)} over {lines[0].kind} lines of "
@@ -757,7 +759,7 @@ class System:
         stages = " + ".join(_stage_text(s) for s in lines[0].stages) or "no stages"
         if delay != lines[0].delay_ns:
             stages = f"measured (its stages derive {_ns(lines[0].delay_ns)})"
-        split = self._split(what, delay, output, step_ns, fine_max, has_fine)
+        split = self._split(what, delay, output, step_ns, fine_max, limit)
         self._explained.append(f"  {what}: delay {_ns(delay)} <- {stages}{split}")
         if len(elements) == 1:
             return cls(elements[0], delay_ns=delay)
@@ -772,10 +774,12 @@ class System:
         output: Output,
         step_ns: float,
         fine_max: float,
-        has_fine: bool,
+        limit: Output | None,
     ) -> str:
         """How a line's delay goes on the timestep grid and into fine delay,
-        as text; an ``InvalidValueError`` for a delay neither can reach."""
+        as text; an ``InvalidValueError`` for a delay neither can reach.
+        *limit* is the output of the sequencer whose ``FineDelay`` has the
+        shortest range, *fine_max* (``None``: no output has one)."""
         if not delay:
             return ""
         whole = math.floor(delay / step_ns + _TOLERANCE)
@@ -785,37 +789,43 @@ class System:
         low, high = whole * step_ns, (whole + 1) * step_ns
         on_grid = f"{whole} timesteps of {_ns(step_ns)}"
         fine = output.fine_delay
-        if fine is None:
-            if has_fine:
+        if fine is None or limit is None:
+            if limit is not None:
                 raise InvalidValueError(
                     f"the {what} is delayed {_ns(delay)}, {_ns(rest)} past {on_grid}, and "
-                    f"{self._named(output)} has no FineDelay while another output of its "
+                    f"{self._named(output)} has no FineDelay while {self._named(limit)} of its "
                     "sequencer has one: a controller adds fine delay to all its lines or none; "
                     f"give it a FineDelay, or calibrate the delay to {low:g} or {high:g} ns"
                 )
+            nearest = low if rest <= step_ns / 2 else high
             return (
                 f" = {on_grid} + {_ns(rest)} off the grid, with no fine delay: the compiler "
-                "keeps it within the alignment tolerance or refuses it"
+                f"rounds it to the nearest timestep, {nearest:g} ns, within the controller's "
+                "alignment tolerance, or refuses it"
             )
         if rest > fine_max + _TOLERANCE * max(1.0, fine_max):
             raise InvalidValueError(
                 f"the {what} is delayed {_ns(delay)}, {_ns(rest)} past {on_grid}, more than "
-                f"the {_ns(fine_max)} of fine delay its controller adds "
-                f"({self._named(fine)}); calibrate the delay to {low:g} or {high:g} ns, or "
-                "give its outputs a FineDelay of a longer range"
+                f"the {_ns(fine_max)} of fine delay its controller adds (the range of "
+                f"{self._named(limit.fine_delay)}, the shortest of its sequencer's); calibrate "
+                f"the delay to {low:g} or {high:g} ns, or give its outputs a FineDelay of a "
+                "longer range"
             )
-        steps = rest / fine.step_ns
-        if abs(steps - round(steps)) > 1e-6 * max(1.0, steps):
-            below = low + math.floor(steps) * fine.step_ns
-            above = below + fine.step_ns
-            if above - low > fine_max + _TOLERANCE * max(1.0, fine_max):
-                above = high
-            raise InvalidValueError(
-                f"the {what} is delayed {_ns(delay)}, {_ns(rest)} past {on_grid}, which "
-                f"{self._named(fine)} cannot add in steps of {_ns(fine.step_ns)}; calibrate "
-                f"the delay to {below:g} or {above:g} ns"
-            )
-        return f" = {on_grid} + {_ns(rest)} fine delay ({self._named(fine)})"
+        added = _nearest_step(rest, fine.step_ns, fine_max)
+        text = f" = {on_grid} + {_ns(added)} fine delay ({self._named(fine)})"
+        residual = rest - added
+        if abs(residual) > _TOLERANCE * max(1.0, rest):
+            text += f", {_ns(residual)} from the delay at its nearest step of {_ns(fine.step_ns)}"
+        return text
+
+
+def _nearest_step(rest: float, step: float, most: float) -> float:
+    """The whole number of *step* ns nearest *rest*, at most *most*: what a
+    fine delay in steps adds, as the compiler rounds it."""
+    steps = math.floor(rest / step + 0.5 + _TOLERANCE)
+    if steps * step > most + _TOLERANCE:
+        steps = math.floor(most / step + _TOLERANCE)
+    return steps * step
 
 
 _PORT = {"drive": "drive", "probe": "readout"}

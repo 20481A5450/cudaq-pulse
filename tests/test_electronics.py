@@ -808,24 +808,140 @@ def _fine(delay_ns, fine=None):
 def test_a_line_delay_goes_on_the_grid_and_the_rest_into_fine_delay():
     system = _fine(21.5, FineDelay(0.5, 4.0))
     (made,) = system.control_system.controllers
-    assert made.max_fine_delay_ns == 4.0
+    assert (made.max_fine_delay_ns, made.fine_delay_step_ns) == (4.0, 0.5)
     assert (
         "  drive line of element 0: delay 21.5 ns <- Cable 21.5 = 3 timesteps of 6.66667 ns + "
         "1.5 ns fine delay (out.fine_delay)" in system.explain().splitlines()
     )
 
 
-def test_a_delay_the_fine_delay_cannot_reach_names_the_nearest_that_fit():
+def test_a_fine_delay_takes_its_nearest_step_and_refuses_only_past_its_range():
+    text = _fine(21.7, FineDelay(0.5, 4.0)).explain()
+    assert (
+        "delay 21.7 ns <- Cable 21.7 = 3 timesteps of 6.66667 ns + 1.5 ns fine delay "
+        "(out.fine_delay), 0.2 ns from the delay at its nearest step of 0.5 ns" in text
+    )
+    # A step that is no round number of ns: 14.2 ns is 2 timesteps and 0.866667
+    # ns, 2 steps of 1/2.4 ns.
+    assert "+ 0.833333 ns fine delay" in _fine(14.2, FineDelay(1 / 2.4, 6.0)).explain()
     with pytest.raises(
         pulse.InvalidValueError,
-        match=r"delayed 21\.7 ns, 1\.7 ns past 3 timesteps of 6\.66667 ns, which out\.fine_delay "
-        r"cannot add in steps of 0\.5 ns; calibrate the delay to 21\.5 or 22 ns",
-    ):
-        _fine(21.7, FineDelay(0.5, 4.0))
-    with pytest.raises(
-        pulse.InvalidValueError, match=r"1\.5 ns past 3 timesteps .* more than the 1 ns of fine"
+        match=r"1\.5 ns past 3 timesteps .* more than the 1 ns of fine delay its controller adds "
+        r"\(the range of out\.fine_delay, the shortest of its sequencer's\)",
     ):
         _fine(21.5, FineDelay(0.5, 1.0))
+
+
+def test_the_shortest_fine_range_of_a_sequencer_is_its_controllers_and_named():
+    sequencer = Sequencer(0.3)
+    dac = (DAC(2.4, grid_samples=16),)
+    wide = Output(sequencer, dac, Tones(2), Memory(64), FineDelay(0.5, 4.0))
+    narrow = Output(sequencer, dac, Tones(2), Memory(64), FineDelay(0.5, 1.0))
+    lines = [Line(narrow, QuantumElement(1).drive)]
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"more than the 1 ns of fine delay its controller adds \(the range of "
+        r"narrow\.fine_delay, the shortest of its sequencer's\)",
+    ):
+        System(
+            parts={"wide": wide, "narrow": narrow},
+            lines=[Line(wide, Cable(21.5), QuantumElement(0).drive), *lines],
+        )
+    system = System(
+        parts={"wide": wide, "narrow": narrow},
+        lines=[Line(wide, Cable(20.5), QuantumElement(0).drive), *lines],
+    )
+    assert system.control_system.controllers[0].max_fine_delay_ns == 1.0
+
+
+def test_a_controller_adds_fine_delay_to_all_its_lines_or_none():
+    sequencer = Sequencer(0.3)
+    dac = (DAC(2.4, grid_samples=16),)
+    tuned = Output(sequencer, dac, Tones(2), Memory(64), FineDelay(0.5, 4.0))
+    plain = Output(sequencer, dac, Tones(2), Memory(64))
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"plain has no FineDelay while tuned of its sequencer has one: a controller adds "
+        "fine delay to all its lines or none",
+    ):
+        System(
+            parts={"tuned": tuned, "plain": plain},
+            lines=[
+                Line(tuned, QuantumElement(0).drive),
+                Line(plain, Cable(21.5), QuantumElement(1).drive),
+            ],
+        )
+    # On the grid, an output without one is fine beside it.
+    System(
+        parts={"tuned": tuned, "plain": plain},
+        lines=[
+            Line(tuned, QuantumElement(0).drive),
+            Line(plain, Cable(20.0), QuantumElement(1).drive),
+        ],
+    )
+
+
+def test_a_probe_line_takes_fine_delay_too():
+    sequencer = Sequencer(0.5)
+    tones = Tones(2)
+    probe = Output(sequencer, (DAC(2.0),), tones, Memory(64), FineDelay(0.25, 1.5))
+    read = Input(sequencer, ADC(2.0), Discriminator(10.0), tones)
+    q0 = QuantumElement(0)
+    system = System(
+        parts={"probe": probe, "read": read},
+        lines=[Line(probe, Cable(5.25), q0.readout), Line(q0.readout, read)],
+    )
+    (made,) = system.control_system.controllers
+    assert (made.readout_lines[0].delay_ns, made.max_fine_delay_ns) == (5.25, 1.5)
+    assert "probe line of element 0: delay 5.25 ns <- Cable 5.25 = 2 timesteps of 2 ns + " in (
+        system.explain()
+    )
+
+
+def test_delays_that_differ_by_rounding_alone_are_one_delay():
+    out = Output(Sequencer(1.0), (DAC(1.0),), Tones(2), Memory(64))
+    system = System(
+        parts={"out": out},
+        lines=[
+            Line(out, Cable(0.1), Cable(0.2), QuantumElement(0).drive),
+            Line(out, Cable(0.3), QuantumElement(1).drive),
+        ],
+    )
+    assert len(system.control_system.controllers[0].drive_lines) == 1
+
+
+def test_return_lines_into_one_input_may_differ_and_feedback_takes_the_longest():
+    qa = ReadoutUnit()
+    q0, q1 = QuantumElement(0), QuantumElement(1)
+    lines = [
+        Line(qa.probe, Cable(16.0), q0.readout),
+        Line(qa.probe, Cable(16.0), q1.readout),
+        Line(q0.readout, Cable(16.0), qa.read),
+        Line(q1.readout, Cable(40.0), qa.read),
+    ]
+    system = System(parts={"qa": qa}, lines=lines)
+    assert system.control_system.controllers[0].feedback_latency_cycles == 120  # 240 ns
+    # Measured round trips per element: the longest return counts.
+    measured = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 80.0, q1.readout: 60.0})
+    assert measured.control_system.controllers[0].feedback_latency_cycles == 132  # 64 ns return
+    assert "return 64 of the measured round trip + ADC 60 + discriminator 140" in (
+        measured.explain()
+    )
+
+
+def test_fine_delays_of_one_sequencer_come_in_one_step():
+    sequencer = Sequencer(0.3)
+    a = Output(sequencer, (DAC(2.4, grid_samples=16),), Tones(2), Memory(64), FineDelay(0.5, 4.0))
+    b = Output(sequencer, (DAC(2.4, grid_samples=16),), Tones(2), Memory(64), FineDelay(0.25, 4.0))
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"its outputs' fine delays come in different steps \(a\.fine_delay 0\.5 ns, "
+        r"b\.fine_delay 0\.25 ns\)",
+    ):
+        System(
+            parts={"a": a, "b": b},
+            lines=[Line(a, QuantumElement(0).drive), Line(b, QuantumElement(1).drive)],
+        )
 
 
 def test_without_fine_delay_the_compiler_still_refuses_an_off_grid_delay():

@@ -134,6 +134,28 @@ def test_a_rest_the_controller_cannot_add_fails_to_compile():
         pulse.compile(two_lines, control_system=machine).lower(Q[0], Q[1])
 
 
+def test_a_fine_delay_comes_in_whole_steps_of_the_controllers_fine_delay_step():
+    stepped = {"clock_ghz": 1.0, "max_fine_delay_ns": 1.0, "fine_delay_step_ns": 0.25}
+    # 0.3 ns past a whole timestep: the nearest step is 0.25 ns.
+    machine = _delayed({("drive", 1): 2.3}, **stepped)
+    lowered = pulse.compile(two_lines, schedule="asap", control_system=machine).lower(Q[0], Q[1])
+    assert _lines(lowered)[("drive", 1)]["fine_delay_ns"] == pytest.approx(0.25)
+    assert _starts(lowered) == [(0, 0), (1, 4), (0, 8)]
+    # 0.9 ns: the nearest step, 1 ns, is the controller's whole range.
+    machine = _delayed({("drive", 1): 2.9}, **stepped)
+    lowered = pulse.compile(two_lines, schedule="asap", control_system=machine).lower(Q[0], Q[1])
+    assert _lines(lowered)[("drive", 1)]["fine_delay_ns"] == pytest.approx(1.0)
+    # Without a step, the rest is the fine delay, as before.
+    machine = _delayed({("drive", 1): 2.3}, clock_ghz=1.0, max_fine_delay_ns=1.0)
+    lowered = pulse.compile(two_lines, schedule="asap", control_system=machine).lower(Q[0], Q[1])
+    assert _lines(lowered)[("drive", 1)]["fine_delay_ns"] == pytest.approx(0.3)
+    # The step is the Python view's alone: no export lists it.
+    assert "fine_delay_step_ns" not in json.dumps(lowered.export_to_controller())
+    assert pulse.Controller().fine_delay_step_ns == 0.0
+    with pytest.raises(pulse.InvalidValueError, match="fine_delay_step_ns must be a finite"):
+        pulse.Controller(fine_delay_step_ns=float("inf"))
+
+
 @pytest.mark.parametrize(
     "make, error, match",
     [

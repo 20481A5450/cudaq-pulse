@@ -1266,7 +1266,12 @@ class Controller:
     ``max_fine_delay_ns``: the longest delay, below one grid step, each line
     can add to its output (0: none), a time or a number of ns; it plays the
     part of a line's calibrated delay (``DriveLine``, ``ReadoutLine``) that
-    whole grid steps cannot.
+    whole grid steps cannot. ``fine_delay_step_ns``: the step that fine
+    delay comes in (0: any delay up to ``max_fine_delay_ns``), a time or a
+    number of ns; each line's fine delay is the whole number of steps
+    nearest the rest of its delay (within half a step), as the line's
+    ``fine_delay_ns`` in the export. ``as_dict()`` and a system file do not
+    hold it yet, and no export lists it.
     ``alignment_tolerance_cycles``: how far its pulses may land from where
     they are meant to be on other controllers, and, without fine delay, how
     far a line's delay may be from a whole number of grid steps (the
@@ -1415,6 +1420,7 @@ class Controller:
     shot: Shot | None = None
     max_line_instructions: Mapping[str, int] = field(default_factory=dict)
     max_condition_readouts: int | None = None
+    fine_delay_step_ns: float | Time = 0.0
 
     if TYPE_CHECKING:
         # peer_latency_cycles as an outcome counts it: 0 where none is stated.
@@ -1604,11 +1610,13 @@ class Controller:
                 f"least min_pulse_cycles ({least}), got {most!r}"
             )
         object.__setattr__(self, "max_fine_delay_ns", as_nanoseconds(self.max_fine_delay_ns))
+        if self.fine_delay_step_ns != 0.0:
+            object.__setattr__(self, "fine_delay_step_ns", as_nanoseconds(self.fine_delay_step_ns))
         if self.max_program_duration is not None:
             object.__setattr__(
                 self, "max_program_duration", _longest_program(self.max_program_duration)
             )
-        for name in ("max_fine_delay_ns", "alignment_tolerance_cycles"):
+        for name in ("max_fine_delay_ns", "fine_delay_step_ns", "alignment_tolerance_cycles"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise InvalidTypeError(

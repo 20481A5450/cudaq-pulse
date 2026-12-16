@@ -50,8 +50,9 @@ plays a line, with these fields.
      - A ``DriveLine`` for each output that drives and a ``ReadoutLine``
        for each output that probes, whose ``delay_ns`` is the sum of the
        line's stages.
-   * - ``max_fine_delay_ns``
-     - The range of its outputs' ``FineDelay`` parts (0 without one).
+   * - ``max_fine_delay_ns`` and ``fine_delay_step_ns``
+     - The range and the step of its outputs' ``FineDelay`` parts (0
+       without one).
    * - ``feedback_latency_cycles``
      - The return line, the ADC's ``pipeline_ns`` and the
        ``Discriminator``'s ``latency_ns``, in cycles, rounded up.
@@ -194,8 +195,9 @@ sequencer, and an output drives or probes, not both. The stages are
 ``Cable``, ``Attenuator``, ``Amplifier`` and the generic ``Stage``
 (``delay_ns``, ``gain_db``, ``band_hz``). Lines of one ``Output`` to
 several elements become one shared line, which plays as many tones at once
-as it has elements, up to the count of its bank, and must have one delay;
-so must the return lines into one ``Input``.
+as it has elements, up to the count of its bank, and must have one delay
+(to within 1e-9 ns). The return lines into one ``Input`` may differ: the
+feedback latency takes the longest.
 
 A ``Wire`` carries the measured bit of an ``Input`` (or its
 ``Discriminator``) to a ``Sequencer`` (or an ``Output``'s) over a ``DigitalLink``.
@@ -348,8 +350,10 @@ is an ``InvalidValueError`` that gives the nearest delays that fit. Without
 a ``FineDelay``, a delay off the grid is a compile error, which gives the
 nearest delays that fit. A controller adds fine delay to all its lines or
 none, so an output without one beside an output with one must have its
-lines on the grid. The controller states the fine delay's range, not its
-step: the step is checked here.
+lines on the grid, and the fine delays of one sequencer come in one step.
+The controller states both, ``max_fine_delay_ns`` and
+``fine_delay_step_ns``, and the compiler checks every line's fine delay
+against them, as it does for a controller written by hand.
 
 Clock rules
 -----------
