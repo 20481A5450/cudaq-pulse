@@ -3210,8 +3210,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drive per round: 100,002 drives and 1.05 s for 100,000 rounds, and a
   memory blow-up at 1e8. It now takes each round's phase from the walk's
   exact turns, as for a loop without them: as many drives at 1e8 rounds as
-  at 1e3, and the violations a walk of every round finds.
-
+  at 1e3, and the violations a walk of every round finds. Where two drives
+  of one line at one frequency turn by different amounts each round (two of
+  its tones, one turned and one not), the step where they touch differs
+  from round to round, and the loop is walked round by round: five rounds
+  missed such a violation in the fourth round, also on a loop whose turn is
+  folded into its drive. So is a loop whose phase the walk knows without
+  its exact turns.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
