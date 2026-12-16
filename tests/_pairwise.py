@@ -139,8 +139,12 @@ def _pairwise(items: list[pytest.Item]) -> list[pytest.Item]:
                 f"{first.nodeid}: pairwise needs three factors or more; "
                 f"with {len(factors)} it would run every combination anyway"
             )
+        # A value is told by its identity: the parametrize decorator hands
+        # each case the same object for the same entry.
         rows = [
-            tuple(tuple(items[index].callspec.indices[name] for name in group) for group in factors)
+            tuple(
+                tuple(id(items[index].callspec.params[name]) for name in group) for group in factors
+            )
             for index in indices
         ]
         seeds = [n for n, index in enumerate(indices) if items[index].callspec.id in keep]
@@ -175,5 +179,9 @@ def register(config: pytest.Config) -> None:
 @pytest.hookimpl(wrapper=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[Any]) -> Any:
     if not FULL:
-        items[:] = _pairwise(items)
+        kept = _pairwise(items)
+        if len(kept) < len(items):
+            left = set(map(id, kept))
+            config.hook.pytest_deselected(items=[item for item in items if id(item) not in left])
+            items[:] = kept
     return (yield)
