@@ -170,11 +170,13 @@ def _source(result: SimulationResult) -> Any:
     source = result.__dict__.get("_iq_source")
     if source is None:
         if result.records is None:
-            raise InvalidValueError("IQ points are drawn per shot; simulate with shots_count")
+            raise InvalidValueError(
+                "IQ points are drawn per shot; simulate with shots_count and iq=True"
+            )
         raise UnsupportedError(
-            "this result holds no IQ points: they are drawn for the shots of a simulation, "
-            "not for a result merged from shot chunks, made from expectations, or "
-            "post-selected where its records could not be kept"
+            "this result keeps no IQ points: pass iq=True to pulse.simulate to keep them "
+            "(a result merged from shot chunks, made from expectations, or post-selected "
+            "where its records could not be kept holds none either)"
         )
     if len(source) == 7:
         source = result.__dict__["_iq_source"] = resolved(result)

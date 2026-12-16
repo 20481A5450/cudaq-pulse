@@ -33,8 +33,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `iq[:, m] == (trace * conj(w)).sum(axis=1) * dt / sqrt(window_ns)`. A
   300 ns window at 2 GHz is 240 MB for 50,000 shots, read one measurement
   at a time. `postselect` keeps the kept shots' points and traces, and a
-  pickled result reads the same ones. A simulation that reads neither
-  does no more work than before.
+  pickled result reads the same ones. They need `pulse.simulate(...,
+  shots_count=n, iq=True)`: without `iq=True` a result keeps nothing for
+  them and pickles as before, and `result.iq` raises an error that says
+  to pass it.
 - **Kernel ops for the derivative, complex factors and acquisitions, and
   operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
   `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,
@@ -2252,6 +2254,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   photon_number / amplitude**2`, and a `Drift` law under a qudit's
   `"calibrations"` is refused with a message that says what drifts
   instead. A `ReadoutPulse` pickled before this release does not load.
+  To convert, move the number from the pulse to the qudit's readout:
+  `ReadoutPulse(amplitude=a, photon_number=n, ...)` becomes
+  `ReadoutPulse(amplitude=a, ...)` with
+  `DispersiveReadout(photons_at_unit_amplitude=n / a**2, ...)` (in a
+  system file, delete `photon_number` from the `READOUT` entry and add
+  `photons_at_unit_amplitude` to the qudit's `readout`). A pulse that
+  stated no `amplitude` held `n` photons at any amplitude; give
+  `n / a**2` for the amplitude `a` its readouts play. The default, 4
+  photons at the calibrated amplitude, needs no change.
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.

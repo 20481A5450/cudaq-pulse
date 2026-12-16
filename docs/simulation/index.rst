@@ -518,12 +518,19 @@ result. The qubit needs a resonator to read out through:
    )
    read_qs = qs.replace(qudits={0: qs.physical_qudits[0].replace(readout=resonator)})
    result = pulse.simulate(
-       active_reset.lower(read_qs.qudits[0]), shots_count=2000, seed=11, readout="model"
+       active_reset.lower(read_qs.qudits[0]),
+       shots_count=2000,
+       seed=11,
+       readout="model",
+       iq=True,
    )
    result.iq.shape            # (2000, 1): complex128, NaN where a shot did not measure
    trace = result.iq_trace(0)  # (2000, 1000): complex64, a sample per cycle of the 500 ns window
 
-``result.iq`` is drawn from the qudit's ``DispersiveReadout`` and the
+``iq=True`` asks the simulation to keep what the points are drawn from;
+without it a result keeps nothing for them, pickles as before, and
+``result.iq`` raises an error that says to pass it. ``result.iq`` is drawn
+from the qudit's ``DispersiveReadout`` and the
 envelope its readout played, as a classical call's IQ points are
 (:doc:`../user_guide/classical_calls`): at the level the shot's window
 started at, so a relaxation in the window counts once. A shot that gave a

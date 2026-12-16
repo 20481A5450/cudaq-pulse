@@ -177,7 +177,7 @@ assert_type(pulse.controller.Shot(period=1 * pulse.us).period, float | pulse.Tim
 assert_type(lowered.generic, pulse.ScheduledKernel)
 assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)
 # Readout errors by qudit for one simulation, and each shot's true levels.
-modelled = pulse.simulate(lowered, readout={0: [[0.9, 0.1], [0.2, 0.8]]}, shots_count=10)
+modelled = pulse.simulate(lowered, readout={0: [[0.9, 0.1], [0.2, 0.8]]}, shots_count=10, iq=True)
 assert_type(modelled.true_records, npt.NDArray[np.int64] | None)
 assert_type(modelled.iq, npt.NDArray[np.complex128])
 assert_type(modelled.iq_trace(0), npt.NDArray[np.complex64])

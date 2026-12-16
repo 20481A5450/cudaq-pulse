@@ -47,7 +47,7 @@ def plus_then_conditional(q):
 
 def _simulate(dev, kernel=plus_then_conditional, **options):
     lowered = pulse.compile(kernel, quantum_system=dev).lower(dev.qudits[0])
-    options = {"shots_count": SHOTS, "seed": 5, "levels": 2, **options}
+    options = {"shots_count": SHOTS, "seed": 5, "levels": 2, "iq": True, **options}
     return pulse.simulate(lowered, **options)
 
 
@@ -156,8 +156,12 @@ def test_points_need_shots_and_a_trace_a_measurement():
     dev = _device()
     lowered = pulse.compile(plus_then_conditional, quantum_system=dev).lower(dev.qudits[0])
     without = pulse.simulate(lowered, levels=2)
-    with pytest.raises(pulse.InvalidValueError, match="simulate with shots_count"):
+    with pytest.raises(pulse.InvalidValueError, match="simulate with shots_count and iq=True"):
         without.iq  # noqa: B018
+    with pytest.raises(pulse.InvalidValueError, match="iq=True keeps the IQ points of the shots"):
+        pulse.simulate(lowered, levels=2, iq=True)
+    with pytest.raises(pulse.InvalidTypeError, match="iq must be a bool"):
+        pulse.simulate(lowered, levels=2, shots_count=10, iq=1)
     result = _simulate(dev)
     with pytest.raises(pulse.InvalidValueError, match="measurements 0 to 1"):
         result.iq_trace(2)
@@ -213,3 +217,21 @@ def test_points_are_drawn_at_the_level_the_window_started_at(mode):
     dt = 1 / dev.clock_ghz
     integral = trace.sum(axis=1) * dt / math.sqrt(trace.shape[1] * dt)
     np.testing.assert_allclose(integral, iq, atol=1e-6)
+
+
+def test_a_simulation_keeps_nothing_for_iq_points_unless_asked():
+    dev = _device()
+    lowered = pulse.compile(plus_then_conditional, quantum_system=dev).lower(dev.qudits[0])
+    plain = pulse.simulate(lowered, shots_count=200, seed=5, levels=2, readout="model")
+    # Nothing beside the fields main keeps: no program, paths or populations.
+    assert "_iq_source" not in vars(plain)
+    assert set(vars(plain)) == set(vars(pickle.loads(pickle.dumps(plain))))
+    with pytest.raises(pulse.UnsupportedError, match="pass iq=True to pulse.simulate"):
+        plain.iq  # noqa: B018
+    with pytest.raises(pulse.UnsupportedError, match="pass iq=True to pulse.simulate"):
+        plain.iq_trace(0)
+    # The records and state do not depend on asking for the points.
+    asked = pulse.simulate(lowered, shots_count=200, seed=5, levels=2, readout="model", iq=True)
+    np.testing.assert_array_equal(asked.records, plain.records)
+    np.testing.assert_array_equal(asked.density_matrix, plain.density_matrix)
+    assert asked.iq.shape == plain.records.shape

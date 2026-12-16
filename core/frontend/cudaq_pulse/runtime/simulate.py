@@ -555,6 +555,14 @@ def _checked_options(
     return shots_count
 
 
+def _check_iq(iq: Any, shots_count: int | None) -> None:
+    """``simulate(iq=)`` other than ``False``: a bool, ``True`` with shots."""
+    if iq.__class__ is not bool and not isinstance(iq, np.bool_):
+        raise InvalidTypeError(f"iq must be a bool, got {iq!r}")
+    if iq and not shots_count:
+        raise InvalidValueError("iq=True keeps the IQ points of the shots; pass shots_count >= 1")
+
+
 # ``simulate(readout=)`` other than one of its names: a mapping from qudits of
 # *lowered* (quantum system indices or handles) to confusion matrices, as a
 # dict by index of each matrix as ``DispersiveReadout`` holds it.
@@ -613,6 +621,7 @@ def simulate(
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
+    iq: bool = False,
 ) -> SimulationResult:
     """Simulate one kernel call on the quantum system it is compiled for.
 
@@ -770,6 +779,13 @@ def simulate(
         the average over the shots'
         branches, and ``result.branches`` gives each one's share of the
         shots. It needs ``shots_count``. A ``BranchCoverage`` or its string.
+    iq:
+        A bool. ``True`` keeps what ``result.iq`` and ``result.iq_trace``
+        draw the shots' IQ points and traces from; it needs
+        ``shots_count``. By default a result keeps nothing for them, and
+        reading ``result.iq`` raises an error that says to pass
+        ``iq=True``. A classical call that takes IQ points gets them either
+        way.
     """
     from ..compiler import ScheduledKernel
 
@@ -778,6 +794,8 @@ def simulate(
         shots_count = _checked_options(
             shots_count, seed, backend, integrator, dephasing, handlers, latency_branching, branches
         )
+        if iq is not False:
+            _check_iq(iq, shots_count)
 
         if isinstance(program, ScheduledKernel):
             if not args:
@@ -819,6 +837,7 @@ def simulate(
             latency_branching=latency_branching,
             quantum_system=quantum_system,
             branches=branches,
+            iq=iq,
         )
     except PulseError as error:
         _short_traceback(error)
@@ -843,6 +862,7 @@ def _simulate_lowered(
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
+    iq: bool = False,
 ) -> SimulationResult:
     if readout.__class__ is not str or readout not in ("ideal", "model", "model_with_decay"):
         readout = _readout_matrices(readout, lowered)
@@ -909,7 +929,7 @@ def _simulate_lowered(
         )
     model: Callable[..., SimulationResult] = simulates._simulate
     try:
-        return model(
+        result = model(
             lowered,
             target,
             levels=levels,
@@ -928,6 +948,10 @@ def _simulate_lowered(
             latency_branching=latency_branching,
             sampled=branches == "sampled",
         )
+        if not iq:
+            # What result.iq draws from is kept only when asked for.
+            result.__dict__.pop("_iq_source", None)
+        return result
     except _DivergedError as e:
         raise _diverged_error(lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns) from None
     except _ExpectationsHeldError:
@@ -988,6 +1012,8 @@ def _simulate_lowered(
             latency_branching=latency_branching,
             sampled=branches == "sampled",
         )
+        if not iq:
+            coupled.__dict__.pop("_iq_source", None)
         return coupled
 
 
