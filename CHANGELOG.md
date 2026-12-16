@@ -2102,6 +2102,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Two capabilities for tones set while the QPU runs: `RUNTIME_FREQUENCY`
+  and `RUNTIME_PHASE`.** `Capability.RUNTIME_FREQUENCY`
+  (`"runtime_frequency"`) is a tone's frequency set from a value computed
+  while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
+  its phase likewise; they replace the one capability that covered both. A
+  pulse whose tone's frequency is known only at run time needs the first, one
+  whose phase is, the second, so a controller that sets phases from
+  outcomes but not frequencies says so. The shipped reference controller
+  supports both. A controller or a system file that lists the old
+  `"runtime_frame_update"` is refused with a message naming the two new
+  values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do
+  not change: a controller that supports both lists them as the one word
+  `"runtime_frame_update"`, in the place of the first, and one that supports
+  only one of them is refused for export with an `UnsupportedError`, as the
+  frozen formats cannot say so.
+
 - **`QuantumSystemMismatchError` between two quantum systems of one name says
   what differs.** A kernel compiled for `transmon_surface17` with a control
   system and called with qudits of a `transmon_surface17` without one said
