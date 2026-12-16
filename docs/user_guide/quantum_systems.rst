@@ -331,7 +331,9 @@ A ``Qudit`` names a carrier of one quantum system; it is identity, not location.
 kernel called with handles runs on their quantum system. Passing handles of two
 quantum systems to one call, or handles of another quantum system to a kernel compiled for
 one, raises ``QuantumSystemMismatchError``, and passing the same qudit twice raises
-``TypeError``.
+``TypeError``. When the two quantum systems share a name, the error says what
+differs between them, such as their layouts or their control systems: take
+the qudits from the quantum system the kernel is compiled for.
 
 Quantum systems compare by content: two quantum systems built from the same values are
 equal and share compiled kernels, but each is its own quantum system, so their

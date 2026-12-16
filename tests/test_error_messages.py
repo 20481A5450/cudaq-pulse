@@ -193,6 +193,32 @@ def test_qudits_of_two_devices_that_differ_in_their_control_system_name_the_diff
     )
 
 
+def test_a_kernel_compiled_for_a_system_says_what_another_of_its_name_differs_in():
+    @pulse.kernel
+    def k(q0):
+        drive(get_drive_line(q0), square(8, 0.1))
+
+    bare = pulse.quantum_system("transmon_lattice:4")
+    played = pulse.quantum_system("transmon_lattice:4", control_system=_played())
+    with pytest.raises(pulse.QuantumSystemMismatchError) as info:
+        pulse.compile(k, quantum_system=played).lower(bare.qudits[0])
+    assert str(info.value) == (
+        "k() is compiled for quantum system 'transmon_lattice:4' and got qudits of another "
+        "quantum system of that name: their control systems differ (the system it is compiled "
+        "for has 2 controllers, the qudits' system none); take the qudits from the quantum "
+        "system it is compiled for (its qudits[i])"
+    )
+    # As strict as before: the qudits of the system it is compiled for pass.
+    pulse.compile(k, quantum_system=played).lower(played.qudits[0])
+    with pytest.raises(pulse.QuantumSystemMismatchError) as info:
+        played.coupling(bare.qudits[0], played.qudits[1])
+    assert str(info.value) == (
+        f"{bare.qudits[0]!r} is a qudit of another quantum system named "
+        "'transmon_lattice:4': their control systems differ (this one has 2 controllers, the "
+        "qudit's none); take the qudits from this quantum system (its qudits[i])"
+    )
+
+
 def test_a_failed_call_names_the_function_and_request():
     error = wire.call_failed("decode", 17, 3)
     assert isinstance(error, pulse.ExecutionError)

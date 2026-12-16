@@ -2102,6 +2102,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`QuantumSystemMismatchError` between two quantum systems of one name says
+  what differs.** A kernel compiled for `transmon_surface17` with a control
+  system and called with qudits of a `transmon_surface17` without one said
+  "compiled for quantum system 'transmon_surface17' and got qudits of
+  'transmon_surface17'". It now names the difference (their layouts, their
+  qudits, couplings or calibration, or their control systems, down to the
+  first field that differs) and the fix: take the qudits from the quantum
+  system the kernel is compiled for. `QuantumSystem.coupling` says the same
+  of a qudit of another system of its name. The check is as strict as before.
+
 - **`get_calibration(gate)` is the one way to read a calibration.** The
   `calibrations` property of `PhysicalQudit` and `Coupling`, a raw view of
   what was published, is gone: on `transmon_surface17` it gave an `X` whose
