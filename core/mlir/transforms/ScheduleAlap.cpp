@@ -6898,17 +6898,15 @@ private:
       if (mixed) [[unlikely]] {
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         // Each branch's yield tails end the last iteration where its group
-        // moves them, as walking it notes them.
+        // moves them, as walking it notes them. One that goes on to no
+        // carried value, or to several, is noted as the ops that take it
+        // are.
         llvm::SmallVector<int64_t, 4> tailEnds;
-        for (auto [value, time] : theseTails) {
-          std::optional<unsigned> group =
-              distances ? carriedGroup(loop, value, *groups) : std::nullopt;
-          if (!group) {
-            distances.reset();
-            break;
-          }
-          tailEnds.push_back(time + (*distances)[*group]);
-        }
+        if (distances)
+          for (auto [value, time] : theseTails)
+            if (std::optional<unsigned> group =
+                    carriedGroup(loop, value, *groups))
+              tailEnds.push_back(time + (*distances)[*group]);
         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
                                            false, *distances)) {
           for (int64_t end : tailEnds) {
@@ -7306,17 +7304,15 @@ private:
               noteRoundShift(*stated, *group);
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         // Each branch's yield tails end the last iteration where its group
-        // moves them, as walking it notes them.
+        // moves them, as walking it notes them. One that goes on to no
+        // carried value, or to several, is noted as the ops that take it
+        // are.
         llvm::SmallVector<int64_t, 4> tailEnds;
-        for (auto [value, time] : theseTails) {
-          std::optional<unsigned> group =
-              distances ? carriedGroup(loop, value, *groups) : std::nullopt;
-          if (!group) {
-            distances.reset();
-            break;
-          }
-          tailEnds.push_back(time + (*distances)[*group]);
-        }
+        if (distances)
+          for (auto [value, time] : theseTails)
+            if (std::optional<unsigned> group =
+                    carriedGroup(loop, value, *groups))
+              tailEnds.push_back(time + (*distances)[*group]);
         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
                                            false, *distances)) {
           for (int64_t end : tailEnds) {
