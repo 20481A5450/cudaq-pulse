@@ -198,14 +198,67 @@ def test_get_calibration_is_the_one_way_to_read_a_calibration():
     assert coupling.get_calibration(CZ) == FluxCZ(
         duration_ns=60.0, buffer_ns=10.0, interaction_frequency_hz=4.4e9
     )
-    # replace(calibrations=) sets them as a whole: one changed, the rest kept.
-    tuned = qudit.replace(
-        calibrations={X: x12, READOUT: qudit.get_calibration(READOUT), (X, (1, 2)): x12}
-    )
-    assert tuned.get_calibration(X) == x12
-    assert tuned.get_calibration(READOUT) == _READOUT
+
+
+def test_replace_changes_the_named_calibrations_and_keeps_the_rest():
+    x12 = DragPulse(duration_ns=40.0, sigma_ns=10.0, amplitude=0.2)
+    qudit = _qudit(calibrations={"x": _X, READOUT: _READOUT, ("x", (1, 2)): x12})
+    readout = _READOUT.replace(duration_ns=500.0)
+    tuned = qudit.replace(calibrations={READOUT: readout})
+    assert tuned.get_calibration(READOUT) == readout
+    # The rest as they were: X still unpublished in amplitude, so derived.
+    assert tuned.get_calibration(X) == qudit.get_calibration(X)
     assert tuned.get_calibration(X, (1, 2)) == x12
-    assert qudit.replace(calibrations={"x": _X, READOUT: _READOUT, ("x", (1, 2)): x12}) == qudit
+    assert tuned == _qudit(calibrations={"x": _X, READOUT: readout, ("x", (1, 2)): x12})
+    # Nothing named, nothing changed.
+    assert qudit.replace(calibrations={}) == qudit
+    # A new gate is added beside the rest.
+    x90 = DragPulse(duration_ns=20.0, sigma_ns=5.0, amplitude=0.4)
+    assert qudit.replace(calibrations={X90: x90}).get_calibration(X90) == x90
+    assert qudit.replace(calibrations={X90: x90}).get_calibration(X, (1, 2)) == x12
+
+
+def test_replace_drops_a_calibration_mapped_to_none():
+    x12 = DragPulse(duration_ns=40.0, sigma_ns=10.0, amplitude=0.2)
+    qudit = _qudit(calibrations={X: _X, READOUT: _READOUT, (X, (1, 2)): x12})
+    dropped = qudit.replace(calibrations={(X, (1, 2)): None})
+    assert dropped == _qudit(calibrations={X: _X, READOUT: _READOUT})
+    with pytest.raises(pulse.NotFoundError):
+        dropped.get_calibration(X, (1, 2))
+    # Dropping a gate the qudit does not publish leaves it unpublished: no
+    # error, nothing changed.
+    assert dropped.replace(calibrations={(X, (1, 2)): None}) == dropped
+    assert _qudit(calibrations={}).replace(calibrations={READOUT: None}) == _qudit(calibrations={})
+    # A gate that is no gate of a qudit is refused, dropped or not.
+    with pytest.raises(pulse.InvalidValueError):
+        qudit.replace(calibrations={CZ: None})
+    coupling = _device().couplings[0]
+    with pytest.raises(pulse.NotFoundError):
+        coupling.replace(calibrations={CZ: None}).get_calibration(CZ)
+    cz = FluxCZ(duration_ns=80.0)
+    assert coupling.replace(calibrations={CZ: cz}).get_calibration(CZ) == cz
+
+
+def test_replacing_one_calibration_of_a_shipped_qudit_keeps_the_others_as_stored():
+    qs = pulse.quantum_system("transmon_surface17")
+    q = qs.physical_qudits[4]
+    readout = q.get_calibration(READOUT).replace(duration_ns=500.0)
+    tuned = q.replace(calibrations={READOUT: readout})
+    assert tuned.get_calibration(READOUT) == readout
+    # Every other published entry, exactly as stored: X keeps its unpublished
+    # amplitude, so it stays derived.
+    assert tuned.get_calibration(X) == q.get_calibration(X)
+    assert all(
+        tuned._calibrations[key] is value
+        for key, value in q._calibrations.items()
+        if key != "readout"
+    )
+    assert list(tuned._calibrations) == list(q._calibrations)
+    changed = qs.replace(qudits={**qs.physical_qudits, 4: tuned})
+    assert changed.fingerprint != qs.fingerprint
+    restored = tuned.replace(calibrations={READOUT: q.get_calibration(READOUT)})
+    back = changed.replace(qudits={**qs.physical_qudits, 4: restored})
+    assert back.fingerprint == qs.fingerprint and back == qs
 
 
 def test_every_qudit_of_a_shipped_system_gives_an_x_and_a_readout():

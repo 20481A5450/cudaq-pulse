@@ -279,12 +279,6 @@ class _Line(tuple[Any, ...]):
             amplitude 1; ``None``: each qudit's ``Drive`` gives it."""
             ...
 
-        @property
-        def calibrations(self) -> Mapping[Any, Any]:
-            """The calibrated pulses it holds, by gate (or by ``(gate,
-            transition)``): read-only, empty on a line given none."""
-            ...
-
         def __new__(
             cls,
             qudits: int | Iterable[int],
@@ -399,12 +393,6 @@ class _Line(tuple[Any, ...]):
             """The Rabi rate in rad/ns of its transition for a pulse of
             amplitude 1; ``None``: each qudit's ``Drive`` gives it."""
             return None
-
-        @property
-        def calibrations(self):
-            """The calibrated pulses it holds, by gate (or by ``(gate,
-            transition)``): read-only, empty on a line given none."""
-            return MappingProxyType({})
 
         def __new__(
             cls,

@@ -399,19 +399,17 @@ return a qubit from ``|2>`` to ``|1>`` before a herald or a reset:
 ``get_calibration`` is the one way to read a calibration of a
 ``PhysicalQudit`` or ``Coupling``: it gives what is published and derives
 the rest, so an ``X`` published without an amplitude reads with the pi
-amplitude its drive gives. ``replace(calibrations=...)`` sets the
-calibrations as a whole, so a calibration step reads those it keeps with
-``get_calibration`` and passes them with the one it changes; one it leaves
-out is no longer published:
+amplitude its drive gives. ``replace(calibrations=...)`` changes only the
+gates it names and keeps every other calibration exactly as stored; a gate
+mapped to ``None`` is dropped, and dropping one that is not published
+changes nothing. The constructors' ``calibrations=`` is the whole set. A
+calibration step changes one and keeps the rest:
 
 .. code-block:: python
 
    q = qs.physical_qudits[4]
    x = q.get_calibration(pulse.gates.X)                       # a DragPulse
-   readout = q.get_calibration(pulse.gates.READOUT)           # a ReadoutPulse
-   tuned = q.replace(
-       calibrations={pulse.gates.X: x.replace(amplitude=0.13), pulse.gates.READOUT: readout}
-   )
+   tuned = q.replace(calibrations={pulse.gates.X: x.replace(amplitude=0.13)})
    qs = qs.replace(qudits={**qs.physical_qudits, 4: tuned})
 
 Tuning and coupling controls

@@ -1593,13 +1593,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   The default, `None`, is no limit, it may not be below `min_pulse_cycles`,
   and the export lists it among the limits only when it is set, so existing
   programs and exports are unchanged.
-- **Reading calibrations.** `PhysicalQudit.calibrations` and
-  `Coupling.calibrations` give the calibrations a qudit or coupling
-  publishes, read-only and keyed as `calibrations=` takes them (by
-  `pulse.gates.Gate`, or `(gate, transition)`), so a calibration step can
-  change one and keep the rest: `q.replace(calibrations={**q.calibrations,
-  pulse.gates.X: tuned})`. `get_calibration` still derives what is not
-  published.
 - **Conventions page.** The user guide's Conventions page states the
   units, time bases and signs a program depends on: bare numbers are clock
   cycles and frequencies Hz, the drive axis of a complex amplitude,
@@ -2128,16 +2121,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system the kernel is compiled for. `QuantumSystem.coupling` says the same
   of a qudit of another system of its name. The check is as strict as before.
 
-- **`get_calibration(gate)` is the one way to read a calibration.** The
-  `calibrations` property of `PhysicalQudit` and `Coupling`, a raw view of
-  what was published, is gone: on `transmon_surface17` it gave an `X` whose
-  `amplitude` was `None`, while `qudit.get_calibration(pulse.gates.X)` gives
-  the pi amplitude the drive derives. Read each calibration with
-  `get_calibration`; `calibrations=` of the constructors and of `replace`
-  still sets them, as a whole, and system files hold them as before. A
-  calibration step that changed one and kept the rest with
-  `replace(calibrations={**q.calibrations, X: x})` now passes the ones it
-  keeps, read with `get_calibration`.
+- **`get_calibration(gate)` is the one way to read a calibration, and
+  `replace(calibrations=...)` changes only the gates it names.** A qudit,
+  a coupling and a drive line have no `calibrations` view: read a qudit's
+  or a coupling's with `get_calibration(gate)`, which gives what is
+  published and derives the rest (on `transmon_surface17` an `X` published
+  without an amplitude reads with the pi amplitude its drive gives), and a
+  line's in a kernel with `line.get_calibration(gate)`.
+  `q.replace(calibrations={pulse.gates.READOUT: r})` changes the readout
+  and keeps every other calibration exactly as stored (an unpublished
+  amplitude stays derived); a gate mapped to `None` is dropped, and
+  dropping one that is not published changes nothing. `Coupling.replace`
+  does the same. The constructors' `calibrations=` is still the whole set,
+  and system files hold calibrations as before.
 
 - **`sync()` of one line does nothing.** A line is already in step with
   itself, so `sync(d)`, `sync([d])` and generic code such as

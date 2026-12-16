@@ -696,6 +696,50 @@ def _calibrations(given: Any, owner: str, allowed: Sequence[str]) -> Mapping[Any
     return _Calibrations(checked)
 
 
+# What ``replace(calibrations=changes)`` gives of *current*: the gates
+# *changes* names changed, a gate it maps to ``None`` dropped (a gate not
+# published is left so: dropping it changes nothing), every other gate kept
+# as it was, in its place. Unchanged, *current* itself, so that a copy keeps
+# what a calibration made of them.
+def _merged_calibrations(
+    current: Mapping[Any, Any], changes: Any, owner: str, allowed: Sequence[str]
+) -> Mapping[Any, Any]:
+    if isinstance(changes, _Calibrations) or not isinstance(changes, Mapping):
+        # A checked set is the package's own, made whole (a calibration
+        # applied to a system): it replaces them all.
+        return _calibrations(changes, owner, allowed)
+    dropped = set()
+    for key, value in changes.items():
+        if value is None:
+            gate, transition = key if key.__class__ is tuple else (key, _DEFAULT_TRANSITION)
+            dropped.add(_calibration_key(_gate_name(gate, allowed), _transition(transition)))
+    given = _calibrations(
+        {key: value for key, value in changes.items() if value is not None}, owner, allowed
+    )
+    merged = {key: given.get(key, value) for key, value in current.items() if key not in dropped}
+    merged.update((key, value) for key, value in given.items() if key not in merged)
+    if len(merged) == len(current) and all(
+        current.get(key, merged) is value for key, value in merged.items()
+    ):
+        return current
+    return _Calibrations(merged)
+
+
+# ``replace``'s *values* of *thing*, a qudit or a coupling, after
+# ``values.update(changes)``: its calibrations merged as ``replace`` merges
+# them (``_merged_calibrations``) where *changes* gives some.
+def _replaced_calibrations(thing: Any, values: dict[str, Any], changes: Mapping[str, Any]) -> None:
+    if "calibrations" not in changes:
+        return
+    if isinstance(thing, PhysicalQudit):
+        owner, allowed = f"qudit {thing.index}", _QUDIT_GATES
+    else:
+        owner, allowed = f"the coupling of qudits {values['qudits']}", _COUPLING_GATES
+    values["calibrations"] = _merged_calibrations(
+        thing._calibrations, changes["calibrations"], owner, allowed
+    )
+
+
 def _json_value(value: Any) -> bool:
     if value is None or value.__class__ in (str, int, float, bool):
         return True
@@ -1080,10 +1124,15 @@ class PhysicalQudit(_QuditFields):
         self.__class__ = cls
 
     def replace(self, **changes: Any) -> Self:
-        """A copy with the fields *changes* names set to their values."""
+        """A copy with the fields *changes* names set to their values.
+        ``calibrations=`` changes only the gates it names and keeps the
+        rest: ``q.replace(calibrations={pulse.gates.READOUT: r})`` changes
+        the readout, and a gate mapped to ``None`` is dropped (one the qudit
+        does not publish stays so)."""
         values = {n: getattr(self, n) for n in _QuditFields.__slots__}
         values["calibrations"] = values.pop("_calibrations")
         values.update(changes)
+        _replaced_calibrations(self, values, changes)
         return type(self)(**values)
 
     __replace__ = replace
@@ -1283,6 +1332,7 @@ class _HeldQudit(PhysicalQudit):
         values = {n: getattr(self, n) for n in _QuditFields.__slots__}
         values["calibrations"] = values.pop("_calibrations")
         values.update(changes)
+        _replaced_calibrations(self, values, changes)
         return PhysicalQudit(**values)
 
     __replace__ = replace  # type: ignore[assignment]
@@ -1442,13 +1492,17 @@ class Coupling:
         return _calibrated_charge_coupling(self)
 
     def replace(self, **changes: Any) -> Self:
-        """A copy with the fields *changes* names set to their values."""
+        """A copy with the fields *changes* names set to their values.
+        ``calibrations=`` changes only the gates it names and keeps the
+        rest; a gate mapped to ``None`` is dropped (one the coupling does
+        not publish stays so)."""
         values: dict[str, Any] = {
             "qudits": self.qudits,
             "strength_hz": self.strength_hz,
             "calibrations": self._calibrations,
         }
         values.update(changes)
+        _replaced_calibrations(self, values, changes)
         return type(self)(**values)
 
     __replace__ = replace
