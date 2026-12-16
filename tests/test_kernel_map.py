@@ -778,3 +778,67 @@ def test_a_tone_a_value_known_at_run_time_changes_is_refused(kernel):
 def test_a_value_known_at_run_time_on_the_other_tone_at_the_own_frequency_is_accepted():
     qs = _target(t1_us=30.0)
     assert _probe_check(answer_on_the_other_tone_at_the_own_frequency, qs, 0, levels=3) < 1e-9
+
+
+@pulse.kernel
+def drive_pair(a, b):
+    da, db = get_drive_line(a), get_drive_line(b)
+    drive(da, square(40, PI_AMP / 2))
+    drive(db, gaussian(48, PI_AMP, 12))
+    sync(da, db)
+    wait(da, 20 * pulse.ns)
+
+
+@pytest.mark.parametrize("levels", [2, 3])
+def test_a_map_evolves_its_states_together_as_it_would_one_at_a_time(levels, monkeypatch):
+    """The states of a map run as one batch through the stepper (kept maps
+    at 4 levels in all, RK4 on the states at 9); one at a time, they give
+    the same map to rounding."""
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    qs = _target(t1_us=30.0, qudit_count=2)
+    program = drive_pair.lower(qs.qudits[0], qs.qudits[1])
+    batched = simulate_module._batched
+    batches: list[int] = []
+
+    def counted(batch, *args, **kwargs):
+        batches.append(len(batch.states))
+        return batched(batch, *args, **kwargs)
+
+    def refused(*args, **kwargs):
+        raise simulate_module._UnbatchedError
+
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module, "_batched", counted)
+        together = pulse.simulate_map(program, levels=levels)
+    assert batches == [levels**4]
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module, "_batched", refused)
+        alone = pulse.simulate_map(program, levels=levels)
+    np.testing.assert_allclose(together.superoperator, alone.superoperator, rtol=0, atol=1e-12)
+
+
+def test_a_measured_program_runs_its_states_one_at_a_time(monkeypatch):
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    @pulse.kernel
+    def measured(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(40, PI_AMP / 2))
+        sync(d, r)
+        readout(r, square(40, 0.05))
+
+    refusals: list[type] = []
+    batched = simulate_module._batched
+
+    def counted(*args, **kwargs):
+        try:
+            return batched(*args, **kwargs)
+        except simulate_module._UnbatchedError as refusal:
+            refusals.append(type(refusal))
+            raise
+
+    monkeypatch.setattr(simulate_module, "_batched", counted)
+    found = pulse.simulate_map(measured, _target(t1_us=30.0).qudits[0], levels=2)
+    assert refusals == [simulate_module._UnbatchedError]
+    assert found.superoperator.shape == (4, 4)

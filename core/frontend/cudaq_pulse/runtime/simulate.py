@@ -1273,6 +1273,24 @@ def _warn_coarse_step(
     )
 
 
+class _Batch:
+    """Initial density matrices stacked (batch x dim x dim), which
+    ``simulate_map`` passes as ``initial_state`` so that one run of the
+    stepper evolves them all: only a program without measurements, calls
+    or expectations on the CPU backend is run so (``_simulate_compiled``);
+    any other refuses it with ``_UnbatchedError``, and its states run one by
+    one."""
+
+    __slots__ = ("states",)
+
+    def __init__(self, states: npt.NDArray[np.complex128]) -> None:
+        self.states = states
+
+
+class _UnbatchedError(Exception):
+    """A simulation that does not run a ``_Batch`` of states at once."""
+
+
 class _ExpectationsHeldError(Exception):
     """Raised by the walk of a program without expectations when the
     program takes one: ``_simulate_lowered`` then simulates it as
@@ -1617,6 +1635,22 @@ def _simulate_compiled(
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
 
     dim = math.prod(dims)
+    if isinstance(initial_state, _Batch):
+        return _batched(
+            initial_state,
+            module,
+            dims,
+            qudits,
+            dt_ns,
+            base,
+            lock,
+            arguments,
+            tree=tree,
+            backend=backend,
+            cpu_backend=cpu_backend,
+            t_start=t_start,
+            t_end=t_end,
+        )
     state = _initial_state(initial_state, dim)
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
@@ -1703,6 +1737,47 @@ def _simulate_compiled(
         times_ns=(t_start, t_end),
         true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
+    )
+
+
+def _batched(
+    batch: _Batch,
+    module: Any,
+    dims: tuple[int, ...],
+    qudits: tuple[int, ...],
+    dt_ns: float,
+    base: str,
+    lock: Any,
+    arguments: list[float],
+    *,
+    tree: bool,
+    backend: str,
+    cpu_backend: Callable[..., _Backend],
+    t_start: float,
+    t_end: float,
+) -> SimulationResult:
+    """The states of *batch* evolved together over the program by the CPU
+    backend: its ``density_matrix`` stacks theirs, in order. A program that
+    measures before *t_end*, calls functions or takes expectations
+    (``next_measurement`` raises ``_ExpectationsHeldError``), and the GPU
+    backend, refuse the batch with ``_UnbatchedError``."""
+    dim = math.prod(dims)
+    if tree or backend != "cpu" or batch.states.shape[1:] != (dim, dim):
+        raise _UnbatchedError
+    found = module.next_measurement([])
+    if found is not None and found[4] <= t_end:
+        raise _UnbatchedError
+    engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
+    states = batch.states
+    if t_end > t_start:
+        states = engine.evolve(states, [], t_start, t_end)
+    return SimulationResult(
+        density_matrix=np.asarray(states),
+        dims=dims,
+        qudits=qudits,
+        measurements=[],
+        branches=[],
+        times_ns=(t_start, t_end),
     )
 
 
@@ -2009,6 +2084,8 @@ def _simulate_tree(
 
 
 def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:
+    if state.__class__ is _Batch:
+        raise _UnbatchedError
     if state is None:
         psi = np.zeros(dim, dtype=np.complex128)
         psi[0] = 1.0
@@ -2088,6 +2165,8 @@ def _bounded(state: Any, start: Any) -> bool:
     """Whether every entry of *state*, evolved from *start*, is finite and
     at most twice what evolution keeps it to: *start*'s trace bounds each
     entry of a density matrix, and its norm each of a vector."""
+    if start.ndim == 3:
+        return all(_bounded(s, s0) for s, s0 in zip(state, start, strict=True))
     if start.ndim == 1:
         bound = math.sqrt(float(np.vdot(start, start).real))
     else:
@@ -2397,7 +2476,11 @@ class _Stepper:
             out = a @ r
             out += r @ b
             if jumps is not None:
-                out += (jumps @ r @ adjoints).sum(axis=0)
+                if r.ndim == 2:
+                    out += (jumps @ r @ adjoints).sum(axis=0)
+                else:
+                    # A batch of states (simulate_map): each state's jumps.
+                    out += (jumps @ r[:, None] @ adjoints).sum(axis=1)
             return out
 
         def sides(hs: Any) -> tuple[Any, Any]:

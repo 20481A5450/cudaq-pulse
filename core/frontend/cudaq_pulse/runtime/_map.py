@@ -47,6 +47,9 @@ if TYPE_CHECKING:
 
 __all__ = ["KernelMap", "simulate_map"]
 
+# The states simulate_map evolves together take at most this many bytes.
+_BATCH_BYTES = 1 << 25
+
 _PAULI = {
     "I": np.eye(2, dtype=complex),
     "X": np.array([[0, 1], [1, 0]], dtype=complex),
@@ -497,7 +500,7 @@ def simulate_map(
         x_map.pauli_error(pulse.gates.X)  # {"X": ..., "Y": ..., "Z": ...}
     """
     from ..compiler import ScheduledKernel
-    from .simulate import _check_backend_options, simulate
+    from .simulate import _Batch, _check_backend_options, _UnbatchedError, simulate
 
     # An error leaves with the caller's own lines.
     try:
@@ -523,7 +526,7 @@ def simulate_map(
             "dephasing": dephasing,
         }
 
-        def run(state: npt.NDArray[np.complex128]) -> Any:
+        def run(state: Any) -> Any:
             return simulate(lowered, initial_state=state, **options)
 
         simulated = _simulated_system(lowered, quantum_system)
@@ -540,16 +543,31 @@ def simulate_map(
         turns = _reference_turns(lowered, simulated, float(lowered.duration))
         dim = math.prod(dims)
         basis = np.eye(dim, dtype=complex)
+        # Each basis state, then for each pair i < j their sum and their sum
+        # with j turned by i, normalized: dim**2 states.
+        states = [basis[i] for i in range(dim)]
+        pairs = [(i, j) for i in range(dim) for j in range(i + 1, dim)]
+        for i, j in pairs:
+            states.append((basis[i] + basis[j]) / math.sqrt(2))
+            states.append((basis[i] + 1j * basis[j]) / math.sqrt(2))
+        try:
+            # Where the program allows, one run of the stepper for a batch of
+            # them, the batch's density matrices at most _BATCH_BYTES.
+            size = max(1, _BATCH_BYTES // (16 * dim * dim))
+            ends = []
+            for lo in range(0, len(states), size):
+                stack = np.stack([np.outer(s, s.conj()) for s in states[lo : lo + size]])
+                ends.extend(np.asarray(run(_Batch(stack)).density_matrix))
+        except _UnbatchedError:
+            ends = [np.asarray(run(s).density_matrix) for s in states]
+        diagonal = ends[:dim]
         columns = np.zeros((dim * dim, dim * dim), dtype=complex)
-        diagonal = [np.asarray(run(basis[i]).density_matrix) for i in range(dim)]
         for i in range(dim):
             columns[:, i * dim + i] = diagonal[i].reshape(-1)
-            for j in range(i + 1, dim):
-                plus = np.asarray(run((basis[i] + basis[j]) / math.sqrt(2)).density_matrix)
-                turned = np.asarray(run((basis[i] + 1j * basis[j]) / math.sqrt(2)).density_matrix)
-                off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
-                columns[:, i * dim + j] = off.reshape(-1)
-                columns[:, j * dim + i] = off.conj().T.reshape(-1)
+        for (i, j), plus, turned in zip(pairs, ends[dim::2], ends[dim + 1 :: 2], strict=True):
+            off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
+            columns[:, i * dim + j] = off.reshape(-1)
+            columns[:, j * dim + i] = off.conj().T.reshape(-1)
         phase = np.zeros(dim)
         for flat in range(dim):
             rest = flat
