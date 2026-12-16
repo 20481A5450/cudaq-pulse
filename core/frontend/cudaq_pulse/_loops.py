@@ -20,10 +20,12 @@ from typing import TYPE_CHECKING, Any, overload
 
 from ._errors import UnsupportedError, _hide
 from .controller import (
+    _HOLDERS,
     _PLAYED,
     WaveformMemoryScope,
     _checks_pulse_lengths,
     _exclusive,
+    _lease,
     _native_clock,
     _peak_amplitude,
     _pulse_length,
@@ -1453,22 +1455,35 @@ def parts(
             free = previous["end_cycles"] + at + hold
             start = previous["start_cycles"] + at
             return _Text(
-                f"detector {detectors[event['qudit']]}: the readout of qudit {event['qudit']} at ",
+                f"detector {detectors[event['qudit']]}: {_HOLDERS[event['kind']]} of qudit "
+                f"{event['qudit']} at ",
                 (event["start_cycles"] + de, key),
                 " starts before the detector is free at ",
                 (free, key) if there else free,
-                f" (the readout of qudit {previous['qudit']} at ",
+                f" ({_HOLDERS[previous['kind']]} of qudit {previous['qudit']} at ",
                 (start, key) if there else start,
                 ")",
             )
 
+        held_by: Sequence[Mapping[str, Any]] = events
         readouts = _keep(
             timed, lambda i: events[i]["kind"] == "readout" and events[i]["qudit"] in detectors
         )
+        if lowered._module.holds_probes():
+            # The windows of a probe hold the detector, not the probe: each
+            # probe with windows has their cycles in its place.
+            held_by = [(_lease(e) or e) if e["kind"] == "probe" else e for e in events]
+            read = set(_events_of(readouts))
+            readouts = _keep(
+                tree,
+                lambda i: (
+                    i in read or (held_by[i] is not events[i] and events[i]["qudit"] in detectors)
+                ),
+            )
         for detector in sorted({detectors[events[i]["qudit"]] for i in _events_of(readouts)}):
             items = _keep(readouts, lambda i: detectors[events[i]["qudit"]] == detector)  # noqa: B023
             joint = {events[i]["line"] for i in _events_of(items)}
-            sweep = _Held(events, acquired, budget, joint, hold)
+            sweep = _Held(held_by, acquired, budget, joint, hold)
             found.extend(sweep.held(sweep.items(items, 0, (), ()), [])[0])
     if limits.feedback_latency_cycles:
         found.extend(

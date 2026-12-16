@@ -97,8 +97,12 @@ class Acquisition:
     for the integral ``I + i Q``. ``index`` is the kernel's number of the
     measurement, as ``SimulationResult.measurements`` names it: its place
     among the kernel's readouts and acquisitions, in program order. With the
-    probe's ``iteration`` it names one outcome. A probe's acquisitions are
-    listed by ``index``."""
+    probe's ``iteration`` it names one outcome. ``detector`` is the
+    controller's detector that records it (``Controller.detectors`` of the
+    probe's qudit), ``None`` when the controller states none for it. The
+    windows of one probe hold their detector from the first one's start to
+    the last one's end, plus ``Controller.detector_recovery_cycles``. A
+    probe's acquisitions are listed by ``index``."""
 
     probe: Pulse
     index: int
@@ -107,6 +111,7 @@ class Acquisition:
     window_cycles: int
     weights: Mapping[str, Any]
     levels: tuple[tuple[float, float, float], ...]
+    detector: int | None
 
 
 @dataclass(frozen=True)
@@ -134,6 +139,7 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     _native_frequencies(program, lowered.quantum_system)
     events: list[Pulse | Wait | ToneChange] = []
     acquisitions: list[Acquisition] = []
+    detectors: Mapping[int, int] | None = None
     for event in program["events"]:
         kind = event["kind"]
         conditions = tuple(event.get("conditions") or ())
@@ -182,6 +188,8 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
         )
         events.append(pulse)
         for found in event.get("acquisitions", ()):
+            if detectors is None:
+                detectors = _detectors(lowered, controller)
             offset = found["offset_cycles"]
             acquisitions.append(
                 Acquisition(
@@ -192,8 +200,30 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
                     found["window_cycles"],
                     found["weights"],
                     tuple(tuple(row) for row in found["levels"]),
+                    detectors.get(pulse.qudit),
                 )
             )
     return Detail(
         float(program["clock_ghz"]), tuple(program["lines"]), tuple(events), tuple(acquisitions)
     )
+
+
+def _detectors(lowered: ScheduledKernel, controller: int | None) -> Mapping[int, int]:
+    """The detectors of the controller whose program ``detail`` reads, by
+    qudit (``Controller.detectors``): the program's controller, else the
+    one of its control system that *controller* indexes or that plays its
+    lines, as ``export_to_controller`` picks it."""
+    machine = lowered.options.machine
+    if machine.controller is not None:
+        return machine.controller.detectors
+    system = machine._system
+    if system is None:
+        return {}
+    controllers = system.controllers
+    if len(controllers) == 1:
+        return controllers[0].detectors
+    from .controller import _part_index, _shared_parts
+
+    shared = _shared_parts(lowered, system)
+    index = _part_index(controller, len(controllers), shared.used, shared.calls)
+    return controllers[index].detectors

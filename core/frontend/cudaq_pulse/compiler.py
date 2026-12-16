@@ -2971,15 +2971,6 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
-    controllers = (limits,) if limits is not None else tuple(system.controllers)  # type: ignore[union-attr]
-    if any(c.detectors for c in controllers) and lowered._module.holds_probes():
-        from ._errors import UnsupportedError
-
-        raise UnsupportedError(
-            "this program acquires with pulse.probe and pulse.acquire on a controller that "
-            "states detectors, whose leases the checks do not count for acquisition "
-            "windows yet; give the controller no detectors, or read out with pulse.readout"
-        )
     exact = False
     # A float wait length places the ops after it per call: the schedule
     # without values is not one any call plays.

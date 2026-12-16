@@ -2758,9 +2758,31 @@ rootShape(const std::vector<ControllerWalk::WaveformNode> &nodes) {
   return "";
 }
 
-/// The readouts of `timed` among `records` that start while an earlier one
-/// holds their detector, appended to `found` (DetectorLeases.h, which is
-/// given what it reads of them).
+/// The cycles from the start of probe `r` to its first acquisition
+/// window's start and to its last one's end, which hold the detector of its
+/// qudit; none for a probe without windows. A window whose operands do not
+/// say where it lies is taken to start with the probe and end with it, as
+/// the scheduler takes it.
+inline std::optional<std::pair<int64_t, int64_t>>
+windowSpan(const ControllerRecord &r) {
+  std::optional<std::pair<int64_t, int64_t>> span;
+  for (mlir::Operation *user :
+       mlir::cast<pulse::ProbeOp>(r.op).getProbe().getUsers())
+    if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+      int64_t from = acquire.getWindowStartCycles().value_or(0);
+      int64_t to = acquire.getWindowEndCycles().value_or(*r.duration);
+      span = span ? std::pair{std::min(span->first, from),
+                              std::max(span->second, to)}
+                  : std::pair{from, to};
+    }
+  return span;
+}
+
+/// The readouts and acquisition windows of `timed` among `records` that
+/// start while an earlier one holds their detector, appended to `found`
+/// (DetectorLeases.h, which is given what it reads of them). The windows
+/// of one probe hold its qudit's detector from the first one's start to
+/// the last one's end.
 [[gnu::noinline]] inline void
 heldDetectors(const std::vector<ControllerRecord> &records,
               const std::vector<size_t> &timed,
@@ -2772,16 +2794,24 @@ heldDetectors(const std::vector<ControllerRecord> &records,
   bool anySampled = false;
   for (size_t i : timed) {
     const ControllerRecord &r = records[i];
+    bool readout = isKind(r.kind, "readout");
+    if (!readout && !isKind(r.kind, "probe"))
+      continue;
     auto detector = limits.detectors.find(r.qudit);
-    if (!isKind(r.kind, "readout") || detector == limits.detectors.end())
+    if (detector == limits.detectors.end())
+      continue;
+    // A timed probe holds the detector over its windows, if it has any.
+    std::optional<std::pair<int64_t, int64_t>> span;
+    if (!readout && !(span = windowSpan(r)))
       continue;
     anySampled |= !r.samples.empty();
     cudaq_pulse::DetectorReadout &seen = readouts.emplace_back();
     seen.index = i;
     seen.qudit = r.qudit;
     seen.detector = detector->second;
-    seen.start = *r.start;
-    seen.stop = *r.stop();
+    seen.window = span.has_value();
+    seen.start = span ? *r.start + span->first : *r.start;
+    seen.stop = span ? *r.start + span->second : *r.stop();
     seen.weight = r.weight;
     seen.depth = static_cast<uint32_t>(r.iteration.size());
     seen.arms = static_cast<uint32_t>(arms.size());
@@ -2796,6 +2826,11 @@ heldDetectors(const std::vector<ControllerRecord> &records,
     seen.op = r.op;
     seen.timed = r.start.has_value();
     seen.start = r.start.value_or(0);
+    // A probe's record starts where its windows do, so that a sampled
+    // loop's period is told from two of them.
+    if (seen.timed && r.duration && isKind(r.kind, "probe")) [[unlikely]]
+      if (auto span = windowSpan(r))
+        seen.start += span->first;
     seen.weight = r.weight;
     seen.samples = &r.samples;
     return seen;

@@ -46,8 +46,13 @@ in the walk, which a condition's ``readouts`` name; an acquisition's
 ``index`` is the kernel's number of its measurement, as
 ``SimulationResult.measurements`` names it (its ``readout``), and with its
 probe's ``iteration`` it names one outcome. A probe's acquisitions are listed
-by ``index``. A branch on a window names its probe's event in its
-condition's ``readouts``, and the window in ``measurements``: in a program
+by ``index``. An acquisition's ``detector`` is the detector of the
+controller that records it (``Controller.detectors`` of the probe's qudit),
+or ``None`` when the controller states none for that qudit; the windows of
+one probe hold it from the first one's start to the last one's end, plus
+``detector_recovery_cycles``, and the controller check refuses a readout or
+window that starts while another holds the same detector. A branch on a
+window names its probe's event in its condition's ``readouts``, and the window in ``measurements``: in a program
 that holds a probe, each condition lists the kernel's numbers of the
 measurements it reads, which are the ``index`` of each window. Records are per occurrence, as format ``/1`` lists events.
 
@@ -57,10 +62,18 @@ measurements it reads, which are the ``index`` of each window. Records are per o
 
 
    def windows(program):
-       """Each window's start and its weights, sampled at sample midpoints."""
+       """Each window's line, start, detector and outcome number, and its
+       weights sampled at sample midpoints."""
        for window in program.detail().acquisitions:
            weights = sample_waveform(window.weights, window.window_cycles, at=0.5)
-           yield window.window_start_cycles, weights  # the probe's start plus the offset
+           # The start is the probe's start plus the offset.
+           yield (
+               window.probe.line,
+               window.window_start_cycles,
+               window.detector,
+               window.index,
+               weights,
+           )
 
 .. _backend-program-exporting:
 

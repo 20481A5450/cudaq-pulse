@@ -2978,6 +2978,31 @@ def _exclusive(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
 
 _STARTED = operator.itemgetter("start_cycles", "index")
 
+# What holds a detector, by event kind, as a violation names it.
+_HOLDERS = {"readout": "the readout", "probe": "the acquisition window"}
+
+
+def _lease(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Timed probe *event* with the cycles its acquisition windows hold its
+    qudit's detector as its start and end: from the first window's start
+    to the last one's end (a window whose offset or length is not known
+    taken to start with the probe and end with it, as the scheduler takes
+    it). ``None`` for a probe without windows, which holds no detector, or
+    one that is not timed."""
+    windows = event.get("acquisitions")
+    start = event["start_cycles"]
+    if not windows or start is None or event["end_cycles"] is None:
+        return None
+    duration = event["duration_cycles"]
+    first = min(w["offset_cycles"] or 0 for w in windows)
+    last = max(
+        duration
+        if w["offset_cycles"] is None or w["window_cycles"] is None
+        else w["offset_cycles"] + w["window_cycles"]
+        for w in windows
+    )
+    return {**event, "start_cycles": start + first, "end_cycles": start + last}
+
 
 def _pairs(
     events: Sequence[Mapping[str, Any]],
@@ -3180,15 +3205,23 @@ def _violations(
             unresolved.append("waveform memory")
     if limits.detectors:
         by_acquirer: dict[int, list[Mapping[str, Any]]] = {}
-        for event in timed:
-            if event["kind"] == "readout" and event["qudit"] in limits.detectors:
+        held_by: Iterable[Mapping[str, Any]] = timed
+        if lowered._module.holds_probes():
+            # The windows of a probe hold the detector, not the probe.
+            held_by = [
+                *timed,
+                *filter(None, (_lease(e) for e in events if e["kind"] == "probe")),
+            ]
+        for event in held_by:
+            if event["kind"] in _HOLDERS and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)
         for detector, items in sorted(by_acquirer.items()):
             for previous, event, free in _busy(items, limits.detector_recovery_cycles):
                 found.append(
-                    f"detector {detector}: the readout of qudit {event['qudit']} at "
-                    f"{event['start_cycles']} starts before the detector is free at {free} "
-                    f"(the readout of qudit {previous['qudit']} at {previous['start_cycles']})"
+                    f"detector {detector}: {_HOLDERS[event['kind']]} of qudit {event['qudit']} "
+                    f"at {event['start_cycles']} starts before the detector is free at {free} "
+                    f"({_HOLDERS[previous['kind']]} of qudit {previous['qudit']} at "
+                    f"{previous['start_cycles']})"
                 )
     if limits.update_buses:
         on_lines = events if updates is None else updates

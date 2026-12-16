@@ -1214,10 +1214,12 @@ class Controller:
     naming its line. Exports list it among the limits only when it is set.
     ``detectors`` and ``detector_recovery_cycles``: the detector reading
     each qudit. A readout holds its detector for its duration plus
-    ``detector_recovery_cycles``, and the check refuses a readout that
-    starts while an earlier one on the same detector holds it on a path of
-    the program they share (readouts in the two arms of one measured ``if``
-    share none). In rolled loops the readouts are held against every
+    ``detector_recovery_cycles``; the acquisition windows of a probe
+    (``pulse.acquire``) hold it from the first one's start to the last
+    one's end, plus the recovery. The check refuses a readout or window
+    that starts while an earlier one on the same detector holds it on a
+    path of the program they share (readouts in the two arms of one
+    measured ``if`` share none). In rolled loops the readouts are held against every
     iteration, from the loops' periods; only when pairing the iterations
     of two readouts takes more than 32,768 trials (several long loops of
     different periods around each) are the first two iterations and the

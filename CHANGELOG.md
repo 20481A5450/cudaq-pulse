@@ -53,9 +53,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the last window by the new `Controller.acquisition_stop_dead_cycles`
   (default 0). `export_to_controller` refuses a program that acquires; a
   backend reads it with the new `ScheduledKernel.detail()`, typed records
-  of every pulse, wait and tone change, with each window's weights and
-  levels. A controller that states `detectors` refuses such a program for
-  now: the checks do not count a window's detector lease yet.
+  of every pulse, wait and tone change, with each window's weights,
+  levels and `detector`. On a controller that states `detectors`, the
+  windows of a probe hold its qudit's detector from the first one's start
+  to the last one's end, plus `detector_recovery_cycles`; the controller
+  check refuses a window or readout that starts while another holds the
+  same detector, naming both.
 - **An Example for `classical.random_index`.** Its docstring shows a kernel
   that drives a qudit when the index is 1, simulates it, and prints the two
   branches, each with probability 1/2, and the value each drew; with
