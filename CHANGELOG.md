@@ -3178,13 +3178,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line is refused. A coupling line now comes in as an operand like any
   other line.
 
-- **A definition scheduled again for a coarser timestep keeps the offset of
-  a line's first pulse.** A timed definition whose first pulse on a line
-  starts some cycles in, with no wait or sync before it, lost that offset in
-  the copy made for a line whose controller starts operations on a coarser
-  grid: called at cycle 8, a gate whose second line pulses at offset 4
-  played that pulse at 8 on a timestep of 8, not at 16. The copy now holds
-  each line back to its first use, rounded up to the line's grid.
+- **A definition scheduled again for a coarser timestep never moves an
+  operation earlier than written.** A timed definition whose pulse on a
+  line starts later than the line's operations before it end, with no wait
+  or sync in the gap (a first pulse some cycles in, or a gap between two
+  pulses), lost that gap in the copy made for a line whose controller
+  starts operations on a coarser grid: called at cycle 8, a gate whose
+  second line pulses at offset 4 played that pulse at 8 on a timestep of 8,
+  not at 16. The copy now keeps every such gap, rounded up to the line's
+  grid, also before a loop or a branch; and a wait in the copy lasts the
+  whole timesteps that cover it, where a wait of 1 cycle on a grid of 2
+  used to be refused. A gap left unstated and the same gap as a wait give
+  the same drives.
 
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other

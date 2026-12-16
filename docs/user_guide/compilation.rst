@@ -1181,8 +1181,10 @@ definition serves every controller:
   ``"alap_rcp"``, its lanes) allow, named after the definition and the grid
   of each line argument (``@cx.grid12.5``; the limits' part, below, follows
   under limits) and stating ``pulse.line_grids``. The copy keeps the order
-  each line gives its operations, but not a gap its writer left without a
-  wait. It is made once per set of grids and shared by every call that
+  each line gives its operations and never starts one earlier than the
+  definition writes it: a gap its writer left, with a wait or without one,
+  is kept, rounded up to whole timesteps (a wait of 1 cycle on a grid of 2
+  lasts 2). It is made once per set of grids and shared by every call that
   needs it, and the definition itself is not changed.
 - A sync of lines on different grids is placed on their common grid, as one
   written in place is, so a call hands those lines on there.
