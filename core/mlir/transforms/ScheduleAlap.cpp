@@ -2373,11 +2373,15 @@ public:
   /// (readsReadout). Where none may, the outcome store stays empty and
   /// the passes skip it, as before outcomes were carried.
   bool readsOutcomes = true;
-  /// Whether every value of the region from a readout is read in the round
-  /// it comes from (outcomesStayInRound). The forward pass then keeps no
-  /// outcome store: a branch waits for the measurements its condition comes
-  /// from (outcomeLeavesOf), as they are when it is reached.
+  /// Whether the forward pass steps no outcome op by op: a branch waits
+  /// for the measurements its condition comes from and the values loops
+  /// carry from them (outcomeLeavesOf), as they are when it is reached.
+  /// Only what a loop carries in or out has an entry. Not where a wait on
+  /// several controllers carries the outcomes its call was sent.
   bool lazyOutcomes = false;
+  /// Whether, besides, every value of the region from a readout is read in
+  /// the round it comes from (outcomesStayInRound): no loop carries one.
+  bool inRoundOutcomes = false;
   /// Such a loop and how many iterations it repeats after, found when it
   /// had more than two runs of them left: the pass stopped there, so its
   /// schedule is not complete.
@@ -5129,7 +5133,7 @@ private:
     unsigned n = loop.getNumRegionIterArgs();
     // A region that reads no readout, or reads each in its round: none, as
     // the walk below finds.
-    if (!readsOutcomes || lazyOutcomes)
+    if (!readsOutcomes || inRoundOutcomes)
       return llvm::SmallBitVector(n);
     if (auto found = om().outcomeFlags.find(loop);
         found != om().outcomeFlags.end())
@@ -5235,7 +5239,7 @@ private:
     // A region that reads no readout: only a measurement comes from one.
     // Where each is read in its round, this is asked only of values from
     // before a loop, which come from none.
-    if (!readsOutcomes || lazyOutcomes)
+    if (!readsOutcomes || inRoundOutcomes)
       return mlir::isa<pulse::MeasurementType>(root.getType());
     if (std::optional<bool> plain = plainOutcome(root))
       return *plain;
@@ -6828,12 +6832,17 @@ private:
     return slot ? slot->at : Outcome{};
   }
 
-  /// When the measurements `leaves` are ready, per reader.
+  /// When the readouts `leaves` come from are ready, per reader: a
+  /// measurement's own, or the entry of a value a loop carries.
   Outcome outcomeFromLeaves(llvm::ArrayRef<mlir::Value> leaves) {
     Outcome joined;
     for (mlir::Value leaf : leaves) {
-      std::pair<int64_t, int64_t> own{readerKey(leaf), ready(leaf)};
-      joinOutcome(joined, own, true);
+      if (mlir::isa<pulse::MeasurementType>(leaf.getType())) {
+        std::pair<int64_t, int64_t> own{readerKey(leaf), ready(leaf)};
+        joinOutcome(joined, own, true);
+      } else if (const OutcomeSlot *slot = findSlot(leaf)) {
+        joinOutcome(joined, slot->at, true);
+      }
     }
     return joined;
   }
@@ -6850,10 +6859,10 @@ private:
     return !classical || !mlir::isa<classical::SubmitOp, classical::WaitOp>(op);
   }
 
-  /// Where each readout is read in its round (lazyOutcomes), the
-  /// measurements `value` comes from: through the ops forwardOutcome steps
-  /// and the branches it is a result of, their conditions too, as the
-  /// outcome store joins them. Found once per value.
+  /// With lazyOutcomes, what `value` comes from: the measurements and the
+  /// values loops carry (an argument of a round, a loop's result), through
+  /// the ops forwardOutcome steps and the branches it is a result of, their
+  /// conditions too, as the outcome store joins them. Found once per value.
   llvm::ArrayRef<mlir::Value> outcomeLeavesOf(mlir::Value value) {
     if (auto found = outcomeLeaves.find(value); found != outcomeLeaves.end())
       return found->second;
@@ -6872,8 +6881,20 @@ private:
       if (isTimedType(type))
         continue;
       mlir::Operation *def = next.getDefiningOp();
-      if (!def || !region->isAncestor(def->getParentRegion()))
+      if (!def) {
+        // A loop's argument has the entry each round starts with.
+        auto argument = mlir::cast<mlir::BlockArgument>(next);
+        if (argument.getArgNumber() != 0 &&
+            mlir::isa<mlir::scf::ForOp>(argument.getOwner()->getParentOp()))
+          leaves.push_back(next);
         continue;
+      }
+      if (!region->isAncestor(def->getParentRegion()))
+        continue;
+      if (mlir::isa<mlir::scf::ForOp>(def)) {
+        leaves.push_back(next);
+        continue;
+      }
       if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
         unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
         todo.push_back(branch.getCondition());
@@ -6940,9 +6961,16 @@ private:
           mlir::isa<pulse::MeasurementType>(value.getType())
               ? llvm::ArrayRef<mlir::Value>(value)
               : outcomeLeavesOf(value);
+      auto add = [&](int64_t reader) {
+        if (!llvm::is_contained(lazyReaders, reader))
+          lazyReaders.push_back(reader);
+      };
       for (mlir::Value leaf : leaves)
-        if (!llvm::is_contained(lazyReaders, readerKey(leaf)))
-          lazyReaders.push_back(readerKey(leaf));
+        if (mlir::isa<pulse::MeasurementType>(leaf.getType()))
+          add(readerKey(leaf));
+        else if (const OutcomeSlot *slot = findSlot(leaf))
+          for (int64_t reader : slot->readers)
+            add(reader);
       return lazyReaders;
     }
     if (mlir::isa<pulse::MeasurementType>(value.getType())) {
@@ -7258,6 +7286,8 @@ private:
     llvm::SmallVector<Carried> kinds;
     llvm::SmallVector<unsigned> outcomes;
     llvm::SmallVector<uint32_t> initSlots, argSlots, yieldSlots, resultSlots;
+    /// With lazyOutcomes, in place of initSlots and yieldSlots.
+    llvm::SmallVector<mlir::Value> initValues, yieldValues;
     llvm::SmallVector<uint32_t> untimedResults;
   };
 
@@ -7361,9 +7391,14 @@ private:
       if (!timed && flags.any() && flags.test(at)) {
         facts.outcomes.push_back(at);
         facts.kinds.push_back(round.test(at) ? Carried::Timed : Carried::Tone);
-        facts.initSlots.push_back(slotOf(init));
+        if (lazyOutcomes) {
+          facts.initValues.push_back(init);
+          facts.yieldValues.push_back(yield.getOperand(at));
+        } else {
+          facts.initSlots.push_back(slotOf(init));
+          facts.yieldSlots.push_back(slotOf(yield.getOperand(at)));
+        }
         facts.argSlots.push_back(slotOf(loop.getRegionIterArgs()[at]));
-        facts.yieldSlots.push_back(slotOf(yield.getOperand(at)));
         facts.resultSlots.push_back(slotOf(loop.getResult(at)));
         continue;
       }
@@ -7392,8 +7427,12 @@ private:
     if (outcomes.empty())
       return;
     offsets.resize(carried.size());
-    for (auto [index, slot] : llvm::zip(outcomes, facts.initSlots)) {
-      const Outcome &from = om().outcomeStore[slot].at;
+    for (auto [at, index] : llvm::enumerate(outcomes)) {
+      Outcome found;
+      if (lazyOutcomes)
+        found = outcomeOf(facts.initValues[at]);
+      const Outcome &from =
+          lazyOutcomes ? found : om().outcomeStore[facts.initSlots[at]].at;
       int64_t latest = latestOf(from);
       carried[index] = latest;
       offsets[index] = offsetsOf(from, latest);
@@ -7413,8 +7452,12 @@ private:
   void nextOutcomes(const ForwardLoopFacts &facts,
                     llvm::MutableArrayRef<int64_t> next,
                     llvm::MutableArrayRef<Outcome> nextOffsets) {
-    for (auto [index, slot] : llvm::zip(facts.outcomes, facts.yieldSlots)) {
-      const Outcome &from = om().outcomeStore[slot].at;
+    for (auto [at, index] : llvm::enumerate(facts.outcomes)) {
+      Outcome found;
+      if (lazyOutcomes)
+        found = outcomeOf(facts.yieldValues[at]);
+      const Outcome &from =
+          lazyOutcomes ? found : om().outcomeStore[facts.yieldSlots[at]].at;
       next[index] = latestOf(from);
       nextOffsets[index] = offsetsOf(from, next[index]);
     }
@@ -13052,9 +13095,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   int64_t widePeels = 0, regroups = 0, headPeels = 0, jumpSplits = 0;
   // On several controllers with calls a wait carries the outcomes its call
   // was sent (forwardOpOf): those keep the store.
-  bool lazyOutcomes = readsOutcomes &&
-                      !(classical && Gridded && controllers.enabled()) &&
-                      outcomesStayInRound(region);
+  bool lazyOutcomes =
+      readsOutcomes && !(classical && Gridded && controllers.enabled());
+  bool inRoundOutcomes = lazyOutcomes && outcomesStayInRound(region);
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
   // The loops a line's ops moved apart in (periodMismatch), with the line
   // and the rounds last peeled off for it.
@@ -13118,6 +13161,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                                  controllers, &timelines);
     scheduler.readsOutcomes = readsOutcomes;
     scheduler.lazyOutcomes = lazyOutcomes;
+    scheduler.inRoundOutcomes = inRoundOutcomes;
     scheduler.mayRegroup = regroups < kRegroupRounds;
     scheduler.mayPeelHead = headPeels < kRegroupRounds;
     scheduler.mayJump = jumpSplits < kJumpSplitRounds;
