@@ -540,35 +540,6 @@ def _summable(
     return True
 
 
-_TONE_CHANGES = (
-    "pulse.shift_phase",
-    "pulse.set_phase",
-    "pulse.shift_frequency",
-    "pulse.set_frequency",
-)
-
-
-def _tones_change_in_loops(lowered: ScheduledKernel) -> bool:
-    """Whether a kept loop of *lowered*'s module changes a tone's phase or
-    frequency by an op. A turn right before a drive is folded into the
-    drive (its ``frame_phase_offset`` attribute), not an op: such a loop is
-    read from five rounds."""
-    regions: list[bool] = []
-    for line in lowered.mlir().splitlines():
-        text = line.strip()
-        if text.startswith("}"):
-            if regions:
-                regions.pop()
-            if text.endswith("{"):
-                regions.append(False)
-            continue
-        if any(regions) and any(name in text for name in _TONE_CHANGES):
-            return True
-        if text.endswith("{"):
-            regions.append("scf.for" in text)
-    return False
-
-
 def _window(
     node: Any, events: Sequence[Mapping[str, Any]], lines: set[int]
 ) -> tuple[int, int] | None:
@@ -662,8 +633,7 @@ def _violations(lowered: ScheduledKernel, controller: Controller | None) -> tupl
 
             tree, _ = _tree(events, repeats)
             if not (
-                not _tones_change_in_loops(lowered)
-                and _summable(tree, events, None)
+                _summable(tree, events, None)
                 and _apart_outputs(tree, events, _of_lines(lowered, lines, by_line, every), every)
                 and _materialized(tree, events, 0, (), played, _Phases(phases))
             ):
