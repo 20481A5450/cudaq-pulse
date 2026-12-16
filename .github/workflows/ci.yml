@@ -307,13 +307,9 @@ jobs:
       # (test-free-threaded) included, and on macOS (another allocator and
       # libc). The Linux aarch64 legs run versions an x86-64 leg runs, on
       # the same libc and allocator; no guard depends on the architecture
-      # (a guard that did would be marked to run there too). On macOS they
-      # run with the checks of a push to main and a manual run, not on a
-      # pull request: about 5 minutes of a macOS runner, which queue.
+      # (a guard that did would be marked to run there too).
       - name: Perf guard (scaling and memory)
-        if: >-
-          (env.PART == 'checks' || (env.PART == 'all' && matrix.platform != 'macos-aarch64'))
-          && matrix.platform != 'linux-aarch64'
+        if: (env.PART == 'checks' || env.PART == 'all') && matrix.platform != 'linux-aarch64'
         run: >
           PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
           tests/test_perf_guard.py --run-benchmarks -m scaling -q
@@ -365,12 +361,13 @@ jobs:
           --pyright "$RUNNER_TEMP/user/bin/pyright"
 
   # The macOS leg of the build job, apart so that the Linux legs' tests do
-  # not wait for a macOS runner: Python 3.12, on a pull request and on a
-  # push to main and a manual run. macOS runners are few; the nightly run
-  # (property-nightly.yml) tests macOS with Python 3.13 to 3.15.
+  # not wait for a macOS runner: Python 3.12, on a push to main and a manual
+  # run, never on a pull request, which runs the Linux legs alone (macOS
+  # runners are few and queue for up to hours). The nightly run
+  # (property-nightly.yml) tests macOS with Python 3.12 to 3.15.
   build-macos:
-    name: ${{ github.event_name == 'pull_request' && 'test' || 'build and lit' }} (macos-aarch64, py${{ matrix.python }})
-    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
+    name: build and lit (macos-aarch64, py${{ matrix.python }})
+    if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && github.event_name != 'pull_request' && needs.changes.outputs.python == 'true' }}
     needs: changes
     runs-on: macos-15
     timeout-minutes: 90
@@ -381,7 +378,7 @@ jobs:
         python: ["3.12"]
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
-      PART: ${{ github.event_name == 'pull_request' && 'all' || 'build' }}
+      PART: build
     steps: *leg-steps
 
   # On a push to main and a manual run, the pytest suite of each leg of the

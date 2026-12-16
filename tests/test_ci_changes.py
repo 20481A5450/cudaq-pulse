@@ -267,23 +267,20 @@ def test_each_test_job_runs_every_part_of_its_leg_once(job):
     assert ci.count("-${{ matrix.shard || 1 }}\n") == 2
 
 
-def test_the_macos_pull_request_leg_leaves_the_scaling_guards_to_main():
-    """About 5 minutes of a macOS runner: on macOS the scaling guards run
-    with the checks of a push to main and a manual run; the Linux x86-64
-    legs run them on a pull request too, and the aarch64 legs not at all."""
-    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    step = ci.split("- name: Perf guard (scaling and memory)\n", 1)[1].split("run:", 1)[0]
-    condition = " ".join(step.split()).removeprefix("if: >- ")
-
-    def runs(part, platform):
-        text = condition.replace("&&", " and ").replace("||", " or ")
-        text = text.replace("env.PART", repr(part)).replace("matrix.platform", repr(platform))
-        return eval(text, {"__builtins__": {}}, {})
-
-    assert not runs("all", "macos-aarch64") and runs("checks", "macos-aarch64")
-    assert runs("all", "linux-x86_64") and runs("checks", "linux-x86_64")
-    assert not runs("all", "linux-aarch64") and not runs("checks", "linux-aarch64")
-    assert not runs("tests", "linux-x86_64") and not runs("build", "macos-aarch64")
+def test_a_pull_request_runs_no_macos_job():
+    """macOS runners are few and queue: a pull request runs the Linux legs
+    alone; a push to main, a manual run and the nightly run test macOS."""
+    jobs = _jobs("ci.yml")
+    macos = [job for job in jobs if "macos" in job]
+    assert macos == ["build-macos", "test-macos"]
+    plan = _ok().plan
+    for job in macos:
+        assert "github.event_name != 'pull_request'" in jobs[job][1], job
+        assert not plan(native=True, python=True, docs=True, pull_request=True)[job]
+        assert plan(native=True, python=True, docs=True, pull_request=False)[job]
+    nightly = (_WORKFLOWS / "property-nightly.yml").read_text(encoding="utf-8")
+    assert "  schedule:\n" in nightly
+    assert '{ platform: macos-aarch64, runner: macos-15, python: "3.12" }' in nightly
 
 
 def test_only_a_push_to_main_saves_the_compiler_cache():
@@ -534,9 +531,9 @@ def test_a_gpu_only_run_and_a_baseline_run_are_held_to_their_own_plans():
 
 
 def test_a_pull_request_is_held_to_one_job_per_leg():
-    # Its build jobs test the legs; the test jobs are skipped.
+    # Its build jobs test the Linux legs; the test jobs and macOS are skipped.
     python = _answers("python")
-    tests = ("test", "test-macos", "test-free-threaded")
+    tests = ("test", "test-macos", "test-free-threaded", "build-macos")
     legs = _results(tuple(job for job in _PYTHON_JOBS if job not in tests))
     assert _summary(legs, python, PULL_REQUEST="true").returncode == 0
     assert _summary(legs, python, PULL_REQUEST="false").returncode == 1
