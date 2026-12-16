@@ -375,7 +375,11 @@ def program_reduce(lowered: Any) -> tuple[Any, ...]:
         fields["scheduled"] = generic.scheduled
         fields["waits"] = generic.waits
     module = None if generic is not None else lowered._module.serialize()
-    return (rebuilt_program, (build_stamp(), type(lowered), module, fields, proxies))
+    # A class made at run time (kernel/_definition_calls.py) pickles as what
+    # makes it again.
+    cls = type(lowered)
+    cls = cls.__dict__.get("_pickled_as", cls)
+    return (rebuilt_program, (build_stamp(), cls, module, fields, proxies))
 
 
 def rebuilt_program(
