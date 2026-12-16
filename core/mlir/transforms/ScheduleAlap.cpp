@@ -2379,9 +2379,6 @@ public:
   /// Only what a loop carries in or out has an entry. Not where a wait on
   /// several controllers carries the outcomes its call was sent.
   bool lazyOutcomes = false;
-  /// Whether, besides, every value of the region from a readout is read in
-  /// the round it comes from (outcomesStayInRound): no loop carries one.
-  bool inRoundOutcomes = false;
   /// Such a loop and how many iterations it repeats after, found when it
   /// had more than two runs of them left: the pass stopped there, so its
   /// schedule is not complete.
@@ -5131,9 +5128,8 @@ private:
                      [](mlir::Type type) { return isTimedType(type); }))
       return noOutcomes;
     unsigned n = loop.getNumRegionIterArgs();
-    // A region that reads no readout, or reads each in its round: none, as
-    // the walk below finds.
-    if (!readsOutcomes || inRoundOutcomes)
+    // A region that reads no readout: none, as the walk below finds.
+    if (!readsOutcomes)
       return llvm::SmallBitVector(n);
     if (auto found = om().outcomeFlags.find(loop);
         found != om().outcomeFlags.end())
@@ -5237,9 +5233,7 @@ private:
   /// may not have filled yet. Kept per value for one pass.
   bool mayHaveOutcome(mlir::Value root) {
     // A region that reads no readout: only a measurement comes from one.
-    // Where each is read in its round, this is asked only of values from
-    // before a loop, which come from none.
-    if (!readsOutcomes || inRoundOutcomes)
+    if (!readsOutcomes)
       return mlir::isa<pulse::MeasurementType>(root.getType());
     if (std::optional<bool> plain = plainOutcome(root))
       return *plain;
@@ -6862,10 +6856,8 @@ private:
   /// With lazyOutcomes, what `value` comes from: the measurements and the
   /// values loops carry (an argument of a round, a loop's result), through
   /// the ops forwardOutcome steps and the branches it is a result of, their
-  /// conditions too, as the outcome store joins them. Found once per value.
-  llvm::ArrayRef<mlir::Value> outcomeLeavesOf(mlir::Value value) {
-    if (auto found = outcomeLeaves.find(value); found != outcomeLeaves.end())
-      return found->second;
+  /// conditions too, as the outcome store joins them.
+  llvm::SmallVector<mlir::Value, 2> outcomeLeavesOf(mlir::Value value) {
     llvm::SmallVector<mlir::Value, 2> leaves;
     llvm::SmallVector<mlir::Value, 8> todo{value};
     llvm::SmallPtrSet<void *, 8> seen;
@@ -6908,7 +6900,7 @@ private:
       for (mlir::Value operand : def->getOperands())
         todo.push_back(operand);
     }
-    return outcomeLeaves.try_emplace(value, std::move(leaves)).first->second;
+    return leaves;
   }
 
   void setOutcome(mlir::Value value, Outcome outcome) {
@@ -6957,9 +6949,9 @@ private:
   llvm::ArrayRef<int64_t> readersOf(mlir::Value value) {
     if (lazyOutcomes) {
       lazyReaders.clear();
-      llvm::ArrayRef<mlir::Value> leaves =
+      llvm::SmallVector<mlir::Value, 2> leaves =
           mlir::isa<pulse::MeasurementType>(value.getType())
-              ? llvm::ArrayRef<mlir::Value>(value)
+              ? llvm::SmallVector<mlir::Value, 2>{value}
               : outcomeLeavesOf(value);
       auto add = [&](int64_t reader) {
         if (!llvm::is_contained(lazyReaders, reader))
@@ -9311,8 +9303,8 @@ private:
       mlir::Value thenValue, elseValue;
     };
     llvm::SmallVector<Joined, 2> joined;
-    /// Where each readout is read in its round (lazyOutcomes), the
-    /// measurements the condition comes from (outcomeLeavesOf).
+    /// With lazyOutcomes, what the condition comes from (outcomeLeavesOf):
+    /// in place of `condition` and `joined`.
     llvm::SmallVector<mlir::Value, 2> leaves;
   };
 
@@ -9331,9 +9323,7 @@ private:
         facts->tails.push_back(static_cast<unsigned>(index));
     }
     if (lazyOutcomes) {
-      llvm::ArrayRef<mlir::Value> leaves =
-          outcomeLeavesOf(branch.getCondition());
-      facts->leaves.assign(leaves.begin(), leaves.end());
+      facts->leaves = outcomeLeavesOf(branch.getCondition());
       return *facts;
     }
     if (outcomeMayReach(branch.getCondition()))
@@ -10737,8 +10727,7 @@ private:
   /// one was written.
   size_t outcomesAt = 0;
   bool anyLate = false;
-  /// outcomeLeavesOf, per value; readersOf's answer where it uses them.
-  llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value, 2>> outcomeLeaves;
+  /// readersOf's answer where it finds it from outcomeLeavesOf.
   llvm::SmallVector<int64_t, 2> lazyReaders;
   uint64_t outcomeClock = 0;
   /// The op forwardBlock goes through now and its step (forwardOutcome).
@@ -13001,7 +12990,12 @@ static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
       continue;
     size_t level = pulse::enclosingLoops(loop, root).size();
     while (loop->getPrevNode() && takeRoundBack(loop, level)) {
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "TRACE took a round back\n";
     }
+    if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+      llvm::errs() << "TRACE smallest trips="
+                   << pulse::constantTripCount(loop).value_or(-1) << "\n";
     if (pulse::constantTripCount(loop) == 1 &&
         loop->getDiscardableAttrDictionary().empty() && readsAnOutcome(loop) &&
         llvm::all_of(loop.getBody()->without_terminator(),
@@ -13011,97 +13005,6 @@ static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
                      }))
       writeOutOneRound(loop, level);
   }
-}
-
-/// Whether every value of `region` from a readout is read in the round it
-/// comes from: no loop carries a measurement or a value computed from one,
-/// and no op in a loop reads one from before that loop. No outcome then
-/// outlives its round, and the forward pass finds what a branch waits for
-/// as it reaches it (Scheduler::lazyOutcomes). Peeling and writing out
-/// rounds keep this, so it is found once for every round.
-static bool outcomesStayInRound(mlir::Region &region) {
-  // The values a walk went through come from no readout: a walk stops the
-  // search at the first that does.
-  llvm::SmallPtrSet<void *, 16> seen;
-  auto fromReadout = [&](mlir::Value root) {
-    llvm::SmallVector<mlir::Value, 8> todo{root};
-    while (!todo.empty()) {
-      mlir::Value next = todo.pop_back_val();
-      mlir::Type type = next.getType();
-      if (mlir::isa<pulse::MeasurementType>(type))
-        return true;
-      if (isTimedType(type) || mlir::isa<classical::LinkType>(type) ||
-          !seen.insert(next.getAsOpaquePointer()).second)
-        continue;
-      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(next)) {
-        auto loop = mlir::dyn_cast<mlir::scf::ForOp>(
-            argument.getOwner()->getParentOp());
-        if (loop && argument.getArgNumber() != 0) {
-          unsigned at = argument.getArgNumber() - 1;
-          todo.push_back(loop.getInitArgs()[at]);
-          todo.push_back(loop.getBody()->getTerminator()->getOperand(at));
-        }
-        continue;
-      }
-      mlir::Operation *def = next.getDefiningOp();
-      if (mlir::isa<classical::WaitOp>(def))
-        continue;
-      unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
-      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
-        todo.push_back(loop.getInitArgs()[at]);
-        todo.push_back(loop.getBody()->getTerminator()->getOperand(at));
-        continue;
-      }
-      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
-        todo.push_back(branch.thenYield().getOperand(at));
-        if (!branch.getElseRegion().empty())
-          todo.push_back(branch.elseYield().getOperand(at));
-      }
-      for (mlir::Value operand : def->getOperands())
-        todo.push_back(operand);
-    }
-    return false;
-  };
-  // `loop`: the innermost loop around the block's ops, if any.
-  auto stays = [&](auto &self, mlir::Block &block,
-                   mlir::Operation *loop) -> bool {
-    for (mlir::Operation &op : block) {
-      if (loop)
-        for (mlir::Value operand : op.getOperands()) {
-          mlir::Type type = operand.getType();
-          if ((isTimedType(type) && !mlir::isa<pulse::MeasurementType>(type)) ||
-              loop->isAncestor(operand.getParentRegion()->getParentOp()))
-            continue;
-          if (fromReadout(operand))
-            return false;
-        }
-      if (mlir::isa<pulse::ScheduleBlockOp>(op))
-        continue;
-      mlir::Operation *inner = loop;
-      if (auto forOp = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
-        mlir::Operation *yield = forOp.getBody()->getTerminator();
-        for (auto [index, init] : llvm::enumerate(forOp.getInitArgs())) {
-          mlir::Type type = init.getType();
-          if (mlir::isa<pulse::MeasurementType>(type))
-            return false;
-          if (!isTimedType(type) &&
-              (fromReadout(init) ||
-               fromReadout(yield->getOperand(static_cast<unsigned>(index)))))
-            return false;
-        }
-        inner = &op;
-      }
-      for (mlir::Region &nested : op.getRegions())
-        for (mlir::Block &body : nested)
-          if (!self(self, body, inner))
-            return false;
-    }
-    return true;
-  };
-  for (mlir::Block &block : region)
-    if (!stays(stays, block, nullptr))
-      return false;
-  return true;
 }
 
 template <bool Gridded, bool Stated>
@@ -13119,7 +13022,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   bool lazyOutcomes =
       readsOutcomes && !(classical && Gridded && controllers.enabled()) &&
       !std::getenv("CUDAQ_PULSE_SCHEDULE_OUTCOME_STORE"); // TEMPORARY
-  bool inRoundOutcomes = lazyOutcomes && outcomesStayInRound(region);
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
   // The loops a line's ops moved apart in (periodMismatch), with the line
   // and the rounds last peeled off for it.
@@ -13183,7 +13085,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                                  controllers, &timelines);
     scheduler.readsOutcomes = readsOutcomes;
     scheduler.lazyOutcomes = lazyOutcomes;
-    scheduler.inRoundOutcomes = inRoundOutcomes;
     scheduler.mayRegroup = regroups < kRegroupRounds;
     scheduler.mayPeelHead = headPeels < kRegroupRounds;
     scheduler.mayJump = jumpSplits < kJumpSplitRounds;
@@ -13207,6 +13108,11 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       }
     }
     auto regrouped = [&] {
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "TRACE round " << rounds
+                     << " headPeel=" << bool(scheduler.headPeel)
+                     << " regroup=" << bool(scheduler.regroup)
+                     << " jumpSplit=" << bool(scheduler.jumpSplit) << "\n";
       if (scheduler.headPeel || scheduler.regroup || scheduler.jumpSplit)
         arithmeticCycles.drop();
       if (scheduler.jumpSplit) [[unlikely]] {
@@ -13485,6 +13391,16 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     };
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "TRACE round " << rounds << " problem trips="
+                     << pulse::constantTripCount(problem.loop).value_or(-1)
+                     << " front=" << problem.peelFront
+                     << " back=" << problem.peelBack
+                     << " line=" << (problem.line != nullptr)
+                     << " narrow=" << narrow << " op="
+                     << (problem.op ? problem.op->getName().getStringRef()
+                                    : llvm::StringRef("-"))
+                     << "\n";
       // A line of a loop whose ops still move apart once its first round is
       // peeled off moves apart in every round: where the rounds read an
       // outcome (readsAnOutcome), twice as many are peeled each time it
@@ -13566,6 +13482,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         peelFront(problem.loop);
       for (int64_t i = 0; i < problem.peelBack; ++i)
         peelBack(problem.loop);
+      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
+        llvm::errs() << "TRACE apply front=" << problem.peelFront
+                     << " back=" << problem.peelBack << " doubled=" << doubled
+                     << "\n";
       if (!problem.peelFront && !problem.peelBack)
         unrollFully(problem.loop);
     }

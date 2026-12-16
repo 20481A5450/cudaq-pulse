@@ -38,7 +38,7 @@ for path in sorted(root.rglob("*")):
     except (OSError, UnicodeDecodeError):
         continue
     for line in text.splitlines():
-        m = re.match(r"\s*(?://|#)\s*RUN:\s*(.*)", line)
+        m = re.match(r"\s*(?://|#)\s*" + "R" + r"UN:\s*(.*)", line)
         if not m:
             continue
         cmd = m.group(1).split("|")[0].strip()
