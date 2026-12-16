@@ -210,15 +210,10 @@ def test_a_change_after_a_pulse_on_a_less_delayed_line_is_made_where_compile_mak
     loaded = pulse.load(text, entry="main", qudits=qudits, control_system=control)
     compiled = compiled_on(tone_driven_elsewhere, control, policy)
 
-    def changes(program) -> list[int]:
-        found = re.findall(r"pulse\.shift_frequency [^\n]*start_cycles = (\d+)", program.mlir())
-        return [int(start) for start in found]
-
+    # Where each change starts: test/Python/load_line_delays_change_starts.py.
     def starts(program) -> list[tuple[int, int]]:
         return [(e.qudit, e.start_cycles) for e in program.schedule]
 
-    assert changes(compiled)
-    assert changes(loaded) == changes(compiled)
     assert starts(compiled) == [(1, 0), (0, 36)]
     assert starts(loaded) == [(1, 0), (0, 43)]
 

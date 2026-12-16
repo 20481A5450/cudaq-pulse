@@ -352,9 +352,8 @@ def test_drives_on_waveforms_scaled_from_each_other_are_scheduled_in_linear_time
         module.write_text(_scaled_chain(n))
         out = tmp_path / f"scheduled_{n}.mlir"
         command = [opt, "--mlir-disable-threading", f"--pulse-schedule-{schedule}"]
+        # The starts: test/Python/perf_guard_scaled_chain.py.
         seconds[n] = _child_cpu_seconds([*command, str(module), "-o", str(out)])
-        starts = [int(s) for s in re.findall(r"start_cycles = (\d+)", out.read_text())]
-        assert starts == [40 * i for i in range(n)]
     assert seconds[16000] < seconds[2000] * 8 * TOLERANCE, seconds
 
 

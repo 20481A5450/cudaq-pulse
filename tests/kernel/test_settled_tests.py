@@ -1403,7 +1403,8 @@ def test_what_was_made_before_a_loop_is_what_it_was_in_every_round(name):
     truth = _python_table(source)
     low = _compile(source, unroll_threshold=0)
     if kept_as_a_loop is None:
-        kept_as_a_loop = "scf.for" in low.mlir()
+        # Kept before 3.14 (test/Python/settled_tests_loop_by_python_version.py).
+        kept_as_a_loop = sys.version_info < (3, 14)
     # The export is of a program without loops; the walk of the program
     # itself does not follow an if on a condition kept in a value.
     assert (_module_table(low) if kept_as_a_loop else _export_table(low)) == truth

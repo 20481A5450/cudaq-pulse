@@ -350,6 +350,18 @@ G16 = f"""module {{
 }}"""
 
 
+def _drives_as_g16_calls(text: str) -> tuple[str, int]:
+    """*text*, scheduled as written and unscheduled, with every drive a call
+    of g16, and how many drives it had."""
+    text = text.replace("schedule_state<placed>", "schedule_state<timed>")
+    return re.subn(
+        rf"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : "
+        rf"!pulse\.drive_line, !pulse\.waveform, !pulse\.tone -> {re.escape(DT)}",
+        rf"= pulse.call @g16(\1, \2) : ({DT}) -> ({DT})",
+        unscheduled(text),
+    )
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_kept_loop_with_a_readout_a_host_call_and_a_measured_if_takes_a_longer_gate(
     plain, policy
@@ -363,13 +375,7 @@ def test_a_kept_loop_with_a_readout_a_host_call_and_a_measured_if_takes_a_longer
         measured_rounds, quantum_system=plain, control_system=machine, schedule=policy
     ).lower(plain.qudits[0], plain.qudits[2])
     text, order = module_of(lowered, "host")
-    text = text.replace("schedule_state<placed>", "schedule_state<timed>")
-    text, calls = re.subn(
-        rf"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : "
-        rf"!pulse\.drive_line, !pulse\.waveform, !pulse\.tone -> {re.escape(DT)}",
-        rf"= pulse.call @g16(\1, \2) : ({DT}) -> ({DT})",
-        unscheduled(text),
-    )
+    text, calls = _drives_as_g16_calls(text)
     assert calls
     g24 = G16.replace("16 : i64", "24 : i64")
 

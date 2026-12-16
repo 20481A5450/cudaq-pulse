@@ -463,14 +463,29 @@ def test_a_new_program_clock_is_checked_against_the_definitions(plain):
     assert pulse.QuantumSystem.from_dict(other.as_dict()) == other
 
 
-def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_definition(system):
-    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+def _own_x(resolved: str) -> str:
+    """The function the definition x made in *resolved*, under the
+    definition's name, without the locations the module is printed with
+    (aliases at its end)."""
     made = re.search(
         r"  func\.func private @x\.1d093cdc\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S
     )
-    # Without the locations the module is printed with (aliases at its end).
     made = re.sub(r" loc\(#\w+\)", "", made.group(0))
-    own = made.replace("@x.1d093cdc(", "@x(")
+    return made.replace("@x.1d093cdc(", "@x(")
+
+
+def _own_cz(resolved: str) -> str:
+    """The callee the flux CZ made in *resolved*, written as the module's own
+    @cz, without the locations and without its pulse.made_from mark."""
+    made = re.search(r"  func\.func private @cz\.\w+\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S)
+    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
+    own = re.sub(r"@cz\.\w+\(", "@cz(", made, count=1)
+    return re.sub(r',? ?pulse\.made_from = "cz"', "", own)
+
+
+def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_definition(system):
+    resolved = native.resolve_definitions(SHOT.encode(), DEFINITIONS).decode()
+    own = _own_x(resolved)
     # The function the definition makes, under the definition's name: the
     # calls run it, as they run the definition.
     same = SHOT.replace("  func.func @shot", own + "  func.func @shot", 1)
@@ -495,10 +510,7 @@ def test_a_module_function_of_a_definitions_name_runs_only_where_it_is_that_defi
     from tests import test_load_coupling_definitions as cz
 
     resolved = native.resolve_definitions(cz.calling().encode(), cz.DEFINITIONS).decode()
-    made = re.search(r"  func\.func private @cz\.\w+\(.*?\n  \}( loc\(#\w+\))?\n", resolved, re.S)
-    made = re.sub(r" loc\(#\w+\)", "", made.group(0))
-    own = re.sub(r"@cz\.\w+\(", "@cz(", made, count=1)
-    own = re.sub(r',? ?pulse\.made_from = "cz"', "", own)
+    own = _own_cz(resolved)
     assert "made_from" not in own
     text = cz.calling().replace("  func.func @main", own + "  func.func @main", 1)
     control = cz.control_system()

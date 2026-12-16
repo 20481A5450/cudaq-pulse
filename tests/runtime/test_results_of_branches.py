@@ -1039,11 +1039,9 @@ def test_a_program_with_calls_read_back_from_its_text_simulates_as_traced():
     assert read.density_matrix == pytest.approx(traced.density_matrix, abs=1e-12)
 
 
-def test_a_bit_of_an_answer_that_a_branch_hands_on_waits_for_the_answer():
-    """A bit computed from an answer that is not given yet is not one the
-    simulation cannot compute: the branch that tests it runs once the
-    answer is there."""
-    text = _text_of(an_answer_tested)
+def _with_the_bit_handed_on(text: str) -> str:
+    """*text* with the bit its comparison makes handed on by an ``scf.if``,
+    and the branch that tested the bit testing what is handed on."""
     m = re.search(r"\n( +)(%\d+) = arith\.cmpi sgt, (%\d+), (%\S+) : i64\n", text)
     assert m is not None
     pad, bit = m.group(1), m.group(2)
@@ -1054,7 +1052,14 @@ def test_a_bit_of_an_answer_that_a_branch_hands_on_waits_for_the_answer():
     )
     text = text[: m.end()] + give + text[m.end() :]
     assert text.count(f"scf.if {bit} ") == 1
-    program = _read(text.replace(f"scf.if {bit} ", "scf.if %kb "), [one_more])
+    return text.replace(f"scf.if {bit} ", "scf.if %kb ")
+
+
+def test_a_bit_of_an_answer_that_a_branch_hands_on_waits_for_the_answer():
+    """A bit computed from an answer that is not given yet is not one the
+    simulation cannot compute: the branch that tests it runs once the
+    answer is there."""
+    program = _read(_with_the_bit_handed_on(_text_of(an_answer_tested)), [one_more])
     result = pulse.simulate(program, levels=2)
     answers = sorted((b.levels, [c.answer for c in b.calls]) for b in result.branches)
     assert answers == [((0,), [1]), ((1,), [2])]
@@ -1064,20 +1069,26 @@ def test_a_bit_of_an_answer_that_a_branch_hands_on_waits_for_the_answer():
     assert {tuple(levels) for levels in run.outcomes} == {(0,), (1,)}
 
 
+def _line_of_the_branch(text: str) -> int:
+    """The line of *text* of its branch that yields values."""
+    branch = re.search(r"\n +(%\d+):\d+ = scf\.if (%\d+) ", text)
+    assert branch is not None
+    return _line_of(text, branch.group(0).lstrip("\n"))
+
+
 def test_a_lowering_failure_names_the_place_of_the_branch_in_the_text():
     """``simulate`` meets the division while it lowers the program along a
     path: that error too names the line of the branch in the text."""
     text = _text_of(a_number_divided_by_an_answer)
-    branch = re.search(r"\n +(%\d+):\d+ = scf\.if (%\d+) ", text)
-    assert branch is not None
-    line = _line_of(text, branch.group(0).lstrip("\n"))
+    line = _line_of_the_branch(text)
     with pytest.raises(pulse.ExecutionError, match="`arith.floordivsi` divides by zero") as e:
         pulse.simulate(_read(text, [count]), levels=2)
     assert f"(the operation at line {line}, column " in str(e.value)
 
 
-def test_a_call_argument_the_simulation_cannot_compute_names_the_place_of_the_call():
-    text = _text_of(an_answer_sent_straight_on)
+def _with_a_shifted_argument(text: str) -> tuple[str, int]:
+    """*text* with the argument of its call of ``over`` made by a shift, and
+    the line of that call."""
     m = re.search(r"\n( +)(%\S+), (%\S+) = classical\.submit (%\S+), @over\w*\((%\w+)\)", text)
     assert m is not None
     pad = m.group(1)
@@ -1087,7 +1098,11 @@ def test_a_call_argument_the_simulation_cannot_compute_names_the_place_of_the_ca
     )
     call = text[m.start() : m.end()].replace(f"({m.group(5)})", "(%kq3)")
     text = text[: m.start()] + shifted + call + text[m.end() :]
-    line = _line_of(text, call.lstrip("\n"))
+    return text, _line_of(text, call.lstrip("\n"))
+
+
+def test_a_call_argument_the_simulation_cannot_compute_names_the_place_of_the_call():
+    text, line = _with_a_shifted_argument(_text_of(an_answer_sent_straight_on))
     runs = (
         lambda p: pulse.simulate(p, levels=2),
         lambda p: emulation.emulate(p, shots_count=4, seed=1, service_time="none"),

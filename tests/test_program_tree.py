@@ -712,6 +712,19 @@ def test_an_answer_that_does_not_block_is_a_node_with_its_link_and_start(kernel)
     assert ("answer",) not in module.site_tree()[1]
 
 
+def _with_the_timed_wait_blocking(text: str) -> str:
+    """*text* with its one wait that has a timeout of its own and does not
+    block marked ``classical.blocking`` too."""
+    (timed,) = [
+        line
+        for line in text.splitlines()
+        if "classical.wait" in line and "timeout_ns" in line and "classical.blocking" not in line
+    ]
+    assert "{classical.device" in timed
+    edited = timed.replace("{classical.device", "{classical.blocking, classical.device", 1)
+    return text.replace(timed, edited, 1)
+
+
 def test_a_wait_that_blocks_and_has_a_timeout_of_its_own_is_read_as_blocking():
     """A wait for an answer written by hand with both ``classical.blocking``
     and a ``timeout_ns`` of its own: the verifier takes it, and the export
@@ -720,15 +733,7 @@ def test_a_wait_that_blocks_and_has_a_timeout_of_its_own_is_read_as_blocking():
     from collections import Counter
 
     program = _lowered(three_modes)
-    text = program.mlir()
-    (timed,) = [
-        line
-        for line in text.splitlines()
-        if "classical.wait" in line and "timeout_ns" in line and "classical.blocking" not in line
-    ]
-    assert "{classical.device" in timed
-    edited = timed.replace("{classical.device", "{classical.blocking, classical.device", 1)
-    module = native.MLIRPipeline().parse_to_module(text.replace(timed, edited, 1))
+    module = native.MLIRPipeline().parse_to_module(_with_the_timed_wait_blocking(program.mlir()))
     module.run_passes(["pulse-verify"])
     _, nodes, _ = read(module).tree()
     # The export of the same program with the edited module.
@@ -974,23 +979,12 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
 def test_a_module_with_calls_read_flat_is_its_event_tree(policy):
     """For the generated programs with their gates as calls: the calls, the
     loops and each called function's drives, readouts and waits are those
-    of ``event_tree()``, and each line has its qudit."""
+    of ``event_tree()``, and each line has its qudit. (A node per
+    operation of the module's text: test/Python/program_tree_calls_counts.py.)"""
     for program in PROGRAMS:
         module = kept(program.text("kept"), policy)
         tree = read(module).tree()
         assert as_event_tree(tree) == module.event_tree(-1)
-        lines, nodes, definitions = tree
-        text = module.print()
-        # A node per operation of the module's text, however often it runs.
-        kinds = ("drive", "readout", "wait", "sync", "shift_phase", "set_phase")
-        everything = [nodes, *definitions.values()]
-        for kind in kinds:
-            held = sum(count(part, (kind,)) for part in everything)
-            assert held == text.count(f"= pulse.{kind} ")
-        assert sum(count(part, ("call",)) for part in everything) == text.count("pulse.call @")
-        assert len(lines) == text.count("= pulse.get_drive_line ") + text.count(
-            "= pulse.get_readout_line "
-        )
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -1209,13 +1203,16 @@ def test_a_program_is_read_once_and_kept():
     assert as_event_tree(first) == want
 
 
+def _with_a_site_on_the_drive(text: str) -> str:
+    """*text* with the site 7 on the first drive."""
+    end = text.index("\n", text.index("pulse.drive %d, %w, %t") + 80)
+    return text[:end] + ' loc("pulse.site":7:0)' + text[end:]
+
+
 def test_a_program_is_the_module_as_it_was_when_read():
     """A change to the module after ``read()`` is not in the program: it is
     a copy. Reading the module again gives the change."""
-    text = three_calls(3)
-    end = text.index("\n", text.index("pulse.drive %d, %w, %t") + 80)
-    numbered = text[:end] + ' loc("pulse.site":7:0)' + text[end:]
-    module = kept(numbered)
+    module = kept(_with_a_site_on_the_drive(three_calls(3)))
     program = read(module)
     before = program.tree()
     assert before[2]["x"][0][1] == 7

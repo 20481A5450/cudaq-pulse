@@ -713,8 +713,9 @@ def test_random_programs_without_their_coupling_lines_are_their_other_events(par
     """Random kernels of drives, readouts, waits, syncs of two and three
     lines, tone changes and pulses on coupling lines, in rolled and
     unrolled loops and measured ifs, under each policy, with no control
-    system or one whose lines have delays and fine delays."""
-    seen: dict[str, int] = dict.fromkeys(("checked", "loops", "ifs", "syncs", "delayed"), 0)
+    system or one whose lines have delays and fine delays. (That loops, ifs
+    and syncs are among them: test/Python/without_coupling_lines_random_programs.py.)"""
+    seen: dict[str, int] = dict.fromkeys(("checked", "delayed"), 0)
     for seed in range(part, SWEEP, PARTS):
         rng = random.Random(seed)
         program = _program(rng)
@@ -736,12 +737,8 @@ def test_random_programs_without_their_coupling_lines_are_their_other_events(par
         except pulse.InvalidValueError as refused:
             assert "cycles_per_timestep" in str(refused) or "timesteps" in str(refused)
             continue
-        twin = checked(lowered)
-        text = lowered.mlir()
+        checked(lowered)
         seen["checked"] += 1
-        seen["loops"] += "scf.for" in text
-        seen["ifs"] += "scf.if" in text
-        seen["syncs"] += "pulse.sync" in twin.mlir()
         seen["delayed"] += any(line.delay_ns for line in lowered.lines)
     assert seen["checked"] >= 0.8 * SWEEP // PARTS, seen
     assert min(seen.values()) >= 5, seen
@@ -827,11 +824,12 @@ def test_random_programs_with_the_tone_of_a_coupling_line():
     """Random kernels on a pumped pair: pulses on the coupling line at its
     tone and at baseband, phase and frequency changes of its tone (before
     its first pulse too) and of the drive tones it follows, waits, syncs,
-    loops and measured ifs, the coupling line fetched first or last."""
+    loops and measured ifs, the coupling line fetched first or last. (That
+    the programs hold each of those: test/Python/without_coupling_lines_pumped_programs.py.)"""
     from tests.runtime import test_pump_tone as pump
 
     system = pump._system()
-    seen = dict.fromkeys(("checked", "pump_tone", "followed", "loops", "ifs"), 0)
+    seen = dict.fromkeys(("checked",), 0)
     for seed in range(PUMP_SWEEP):
         rng = random.Random(77_000 + seed)
         program = tuple(_pump_op(rng, 0) for _ in range(rng.randrange(2, 7)))
@@ -847,11 +845,6 @@ def test_random_programs_with_the_tone_of_a_coupling_line():
             # set_frequency of a drive tone it follows, ...), refused by name.
             continue
         checked(lowered)
-        text = lowered.mlir()
         seen["checked"] += 1
-        seen["pump_tone"] += "pulse.coupling_tone" in text
-        seen["followed"] += "pulse.followed" in text
-        seen["loops"] += "scf.for" in text
-        seen["ifs"] += "scf.if" in text
     assert seen["checked"] >= PUMP_SWEEP // 2, seen
     assert min(seen.values()) >= 10, seen

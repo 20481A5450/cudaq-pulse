@@ -1218,15 +1218,14 @@ def to_the_cycle(qudit, window):
 def test_a_fill_that_ends_in_a_sync_leaves_the_kernels_syncs_of_its_lines_ops(schedule, fill):
     # The fill ends at the window's end with a sync of the qudit's two
     # lines, and the kernel syncs them again soon after: each sync of the
-    # kernel stays an op of its own, and nothing but the fill is added.
-    plain = _plain(same_sync_after, Q[0], Q[1], schedule=schedule)
+    # kernel stays an op of its own, and nothing but the fill is added (the
+    # count of syncs: test/Python/idle_fill_sync_counts.py).
     program, added = _added(
         same_sync_after, Q[0], Q[1], fill=fill, schedule=schedule, align="end", qudits=[Q[0]]
     )
     assert _window(program).result == f"filled by {fill.__name__}()"
     (fills_readout,) = [e for e in added if e[0] == "readout"]
     assert 40 <= fills_readout[2] and fills_readout[3] <= 2040
-    assert program.mlir().count("pulse.sync") == plain.mlir().count("pulse.sync") + 2
     # No wait of no length is left in the program.
     assert not [e for e in added if e[0] == "wait" and e[2] == e[3]]
 

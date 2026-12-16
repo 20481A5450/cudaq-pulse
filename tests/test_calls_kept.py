@@ -136,22 +136,13 @@ def _nodes(nodes) -> int:
 def test_the_schedule_read_through_calls_is_the_written_out_schedule(policy, system):
     """The event tree of a module with calls holds each called function
     once, and its reader gives the events, in the order, that the program
-    with every call written out gives."""
+    with every call written out gives. (The functions and the nodes of
+    the tree against the module's text: test/Python/calls_kept_tree_counts.py.)"""
     for program in PROGRAMS[::5]:
         module = native.MLIRPipeline().parse_to_module(program.text("kept"))
         module.schedule(policy, **(LIMITS if "rcp" in policy else {}))
-        nodes, definitions, qudits = tree = module.event_tree(10_000)
+        _, _, qudits = tree = module.event_tree(10_000)
         text = module.print()
-        assert set(definitions) == {
-            line.split("@")[1].split("(")[0]
-            for line in text.splitlines()
-            if line.startswith("  func.func private @")
-        }
-        # A node per operation of the module's text, however often it runs.
-        timed = sum(text.count(f"= pulse.{op} ") for op in ("drive", "readout", "wait"))
-        assert _nodes(nodes) + sum(_nodes(d) for d in definitions.values()) == timed + text.count(
-            "pulse.call @"
-        )
         kept = schedule_of(tree, ScheduledEvent)
         assert type(kept) is CallSchedule
         loaded = pulse.load(text, entry="kernel", qudits=system.qudits[: program.qudits])
