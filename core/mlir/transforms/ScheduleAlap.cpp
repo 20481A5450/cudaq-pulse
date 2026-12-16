@@ -577,6 +577,19 @@ static bool isLineType(mlir::Type type) {
 #endif
 }
 
+/// block.walk(fn), post-order, each op visited in the same order (the ops
+/// of its regions first, then the op), with `fn` compiled into the loop
+/// rather than called through a function_ref for every op.
+template <typename Fn>
+static void walkPostOrder(mlir::Block &block, Fn &fn) {
+  for (mlir::Operation &op : block) {
+    for (mlir::Region &region : op.getRegions())
+      for (mlir::Block &inner : region)
+        walkPostOrder(inner, fn);
+    fn(&op);
+  }
+}
+
 /// Whether a measurement is read: has a user other than the function's
 /// return.
 [[gnu::always_inline]] static inline bool measurementRead(mlir::Value value) {
@@ -6893,7 +6906,7 @@ private:
 
   /// Whether an op of a block may have a step: it reads something, and a
   /// result has no time of its own.
-  static bool mayStep(mlir::Operation &op) {
+  [[gnu::always_inline]] static bool mayStep(mlir::Operation &op) {
     return op.getNumOperands() != 0 &&
            !llvm::all_of(op.getResultTypes(),
                          [](mlir::Type type) { return isTimedType(type); });
@@ -6901,8 +6914,9 @@ private:
 
   /// What `operand` of an op, of `type` (`timed`: isTimedType), adds to
   /// its step.
-  void stepOperand(OutcomeStep &step, mlir::Value operand, mlir::Type type,
-                   bool timed) {
+  [[gnu::always_inline]] void stepOperand(OutcomeStep &step,
+                                          mlir::Value operand, mlir::Type type,
+                                          bool timed) {
     if (mlir::isa<pulse::MeasurementType>(type))
       step.measured.push_back(operand);
     else if (!timed && outcomeMayReach(operand))
@@ -6910,8 +6924,8 @@ private:
   }
 
   /// The step of the op at `at` (`step`, its operands added), if it has one.
-  void addStep(PlanMaker &maker, mlir::Operation &op, OutcomeStep &step,
-               uint32_t at) {
+  [[gnu::always_inline]] void addStep(PlanMaker &maker, mlir::Operation &op,
+                                      OutcomeStep &step, uint32_t at) {
     if (step.measured.empty() && step.from.empty())
       return;
     for (mlir::Value result : op.getResults())
@@ -6922,7 +6936,8 @@ private:
   }
 
   /// Keeps `block`'s steps; null where no op has one.
-  const BlockOutcomes *keepPlan(mlir::Block &block, PlanMaker &maker) {
+  [[gnu::always_inline]] const BlockOutcomes *keepPlan(mlir::Block &block,
+                                                       PlanMaker &maker) {
     std::unique_ptr<BlockOutcomes> made;
     if (!maker.plan.steps.empty()) {
       maker.plan.stepOf.assign(maker.index, -1);
@@ -7163,7 +7178,7 @@ private:
     };
     mlir::Block &body = *loop.getBody();
     if (!readsOutcomes || om().blockOutcomes.contains(&body)) {
-      body.walk(note);
+      walkPostOrder(body, note);
     } else {
       // Where a readout is read, the same walk, in the same order, makes
       // the body's steps (blockOutcomesOf): the ops in its regions first,
@@ -7172,7 +7187,8 @@ private:
       mlir::Operation *terminator = &body.back();
       for (mlir::Operation &op : body) {
         for (mlir::Region &nested : op.getRegions())
-          nested.walk(note);
+          for (mlir::Block &inner : nested)
+            walkPostOrder(inner, note);
         if (mlir::isa<classical::SubmitOp>(&op))
           facts.calls = true;
         else if (mlir::isa<pulse::ScheduleBlockOp>(&op))
@@ -10528,8 +10544,9 @@ private:
     llvm::SmallDenseMap<mlir::Operation *, int32_t, 2> loopSlots;
     llvm::SmallVector<uint64_t> loopResets;
     /// blockOutcomesOf of each block.
-    llvm::SmallDenseMap<mlir::Block *, std::unique_ptr<BlockOutcomes>, 4>
-        blockOutcomes;
+    /// Not in place: every pass that makes this map would init and free
+    /// its owning entries, and few hold more than one.
+    llvm::DenseMap<mlir::Block *, std::unique_ptr<BlockOutcomes>> blockOutcomes;
     /// dueLeavesOf.
     llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value, 2>> dueLeaves;
     /// timedBackwardOf and outcomeFlagsOf, by loop of this pass.
