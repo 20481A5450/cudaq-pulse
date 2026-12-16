@@ -6884,47 +6884,77 @@ private:
     llvm::SmallVector<OutcomeStep, 2> steps;
   };
 
-  /// Null where no op of the block has a step.
+  /// A block's steps as they are found, op by op (blockOutcomesOf).
+  struct PlanMaker {
+    BlockOutcomes plan;
+    llvm::SmallVector<uint32_t, 8> stepAt;
+    uint32_t index = 0;
+  };
+
+  /// Whether an op of a block may have a step: it reads something, and a
+  /// result has no time of its own.
+  static bool mayStep(mlir::Operation &op) {
+    return op.getNumOperands() != 0 &&
+           !llvm::all_of(op.getResultTypes(),
+                         [](mlir::Type type) { return isTimedType(type); });
+  }
+
+  /// What `operand` of an op, of `type` (`timed`: isTimedType), adds to
+  /// its step.
+  void stepOperand(OutcomeStep &step, mlir::Value operand, mlir::Type type,
+                   bool timed) {
+    if (mlir::isa<pulse::MeasurementType>(type))
+      step.measured.push_back(operand);
+    else if (!timed && outcomeMayReach(operand))
+      step.from.push_back(slotOf(operand));
+  }
+
+  /// The step of the op at `at` (`step`, its operands added), if it has one.
+  void addStep(PlanMaker &maker, mlir::Operation &op, OutcomeStep &step,
+               uint32_t at) {
+    if (step.measured.empty() && step.from.empty())
+      return;
+    for (mlir::Value result : op.getResults())
+      if (!isTimedType(result.getType()))
+        step.to.push_back(slotOf(result));
+    maker.stepAt.push_back(at);
+    maker.plan.steps.push_back(std::move(step));
+  }
+
+  /// Keeps `block`'s steps; null where no op has one.
+  const BlockOutcomes *keepPlan(mlir::Block &block, PlanMaker &maker) {
+    std::unique_ptr<BlockOutcomes> made;
+    if (!maker.plan.steps.empty()) {
+      maker.plan.stepOf.assign(maker.index, -1);
+      for (auto [step, at] : llvm::enumerate(maker.stepAt))
+        maker.plan.stepOf[at] = static_cast<int32_t>(step);
+      made = std::make_unique<BlockOutcomes>(std::move(maker.plan));
+    }
+    // The walks before may have added entries: look the block up again.
+    return (om().blockOutcomes[&block] = std::move(made)).get();
+  }
+
+  /// Null where no op of the block has a step. A loop's body has its steps
+  /// made with its facts (fillForwardFacts).
   const BlockOutcomes *blockOutcomesOf(mlir::Block &block) {
     if (auto found = om().blockOutcomes.find(&block);
         found != om().blockOutcomes.end())
       return found->second.get();
-    BlockOutcomes plan;
-    llvm::SmallVector<uint32_t, 8> stepAt;
-    uint32_t index = 0;
+    PlanMaker maker;
     for (mlir::Operation &op : block.without_terminator()) {
-      uint32_t at = index++;
-      // An op that reads nothing, or whose results all have a time of
-      // their own, has no step.
-      if (op.getNumOperands() == 0 ||
-          llvm::all_of(op.getResultTypes(),
-                       [](mlir::Type type) { return isTimedType(type); }))
+      uint32_t at = maker.index++;
+      if (!mayStep(op))
         continue;
       OutcomeStep step;
       for (mlir::Value operand : op.getOperands()) {
         mlir::Type type = operand.getType();
-        if (mlir::isa<pulse::MeasurementType>(type))
-          step.measured.push_back(operand);
-        else if (!isTimedType(type) && outcomeMayReach(operand))
-          step.from.push_back(slotOf(operand));
+        stepOperand(step, operand, type,
+                    !mlir::isa<pulse::MeasurementType>(type) &&
+                        isTimedType(type));
       }
-      if (step.measured.empty() && step.from.empty())
-        continue;
-      for (mlir::Value result : op.getResults())
-        if (!isTimedType(result.getType()))
-          step.to.push_back(slotOf(result));
-      stepAt.push_back(at);
-      plan.steps.push_back(std::move(step));
+      addStep(maker, op, step, at);
     }
-    std::unique_ptr<BlockOutcomes> made;
-    if (!plan.steps.empty()) {
-      plan.stepOf.assign(index, -1);
-      for (auto [step, at] : llvm::enumerate(stepAt))
-        plan.stepOf[at] = static_cast<int32_t>(step);
-      made = std::make_unique<BlockOutcomes>(std::move(plan));
-    }
-    // The walks above may have added entries: look the block up again.
-    return (om().blockOutcomes[&block] = std::move(made)).get();
+    return keepPlan(block, maker);
   }
 
   /// Forward: the results of no time of its own of `op`, which has no
@@ -7121,7 +7151,7 @@ private:
   void fillForwardFacts(mlir::scf::ForOp loop, ForwardLoopFacts &facts) {
     // One walk finds the reads from before the loop (a value read twice
     // is listed twice), the calls and the blocks.
-    loop.getBody()->walk([&](mlir::Operation *inner) {
+    auto note = [&](mlir::Operation *inner) {
       if (mlir::isa<classical::SubmitOp>(inner))
         facts.calls = true;
       else if (mlir::isa<pulse::ScheduleBlockOp>(inner))
@@ -7130,7 +7160,40 @@ private:
         if (isTimedType(operand.getType()) &&
             !loop->isAncestor(operand.getParentRegion()->getParentOp()))
           facts.outsideReads.push_back(operand);
-    });
+    };
+    mlir::Block &body = *loop.getBody();
+    if (!readsOutcomes || om().blockOutcomes.contains(&body)) {
+      body.walk(note);
+    } else {
+      // Where a readout is read, the same walk, in the same order, makes
+      // the body's steps (blockOutcomesOf): the ops in its regions first,
+      // then the op, its operands' types looked at once for both.
+      PlanMaker maker;
+      mlir::Operation *terminator = &body.back();
+      for (mlir::Operation &op : body) {
+        for (mlir::Region &nested : op.getRegions())
+          nested.walk(note);
+        if (mlir::isa<classical::SubmitOp>(&op))
+          facts.calls = true;
+        else if (mlir::isa<pulse::ScheduleBlockOp>(&op))
+          facts.blocks = true;
+        bool steps = &op != terminator && mayStep(op);
+        uint32_t at = &op != terminator ? maker.index++ : 0;
+        OutcomeStep step;
+        for (mlir::Value operand : op.getOperands()) {
+          mlir::Type type = operand.getType();
+          bool timed = isTimedType(type);
+          if (timed &&
+              !loop->isAncestor(operand.getParentRegion()->getParentOp()))
+            facts.outsideReads.push_back(operand);
+          if (steps)
+            stepOperand(step, operand, type, timed);
+        }
+        if (steps)
+          addStep(maker, op, step, at);
+      }
+      keepPlan(body, maker);
+    }
     // The values carried from a readout: timed when the round's readouts
     // reach it (roundOutcomeFlagsOf), else a tone's, keeping its time.
     llvm::SmallBitVector flags = outcomeFlagsOf(loop);
@@ -10457,21 +10520,26 @@ private:
   struct OutcomeMaps {
     /// Forward and backward, per value of no time of its own, what its
     /// readouts give (see Outcome).
-    std::vector<OutcomeSlot> outcomeStore;
-    llvm::DenseMap<mlir::Value, uint32_t> outcomeSlotIndex;
+    /// Each holds its first entries in place (a loop carries few), so a
+    /// pass that has few allocates none for them.
+    llvm::SmallVector<OutcomeSlot, 4> outcomeStore;
+    llvm::SmallDenseMap<mlir::Value, uint32_t, 8> outcomeSlotIndex;
     /// Per loop (loopSlotOf), the clock at its last round start backward.
-    llvm::DenseMap<mlir::Operation *, int32_t> loopSlots;
+    llvm::SmallDenseMap<mlir::Operation *, int32_t, 2> loopSlots;
     llvm::SmallVector<uint64_t> loopResets;
     /// blockOutcomesOf of each block.
-    llvm::DenseMap<mlir::Block *, std::unique_ptr<BlockOutcomes>> blockOutcomes;
+    llvm::SmallDenseMap<mlir::Block *, std::unique_ptr<BlockOutcomes>, 4>
+        blockOutcomes;
     /// dueLeavesOf.
     llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value, 2>> dueLeaves;
     /// timedBackwardOf and outcomeFlagsOf, by loop of this pass.
-    llvm::DenseMap<mlir::Operation *, bool> timedBackward;
-    llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> outcomeFlags;
+    llvm::SmallDenseMap<mlir::Operation *, bool, 2> timedBackward;
+    llvm::SmallDenseMap<mlir::Operation *, llvm::SmallBitVector, 2>
+        outcomeFlags;
     /// mayHaveOutcome, by value, for this pass.
-    llvm::DenseMap<mlir::Value, bool> mayOutcome;
-    llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> roundOutcomeFlags;
+    llvm::SmallDenseMap<mlir::Value, bool, 16> mayOutcome;
+    llvm::SmallDenseMap<mlir::Operation *, llvm::SmallBitVector, 2>
+        roundOutcomeFlags;
   };
 
   OutcomeMaps &om() {
