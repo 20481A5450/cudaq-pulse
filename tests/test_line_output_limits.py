@@ -2268,7 +2268,8 @@ def _tone_loop_kernel(plan, rounds):
 
 def _tone_lowered(plan, rounds):
     compiled = pulse.compile(_tone_loop_kernel(plan, rounds))
-    return compiled if plan[5] else compiled.lower(Q[0])
+    # With a phase a call gives, the module without the call's values.
+    return compiled.lower(0.7).generic if plan[5] else compiled.lower(Q[0])
 
 
 _TONE_BOX = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.08)], readout_lines=[0])
