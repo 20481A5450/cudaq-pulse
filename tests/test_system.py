@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import dataclasses
 import io
@@ -17,6 +18,7 @@ import types
 import warnings
 from collections.abc import Mapping
 from fractions import Fraction
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -38,7 +40,7 @@ from cudaq_pulse.quantum_systems.base import (
     MicrowaveDrive,
     PhysicalQudit,
 )
-from cudaq_pulse.quantum_systems.models import SimulationModel
+from cudaq_pulse.quantum_systems.models import OscillatorModel, SimulationModel
 
 from tests._work import native_seconds_each
 
@@ -1599,6 +1601,35 @@ def test_a_system_file_keeps_the_simulation_model():
         match="model.kind: must be one of transmon, generic, neutral_atom",
     ):
         pulse.QuantumSystem.from_dict(data)
+
+
+def test_example_34s_oscillator_system_round_trips_and_simulates_the_same():
+    # The system of examples/34_driven_oscillator_with_loss.py, as it builds it.
+    example = Path(__file__).resolve().parents[1] / "examples" / "34_driven_oscillator_with_loss.py"
+    if not example.is_file():
+        pytest.skip("needs the source tree's examples/")
+    text = example.read_text()
+    code = text.split("# [start oscillator]\n", 1)[1].split("# [end oscillator]", 1)[0]
+    namespace: dict = {}
+    with contextlib.redirect_stdout(io.StringIO()):
+        exec(compile(code, example.name, "exec"), namespace)  # noqa: S102
+    system = namespace["system"]
+    data = json.loads(json.dumps(system.as_dict()))
+    assert data["model"] == {"kind": "oscillator", "levels": {"0": 16}}
+    again = pulse.QuantumSystem.from_dict(data)
+    assert type(again.model) is OscillatorModel and again.model == system.model
+    assert again == system and again.fingerprint == system.fingerprint
+
+    @pulse.kernel
+    def drive_with_loss(mode, duration, amplitude: float):
+        drive(get_drive_line(mode), square(duration, amplitude))
+
+    before, after = (
+        pulse.simulate(drive_with_loss, s.qudit("mode"), 400 * pulse.ns, 0.002, dt_ns=0.5)
+        for s in (system, again)
+    )
+    assert len(after.level_populations()) == 16
+    assert after.level_populations() == before.level_populations()
 
 
 def test_a_system_file_names_a_model_it_cannot_hold():

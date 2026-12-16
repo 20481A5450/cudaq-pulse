@@ -3162,6 +3162,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A system file holds an `OscillatorModel`.** `QuantumSystem.as_dict`
+  refused a system with one, such as the linear mode of
+  `examples/34_driven_oscillator_with_loss.py`, so a library that passes the
+  system file on could not take it. It is written as
+  `{"kind": "oscillator", "levels": {...}}`, the form of the other models,
+  and `from_dict` and `load` read it back to a system that simulates the same.
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
