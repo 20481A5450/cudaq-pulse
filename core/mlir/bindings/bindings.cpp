@@ -6272,7 +6272,7 @@ public:
   resolve_definitions(const std::map<std::string, std::string> &definitions,
                       const std::vector<std::pair<bool, bool>> &lines) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    kernel().pendingDefinitions =
+    callState().pendingDefinitions =
         std::make_shared<std::pair<std::map<std::string, std::string>,
                                    std::vector<std::pair<bool, bool>>>>(
             definitions, lines);
@@ -6473,7 +6473,7 @@ public:
       result.source_ = resolve(*source_);
     result.sourceCalls_ = sourceCalls_ && !hasCallSource();
     if (hasCallSource() && !source_) [[unlikely]] {
-      result.kernel().callSource = std::make_shared<CallSource>();
+      result.callState().callSource = std::make_shared<CallSource>();
       result.kernel_->callSource->module = resolve(source());
       result.sourceCalls_ = true;
     }
@@ -6650,7 +6650,7 @@ public:
         if (!source_) {
           // Kept as bytecode, a fraction of the module's size in memory,
           // and read back when it is first scheduled again.
-          kernel().callSource = std::make_shared<CallSource>();
+          callState().callSource = std::make_shared<CallSource>();
           kernel_->callSource->bytes = bytecodeOf(*before);
           kernel_->callValues.reset();
         }
@@ -9109,7 +9109,7 @@ public:
     result.rewrites_ = rewrites_;
     result.runTime_ = runTime_;
     result.keepSource();
-    result.kernel().heldCalls = std::move(spans);
+    result.callState().heldCalls = std::move(spans);
     scheduleAgain(result, true, policy, maxDrives, maxReadouts, readoutLatency,
                   switchPenalty, "pulse scheduling failed");
     // The numbers of a call's changes the schedule wrote in place: held
@@ -9117,7 +9117,7 @@ public:
     (*result.module_)->walk([&](mlir::Operation *op) {
       if (op->hasAttr("pulse.in_place"))
         if (auto id = op->getAttrOfType<mlir::IntegerAttr>("pulse.op_id"))
-          result.kernel().inPlace.push_back(id.getInt());
+          result.callState().inPlace.push_back(id.getInt());
     });
     result.verified();
     return result;
@@ -12247,7 +12247,7 @@ private:
       return;
     if (kernel_->callValues)
       putCallValues();
-    result.kernel().callSource = kernel_->callSource;
+    result.callState().callSource = kernel_->callSource;
     result.kernel_->callValues = std::make_shared<
         const std::pair<std::vector<double>, std::vector<int64_t>>>(floats,
                                                                     ints);
@@ -12265,7 +12265,7 @@ private:
       dropQrefArguments(*copy);
     else
       dropArguments(*copy);
-    result.kernel().callSource = std::make_shared<CallSource>();
+    result.callState().callSource = std::make_shared<CallSource>();
     result.kernel_->callSource->module = std::move(copy);
     result.sourceCalls_ = true;
   }
@@ -12443,7 +12443,7 @@ private:
   // keepSource).
   mlir::OwningOpRef<mlir::ModuleOp> source_;
   // What a module of a kernel's calls of definitions keeps, made when
-  // first written (kernel()): one pointer, null in every other module, so
+  // first written (callState()): one pointer, null in every other module, so
   // that those move and are destroyed as a module without it is.
   struct KernelCalls {
     // The definitions and the lines of each qudit that resolve_definitions
@@ -12465,7 +12465,7 @@ private:
         callValues;
   };
   std::unique_ptr<KernelCalls> kernel_;
-  KernelCalls &kernel() {
+  KernelCalls &callState() {
     if (!kernel_) [[unlikely]]
       kernel_ = std::make_unique<KernelCalls>();
     return *kernel_;
@@ -15283,7 +15283,7 @@ public:
       }
       if (name == kSourceCalls || name == kCallSource) [[unlikely]] {
         if (name == kCallSource && result.source_) {
-          result.kernel().callSource =
+          result.callState().callSource =
               std::make_shared<PulseModule::CallSource>();
           result.kernel_->callSource->module = std::move(result.source_);
         }
