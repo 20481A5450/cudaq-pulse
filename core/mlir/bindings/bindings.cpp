@@ -15526,7 +15526,8 @@ PyObject *cudaq_pulse::coupledControllerProgram(
   runCoupled(failure, [&] {
     program = borrowed.held.controller_program(
         nb::handle(parameters), nb::handle(amplitudes), segments, rolled,
-        nb::none(), own, nb::none(), /*exportable=*/false, nb::none());
+        nb::none(), own, nb::none(), /*exportable=*/false, nb::none(),
+        /*split=*/nb::none());
   });
   return program.release().ptr();
 }
