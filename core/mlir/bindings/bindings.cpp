@@ -12122,6 +12122,13 @@ public:
     return {pool.created, pool.current ? pool.uses : 0, pool.words};
   }
 
+  /// stats() of the contexts loads read their modules into (acquireForLoad).
+  static std::tuple<int64_t, int64_t, int64_t> loadStats() {
+    std::lock_guard<std::mutex> guard(lock());
+    auto &pool = loadState();
+    return {pool.created, pool.current ? pool.uses : 0, pool.words};
+  }
+
   /// A forked child has only the forking thread. The pool's lock is held
   /// across fork so the child inherits it unlocked, and the child starts a
   /// new context: another thread of the parent may have been using the
@@ -16508,6 +16515,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
   m.def("shared_context_stats", &SharedContextPool::stats,
         "(contexts created, builders on the current context, its packed "
         "words)");
+  m.def("shared_load_context_stats", &SharedContextPool::loadStats,
+        "shared_context_stats() of the contexts pulse.load reads modules "
+        "into");
   m.def(
       "_compile_threads",
       [] {

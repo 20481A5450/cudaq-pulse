@@ -468,11 +468,13 @@ def test_a_function_the_module_holds_is_not_swapped(plain, policy):
 
 class _Schedules(list):
     """The count of a test's schedules (``[n]``), and how many MLIR contexts
-    had been made when the test began (``contexts``)."""
+    had been made when the test began: for compiles (``contexts``) and for
+    the modules loads read (``load_contexts``)."""
 
     def __init__(self, counts: list[int]) -> None:
         super().__init__(counts)
         self.contexts = native.shared_context_stats()[0]
+        self.load_contexts = native.shared_load_context_stats()[0]
 
 
 @pytest.fixture
@@ -511,19 +513,18 @@ def swapped_by(
     placement it writes the module out of, in a retired context: it then
     reads the module again or places the program as its first swap did
     (*first* times), and gives what a fresh load gives all the same."""
-    state = getattr(record(program), "state", None)
-    held = None if state is None else state.held
     before = schedules[0]
     swapped = program.rebind_definitions(definitions)
     count = schedules[0] - before
     # A budget below the default retires contexts often enough that a read or
     # a placement made before this test may be in a retired one. Loads read
-    # into contexts of their own pool, which shared_context_stats() does not
-    # count: a swap that read the module again holds a new read.
+    # their modules into contexts of their own pool: once it retires one, a
+    # swap of any program of the test reads its module again and drops the
+    # placements the programs made from it share.
     retired = (
         native.shared_context_budget()[0] < DEFAULT_CONTEXT_MODULES
         or native.shared_context_stats()[0] != getattr(schedules, "contexts", None)
-        or (held is not None and record(program).state.held is not held)
+        or native.shared_load_context_stats()[0] != getattr(schedules, "load_contexts", None)
     )
     if swapped is program:
         assert count == 0
