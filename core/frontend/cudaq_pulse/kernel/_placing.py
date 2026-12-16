@@ -15,7 +15,7 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from .._device import Qudit, Register
-from .._errors import InvalidTypeError
+from .._errors import InvalidTypeError, _hide
 from .._programs import _PLACEMENTS, _Role, _structure
 from .._units import Time
 from ..compiler import CompileOptions, ScheduledKernel, build
@@ -35,6 +35,9 @@ from ._kernel import (
     _ticks,
 )
 from .ir_builder import Parameter
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._device import QuantumSystem
@@ -68,9 +71,7 @@ class _Placing(_Dispatcher):
                 pin = self.pin
                 if pin is None or pin is quantum_system:
                     return quantum_system
-                if quantum_system != pin:
-                    raise _pin_mismatch(kernel.__name__, pin, quantum_system)
-                return pin
+                raise _pin_mismatch(kernel.__name__, pin, quantum_system)
         found: QuantumSystem | None = None
         seen: set[int] = set()
         wrong = None
@@ -100,7 +101,7 @@ class _Placing(_Dispatcher):
                 f"or a register of them, not {type(values[wrong]).__name__}"
             )
         if pin is not None:
-            if found is not None and found != pin:
+            if found is not None and found is not pin:
                 raise _pin_mismatch(kernel.__name__, pin, found)
             return pin
         if found is not None:
