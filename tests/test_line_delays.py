@@ -540,6 +540,7 @@ PLACED_ON = {
 PLACEMENTS = ((0, 1), (1, 0), (2, 3), (3, 1), (1, 2))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("system", PLACED_ON, ids=lambda name: name.replace(" ", "_"))
 @pytest.mark.parametrize(
     "kernel, values",

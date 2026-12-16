@@ -19,6 +19,7 @@ from tests._handles import Q
 NOT_CALLABLE = object()
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
 @pytest.mark.parametrize(
     ("call", "what"),
@@ -240,6 +241,7 @@ def idle():
     return k.lower(Q[0])
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     ("shots_count", "error"),
     [

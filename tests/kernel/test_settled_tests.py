@@ -758,6 +758,7 @@ _MADE_IN_AN_ARM_OF_A_KEPT_CONDITION = {
 _READ_AGAIN = "        sync(d, r)\n        x = readout(r, square(200, 0.05))\n        sync(d, r)\n"
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("arm", _MADE_IN_AN_ARM_OF_A_KEPT_CONDITION)
 @pytest.mark.parametrize(
     ("made", "other", "use"),
@@ -1665,6 +1666,7 @@ def _indented(text: str, pad: str) -> str:
     return "".join(pad + line + "\n" for line in text.split("\n"))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("form", _ARM_NO_OUTCOME_REACHES)
 @pytest.mark.parametrize("kind", _MADE_AFTER)
 def test_a_value_of_any_kind_made_after_an_if_with_an_arm_that_cannot_run(kind, form):

@@ -116,6 +116,7 @@ def test_a_backend_reads_the_pulses_of_a_called_flux_cz_with_its_call():
         assert samples.dtype == np.float64 and not samples.flags.writeable
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("machine", cz.MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 def test_the_pulses_of_a_flux_cz_are_the_trees(policy, machine):

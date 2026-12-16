@@ -472,6 +472,7 @@ def test_the_versions_of_a_function_name_the_one_value_that_fits_all():
         sized(401.499).lower(Q[0])
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("clock_ghz", [0.3, 1.0, 2.4, 3.0])
 @pytest.mark.parametrize("limit", ["deadline_ns", "reaction_deadline_ns"])
 def test_the_value_an_error_says_fits_is_the_least_that_does(limit, clock_ghz):

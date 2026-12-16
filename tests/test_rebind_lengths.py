@@ -104,6 +104,7 @@ def test_a_compiled_wait_length_rebinds_as_a_fresh_lower(system, policy):
         call.rebind({"tau": -10.0})
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("kept", (True, False), ids=("kept_loop", "written_out"))
 @pytest.mark.parametrize("policy", POLICIES)
 def test_rounds_follow_a_new_wait_length(system, policy, kept):
@@ -139,6 +140,7 @@ def _as_loaded(call) -> tuple[str, list[int]]:
     return text, [int(index) for _, index in allocated]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("kept", (True, False), ids=("kept_loop", "written_out"))
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_loaded_wait_length_rebinds_as_a_fresh_load(system, policy, kept):

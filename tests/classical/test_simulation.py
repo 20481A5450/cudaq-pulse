@@ -493,6 +493,7 @@ def _handed_read_after(q0, q1, q2, rounds: int):
     _held.submit([m1]).result()
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("trips", (1, 2, 3, 4))
 @pytest.mark.parametrize("schedule", ("asap", "alap"))
 def test_a_handed_value_read_after_its_loop_is_the_last_rounds(schedule, trips):

@@ -341,6 +341,8 @@ _READOUTS = {
 }
 
 
+# The level table names these cases.
+@pytest.mark.each_value(keep=["m_late-ideal", "m_phase_in_arm-model"])
 @pytest.mark.parametrize("readout", list(_READOUTS))
 @pytest.mark.parametrize("name", _MEASURED)
 def test_a_measured_kernel_simulates_as_with_the_values(name, readout, kernels, monkeypatch):
@@ -349,6 +351,8 @@ def test_a_measured_kernel_simulates_as_with_the_values(name, readout, kernels, 
     assert _moved(_check(monkeypatch, with_arguments, with_constants, levels=2, **options))
 
 
+# The level table names this case.
+@pytest.mark.each_value(keep=["amplitude_product-ideal"])
 @pytest.mark.parametrize("readout", ["ideal", "model"])
 @pytest.mark.parametrize("name", list(_CROSSTALK))
 def test_a_readout_with_crosstalk_simulates_as_with_the_values(name, readout, kernels, monkeypatch):
@@ -359,6 +363,7 @@ def test_a_readout_with_crosstalk_simulates_as_with_the_values(name, readout, ke
     assert _moved(_check(monkeypatch, *calls, levels=2, readout=readout))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     "options",
     [
@@ -423,6 +428,7 @@ _OPTIONS = {
 }
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", ["m_both", "m_phase_in_arm"])
 @pytest.mark.parametrize("option", list(_OPTIONS))
 def test_each_option_of_the_simulation_holds_as_with_the_values(option, name, kernels, monkeypatch):
