@@ -461,6 +461,7 @@ def _materialized(
     out: list[_Played],
     phases: _Phases,
     loops: tuple[tuple[int, int], ...] = (),
+    steps: dict[tuple[int, int, Any], int] | None = None,
 ) -> bool:
     """The drives of *nodes* (``_loops._tree``), each loop read from the
     rounds ``_rounds`` names, in program order, onto *out*; *phases*: the
@@ -470,9 +471,17 @@ def _materialized(
     copy to that copy, counted in the walk's exact turns: a later round's
     phase is exact at any count, and unknown where the walk has no exact
     phase for it. ``False`` where that does not hold: a tone whose
-    frequency changes from round to round, or a phase known in one round and
-    not the other."""
+    frequency changes from round to round, a phase known in one round and
+    not the other, or one the walk knows with no exact turns of it.
+
+    ``False`` too where two drives of one line at one frequency turn by
+    different amounts each round (*steps*: by loop, line and frequency, the
+    turn of each round): the turn between them then differs from round to
+    round, and so may the step where one touches the other, which the
+    second round does not stand for."""
     exact, whole = phases.exact, phases.whole
+    if steps is None:
+        steps = {}
     for node in nodes:
         if type(node) is int:
             event = events[node]
@@ -481,14 +490,24 @@ def _materialized(
             phase, ending = phases.starts[node], phases.ends[node]
             now = exact.get(node)
             turns = None if now is None else [now[0], now[1]]
-            for size, j in loops:
+            for level, (size, j) in enumerate(loops):
                 before = events[node - size]
                 if before["frequency_hz"] != event["frequency_hz"]:
                     return False
                 if (before["phase_rad"] is None) != (event["phase_rad"] is None):
                     return False
+                was = exact.get(node - size)
+                if now is None or was is None:
+                    if not math.isnan(phases.starts[node]):
+                        return False
+                else:
+                    key = (ctx[level][0], event["line"], event["frequency_hz"])
+                    if (
+                        steps.setdefault(key, (now[0] - was[0]) % whole)
+                        != (now[0] - was[0]) % whole
+                    ):
+                        return False
                 if j:
-                    was = exact.get(node - size)
                     if turns is None or now is None or was is None:
                         turns = None
                         phase = ending = math.nan
@@ -512,6 +531,7 @@ def _materialized(
                 out,
                 phases,
                 (*loops, (size, j)),
+                steps,
             ):
                 return False
     return True
