@@ -196,7 +196,7 @@ class System:
         users: dict[int, list[str]] = {}
         for user_name, user in walk(dict(self._parts)):
             if isinstance(user, Output | Input):
-                for value in (user.sequencer, *_dacs(user), user.tones, *_memory(user)):
+                for value in (user.sequencer, *_converters(user), user.tones, *_memory(user)):
                     users.setdefault(id(value), []).append(user_name)
         out = ["shared (one object, used by several):"]
         shared = [(k, v) for k, v in users.items() if len(v) > 1]
@@ -542,7 +542,7 @@ def _stage_text(stage: Stage) -> str:
     return f"{type(stage).__name__} {stage.delay_ns:g}"
 
 
-def _dacs(part: Output | Input) -> tuple[Any, ...]:
+def _converters(part: Output | Input) -> tuple[Any, ...]:
     return part.dacs if isinstance(part, Output) else (part.adc, part.discriminator)
 
 

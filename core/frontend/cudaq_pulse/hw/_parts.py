@@ -598,10 +598,17 @@ class Component(Part):
 
 def _check_swap(where: str, old: Any, new: Any) -> None:
     if isinstance(old, list | tuple):
-        if not isinstance(new, list | tuple) or len(new) != len(old):
-            raise InvalidTypeError(f"{where} is a list of {len(old)} parts, got {short(new)}")
-        for k, (a, b) in enumerate(zip(old, new, strict=True)):
-            _check_swap(f"{where}[{k}]", a, b)
+        # A list of parts may be swapped for a list of any length of the
+        # same kinds of part: four cores for eight.
+        kinds = tuple({type(part) for part in old})
+        names = " or ".join(sorted(k.__name__ for k in kinds))
+        if not isinstance(new, list | tuple) or not new:
+            raise InvalidTypeError(f"{where} is a list of {names}; got {short(new)}")
+        for k, part in enumerate(new):
+            if not isinstance(part, kinds):
+                raise InvalidTypeError(
+                    f"{where} is a list of {names}; item {k} of the swap is {short(part)}"
+                )
         return
     if not isinstance(new, type(old)):
         raise InvalidTypeError(

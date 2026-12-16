@@ -45,7 +45,12 @@ Instrument parts
 
 .. autoclass:: cudaq_pulse.hw.Input
 
+..
+   Line and Link have no index entry: the type hints of other modules name
+   cudaq_pulse.compiler.Line and cudaq_pulse.Link by their short names.
+
 .. autoclass:: cudaq_pulse.hw.Link
+   :no-index:
 
 .. autoclass:: cudaq_pulse.hw.Wire
 
@@ -58,6 +63,7 @@ Lines and their stages
    :members: drive, readout
 
 .. autoclass:: cudaq_pulse.hw.Line
+   :no-index:
    :members: kind, qudit, hardware, delay_ns, gain_db
 
 .. autoclass:: cudaq_pulse.hw.Stage

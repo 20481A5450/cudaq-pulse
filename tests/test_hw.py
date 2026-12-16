@@ -478,3 +478,12 @@ def test_importing_cudaq_pulse_does_not_load_hw():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "False True"
+
+
+def test_a_list_of_parts_is_swapped_for_a_list_of_the_same_kind():
+    eight = FourCoreAWG(cores=[AWGCore() for _ in range(8)])
+    assert len(eight.cores) == 8 and eight.cores[7].out.tones is eight.cores[7].tones
+    with pytest.raises(
+        pulse.InvalidTypeError, match=r"FourCoreAWG.cores is a list of AWGCore; item 1"
+    ):
+        FourCoreAWG(cores=[AWGCore(), Tile()])

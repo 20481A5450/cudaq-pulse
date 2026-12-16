@@ -164,8 +164,9 @@ the port it ends on, and the sum of its stages' delays becomes the
 ``delay_ns`` of the ``DriveLine`` or ``ReadoutLine``. The stages are
 ``Cable``, ``Attenuator``, ``Amplifier`` and the generic ``Stage``
 (``delay_ns``, ``gain_db``, ``band_hz``). Lines of one ``Output`` or
-``Input`` to several qudits become one shared line, and must have one
-delay.
+``Input`` to several qudits become one shared line, which plays as many
+tones at once as it has qudits, up to the count of its bank, and must have
+one delay.
 
 A ``Wire`` carries the measured bit of an ``Input`` (or its
 ``Discriminator``) to a ``Sequencer`` (or an ``Output``'s) over a ``Link``.
