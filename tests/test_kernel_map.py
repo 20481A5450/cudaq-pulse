@@ -959,21 +959,24 @@ def test_coupled_qudits_idle_as_a_batch_as_they_would_one_at_a_time(monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("kernel", "args", "tried"),
-    [(measured, (), [4]), (taken, (), [4]), (answer_then_set, (False,), [])],
+    ("kernel", "args"),
+    [(measured, ()), (taken, ()), (answer_then_set, (False,))],
     ids=["measured", "expectation", "call"],
 )
-def test_a_program_the_batch_does_not_take_runs_its_states_one_at_a_time(
-    kernel, args, tried, monkeypatch
-):
-    """A program that measures or takes an expectation refuses its first
-    batch before anything is evolved, one that calls a function is not
-    tried; their states run one at a time, and the map is that of one
-    ``simulate`` of each."""
+def test_a_program_the_batch_does_not_take_runs_its_states_one_at_a_time(kernel, args, monkeypatch):
+    """A program that measures, takes an expectation or calls a function
+    is not tried in batches: its states run one at a time, and the map is
+    that of one ``simulate`` of each. Given a batch, its simulation
+    refuses it."""
+    from cudaq_pulse.runtime import simulate as simulate_module
+
     qs = _target(t1_us=30.0)
     program = kernel.lower(qs.qudits[0], *args)
     with monkeypatch.context() as m:
         made, run = _batches(m)
         found = pulse.simulate_map(program, levels=2)
-    assert made == tried and run == []
+    assert made == run == []
     np.testing.assert_allclose(found.superoperator, _state_by_state(program, 2), rtol=0, atol=1e-12)
+    batch = simulate_module._Batch(np.eye(2, dtype=complex)[None])
+    with pytest.raises(simulate_module._UnbatchedError):
+        pulse.simulate(program, initial_state=batch, levels=2)

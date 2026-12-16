@@ -49,8 +49,12 @@ __all__ = ["KernelMap", "simulate_map"]
 
 # The states simulate_map evolves together, and what one step of the stepper
 # forms from them (_COPIES of their stack: RK4's slopes and its arguments,
-# the Lindbladian's products), take at most this many bytes.
-_MAP_BATCH_BYTES = 1 << 25
+# the Lindbladian's products), take at most this many bytes: about what a
+# core's cache holds, past which a batch's array operations wait on memory
+# and run slower than the states one at a time (81 levels: 1.35 times as
+# long in batches of 26). A register so large that one state fills it runs
+# its states one at a time.
+_MAP_BATCH_BYTES = 1 << 21
 _COPIES = 12
 
 _PAULI = {
@@ -503,7 +507,13 @@ def simulate_map(
         x_map.pauli_error(pulse.gates.X)  # {"X": ..., "Y": ..., "Z": ...}
     """
     from ..compiler import ScheduledKernel
-    from .simulate import _Batch, _check_backend_options, _UnbatchedError, simulate
+    from .simulate import (
+        _Batch,
+        _batch_refused,
+        _check_backend_options,
+        _UnbatchedError,
+        simulate,
+    )
 
     # An error leaves with the caller's own lines.
     try:
@@ -580,12 +590,11 @@ def simulate_map(
 
         # Where the program allows, one run of the stepper for each batch of
         # states, the batch and what a step forms from it at most
-        # _MAP_BATCH_BYTES. A program that calls functions, or on the GPU, is
-        # not tried; one that measures or takes expectations refuses the
-        # first batch before anything is evolved. Either runs its states one
-        # at a time.
-        size = max(1, _MAP_BATCH_BYTES // (_COPIES * 16 * dim * dim))
-        together = backend == "cpu" and not getattr(lowered, "classical", ())
+        # _MAP_BATCH_BYTES. A program that calls functions, measures or takes
+        # expectations, or on the GPU, is not tried, and runs its states one
+        # at a time; so does a register too large for batches of two.
+        size = _MAP_BATCH_BYTES // (_COPIES * 16 * dim * dim)
+        together = size > 1 and not _batch_refused(lowered, backend)
         k = 0
         while k < dim * dim:
             if not together:

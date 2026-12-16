@@ -1291,6 +1291,22 @@ class _UnbatchedError(Exception):
     """A simulation that does not run a ``_Batch`` of states at once."""
 
 
+def _batch_refused(lowered: Any, backend: str) -> bool:
+    """Whether ``simulate_map`` runs the states of *lowered* one at a time
+    without trying a batch: on the GPU, and for a program that calls
+    functions, measures or takes expectations (what ``_simulate_compiled``
+    refuses a ``_Batch`` for), found from its module without a simulation.
+    A module that cannot say is tried; the simulation refuses it."""
+    if backend != "cpu" or getattr(lowered, "classical", ()):
+        return True
+    try:
+        return lowered._module.next_measurement([]) is not None
+    except _ExpectationsHeldError:
+        return True
+    except Exception:
+        return False
+
+
 class _ExpectationsHeldError(Exception):
     """Raised by the walk of a program without expectations when the
     program takes one: ``_simulate_lowered`` then simulates it as
