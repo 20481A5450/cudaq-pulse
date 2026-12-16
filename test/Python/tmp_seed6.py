@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# RUN: %python %s 2>&1 | head -c 9000 | FileCheck %s
+# RUN: %python %s | FileCheck %s
 # CHECK: TEMPORARY-FAILS-TO-SHOW-THE-TRACE
 
 # TEMPORARY: the rounds the alap schedule of the random kernel of seed 6 of
