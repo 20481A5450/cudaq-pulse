@@ -50,6 +50,7 @@
 #include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Threading.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 
 #include "llvm/ADT/SmallBitVector.h"
@@ -550,13 +551,6 @@ static std::optional<int64_t> inFlight(mlir::Operation *submit,
   return runs;
 }
 
-/// Whether `loop`'s body makes a classical call.
-static bool holdsCalls(mlir::scf::ForOp loop) {
-  return loop.getBody()
-      ->walk([](classical::SubmitOp) { return mlir::WalkResult::interrupt(); })
-      .wasInterrupted();
-}
-
 /// Lines, tones and measurement results: the values that become available
 /// at a time. A tone is busy while a drive or readout plays on it, so pulses
 /// that share a tone run in the order the tone is threaded through them.
@@ -581,6 +575,66 @@ static bool isLineType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
                    pulse::MoveLineType>(type);
 #endif
+}
+
+/// block.walk(fn), post-order, each op visited in the same order (the ops
+/// of its regions first, then the op), with `fn` compiled into the loop
+/// rather than called through a function_ref for every op.
+template <typename Fn>
+static void walkPostOrder(mlir::Block &block, Fn &fn) {
+  for (mlir::Operation &op : block) {
+    for (mlir::Region &region : op.getRegions())
+      for (mlir::Block &inner : region)
+        walkPostOrder(inner, fn);
+    fn(&op);
+  }
+}
+
+/// Whether a measurement is read: has a user other than the function's
+/// return.
+[[gnu::always_inline]] static inline bool measurementRead(mlir::Value value) {
+  for (mlir::Operation *user : value.getUsers())
+    if (!mlir::isa<mlir::func::ReturnOp>(user))
+      return true;
+  return false;
+}
+
+/// Whether `op` of `region` gives a measurement that is read or, where
+/// values from outside the region may be read (`outside`), reads a
+/// measurement or a value of no time of its own from there that is not a
+/// constant. Where no op of a region does (nor, in a function, an
+/// argument read), no value of it may come from a readout, and the
+/// outcome store stays empty (Scheduler::readsOutcomes): the passes skip
+/// that work. Peeling and writing out rounds copy ops, so the answer holds
+/// for every round. placeableBlocks asks each op.
+[[gnu::always_inline]] static inline bool
+readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
+  // A measurement is a result of any op that gives one (a readout, an
+  // acquisition, a call or its wrapper, a wait) or a function's argument;
+  // one a loop carries or a block is handed is read where it is given. A
+  // result's type alone tells, with no test of the op's kind.
+  for (mlir::Value result : op->getResults())
+    if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
+        measurementRead(result))
+      return true;
+  if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
+    return false;
+  for (mlir::Value operand : op->getOperands()) {
+    mlir::Type type = operand.getType();
+    if (isTimedType(type) || mlir::isa<classical::LinkType>(type))
+      continue;
+    mlir::Operation *def = operand.getDefiningOp();
+    if ((def && def->getNumOperands() == 0) ||
+        region.isAncestor(operand.getParentRegion()))
+      continue;
+    return true;
+  }
+  // A measurement from outside the region: isTimedType has it.
+  for (mlir::Value operand : op->getOperands())
+    if (mlir::isa<pulse::MeasurementType>(operand.getType()) &&
+        !region.isAncestor(operand.getParentRegion()))
+      return true;
+  return false;
 }
 
 /// Visit the timed ops and schedule blocks of `region`, but not the ops in
@@ -635,6 +689,320 @@ static mlir::Value toneResult(mlir::Operation *op) {
   return {};
 }
 
+/// Whether the value `loop` carries at `index`, of a type with no time of
+/// its own, is computed from a measurement (a bit read with pulse.is_set,
+/// say), through what it starts from or what an iteration yields. It is
+/// then carried as a measurement is: ready once that measurement is. Not
+/// through a link or an answer.
+static bool carriesOutcome(mlir::scf::ForOp loop, unsigned index) {
+  if (isTimedType(loop.getResult(index).getType()))
+    return false;
+  llvm::SmallVector<mlir::Value, 8> todo{
+      loop.getInitArgs()[index],
+      loop.getBody()->getTerminator()->getOperand(index)};
+  llvm::DenseSet<mlir::Value> seen;
+  while (!todo.empty()) {
+    mlir::Value next = todo.pop_back_val();
+    if (mlir::isa<classical::LinkType>(next.getType()) ||
+        !seen.insert(next).second)
+      continue;
+    if (mlir::isa<pulse::MeasurementType>(next.getType()))
+      return true;
+    // A value another loop carries is what it starts from and what each
+    // iteration yields.
+    mlir::scf::ForOp inner;
+    unsigned at = 0;
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(next)) {
+      inner =
+          mlir::dyn_cast<mlir::scf::ForOp>(argument.getOwner()->getParentOp());
+      if (!inner || argument.getArgNumber() == 0)
+        continue;
+      at = argument.getArgNumber() - 1;
+    } else {
+      mlir::Operation *def = next.getDefiningOp();
+      if (mlir::isa<classical::WaitOp>(def))
+        continue;
+      inner = mlir::dyn_cast<mlir::scf::ForOp>(def);
+      if (!inner) {
+        for (mlir::Value operand : def->getOperands())
+          todo.push_back(operand);
+        if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+          unsigned index = mlir::cast<mlir::OpResult>(next).getResultNumber();
+          todo.push_back(branch.thenYield().getOperand(index));
+          if (!branch.getElseRegion().empty())
+            todo.push_back(branch.elseYield().getOperand(index));
+        }
+        continue;
+      }
+      at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+    }
+    todo.push_back(inner.getInitArgs()[at]);
+    todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+  }
+  return false;
+}
+
+/// Whether `loop` carries its value at `index` unchanged: each round
+/// yields the round's own argument, directly or through loops in the body
+/// that carry it unchanged too. Such a value is the one it starts from in
+/// every round, as a value from before the loop is.
+static bool carriesUnchanged(mlir::scf::ForOp loop, unsigned index) {
+  mlir::Value arg = loop.getRegionIterArgs()[index];
+  mlir::Value next = loop.getBody()->getTerminator()->getOperand(index);
+  while (next != arg) {
+    auto inner = next.getDefiningOp<mlir::scf::ForOp>();
+    if (!inner)
+      return false;
+    unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+    if (!carriesUnchanged(inner, at))
+      return false;
+    next = inner.getInitArgs()[at];
+  }
+  return true;
+}
+
+/// Whether something other than arithmetic reads `start`, a value of no
+/// time of its own: a branch on it (an scf.if), or any other op. What reads
+/// it is followed through arithmetic, through what a loop or an if yields,
+/// and from one round of a loop to the next; an arith.select on it is a
+/// branch that plays nothing and yields what it chooses, followed as the
+/// values a branch yields are (with `branches`; without, it is a reader). A
+/// count of measured bits that only adds up to itself and leaves the loop
+/// unread is read by nothing: no op waits for it. With `branches`, a
+/// branch on it is not counted either: each is added to `branches`, and
+/// what it yields of no time of its own is followed too. A branch on that
+/// is a chain, which ties the value to the lines of that branch as well;
+/// with `chainedFlag`, chains are collected too and it is set when there is
+/// one; without, a chain counts as a reader. With `scope`, a branch outside
+/// it counts as a reader; with `past` too, what lies past it is read by
+/// more only as readPast finds, which notes in `past` what it went through.
+static bool readPast(mlir::Value start,
+                     llvm::DenseMap<mlir::Value, bool> &past);
+
+static bool
+readByMore(mlir::Value start,
+           llvm::SmallVectorImpl<mlir::scf::IfOp> *branches = nullptr,
+           bool *chainedFlag = nullptr, mlir::Operation *scope = nullptr,
+           llvm::DenseMap<mlir::Value, bool> *past = nullptr) {
+  // Each value with whether it comes from what a collected branch yields.
+  llvm::SmallVector<std::pair<mlir::Value, bool>, 8> todo{{start, false}};
+  llvm::DenseSet<mlir::Value> seen[2];
+  while (!todo.empty()) {
+    auto [next, chained] = todo.pop_back_val();
+    if (!seen[chained].insert(next).second)
+      continue;
+    if (past && !scope->isAncestor(next.getParentRegion()->getParentOp())) {
+      if (readPast(next, *past))
+        return true;
+      continue;
+    }
+    for (mlir::OpOperand &use : next.getUses()) {
+      mlir::Operation *user = use.getOwner();
+      if (auto yield = mlir::dyn_cast<mlir::scf::YieldOp>(user)) {
+        unsigned at = use.getOperandNumber();
+        mlir::Operation *parent = yield->getParentOp();
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(parent)) {
+          // What an enclosing loop carries on is read in its next round,
+          // after `scope` is through: a reader after it, as above.
+          if (scope && loop != scope && !scope->isProperAncestor(loop)) {
+            if (!past)
+              return true;
+            continue;
+          }
+          todo.push_back({loop.getRegionIterArgs()[at], chained});
+          todo.push_back({loop.getResult(at), chained});
+        } else if (mlir::isa<mlir::scf::IfOp>(parent)) {
+          todo.push_back({parent->getResult(at), chained});
+        } else {
+          return true;
+        }
+        continue;
+      }
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+        unsigned first = loop.getNumControlOperands();
+        if (use.getOperandNumber() < first)
+          return true;
+        unsigned at = use.getOperandNumber() - first;
+        todo.push_back({loop.getRegionIterArgs()[at], chained});
+        todo.push_back({loop.getResult(at), chained});
+        continue;
+      }
+      if (mlir::isa<mlir::arith::SelectOp>(user) &&
+          use.getOperandNumber() != 0) {
+        todo.push_back({user->getResult(0), chained});
+        continue;
+      }
+      if (mlir::isa<mlir::arith::SelectOp>(user) && branches) {
+        todo.push_back({user->getResult(0), true});
+        continue;
+      }
+      if (mlir::isa_and_nonnull<mlir::arith::ArithDialect>(
+              user->getDialect()) &&
+          !mlir::isa<mlir::arith::SelectOp>(user)) {
+        for (mlir::Value result : user->getResults())
+          todo.push_back({result, chained});
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(user);
+          branch && branches && (!chained || chainedFlag)) {
+        // A branch outside `scope` counts as a reader: the walk need not
+        // go on after the loop.
+        if (scope && !scope->isProperAncestor(branch)) {
+          if (!past)
+            return true;
+          continue;
+        }
+        if (chained)
+          *chainedFlag = true;
+        if (!llvm::is_contained(*branches, branch))
+          branches->push_back(branch);
+        // What it yields of no time of its own depends on the value too.
+        for (mlir::Value result : branch.getResults())
+          if (!isTimedType(result.getType()))
+            todo.push_back({result, true});
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+/// readByMore past its scope, from `start`, a value after it: a branch, or
+/// what a loop carries on, is not followed; what reads past it is the same
+/// for every loop it comes after. A walk that finds no reader notes each
+/// value it went through in `past`, the value it started from either way.
+static bool readPast(mlir::Value start,
+                     llvm::DenseMap<mlir::Value, bool> &past) {
+  if (auto found = past.find(start); found != past.end())
+    return found->second;
+  llvm::SmallVector<mlir::Value, 8> todo{start}, through;
+  llvm::DenseSet<mlir::Value> seen;
+  auto reads = [&] {
+    past[start] = true;
+    return true;
+  };
+  while (!todo.empty()) {
+    mlir::Value next = todo.pop_back_val();
+    if (!seen.insert(next).second)
+      continue;
+    if (auto found = past.find(next); found != past.end()) {
+      if (found->second)
+        return reads();
+      continue;
+    }
+    through.push_back(next);
+    for (mlir::OpOperand &use : next.getUses()) {
+      mlir::Operation *user = use.getOwner();
+      unsigned at = use.getOperandNumber();
+      if (auto yield = mlir::dyn_cast<mlir::scf::YieldOp>(user)) {
+        mlir::Operation *parent = yield->getParentOp();
+        if (mlir::isa<mlir::scf::IfOp>(parent))
+          todo.push_back(parent->getResult(at));
+        else if (!mlir::isa<mlir::scf::ForOp>(parent))
+          return reads();
+        continue;
+      }
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+        unsigned first = loop.getNumControlOperands();
+        if (at < first)
+          return reads();
+        todo.push_back(loop.getRegionIterArgs()[at - first]);
+        todo.push_back(loop.getResult(at - first));
+        continue;
+      }
+      if (mlir::isa<mlir::scf::IfOp>(user))
+        continue;
+      if (mlir::isa_and_nonnull<mlir::arith::ArithDialect>(
+              user->getDialect())) {
+        for (mlir::Value result : user->getResults())
+          todo.push_back(result);
+        continue;
+      }
+      return reads();
+    }
+  }
+  for (mlir::Value value : through)
+    past[value] = false;
+  return false;
+}
+
+/// Whether `branch` chooses only values of no time of their own, by
+/// arithmetic: then it waits for nothing, and its condition only chooses
+/// what it yields.
+static bool choosesOnly(mlir::scf::IfOp branch) {
+  if (llvm::any_of(branch.getResultTypes(), isTimedType))
+    return false;
+  return !branch
+              ->walk([&](mlir::Operation *op) {
+                if (op == branch.getOperation() ||
+                    mlir::isa<mlir::scf::YieldOp>(op) ||
+                    (mlir::isa_and_nonnull<mlir::arith::ArithDialect>(
+                         op->getDialect()) &&
+                     llvm::none_of(op->getResultTypes(), isTimedType)))
+                  return mlir::WalkResult::advance();
+                if (auto inner = mlir::dyn_cast<mlir::scf::IfOp>(op);
+                    inner && llvm::none_of(inner.getResultTypes(), isTimedType))
+                  return mlir::WalkResult::advance();
+                return mlir::WalkResult::interrupt();
+              })
+              .wasInterrupted();
+}
+
+/// Whether an op in `loop`'s body, other than arithmetic, waits for what
+/// it carries at `index`: in this round or, through what it carries, in a
+/// later one. One after the loop does not count, nor does a branch that
+/// only chooses values (choosesOnly): what it yields is followed instead.
+static bool readInRound(mlir::scf::ForOp loop, unsigned index) {
+  llvm::SmallVector<mlir::Value, 8> todo{loop.getRegionIterArgs()[index]};
+  llvm::DenseSet<mlir::Value> seen;
+  while (!todo.empty()) {
+    mlir::Value next = todo.pop_back_val();
+    if (!seen.insert(next).second)
+      continue;
+    for (mlir::OpOperand &use : next.getUses()) {
+      mlir::Operation *user = use.getOwner();
+      unsigned at = use.getOperandNumber();
+      if (auto yield = mlir::dyn_cast<mlir::scf::YieldOp>(user)) {
+        mlir::Operation *parent = yield->getParentOp();
+        if (parent == loop.getOperation()) {
+          todo.push_back(loop.getRegionIterArgs()[at]);
+        } else if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(parent)) {
+          todo.push_back(inner.getRegionIterArgs()[at]);
+          todo.push_back(inner.getResult(at));
+        } else if (mlir::isa<mlir::scf::IfOp>(parent)) {
+          todo.push_back(parent->getResult(at));
+        } else {
+          return true;
+        }
+        continue;
+      }
+      if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
+        unsigned first = inner.getNumControlOperands();
+        if (at < first)
+          return true;
+        todo.push_back(inner.getRegionIterArgs()[at - first]);
+        todo.push_back(inner.getResult(at - first));
+        continue;
+      }
+      if (mlir::isa_and_nonnull<mlir::arith::ArithDialect>(
+              user->getDialect())) {
+        for (mlir::Value result : user->getResults())
+          todo.push_back(result);
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(user);
+          branch && choosesOnly(branch)) {
+        for (mlir::Value result : branch.getResults())
+          todo.push_back(result);
+        continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
 /// How much later than scheduled the drive or readout `op` plays, by the
 /// delay `resources` gives its line: a tone is ready for its next pulse
 /// once its last one ends as played, so a tone played on lines of other
@@ -662,7 +1030,9 @@ static int64_t lineDelayOf(mlir::Operation *op, const Resources &resources,
 /// its own. Without `throughAnswers`, neither is an answer: a call starts
 /// after what it sends (S10) and its answer is due later still, before any
 /// op of a branch on it starts (S12), so a branch on an answer is bounded
-/// by the answer alone.
+/// by the answer alone. A value a loop carries from a measurement
+/// (carriesOutcome), its argument or its result, is found as a carried
+/// measurement is.
 static void conditionMeasurements(mlir::Value value,
                                   llvm::SmallVectorImpl<mlir::Value> &found,
                                   llvm::DenseSet<mlir::Value> &seen,
@@ -680,8 +1050,31 @@ static void conditionMeasurements(mlir::Value value,
       continue;
     }
     mlir::Operation *def = next.getDefiningOp();
-    if (!def || (!throughAnswers && mlir::isa<classical::WaitOp>(def)))
+    if (!def) {
+      auto argument = mlir::cast<mlir::BlockArgument>(next);
+      auto loop =
+          mlir::dyn_cast<mlir::scf::ForOp>(argument.getOwner()->getParentOp());
+      if (loop && argument.getArgNumber() > 0 &&
+          carriesOutcome(loop, argument.getArgNumber() - 1))
+        found.push_back(next);
       continue;
+    }
+    if (!throughAnswers && mlir::isa<classical::WaitOp>(def))
+      continue;
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def))
+      if (carriesOutcome(loop,
+                         mlir::cast<mlir::OpResult>(next).getResultNumber())) {
+        found.push_back(next);
+        continue;
+      }
+    // What a branch yields is computed from what each arm yields, as well
+    // as from its condition.
+    if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+      unsigned index = mlir::cast<mlir::OpResult>(next).getResultNumber();
+      if (!branch.getElseRegion().empty())
+        todo.push_back(branch.elseYield().getOperand(index));
+      todo.push_back(branch.thenYield().getOperand(index));
+    }
     for (mlir::Value operand : llvm::reverse(def->getOperands()))
       todo.push_back(operand);
   }
@@ -818,7 +1211,25 @@ struct LoopGroups {
   /// The groups of the drives, and of the readouts, in the body, which take
   /// lanes under resources.
   llvm::SmallBitVector driveGroups, readoutGroups;
-  llvm::SmallVector<mlir::Value> outside;
+  /// Whether a branch in the body waits for a readout from before the
+  /// loop (`outside` in the comment above).
+  bool outside = false;
+  /// The groups made of values carried from a readout only (no op is in
+  /// them; see loopGroups), and whether the backward pass times those
+  /// values round by round (Scheduler::timedBackwardOf): without, they do
+  /// not move backward, and hold nothing back.
+  llvm::SmallBitVector valueOnly;
+  bool timedBackward = false;
+  /// The groups an op of the body is in. One without, whose values do not
+  /// move (none timed), has no time to hold back or be held to.
+  llvm::SmallBitVector withOps;
+  /// Pairs of groups that must move alike backward for the groups to hold:
+  /// those of what the branches on one value from a readout decide, which
+  /// is due by the earliest of them.
+  llvm::SmallVector<std::pair<unsigned, unsigned>> sameBackward;
+  /// Without timedBackward, the pairs of `branches` that hold through such
+  /// groups, each from a group with ops to one: what backward relates.
+  llvm::SmallVector<std::pair<unsigned, unsigned>> throughValues;
   llvm::SmallVector<std::pair<unsigned, unsigned>> branches;
   /// Of `linkBound`'s branches, each lazy request and the eager one after
   /// it on the link: forward right after it, the eager one bounds it
@@ -949,22 +1360,66 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 
 /// The groups of `loop`'s carried values, or none when their independence
 /// cannot be shown: a carried call value other than a link, or a carried
-/// measurement the body reads; a call op that keeps state the values it
+/// measurement, or value computed from one, the body reads;
+/// a call op that keeps state the values it
 /// reads do not carry; a timed value other than a measurement from outside
 /// the loop read in it (other than through what it carries); a schedule
 /// block or another region op; a timed op that reads no carried value; or a
 /// line value that does not reach the loop's yield through timed ops and
 /// syncs. In a body with a loop of its own, a branch joins the groups it
-/// relates.
-static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
+/// relates. What reads values past the loop is noted in `past` (readPast).
+static std::shared_ptr<const LoopGroups>
+loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
+           bool timedBackward, llvm::function_ref<bool(mlir::Value)> outcome,
+           llvm::DenseMap<mlir::Value, bool> &past) {
   unsigned n = loop.getNumRegionIterArgs();
-  for (mlir::Value arg : loop.getRegionIterArgs()) {
+  // The values carried from a measurement that branches read, each with
+  // those branches; and whether a branch reads what a branch on one yields
+  // (a chain).
+  llvm::SmallVector<std::pair<unsigned, llvm::SmallVector<mlir::scf::IfOp>>>
+      outcomes;
+  bool chains = false;
+  // A body without loops of its own relates its values directed: a
+  // branch's condition holds back what it decides (see `decides` below).
+  bool directed = true;
+  loop.getBody()->walk([&](mlir::scf::ForOp) { directed = false; });
+  llvm::SmallBitVector unchanged(n);
+  for (auto [index, arg] : llvm::enumerate(loop.getRegionIterArgs())) {
     mlir::Type type = arg.getType();
     if (mlir::isa<pulse::MeasurementType>(type)
             ? !arg.use_empty()
             : isTimedType(type) && !isLineType(type) &&
                   !mlir::isa<pulse::ToneType, classical::LinkType>(type))
       return nullptr;
+    // A value computed from a measurement that an op other than a branch
+    // reads. One only arithmetic reads (a count no op waits for) keeps the
+    // loop's groups; so does one branches read: forward it is ready with
+    // its readout, whose group it joins, and each branch on it holds what
+    // it decides to that group, a branch on what one of those yields (a
+    // chain) too. Backward, timed round by round, it is due by the first
+    // op of any of them, and moves with their groups while those move
+    // alike (assignOutcomes); otherwise it does not hold the rounds to a
+    // shift.
+    if (!isTimedType(type) && !arg.use_empty() &&
+        static_cast<unsigned>(index) < carriesOutcome.size() &&
+        carriesOutcome.test(static_cast<unsigned>(index))) {
+      // One carried unchanged is ready, and due, as the value it starts
+      // from: one from before the loop (`outside` below), in no group.
+      if (carriesUnchanged(loop, static_cast<unsigned>(index))) {
+        unchanged.set(static_cast<unsigned>(index));
+        continue;
+      }
+      llvm::SmallVector<mlir::scf::IfOp> branches;
+      // A branch after the loop, or in an enclosing loop's next round, is
+      // not followed: it waits for the value's last time, which moves with
+      // the readouts it comes from (Carried::Timed) once the groups hold.
+      if (readByMore(arg, &branches, &chains, loop, &past) ||
+          readByMore(loop.getResult(static_cast<unsigned>(index)), &branches,
+                     &chains, loop, &past))
+        return nullptr;
+      if (!branches.empty())
+        outcomes.push_back({static_cast<unsigned>(index), std::move(branches)});
+    }
   }
   // A call's state off its values: a barrier, a wait of a run-time length,
   // or a link order of an instance's own. And a wait in a loop of the body
@@ -982,11 +1437,58 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
           })
           .wasInterrupted())
     return nullptr;
-  llvm::SmallVector<mlir::Value> outside;
+  bool outside = unchanged.any();
+  // Whether `condition` waits for a readout from before the loop: a walk
+  // in the body, which asks `outcome` of each value from before it. It is
+  // asked only until one does, so a value an earlier walk saw reads none:
+  // the walks share what they have seen.
+  llvm::DenseSet<mlir::Value> seenBefore;
+  auto readsFromBefore = [&](mlir::Value condition) {
+    llvm::SmallVector<mlir::Value, 8> todo{condition};
+    llvm::DenseSet<mlir::Value> &seen = seenBefore;
+    while (!todo.empty()) {
+      mlir::Value next = todo.pop_back_val();
+      if (mlir::isa<classical::LinkType>(next.getType()) ||
+          !seen.insert(next).second)
+        continue;
+      if (!loop->isAncestor(next.getParentRegion()->getParentOp())) {
+        if (outcome(next))
+          return true;
+        continue;
+      }
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(next)) {
+        auto inner = mlir::dyn_cast<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (!inner || inner == loop || argument.getArgNumber() == 0)
+          continue;
+        unsigned at = argument.getArgNumber() - 1;
+        todo.push_back(inner.getInitArgs()[at]);
+        todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+        continue;
+      }
+      mlir::Operation *def = next.getDefiningOp();
+      if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+        unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+        todo.push_back(inner.getInitArgs()[at]);
+        todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+        unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+        todo.push_back(branch.thenYield().getOperand(at));
+        if (!branch.getElseRegion().empty())
+          todo.push_back(branch.elseYield().getOperand(at));
+      }
+      for (mlir::Value operand : def->getOperands())
+        todo.push_back(operand);
+    }
+    return false;
+  };
   llvm::DenseMap<mlir::Value, llvm::SmallBitVector> roots;
   for (auto [i, arg] : llvm::enumerate(loop.getRegionIterArgs())) {
     llvm::SmallBitVector bits(n);
-    bits.set(static_cast<unsigned>(i));
+    if (!unchanged.test(static_cast<unsigned>(i)))
+      bits.set(static_cast<unsigned>(i));
     roots[arg] = std::move(bits);
   }
   auto rootsOf = [&](mlir::Value value) {
@@ -1042,8 +1544,6 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   };
   // What the answers of each wait decide.
   llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> waitDecides;
-  bool directed = true;
-  loop.getBody()->walk([&](mlir::scf::ForOp) { directed = false; });
   // In a body without loops of its own an answer does not join what it is
   // a value of with its call: it holds it back, as a branch's condition
   // does what it decides. The waits each value is computed from, and what
@@ -1066,7 +1566,7 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
           for (mlir::Value operand : op.getOperands())
             if (isTimedType(operand.getType()) && !inside(operand)) {
               if (mlir::isa<pulse::MeasurementType>(operand.getType()))
-                outside.push_back(operand);
+                outside = true;
               else
                 ok = false;
             }
@@ -1105,10 +1605,8 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
             continue;
           }
           if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
-            for (mlir::Value measurement :
-                 conditionMeasurements(branch.getCondition()))
-              if (!inside(measurement))
-                outside.push_back(measurement);
+            if (!outside && readsFromBefore(branch.getCondition()))
+              outside = true;
             llvm::SmallBitVector condition =
                 readsOf(branch.getCondition()) | ambient;
             size_t mark = related.size();
@@ -1126,6 +1624,10 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
               if (!directed)
                 bits |= condition;
               decided |= bits;
+              // In a chain, a value the branch yields is chosen by its
+              // condition: a branch on it waits for that too.
+              if (chains && !isTimedType(result.getType()))
+                bits |= condition;
               roots[result] = std::move(bits);
             }
             if (directed) {
@@ -1226,12 +1728,27 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
     join(bits);
   }
   auto yield = loop.getBody()->getTerminator();
+  // A value carried from a readout is ready with the latest of the
+  // readouts (and such values) it comes from, and due by the earliest op
+  // that waits for it: in a body without loops of its own it is a group of
+  // its own, which each of those holds back as a branch does what it
+  // decides (groupsSteady), rather than one group with them all.
+  llvm::SmallVector<std::pair<unsigned, llvm::SmallBitVector>> fromReadouts;
   for (auto [i, value] : llvm::enumerate(yield->getOperands())) {
     llvm::SmallBitVector bits = readsOf(value);
-    bits.set(static_cast<unsigned>(i));
+    auto index = static_cast<unsigned>(i);
+    if (directed && index < carriesOutcome.size() &&
+        carriesOutcome.test(index) && !isTimedType(value.getType()) &&
+        !unchanged.test(index)) {
+      bits.reset(index);
+      fromReadouts.push_back({index, std::move(bits)});
+      continue;
+    }
+    bits.set(index);
     join(bits);
   }
   auto groups = std::make_shared<LoopGroups>();
+  groups->timedBackward = timedBackward;
   llvm::DenseMap<unsigned, unsigned> index;
   for (unsigned i = 0; i < n; ++i) {
     auto [it, inserted] = index.try_emplace(find(i), groups->count);
@@ -1248,6 +1765,9 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
       if (llvm::is_contained(wrappers, op))
         groups->ofOp[op] =
             index.lookup(find(static_cast<unsigned>(bits.find_first())));
+  groups->withOps.resize(groups->count);
+  for (unsigned group : llvm::make_second_range(groups->ofOp))
+    groups->withOps.set(group);
   // A branch holds each group its condition reads to each group it decides.
   // The lines of a condition, and of what is decided, lie in few groups
   // (in one, where the body's syncs join every line), so the groups of each
@@ -1291,6 +1811,51 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
               it->second.push_back(submit);
         }
     }
+  groups->valueOnly.resize(groups->count);
+  if (!fromReadouts.empty()) {
+    for (auto &[index, bits] : fromReadouts) {
+      unsigned own = groups->ofArg[index];
+      if (!groups->withOps.test(own))
+        groups->valueOnly.set(own);
+      if (groups->count > 1)
+        for (unsigned from : groupsIn(bits)) {
+          std::pair<unsigned, unsigned> branch{from, own};
+          if (from == own)
+            continue;
+          if (!llvm::is_contained(groups->branches, branch))
+            groups->branches.push_back(branch);
+          if (!llvm::is_contained(groups->strictBranches, branch))
+            groups->strictBranches.push_back(branch);
+        }
+    }
+    // Backward, a value not timed round by round holds nothing back on its
+    // own: what its readouts and the branches on it relate is the same as
+    // if it were in its readouts' group, as each pair through it says.
+    for (auto [from, to] : groups->branches) {
+      if (groups->valueOnly.test(from) || !groups->valueOnly.test(to))
+        continue;
+      llvm::SmallVector<unsigned> todo{to};
+      llvm::SmallBitVector seen(groups->count);
+      while (!todo.empty()) {
+        unsigned next = todo.pop_back_val();
+        if (seen.test(next))
+          continue;
+        seen.set(next);
+        for (auto [condition, decided] : groups->branches) {
+          if (condition != next)
+            continue;
+          if (groups->valueOnly.test(decided)) {
+            todo.push_back(decided);
+            continue;
+          }
+          std::pair<unsigned, unsigned> through{from, decided};
+          if (from != decided &&
+              !llvm::is_contained(groups->throughValues, through))
+            groups->throughValues.push_back(through);
+        }
+      }
+    }
+  }
   groups->driveGroups.resize(groups->count);
   groups->readoutGroups.resize(groups->count);
   for (auto [op, group] : groups->ofOp) {
@@ -1375,15 +1940,49 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
       if (group)
         into.ofArgBackward[i] = *group;
   };
+  // A value carried from a measurement is ready with its readout, whose
+  // group it joins; backward it is due by the first op of a branch on it,
+  // so it moves with the group of what those branches decide in the body.
+  // With several such groups it is due by the earliest of theirs, which
+  // moves with each of them only while they move alike (sameBackward).
+  auto assignOutcomes = [&](LoopGroups &into) {
+    if (!timedBackward)
+      return true;
+    for (auto &[index, branches] : outcomes) {
+      if (into.valueOnly.test(into.ofArg[index]))
+        continue;
+      std::optional<unsigned> only;
+      for (mlir::scf::IfOp branch : branches) {
+        if (!loop->isProperAncestor(branch))
+          continue;
+        branch->walk([&](mlir::Operation *op) {
+          auto it = into.ofOp.find(op);
+          if (it == into.ofOp.end())
+            return;
+          if (!only)
+            only = it->second;
+          std::pair<unsigned, unsigned> pair{*only, it->second};
+          if (pair.first != pair.second &&
+              !llvm::is_contained(into.sameBackward, pair))
+            into.sameBackward.push_back(pair);
+        });
+      }
+      if (only)
+        into.ofArgBackward[index] = *only;
+    }
+    return true;
+  };
   assignDue(*groups, /*bound=*/false);
+  if (!assignOutcomes(*groups))
+    return nullptr;
   if (groups->mixedWaits && !waitsMixed) {
     assignDue(*variant, /*bound=*/true);
-    if (!variant->mixedWaits) {
+    if (!variant->mixedWaits && assignOutcomes(*variant)) {
       variant->outside = outside;
       groups->linkBound = std::move(variant);
     }
   }
-  groups->outside = std::move(outside);
+  groups->outside = outside;
   return groups;
 }
 
@@ -1770,6 +2369,16 @@ public:
   /// Whether a loop whose iterations repeat only every few of them stops
   /// the pass, to be run that many iterations at a time (`regroup`).
   bool mayRegroup = true;
+  /// Whether a value of the region may come from a readout
+  /// (readsReadout). Where none may, the outcome store stays empty and
+  /// the passes skip it, as before outcomes were carried.
+  bool readsOutcomes = true;
+  /// Whether the forward pass steps no outcome op by op: a branch waits
+  /// for the measurements its condition comes from and the values loops
+  /// carry from them (outcomeLeavesOf), as they are when it is reached.
+  /// Only what a loop carries in or out has an entry. Not where a wait on
+  /// several controllers carries the outcomes its call was sent.
+  bool lazyOutcomes = false;
   /// Such a loop and how many iterations it repeats after, found when it
   /// had more than two runs of them left: the pass stopped there, so its
   /// schedule is not complete.
@@ -1806,6 +2415,14 @@ public:
   bool looseStated = false;
   /// Such a loop and how many of its first iterations to peel.
   std::optional<Regroup> headPeel;
+  /// Whether a loop may jump over rounds that keep their paces
+  /// (jumpRounds), and the loop to split, and where, whose jump did not
+  /// hold: the pass stopped there, so its schedule is not complete.
+  bool mayJump = true;
+  std::optional<Regroup> jumpSplit;
+  /// The loops gone through without jumps: a jump in each did not hold, and
+  /// no value caught up with another where it failed (jumpSplitAt).
+  const llvm::DenseSet<mlir::Operation *> *unjumped = nullptr;
   /// The loops regrouped on shifts of their own grids alone (regroupsOwned)
   /// that no round skipped since (`tentative`), and those whose regroup was
   /// undone (`refused`): scheduleRounds keeps them. A pass that goes
@@ -2426,17 +3043,19 @@ private:
   /// with how much later than on its reader it is usable on every
   /// controller `block` plays on, as the flat schedule waits for each op
   /// in a branch on it.
-  llvm::SmallVector<std::pair<mlir::Value, int64_t>, 2>
+  /// (Per reader: its ready time forward, or the reader alone backward,
+  /// with that extra time; see Outcome.)
+  llvm::SmallVector<std::tuple<int64_t, int64_t, int64_t>, 2>
   carriedOutcomes(pulse::ScheduleBlockOp block, mlir::Value input) {
-    llvm::SmallVector<std::pair<mlir::Value, int64_t>, 2> found;
+    llvm::SmallVector<std::tuple<int64_t, int64_t, int64_t>, 2> found;
     if (!several() || isLineType(input.getType()) ||
         mlir::isa<pulse::ToneType>(input.getType()))
       return found;
-    for (mlir::Value measurement : conditionMeasurements(input)) {
-      int64_t reader = readerOf(measurement), most = 0;
+    for (auto [reader, time] : outcomeOf(input)) {
+      int64_t most = 0;
       for (int64_t player : playersOf(block))
         most = std::max(most, controllers.extra(reader, player));
-      found.push_back({measurement, most});
+      found.push_back({reader, time, most});
     }
     return found;
   }
@@ -3521,6 +4140,7 @@ private:
   /// lines, as the iterations simulated record them (record, recordSync).
   template <typename DistanceOf>
   LLVM_ATTRIBUTE_NOINLINE void tellSkippedStarts(mlir::scf::ForOp loop,
+                                                 size_t from,
                                                  DistanceOf &&distanceOf) {
     if (testForgetSkippedStarts())
       return;
@@ -3567,7 +4187,9 @@ private:
         move(op, sample.start, owner, false);
       }
     });
-    for (const SkippedStart &inner : skippedStarts)
+    // Those the loops inside left out in this iteration, all noted since it
+    // began (`from`).
+    for (const SkippedStart &inner : llvm::drop_begin(skippedStarts, from))
       if (inIteration(inner.outer))
         move(inner.op, inner.start, inner.owner, inner.sync);
     llvm::ArrayRef<int64_t> outer = now.drop_back();
@@ -4494,11 +5116,336 @@ private:
     return it->second;
   }
 
-  const LoopGroups *groupsOf(mlir::scf::ForOp loop) {
-    auto [it, inserted] = groupCache.try_emplace(loop, nullptr);
-    if (inserted)
-      it->second = loopGroups(loop);
-    return it->second.get();
+  /// Which of the values `loop` carries come from a readout: one that
+  /// starts from such a value (outcomeOf has it when the loop is reached),
+  /// or one an iteration computes from a readout in the body, from such a
+  /// value from before the loop, or from a carried value that is one. Found
+  /// by a walk in the body only, once per loop of this pass (loops of
+  /// another pass may share its address).
+  llvm::SmallBitVector outcomeFlagsOf(mlir::scf::ForOp loop) {
+    // A loop that carries only timed values carries no readout.
+    if (llvm::all_of(loop.getResultTypes(),
+                     [](mlir::Type type) { return isTimedType(type); }))
+      return noOutcomes;
+    unsigned n = loop.getNumRegionIterArgs();
+    // A region that reads no readout: none, as the walk below finds.
+    if (!readsOutcomes)
+      return llvm::SmallBitVector(n);
+    if (auto found = om().outcomeFlags.find(loop);
+        found != om().outcomeFlags.end())
+      return found->second;
+    llvm::SmallBitVector flags(n);
+    llvm::SmallVector<llvm::SmallBitVector> reaches(n, llvm::SmallBitVector(n));
+    mlir::Block *body = loop.getBody();
+    for (unsigned i = 0; i < n; ++i) {
+      if (isTimedType(loop.getResult(i).getType()))
+        continue;
+      if (mayHaveOutcome(loop.getInitArgs()[i]))
+        flags.set(i);
+      llvm::SmallVector<mlir::Value, 8> todo{
+          body->getTerminator()->getOperand(i)};
+      llvm::DenseSet<mlir::Value> seen;
+      while (!todo.empty() && !flags.test(i)) {
+        mlir::Value next = todo.pop_back_val();
+        if (mlir::isa<classical::LinkType>(next.getType()) ||
+            !seen.insert(next).second)
+          continue;
+        if (mlir::isa<pulse::MeasurementType>(next.getType())) {
+          flags.set(i);
+          break;
+        }
+        if (!loop->isAncestor(next.getParentRegion()->getParentOp())) {
+          if (mayHaveOutcome(next))
+            flags.set(i);
+          continue;
+        }
+        if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(next)) {
+          auto inner = mlir::dyn_cast<mlir::scf::ForOp>(
+              argument.getOwner()->getParentOp());
+          if (!inner || argument.getArgNumber() == 0)
+            continue;
+          unsigned at = argument.getArgNumber() - 1;
+          if (inner == loop) {
+            reaches[i].set(at);
+            continue;
+          }
+          todo.push_back(inner.getInitArgs()[at]);
+          todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+          continue;
+        }
+        mlir::Operation *def = next.getDefiningOp();
+        if (mlir::isa<classical::WaitOp>(def))
+          continue;
+        if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+          unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+          todo.push_back(inner.getInitArgs()[at]);
+          todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+          continue;
+        }
+        if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+          unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+          todo.push_back(branch.thenYield().getOperand(at));
+          if (!branch.getElseRegion().empty())
+            todo.push_back(branch.elseYield().getOperand(at));
+        }
+        for (mlir::Value operand : def->getOperands())
+          todo.push_back(operand);
+      }
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (unsigned i = 0; i < n; ++i)
+        if (!flags.test(i) && (reaches[i] & flags).any()) {
+          flags.set(i);
+          changed = true;
+        }
+    }
+    om().outcomeFlags[loop] = flags;
+    return flags;
+  }
+
+  /// mayHaveOutcome of a value decided by itself and its definition alone,
+  /// without a loop's: kept in no map.
+  static std::optional<bool> plainOutcome(mlir::Value value) {
+    mlir::Type type = value.getType();
+    if (mlir::isa<classical::LinkType>(type))
+      return false;
+    if (mlir::isa<pulse::MeasurementType>(type))
+      return true;
+    if (isTimedType(type))
+      return false;
+    if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+      if (argument.getArgNumber() == 0 ||
+          !mlir::isa<mlir::scf::ForOp>(argument.getOwner()->getParentOp()))
+        return false;
+      return std::nullopt;
+    }
+    mlir::Operation *def = value.getDefiningOp();
+    if (mlir::isa<classical::WaitOp>(def) || def->getNumOperands() == 0)
+      return false;
+    return std::nullopt;
+  }
+
+  /// Whether `root` may come from a readout in some round: from a
+  /// measurement, through what it is computed from, what an scf.if yields
+  /// and its condition, and what loops carry (outcomeFlagsOf). It depends on
+  /// the program only, unlike outcomeOf, which the first round of a loop
+  /// may not have filled yet. Kept per value for one pass.
+  bool mayHaveOutcome(mlir::Value root) {
+    // A region that reads no readout: only a measurement comes from one.
+    if (!readsOutcomes)
+      return mlir::isa<pulse::MeasurementType>(root.getType());
+    if (std::optional<bool> plain = plainOutcome(root))
+      return *plain;
+    if (auto it = om().mayOutcome.find(root); it != om().mayOutcome.end())
+      return it->second;
+    // The value as decided by itself, without what it is computed from.
+    auto leaf = [&](mlir::Value value) -> std::optional<bool> {
+      if (mlir::isa<classical::LinkType>(value.getType()))
+        return false;
+      if (mlir::isa<pulse::MeasurementType>(value.getType()))
+        return true;
+      if (isTimedType(value.getType()))
+        return false;
+      if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+        auto loop = mlir::dyn_cast<mlir::scf::ForOp>(
+            argument.getOwner()->getParentOp());
+        if (!loop || argument.getArgNumber() == 0)
+          return false;
+        llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+        unsigned at = argument.getArgNumber() - 1;
+        return at < flags.size() && flags.test(at);
+      }
+      mlir::Operation *def = value.getDefiningOp();
+      if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+        llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+        unsigned at = mlir::cast<mlir::OpResult>(value).getResultNumber();
+        return at < flags.size() && flags.test(at);
+      }
+      if (mlir::isa<classical::WaitOp>(def) || def->getNumOperands() == 0)
+        return false;
+      return std::nullopt;
+    };
+    auto from = [&](mlir::Value value) {
+      llvm::SmallVector<mlir::Value, 4> deps;
+      mlir::Operation *def = value.getDefiningOp();
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+        unsigned at = mlir::cast<mlir::OpResult>(value).getResultNumber();
+        deps.push_back(branch.thenYield().getOperand(at));
+        if (!branch.getElseRegion().empty())
+          deps.push_back(branch.elseYield().getOperand(at));
+      }
+      for (mlir::Value operand : def->getOperands())
+        deps.push_back(operand);
+      return deps;
+    };
+    llvm::SmallVector<std::pair<mlir::Value, bool>, 16> stack{{root, false}};
+    while (!stack.empty()) {
+      auto [value, expanded] = stack.back();
+      if (om().mayOutcome.contains(value)) {
+        stack.pop_back();
+        continue;
+      }
+      if (std::optional<bool> decided = leaf(value)) {
+        om().mayOutcome[value] = *decided;
+        stack.pop_back();
+        continue;
+      }
+      llvm::SmallVector<mlir::Value, 4> deps = from(value);
+      if (!expanded) {
+        stack.back().second = true;
+        for (mlir::Value dep : deps)
+          if (!plainOutcome(dep) && !om().mayOutcome.contains(dep))
+            stack.push_back({dep, false});
+        continue;
+      }
+      bool any = llvm::any_of(deps, [&](mlir::Value dep) {
+        if (std::optional<bool> plain = plainOutcome(dep))
+          return *plain;
+        return om().mayOutcome.lookup(dep);
+      });
+      om().mayOutcome[value] = any;
+      stack.pop_back();
+    }
+    return om().mayOutcome.lookup(root);
+  }
+
+  /// Of the values `loop` carries from a readout (outcomeFlagsOf), those an
+  /// iteration computes from a readout in the body, or from a carried value
+  /// that is one: ready with the round's readouts, they move as the round
+  /// does once those are past the readouts from before the loop, and until
+  /// then may stay at those (Carried::Timed). The others keep the time of
+  /// readouts from before the loop, as a tone does (Carried::Tone). Found
+  /// by a walk in the body only, once per loop of this pass.
+  llvm::SmallBitVector roundOutcomeFlagsOf(mlir::scf::ForOp loop) {
+    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    if (flags.none())
+      return flags;
+    if (auto found = om().roundOutcomeFlags.find(loop);
+        found != om().roundOutcomeFlags.end())
+      return found->second;
+    unsigned n = loop.getNumRegionIterArgs();
+    llvm::SmallBitVector round(n);
+    llvm::SmallVector<llvm::SmallBitVector> reaches(n, llvm::SmallBitVector(n));
+    mlir::Block *body = loop.getBody();
+    for (unsigned i : flags.set_bits()) {
+      llvm::SmallVector<mlir::Value, 8> todo{
+          body->getTerminator()->getOperand(i)};
+      llvm::DenseSet<mlir::Value> seen;
+      while (!todo.empty() && !round.test(i)) {
+        mlir::Value next = todo.pop_back_val();
+        if (mlir::isa<classical::LinkType>(next.getType()) ||
+            !seen.insert(next).second ||
+            !loop->isAncestor(next.getParentRegion()->getParentOp()))
+          continue;
+        if (mlir::isa<pulse::MeasurementType>(next.getType())) {
+          round.set(i);
+          break;
+        }
+        if (auto argument = mlir::dyn_cast<mlir::BlockArgument>(next)) {
+          auto inner = mlir::dyn_cast<mlir::scf::ForOp>(
+              argument.getOwner()->getParentOp());
+          if (!inner || argument.getArgNumber() == 0)
+            continue;
+          unsigned at = argument.getArgNumber() - 1;
+          if (inner == loop) {
+            reaches[i].set(at);
+            continue;
+          }
+          todo.push_back(inner.getInitArgs()[at]);
+          todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+          continue;
+        }
+        mlir::Operation *def = next.getDefiningOp();
+        if (mlir::isa<classical::WaitOp>(def))
+          continue;
+        if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+          unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+          todo.push_back(inner.getInitArgs()[at]);
+          todo.push_back(inner.getBody()->getTerminator()->getOperand(at));
+          continue;
+        }
+        if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+          unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+          todo.push_back(branch.thenYield().getOperand(at));
+          if (!branch.getElseRegion().empty())
+            todo.push_back(branch.elseYield().getOperand(at));
+        }
+        for (mlir::Value operand : def->getOperands())
+          todo.push_back(operand);
+      }
+    }
+    for (bool changed = true; changed;) {
+      changed = false;
+      for (unsigned i : flags.set_bits())
+        if (!round.test(i) && (reaches[i] & round).any()) {
+          round.set(i);
+          changed = true;
+        }
+    }
+    om().roundOutcomeFlags[loop] = round;
+    return round;
+  }
+
+  /// Whether the backward pass times the values `loop` carries from a
+  /// readout round by round, as a tone's (Carried::Tone): when one starts
+  /// from a readout before the loop, which the first round's branches bound
+  /// and which takes its bound from the value at the first round; or when
+  /// the body reads a timed value, an answer or a value from a readout from
+  /// before the loop, or runs a classical op, which has a skip simulate the
+  /// first round again from that value. Otherwise nothing reads that value
+  /// past a skip of rounds, so it need not move as they do, nor hold the
+  /// rounds to its own shift. Once per loop of this pass.
+  bool timedBackwardOf(mlir::scf::ForOp loop) {
+    auto [it, inserted] = om().timedBackward.try_emplace(loop, false);
+    if (!inserted)
+      return it->second;
+    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    bool timed = false;
+    for (auto [index, init] : llvm::enumerate(loop.getInitArgs()))
+      if (static_cast<unsigned>(index) < flags.size() &&
+          flags.test(static_cast<unsigned>(index)) && mayHaveOutcome(init))
+        timed = true;
+    if (!timed)
+      timed = loop.getBody()
+                  ->walk([&](mlir::Operation *op) {
+                    if (mlir::isa_and_nonnull<classical::ClassicalDialect>(
+                            op->getDialect()))
+                      return mlir::WalkResult::interrupt();
+                    for (mlir::Value operand : op->getOperands()) {
+                      if (loop->isAncestor(
+                              operand.getParentRegion()->getParentOp()))
+                        continue;
+                      mlir::Operation *def = operand.getDefiningOp();
+                      if (isTimedType(operand.getType()) ||
+                          (def &&
+                           mlir::isa_and_nonnull<classical::ClassicalDialect>(
+                               def->getDialect())) ||
+                          mayHaveOutcome(operand))
+                        return mlir::WalkResult::interrupt();
+                    }
+                    return mlir::WalkResult::advance();
+                  })
+                  .wasInterrupted();
+    // The walk may have added entries: look the loop up again.
+    om().timedBackward[loop] = timed;
+    return timed;
+  }
+
+  /// The groups of `loop` for the forward or the backward pass: only the
+  /// backward pass times carried values from readouts round by round
+  /// (timedBackwardOf), which refuses a chain.
+  const LoopGroups *groupsOf(mlir::scf::ForOp loop, bool backward) {
+    auto &cache = groupCache[backward];
+    auto found = cache.find(loop);
+    if (found != cache.end())
+      return found->second.get();
+    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    bool timed = backward && flags.any() && timedBackwardOf(loop);
+    auto groups = loopGroups(
+        loop, flags, timed,
+        [&](mlir::Value value) { return mayHaveOutcome(value); }, readsPast);
+    return (cache[loop] = std::move(groups)).get();
   }
 
   using GroupShifts = llvm::SmallVector<std::optional<int64_t>, 4>;
@@ -4613,6 +5560,14 @@ private:
       shift = a - b;
     }
     return shifts;
+  }
+
+  /// Whether each pair of `groups.sameBackward` moved alike under `shifts`.
+  static bool movesAlike(const LoopGroups &groups, const GroupShifts &shifts) {
+    return llvm::all_of(groups.sameBackward,
+                        [&](std::pair<unsigned, unsigned> pair) {
+                          return shifts[pair.first] == shifts[pair.second];
+                        });
   }
 
   /// Each group's shift times `copies`, or none past 2**63.
@@ -4840,9 +5795,21 @@ private:
         (sign < 0 && groups.mixedWaits))
       return false;
     bool ahead = false;
-    for (auto [condition, decided] : groups.branches) {
+    bool through = sign < 0 && !groups.timedBackward;
+    for (auto [condition, decided] :
+         llvm::concat<const std::pair<unsigned, unsigned>>(
+             groups.branches,
+             llvm::ArrayRef(groups.throughValues)
+                 .take_front(through ? groups.throughValues.size() : 0))) {
       if (sign < 0 && !resources.enabled && !lanesBound &&
           answersHoldNothing(groups, std::pair(condition, decided)))
+        continue;
+      if (through &&
+          (groups.valueOnly.test(condition) || groups.valueOnly.test(decided)))
+        continue;
+      // Backward, a condition on values alone that did not move (a count
+      // kept without time) is due by nothing the round places.
+      if (sign < 0 && !shifts[condition] && !groups.withOps.test(condition))
         continue;
       auto [holding, held] = sign > 0 ? std::pair(condition, decided)
                                       : std::pair(decided, condition);
@@ -4901,6 +5868,334 @@ private:
     return true;
   }
 
+  // ── Jumps over rounds that keep their paces ───────────────────────────
+  //
+  // Without lanes, grids or links, a round places each op at the latest
+  // (forward) or earliest (backward) of what bounds it, moved by fixed
+  // lengths: along rounds whose carried values each move by a pace of
+  // their own, every time in the round is the largest (the smallest) of a
+  // few lines in the round's number, a convex (concave) function of it.
+  // Where two rounds in a row moved every value by the same paces,
+  // jumpRounds moves them on to the last round the pass goes through as
+  // those paces would and simulates it: if it too moved them so and
+  // started every op where the paces have it (jumpHeld), each time in the
+  // rounds between, on one line at three rounds, is on that line too, and
+  // the rounds jumped over played as the paces had them. Where it did not,
+  // a value caught up with another part way: the pass stops and the loop
+  // is split where the catching up comes (jumpSplitAt), each part then
+  // jumped over on its own in the pass after.
+
+  /// How a round moved each carried value (0 for one of no time) and the
+  /// floor (forward) or ceiling (backward) of each timeline.
+  struct RoundPace {
+    llvm::SmallVector<int64_t> moves, boundMoves;
+  };
+
+  /// A jump over the rounds of a loop between round `from`, the last
+  /// simulated, and `to`, the last jumped over, each op moving by its
+  /// period a round; round `check`, after `to`, tells whether they did.
+  struct Jump {
+    int64_t from, to, check;
+    RoundPace pace;
+    std::shared_ptr<llvm::DenseMap<mlir::Operation *, int64_t>> periods;
+    /// Whether the jump stopped short of the last round, before two paces
+    /// meet (jumpRounds): the rounds from `check` on are simulated.
+    bool shortOf = false;
+  };
+
+  /// How many jumps a loop tries each time a pass goes through it, and how
+  /// many more it gets back, one after each jump that stopped short of
+  /// where two paces meet and held.
+  static constexpr int64_t kJumpTries = 2;
+  static constexpr int64_t kMostCrossings = 16;
+  /// The fewest rounds of a loop a jump fits in: the last one simulated,
+  /// those jumped over and the one that checks. A loop of any more rounds
+  /// jumps alike, so its program has the same form at any trip count.
+  static constexpr int64_t kFewestJumped = 3;
+
+  /// The paces of a round that took carried values from `before` to
+  /// `after`, the timelines' bounds from `boundsBefore` to `bounds`, the way
+  /// the pass runs (`sign`): none where a value went against it, or where
+  /// every value moved by one pace (the skip above).
+  static std::optional<RoundPace>
+  paceOf(llvm::ArrayRef<int64_t> before, llvm::ArrayRef<int64_t> after,
+         llvm::ArrayRef<Carried> kinds, llvm::ArrayRef<int64_t> bounds,
+         llvm::ArrayRef<int64_t> boundsBefore, int64_t sign) {
+    std::optional<int64_t> one;
+    bool apart = false;
+    // Every value, an untimed one too: its time, as that of a counter of
+    // outcomes, may hold back the ops of the next round. A round that moved
+    // every value by one pace, the common one, has none, found before any
+    // pace is kept.
+    for (auto [was, now, kind] : llvm::zip(before, after, kinds)) {
+      int64_t move = now - was;
+      if (now != was && (was == kNever || now == kNever))
+        return std::nullopt;
+      if (sign * move < 0)
+        return std::nullopt;
+      if (kind == Carried::Timed || move != 0) {
+        apart |= one && *one != move;
+        one = move;
+      }
+    }
+    if (!apart)
+      return std::nullopt;
+    RoundPace pace;
+    for (auto [was, now] : llvm::zip(before, after))
+      pace.moves.push_back(now - was);
+    for (auto [now, was] : llvm::zip(bounds, boundsBefore)) {
+      if (sign * (now - was) < 0)
+        return std::nullopt;
+      pace.boundMoves.push_back(now - was);
+    }
+    return pace;
+  }
+
+  /// The samples of `list` before `end` in round `k` of the loop at
+  /// `depth` in the current iteration of the loops around it, the last ones.
+  std::pair<size_t, size_t> roundRun(llvm::ArrayRef<Sample> list, size_t end,
+                                     size_t depth, int64_t k) const {
+    auto outer = llvm::ArrayRef(iteration).take_front(depth);
+    size_t begin = end;
+    while (begin > 0) {
+      llvm::ArrayRef<int64_t> at = list[begin - 1].iteration;
+      if (at.size() <= depth || at.take_front(depth) != outer || at[depth] != k)
+        break;
+      --begin;
+    }
+    return {begin, end};
+  }
+
+  /// Whether every op of `loop` that has samples in round `later` has as
+  /// many in round `earlier`, for the same iterations of the loops inside,
+  /// each `periodOf` it later (none: the first one's difference, which
+  /// `periods` then notes); false where `periodOf` has none for one.
+  bool roundsMoved(mlir::scf::ForOp loop, int64_t earlier, int64_t later,
+                   llvm::DenseMap<mlir::Operation *, int64_t> *periods,
+                   const llvm::DenseMap<mlir::Operation *, int64_t> *periodOf,
+                   int64_t sign) {
+    size_t depth = iteration.size() - 1;
+    bool apart = true;
+    loop.getBody()->walk([&](mlir::Operation *op) {
+      auto found = samples.find(op);
+      if (found == samples.end())
+        return mlir::WalkResult::advance();
+      llvm::ArrayRef<Sample> list = found->second;
+      auto now = roundRun(list, list.size(), depth, later);
+      auto was = roundRun(list, now.first, depth, earlier);
+      size_t n = now.second - now.first;
+      if (n != was.second - was.first) {
+        apart = false;
+        return mlir::WalkResult::interrupt();
+      }
+      if (n == 0)
+        return mlir::WalkResult::advance();
+      int64_t period = list[now.first].start - list[was.first].start;
+      if (periodOf) {
+        auto it = periodOf->find(op);
+        if (it == periodOf->end()) {
+          apart = false;
+          return mlir::WalkResult::interrupt();
+        }
+        period = it->second;
+      }
+      if (sign * period < 0) {
+        apart = false;
+        return mlir::WalkResult::interrupt();
+      }
+      for (size_t j = 0; j < n; ++j) {
+        const Sample &a = list[was.first + j], &b = list[now.first + j];
+        if (llvm::ArrayRef(a.iteration).drop_front(depth + 1) !=
+                llvm::ArrayRef(b.iteration).drop_front(depth + 1) ||
+            b.start - a.start != period) {
+          apart = false;
+          return mlir::WalkResult::interrupt();
+        }
+      }
+      if (periods)
+        (*periods)[op] = period;
+      return mlir::WalkResult::advance();
+    });
+    return apart;
+  }
+
+  /// Whether the ops on each line move by one period, `periods` having
+  /// each op's. Ops on one line that move apart do not repeat as one
+  /// pattern: the loop would be written out a round at a time
+  /// (periodMismatch), so it is gone through without the jump.
+  static bool
+  onePeriodPerLine(const llvm::DenseMap<mlir::Operation *, int64_t> &periods) {
+    pulse::AllocationTracer trace;
+    llvm::DenseMap<mlir::Operation *, int64_t> ofLine;
+    for (auto [op, period] : periods) {
+      if (mlir::isa<classical::WaitOp>(op) || op->getNumOperands() == 0 ||
+          !isLineType(op->getOperand(0).getType()))
+        continue;
+      auto [it, inserted] =
+          ofLine.try_emplace(trace(op->getOperand(0)), period);
+      if (!inserted && it->second != period)
+        return false;
+    }
+    return true;
+  }
+
+  /// Jump over the rounds of `loop` after round `k`, the last simulated,
+  /// the way the pass runs (`sign`), to the one before the last the pass
+  /// goes through, moving `carried` and `bounds` by `pace` and each op's
+  /// samples by its period: none, leaving all as it is, where some op did
+  /// not move by one period from the round before to round k, or a loop
+  /// inside skipped rounds by a Cover.
+  std::optional<Jump> jumpRounds(mlir::scf::ForOp loop, int64_t k, int64_t last,
+                                 int64_t sign, const RoundPace &pace,
+                                 llvm::MutableArrayRef<int64_t> carried,
+                                 llvm::MutableArrayRef<int64_t> bounds) {
+    int64_t copies = sign * (last - k) - 1;
+    // A carried outcome closing on another value ahead of it, the way the
+    // pass runs, may be held back by it once it reaches it, and from then
+    // on keep that one's pace (an outcome due by a reader after the loop
+    // that the round's own reader catches up with, say). The jump stops
+    // short of the first round where the two meet, which is then
+    // simulated, and the loop may jump again past it. Two values neither
+    // of which carries an outcome, two lines say, hold nothing back: each
+    // keeps its own pace.
+    bool shortOf = false;
+    // Per carried value: 0 not asked yet, 1 an outcome, 2 not.
+    llvm::SmallVector<uint8_t, 16> outcome(carried.size(), 0);
+    auto isOutcome = [&](size_t index) {
+      if (outcome[index] == 0)
+        outcome[index] =
+            carriesOutcome(loop, static_cast<unsigned>(index)) ? 1 : 2;
+      return outcome[index] == 1;
+    };
+    for (auto [i, a] : llvm::enumerate(carried))
+      for (auto [j, b] : llvm::enumerate(carried)) {
+        if (i == j || a == kNever || b == kNever)
+          continue;
+        int64_t gap = sign * (b - a);
+        int64_t closing = sign * (pace.moves[i] - pace.moves[j]);
+        if (gap <= 0 || closing <= 0 || (!isOutcome(i) && !isOutcome(j)))
+          continue;
+        if (int64_t before = gap / closing - 1; before < copies) {
+          copies = before;
+          shortOf = true;
+        }
+      }
+    if (copies < 1)
+      return std::nullopt;
+    size_t depth = iteration.size() - 1;
+    auto outer = llvm::ArrayRef(iteration).take_front(depth);
+    for (const Cover &cover : covers)
+      if (cover.outer.size() > depth &&
+          llvm::ArrayRef(cover.outer).take_front(depth) == outer &&
+          (cover.outer[depth] == k || cover.outer[depth] == k - sign))
+        return std::nullopt;
+    auto periods =
+        std::make_shared<llvm::DenseMap<mlir::Operation *, int64_t>>();
+    if (!roundsMoved(loop, k - sign, k, periods.get(), nullptr, sign) ||
+        periods->empty() || !onePeriodPerLine(*periods))
+      return std::nullopt;
+    int64_t to = k + sign * copies;
+    for (auto [time, move] : llvm::zip(carried, pace.moves))
+      time += copies * move;
+    for (auto [bound, move] : llvm::zip(bounds, pace.boundMoves))
+      bound += copies * move;
+    // The round jumped to keeps its samples, those of round k moved.
+    for (auto &[op, period] : *periods) {
+      auto &list = samples[op];
+      auto now = roundRun(list, list.size(), depth, k);
+      for (size_t j = now.first; j < now.second; ++j) {
+        Sample moved = list[j];
+        moved.iteration[depth] = to;
+        moved.start += copies * period;
+        list.push_back(std::move(moved));
+      }
+    }
+    // So do the covers of the loops inside round k.
+    for (size_t i = 0, n = covers.size(); i < n; ++i)
+      if (covers[i].outer.size() > depth &&
+          llvm::ArrayRef(covers[i].outer).take_front(depth) == outer &&
+          covers[i].outer[depth] == k) {
+        Cover moved = covers[i];
+        moved.outer[depth] = to;
+        covers.push_back(std::move(moved));
+      }
+    // A Cover moves each op by its period an iteration up, which a
+    // backward pass's periods, a round the way it runs, are the negative of.
+    auto perIteration = periods;
+    if (sign < 0) {
+      perIteration =
+          std::make_shared<llvm::DenseMap<mlir::Operation *, int64_t>>();
+      for (auto [op, period] : *periods)
+        (*perIteration)[op] = -period;
+    }
+    covers.push_back({loop, llvm::SmallVector<int64_t, 2>(outer), k,
+                      std::min(k, to), std::max(k, to), 0,
+                      std::move(perIteration)});
+    return Jump{k, to, to + sign, pace, std::move(periods), shortOf};
+  }
+
+  /// Whether round `jump.check`, which took the carried values from
+  /// `before` to `after` and the timelines' bounds from `boundsBefore` to
+  /// `bounds`, moved them and started every op as the paces of the jump
+  /// have it.
+  bool jumpHeld(const Jump &jump, mlir::scf::ForOp loop,
+                llvm::ArrayRef<int64_t> before, llvm::ArrayRef<int64_t> after,
+                llvm::ArrayRef<Carried> kinds, llvm::ArrayRef<int64_t> bounds,
+                llvm::ArrayRef<int64_t> boundsBefore, int64_t sign) {
+    for (auto [was, now, kind, move] :
+         llvm::zip(before, after, kinds, jump.pace.moves))
+      if (now - was != move)
+        return false;
+    for (auto [now, was, move] :
+         llvm::zip(bounds, boundsBefore, jump.pace.boundMoves))
+      if (now - was != move)
+        return false;
+    return roundsMoved(loop, jump.to, jump.check, nullptr, jump.periods.get(),
+                       sign);
+  }
+
+  /// Where to split a loop whose jump did not hold, as an iteration of it:
+  /// where a value whose round moved it past its pace, by `missed`, would
+  /// have been caught up with by one with a faster pace, that much sooner
+  /// than the round that checked. Backward, the split is before the round
+  /// after that one. Where that is no later than the round the jump started
+  /// from for every value that could have caught up, nothing caught up in
+  /// the rounds jumped over: the round that checked, the last one (the
+  /// first backward), went past its paces of its own (`own`), and as it was
+  /// simulated, the jump held. 0 where no value went past its pace: the
+  /// paces did not change where one value caught up with another, so the
+  /// loop is not split but gone through again without jumps.
+  static int64_t jumpSplitAt(const Jump &jump, llvm::ArrayRef<int64_t> before,
+                             llvm::ArrayRef<int64_t> after,
+                             llvm::ArrayRef<Carried> kinds, int64_t sign,
+                             bool &own) {
+    // Rounds from the round that checked back to where the catching up
+    // comes, the soonest one found.
+    int64_t span = std::abs(jump.check - jump.from), back = 0;
+    int64_t soonest = std::numeric_limits<int64_t>::max();
+    for (auto [was, now, kind, move] :
+         llvm::zip(before, after, kinds, jump.pace.moves)) {
+      int64_t missed = sign * ((now - was) - move);
+      if (missed <= 0)
+        continue;
+      for (int64_t other : jump.pace.moves) {
+        int64_t faster = sign * (other - move);
+        if (faster <= 0)
+          continue;
+        int64_t rounds = (missed + faster - 1) / faster;
+        back = std::max(back, rounds);
+        soonest = std::min(soonest, rounds);
+      }
+    }
+    if (back <= 0)
+      return 0;
+    own = soonest >= span;
+    if (back >= span)
+      return 0;
+    int64_t at = jump.check - sign * back;
+    return sign > 0 ? at : at + 1;
+  }
+
   /// The most iterations of `loop` regrouping may run in each now.
   int64_t mostRegrouped(mlir::scf::ForOp loop) const {
     return std::min(kMostRegrouped,
@@ -4943,7 +6238,7 @@ private:
       // Or each group by a shift of its own.
       if (!grouped) {
         grouped = true;
-        groups = groupsApply() ? groupsOf(loop) : nullptr;
+        groups = groupsApply() ? groupsOf(loop, sign < 0) : nullptr;
       }
       if (!groups)
         continue;
@@ -4952,6 +6247,7 @@ private:
       auto later =
           groupShifts(*groups, recent.before(n), state, kinds, sign < 0);
       if (earlier && later && *earlier == *later &&
+          (sign > 0 || movesAlike(*groups, *earlier)) &&
           groupsMove(loop, *groups, *earlier, sign, /*ownGrids=*/false)) {
         regroup = Regroup{loop, n};
         return;
@@ -5413,109 +6709,775 @@ private:
     return readyAt.lookup(value);
   }
 
-  /// On several controllers, the measurements a branch condition comes
-  /// from, through answers, each with the controller that reads it out; and
-  /// per such controller, the latest its outcomes may be ready by the
-  /// branches on the condition the backward pass has passed (late() reads it
-  /// with each measurement's own bound): a branch bounds the condition once,
-  /// not every measurement.
-  struct AnswerGroup {
-    mlir::Value condition;
-    llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> measured;
-    llvm::SmallVector<int64_t, 2> readers;
-    llvm::SmallVector<int64_t, 2> latest;
-  };
+  // ── Outcomes: when the readouts a value comes from are ready ─────────
+  //
+  // Forward, the outcome store (OutcomeSlot) has for each value of no
+  // time of its own that is computed from readouts when each controller
+  // that read them out has them: per reader, the latest ready time of
+  // those readouts. Backward, it has per reader the earliest start of an
+  // op that waits for them. Forward it is carried op by op
+  // (forwardOutcome), so a branch reads its condition's entry instead of
+  // walking back to the readouts, at a cost per op of the controllers
+  // that read; backward it goes at once to where the ops that only hand
+  // it on lead (dueLeavesOf). An op's own end never enters: a branch
+  // waits for readouts, not for the ops a value goes through, so a round
+  // in a loop and the same round written out before it wait for the same
+  // times. One controller has one entry, reader 0.
 
-  AnswerGroup &answerGroup(mlir::Value condition) {
-    auto [it, inserted] = groupOf.try_emplace(
-        condition, static_cast<unsigned>(answerGroups.size()));
-    if (!inserted)
-      return answerGroups[it->second];
-    AnswerGroup &group = answerGroups.emplace_back();
-    group.condition = condition;
-    for (mlir::Value measurement : conditionMeasurements(condition)) {
-      int64_t reader = readerOf(measurement);
-      auto slot = static_cast<unsigned>(llvm::find(group.readers, reader) -
-                                        group.readers.begin());
-      if (slot == group.readers.size()) {
-        group.readers.push_back(reader);
-        group.latest.push_back(kNever);
-      }
-      group.measured.push_back({measurement, reader});
-      memberOf[measurement].push_back({it->second, slot});
-    }
-    return group;
+  /// Per reader controller, a time.
+  using Outcome = llvm::SmallVector<std::pair<int64_t, int64_t>, 1>;
+
+  int64_t readerKey(mlir::Value measurement) {
+    return several() ? readerOf(measurement) : 0;
   }
 
-  /// `time`, or the latest the groups of `measurement` let it be ready
-  /// (only measurements are in groups).
-  int64_t withGroups(mlir::Value measurement, int64_t time) const {
-    if (memberOf.empty())
-      return time;
-    auto it = memberOf.find(measurement);
-    if (it == memberOf.end())
-      return time;
-    for (auto [group, slot] : it->second)
-      time = std::min(time, answerGroups[group].latest[slot]);
+  /// Join `from` into `into`, per reader: the latest time, or the earliest.
+  static void joinOutcome(Outcome &into,
+                          llvm::ArrayRef<std::pair<int64_t, int64_t>> from,
+                          bool latest) {
+    for (auto [reader, time] : from) {
+      auto it = llvm::find_if(into, [reader = reader](const auto &entry) {
+        return entry.first == reader;
+      });
+      if (it == into.end())
+        into.push_back({reader, time});
+      else
+        it->second =
+            latest ? std::max(it->second, time) : std::min(it->second, time);
+    }
+  }
+
+  static int64_t latestOf(llvm::ArrayRef<std::pair<int64_t, int64_t>> o) {
+    int64_t time = 0;
+    for (auto [reader, at] : o)
+      time = std::max(time, at);
     return time;
   }
 
-  /// Bound the measurements of the groups on a condition inside `loop` by
-  /// what its branches asked, before the loop's next iteration forgets the
-  /// bounds of its body's values.
-  void settleGroups(mlir::Operation *loop) {
-    for (AnswerGroup &group : answerGroups) {
-      mlir::Value condition = group.condition;
-      mlir::Operation *at = condition.getDefiningOp();
-      if (!at)
-        at = condition.getParentBlock()->getParentOp();
-      if (!loop->isAncestor(at))
-        continue;
-      for (auto [slot, latest] : llvm::enumerate(group.latest)) {
-        if (latest == kNever)
-          continue;
-        for (auto [measurement, reader] : group.measured)
-          if (reader == group.readers[slot])
-            bound(measurement, latest);
-        latest = kNever;
+  static int64_t earliestOf(llvm::ArrayRef<std::pair<int64_t, int64_t>> o) {
+    int64_t time = kNever;
+    for (auto [reader, at] : o)
+      time = std::min(time, at);
+    return time;
+  }
+
+  /// One value's entry in the outcome store: forward, what its readouts
+  /// give (`at`); backward, what waits for them (`late`), live while it
+  /// was written after the last round start of the loop whose body holds
+  /// the value (`owner`, lateLive); and the readers it ever came from.
+  struct OutcomeSlot {
+    Outcome at, late;
+    uint64_t lateStamp = 0;
+    int32_t owner = -1;
+    llvm::SmallVector<int64_t, 1> readers;
+  };
+
+  /// The loop whose body holds `value`, nested ones apart, as an index
+  /// into loopResets; -1 outside every loop.
+  int32_t ownerLoopOf(mlir::Value value) {
+    mlir::Operation *parent =
+        mlir::isa<mlir::BlockArgument>(value)
+            ? mlir::cast<mlir::BlockArgument>(value).getOwner()->getParentOp()
+            : value.getDefiningOp()->getParentOp();
+    while (parent && !mlir::isa<mlir::scf::ForOp>(parent))
+      parent = parent->getParentOp();
+    if (!parent)
+      return -1;
+    return loopSlotOf(parent);
+  }
+
+  /// `loop`'s index into loopResets.
+  int32_t loopSlotOf(mlir::Operation *loop) {
+    auto [it, inserted] = om().loopSlots.try_emplace(
+        loop, static_cast<int32_t>(om().loopResets.size()));
+    if (inserted)
+      om().loopResets.push_back(0);
+    return it->second;
+  }
+
+  /// `value`'s entry in the outcome store, made on first use.
+  uint32_t slotOf(mlir::Value value) {
+    auto [it, inserted] = om().outcomeSlotIndex.try_emplace(
+        value, static_cast<uint32_t>(om().outcomeStore.size()));
+    if (inserted) {
+      int32_t owner = ownerLoopOf(value);
+      om().outcomeStore.emplace_back().owner = owner;
+    }
+    return it->second;
+  }
+
+  /// `value`'s entry, if it has one.
+  const OutcomeSlot *findSlot(mlir::Value value) const {
+    if (!outcomeMaps)
+      return nullptr;
+    auto it = outcomeMaps->outcomeSlotIndex.find(value);
+    return it == outcomeMaps->outcomeSlotIndex.end()
+               ? nullptr
+               : &outcomeMaps->outcomeStore[it->second];
+  }
+
+  /// Forward: when the readouts `value` comes from are ready, per reader.
+  Outcome outcomeOf(mlir::Value value) {
+    if (mlir::isa<pulse::MeasurementType>(value.getType()))
+      return Outcome{{readerKey(value), ready(value)}};
+    if (lazyOutcomes)
+      return outcomeFromLeaves(outcomeLeavesOf(value));
+    const OutcomeSlot *slot = findSlot(value);
+    return slot ? slot->at : Outcome{};
+  }
+
+  /// When the readouts `leaves` come from are ready, per reader: a
+  /// measurement's own, or the entry of a value a loop carries.
+  Outcome outcomeFromLeaves(llvm::ArrayRef<mlir::Value> leaves) {
+    Outcome joined;
+    for (mlir::Value leaf : leaves) {
+      if (mlir::isa<pulse::MeasurementType>(leaf.getType())) {
+        std::pair<int64_t, int64_t> own{readerKey(leaf), ready(leaf)};
+        joinOutcome(joined, own, true);
+      } else if (const OutcomeSlot *slot = findSlot(leaf)) {
+        joinOutcome(joined, slot->at, true);
       }
+    }
+    return joined;
+  }
+
+  /// Whether the forward pass steps `op`'s outcome (forwardOutcome): an op
+  /// of no time of its own, no region and none of the kinds forwardOp
+  /// handles apart.
+  bool stepsOutcome(mlir::Operation *op) const {
+    if (op->getNumRegions() != 0 || isTimedOp(op) ||
+        mlir::isa<pulse::ScheduleBlockOp, pulse::SyncOp, pulse::AcquireOp>(
+            op) ||
+        pulse::untimed(op))
+      return false;
+    return !classical || !mlir::isa<classical::SubmitOp, classical::WaitOp>(op);
+  }
+
+  /// With lazyOutcomes, what `value` comes from: the measurements and the
+  /// values loops carry (an argument of a round, a loop's result), through
+  /// the ops forwardOutcome steps and the branches it is a result of, their
+  /// conditions too, as the outcome store joins them.
+  llvm::SmallVector<mlir::Value, 2> outcomeLeavesOf(mlir::Value value) {
+    llvm::SmallVector<mlir::Value, 2> leaves;
+    llvm::SmallVector<mlir::Value, 8> todo{value};
+    llvm::SmallPtrSet<void *, 8> seen;
+    while (!todo.empty()) {
+      mlir::Value next = todo.pop_back_val();
+      if (!seen.insert(next.getAsOpaquePointer()).second)
+        continue;
+      mlir::Type type = next.getType();
+      if (mlir::isa<pulse::MeasurementType>(type)) {
+        leaves.push_back(next);
+        continue;
+      }
+      if (isTimedType(type))
+        continue;
+      mlir::Operation *def = next.getDefiningOp();
+      if (!def) {
+        // A loop's argument has the entry each round starts with.
+        auto argument = mlir::cast<mlir::BlockArgument>(next);
+        if (argument.getArgNumber() != 0 &&
+            mlir::isa<mlir::scf::ForOp>(argument.getOwner()->getParentOp()))
+          leaves.push_back(next);
+        continue;
+      }
+      if (!region->isAncestor(def->getParentRegion()))
+        continue;
+      if (mlir::isa<mlir::scf::ForOp>(def)) {
+        leaves.push_back(next);
+        continue;
+      }
+      if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(def)) {
+        unsigned at = mlir::cast<mlir::OpResult>(next).getResultNumber();
+        todo.push_back(branch.getCondition());
+        todo.push_back(branch.thenYield().getOperand(at));
+        if (!branch.getElseRegion().empty())
+          todo.push_back(branch.elseYield().getOperand(at));
+        continue;
+      }
+      if (!stepsOutcome(def))
+        continue;
+      for (mlir::Value operand : def->getOperands())
+        todo.push_back(operand);
+    }
+    return leaves;
+  }
+
+  void setOutcome(mlir::Value value, Outcome outcome) {
+    if (outcome.empty()) {
+      if (outcomesAt == 0)
+        return;
+      auto it = om().outcomeSlotIndex.find(value);
+      if (it != om().outcomeSlotIndex.end())
+        setSlotOutcome(it->second, {});
+      return;
+    }
+    setSlotOutcome(slotOf(value), std::move(outcome));
+  }
+
+  void setSlotOutcome(uint32_t index,
+                      llvm::ArrayRef<std::pair<int64_t, int64_t>> outcome) {
+    OutcomeSlot &slot = om().outcomeStore[index];
+    if (outcome.empty()) {
+      if (!slot.at.empty()) {
+        slot.at.clear();
+        --outcomesAt;
+      }
+      return;
+    }
+    // The readers it ever came from, in any round (readersOf): only an
+    // entry new to the value, or with readers apart from the one before,
+    // may add one.
+    bool sameReaders =
+        slot.at.size() == outcome.size() &&
+        llvm::all_of(llvm::zip(slot.at, outcome), [](const auto &pair) {
+          return std::get<0>(pair).first == std::get<1>(pair).first;
+        });
+    if (slot.at.empty())
+      ++outcomesAt;
+    slot.at.assign(outcome.begin(), outcome.end());
+    if (sameReaders)
+      return;
+    for (auto [reader, time] : slot.at)
+      if (!llvm::is_contained(slot.readers, reader))
+        slot.readers.push_back(reader);
+  }
+
+  /// Backward: the controllers that read out what `value` came from in
+  /// some round the forward pass went through (a value a loop carries may
+  /// come from a readout in its first round only).
+  llvm::ArrayRef<int64_t> readersOf(mlir::Value value) {
+    if (lazyOutcomes) {
+      lazyReaders.clear();
+      llvm::SmallVector<mlir::Value, 2> leaves =
+          mlir::isa<pulse::MeasurementType>(value.getType())
+              ? llvm::SmallVector<mlir::Value, 2>{value}
+              : outcomeLeavesOf(value);
+      auto add = [&](int64_t reader) {
+        if (!llvm::is_contained(lazyReaders, reader))
+          lazyReaders.push_back(reader);
+      };
+      for (mlir::Value leaf : leaves)
+        if (mlir::isa<pulse::MeasurementType>(leaf.getType()))
+          add(readerKey(leaf));
+        else if (const OutcomeSlot *slot = findSlot(leaf))
+          for (int64_t reader : slot->readers)
+            add(reader);
+      return lazyReaders;
+    }
+    if (mlir::isa<pulse::MeasurementType>(value.getType())) {
+      OutcomeSlot &slot = om().outcomeStore[slotOf(value)];
+      if (slot.readers.empty())
+        slot.readers.push_back(readerKey(value));
+      return slot.readers;
+    }
+    const OutcomeSlot *slot = findSlot(value);
+    return slot ? llvm::ArrayRef<int64_t>(slot->readers)
+                : llvm::ArrayRef<int64_t>{};
+  }
+
+  /// Whether `value` may have an entry in the outcome store: one that may
+  /// come from a readout (mayHaveOutcome), or with calls any, as a wait
+  /// sets its answers' from the readouts its call was sent.
+  bool outcomeMayReach(mlir::Value value) {
+    // A wait sets its answers' entries on several controllers only
+    // (forwardOpOf); on one, only values from a readout have any.
+    return readsOutcomes && ((classical && several()) || mayHaveOutcome(value));
+  }
+
+  /// What forwardOutcome does for one op of a block, found once per pass
+  /// (blockOutcomesOf): the measurements and the entries of the operands
+  /// that may have an entry (outcomeMayReach), joined into the entries of
+  /// the results of no time of their own. An op none of whose operands may come
+  /// from one has none.
+  struct OutcomeStep {
+    llvm::SmallVector<mlir::Value, 1> measured;
+    llvm::SmallVector<uint32_t, 2> from, to;
+  };
+  struct BlockOutcomes {
+    /// Per op of the block, in order, its step in `steps`, or -1.
+    llvm::SmallVector<int32_t> stepOf;
+    llvm::SmallVector<OutcomeStep, 2> steps;
+  };
+
+  /// A block's steps as they are found, op by op (blockOutcomesOf).
+  struct PlanMaker {
+    BlockOutcomes plan;
+    llvm::SmallVector<uint32_t, 8> stepAt;
+    uint32_t index = 0;
+  };
+
+  /// Whether an op of a block may have a step: it reads something, and a
+  /// result has no time of its own.
+  [[gnu::always_inline]] static bool mayStep(mlir::Operation &op) {
+    return op.getNumOperands() != 0 &&
+           !llvm::all_of(op.getResultTypes(),
+                         [](mlir::Type type) { return isTimedType(type); });
+  }
+
+  /// What `operand` of an op, of `type` (`timed`: isTimedType), adds to
+  /// its step.
+  [[gnu::always_inline]] void stepOperand(OutcomeStep &step,
+                                          mlir::Value operand, mlir::Type type,
+                                          bool timed) {
+    if (mlir::isa<pulse::MeasurementType>(type))
+      step.measured.push_back(operand);
+    else if (!timed && outcomeMayReach(operand))
+      step.from.push_back(slotOf(operand));
+  }
+
+  /// The step of the op at `at` (`step`, its operands added), if it has one.
+  [[gnu::always_inline]] void addStep(PlanMaker &maker, mlir::Operation &op,
+                                      OutcomeStep &step, uint32_t at) {
+    if (step.measured.empty() && step.from.empty())
+      return;
+    for (mlir::Value result : op.getResults())
+      if (!isTimedType(result.getType()))
+        step.to.push_back(slotOf(result));
+    maker.stepAt.push_back(at);
+    maker.plan.steps.push_back(std::move(step));
+  }
+
+  /// Keeps `block`'s steps; null where no op has one.
+  [[gnu::always_inline]] const BlockOutcomes *keepPlan(mlir::Block &block,
+                                                       PlanMaker &maker) {
+    std::unique_ptr<BlockOutcomes> made;
+    if (!maker.plan.steps.empty()) {
+      maker.plan.stepOf.assign(maker.index, -1);
+      for (auto [step, at] : llvm::enumerate(maker.stepAt))
+        maker.plan.stepOf[at] = static_cast<int32_t>(step);
+      made = std::make_unique<BlockOutcomes>(std::move(maker.plan));
+    }
+    // The walks before may have added entries: look the block up again.
+    return (om().blockOutcomes[&block] = std::move(made)).get();
+  }
+
+  /// Null where no op of the block has a step. A loop's body has its steps
+  /// made with its facts (fillForwardFacts).
+  const BlockOutcomes *blockOutcomesOf(mlir::Block &block) {
+    if (auto found = om().blockOutcomes.find(&block);
+        found != om().blockOutcomes.end())
+      return found->second.get();
+    PlanMaker maker;
+    for (mlir::Operation &op : block.without_terminator()) {
+      uint32_t at = maker.index++;
+      if (!mayStep(op))
+        continue;
+      OutcomeStep step;
+      for (mlir::Value operand : op.getOperands()) {
+        mlir::Type type = operand.getType();
+        stepOperand(step, operand, type,
+                    !mlir::isa<pulse::MeasurementType>(type) &&
+                        isTimedType(type));
+      }
+      addStep(maker, op, step, at);
+    }
+    return keepPlan(block, maker);
+  }
+
+  /// What the step of `op` does (blockOutcomesOf), found as the op comes,
+  /// in a block a pass goes through once: the measurements it reads, then
+  /// the entries of the operands that may have one (outcomeMayReach), in
+  /// order, joined into the entries of its results of no time of their own.
+  void stepOutcome(mlir::Operation *op) {
+    if (op->getNumOperands() == 0)
+      return;
+    Outcome joined;
+    for (mlir::Value operand : op->getOperands())
+      if (mlir::isa<pulse::MeasurementType>(operand.getType())) {
+        std::pair<int64_t, int64_t> own{readerKey(operand), ready(operand)};
+        joinOutcome(joined, own, true);
+      }
+    if (outcomesAt != 0)
+      for (mlir::Value operand : op->getOperands()) {
+        mlir::Type type = operand.getType();
+        if (mlir::isa<pulse::MeasurementType>(type) || isTimedType(type))
+          continue;
+        const OutcomeSlot *slot = findSlot(operand);
+        if (slot && !slot->at.empty() && outcomeMayReach(operand))
+          joinOutcome(joined, slot->at, true);
+      }
+    // With nothing joined, a step clears its results' entries; an op
+    // without one, of no operand that may have an entry, leaves them.
+    if (joined.empty()) {
+      if (outcomesAt == 0)
+        return;
+      bool step = llvm::any_of(op->getOperands(), [&](mlir::Value operand) {
+        mlir::Type type = operand.getType();
+        return !mlir::isa<pulse::MeasurementType>(type) && !isTimedType(type) &&
+               outcomeMayReach(operand);
+      });
+      if (!step)
+        return;
+    }
+    for (mlir::Value result : op->getResults())
+      if (!isTimedType(result.getType()))
+        setOutcome(result, joined);
+  }
+
+  /// Forward: the results of no time of its own of `op`, which has no
+  /// region, come from what its operands come from. In a block that
+  /// forwardBlock goes through, its step says which (blockOutcomesOf).
+  void forwardOutcome(mlir::Operation *op) {
+    if (!readsOutcomes || lazyOutcomes)
+      return;
+    if (stepOp == op && unplanned) {
+      stepOutcome(op);
+      return;
+    }
+    if (stepOp == op) [[likely]] {
+      if (!stepNow)
+        return;
+      Outcome joined;
+      for (mlir::Value measurement : stepNow->measured) {
+        std::pair<int64_t, int64_t> own{readerKey(measurement),
+                                        ready(measurement)};
+        joinOutcome(joined, own, true);
+      }
+      if (outcomesAt != 0)
+        for (uint32_t index : stepNow->from)
+          if (!om().outcomeStore[index].at.empty())
+            joinOutcome(joined, om().outcomeStore[index].at, true);
+      for (uint32_t index : stepNow->to)
+        setSlotOutcome(index, joined);
+      return;
+    }
+    if (outcomesAt == 0 &&
+        llvm::none_of(op->getOperandTypes(), [](mlir::Type type) {
+          return mlir::isa<pulse::MeasurementType>(type);
+        }))
+      return;
+    Outcome joined;
+    for (mlir::Value operand : op->getOperands()) {
+      mlir::Type type = operand.getType();
+      if (mlir::isa<pulse::MeasurementType>(type)) {
+        std::pair<int64_t, int64_t> own{readerKey(operand), ready(operand)};
+        joinOutcome(joined, own, true);
+      } else if (outcomesAt != 0 && !isTimedType(type)) {
+        if (const OutcomeSlot *slot = findSlot(operand))
+          joinOutcome(joined, slot->at, true);
+      }
+    }
+    for (mlir::Value result : op->getResults())
+      if (!isTimedType(result.getType()))
+        setOutcome(result, joined);
+  }
+
+  /// A value carried by a loop as its latest time and each reader's time
+  /// apart from it, so that a skip of rounds moves the one number.
+  static Outcome offsetsOf(const Outcome &outcome, int64_t from) {
+    Outcome offsets = outcome;
+    for (auto &[reader, time] : offsets)
+      time -= from;
+    return offsets;
+  }
+
+  static Outcome atOffsets(const Outcome &offsets, int64_t from) {
+    Outcome outcome = offsets;
+    for (auto &[reader, time] : outcome)
+      time += from;
+    return outcome;
+  }
+
+  /// Backward: what waits for `value`'s readouts, per reader.
+  Outcome lateOutcomeOf(mlir::Value value) const {
+    const OutcomeSlot *slot = findSlot(value);
+    return slot && lateLive(*slot) ? slot->late : Outcome{};
+  }
+
+  /// Whether `slot`'s backward entry was written after the last round
+  /// start of the loop whose body holds its value (resetLate).
+  bool lateLive(const OutcomeSlot &slot) const {
+    return slot.lateStamp >
+           (slot.owner < 0
+                ? 0
+                : outcomeMaps->loopResets[static_cast<size_t>(slot.owner)]);
+  }
+
+  /// Backward: a round of the loop at `loopSlot` starts, and what waited
+  /// for the readouts of its body's values, nested loops' too, is gone: a
+  /// nested loop's values are read only once a round of it starts again.
+  void resetLate(int32_t loopSlot) {
+    om().loopResets[static_cast<size_t>(loopSlot)] = ++outcomeClock;
+  }
+
+  /// Backward: `value`'s readouts are due by `due`, per reader. A
+  /// measurement takes its reader's bound.
+  void lateInto(mlir::Value value,
+                llvm::ArrayRef<std::pair<int64_t, int64_t>> due) {
+    if (due.empty())
+      return;
+    for (mlir::Value leaf : dueLeavesOf(value)) {
+      if (mlir::isa<pulse::MeasurementType>(leaf.getType())) {
+        int64_t key = readerKey(leaf);
+        for (auto [reader, time] : due)
+          if (reader == key && time != kNever)
+            bound(leaf, time);
+        continue;
+      }
+      OutcomeSlot &slot = om().outcomeStore[slotOf(leaf)];
+      if (!lateLive(slot))
+        slot.late.clear();
+      slot.lateStamp = ++outcomeClock;
+      anyLate = true;
+      joinOutcome(slot.late, due, false);
     }
   }
 
-  /// On several controllers, when the latest measurement a branch condition
-  /// comes from (through answers) is ready, and when the outcomes reach each
-  /// controller: what forwardIf takes from them, found once per condition
-  /// while none of them is placed again (forwardLoop forgets them at each
-  /// iteration).
-  struct ConditionReady {
-    bool any = false;
-    int64_t ready = 0;
-    /// Each controller that read one of the measurements, and when the
-    /// latest of them is ready.
-    llvm::SmallVector<std::pair<int64_t, int64_t>, 2> readers;
+  /// Whether backwardOp hands what waits for `op`'s results on to its
+  /// operands and nothing else: an op of no time of its own and no region.
+  bool passesDue(mlir::Operation *op) const {
+    if (op->getNumRegions() != 0 || isTimedOp(op) ||
+        mlir::isa<pulse::ScheduleBlockOp, pulse::SyncOp>(op))
+      return false;
+    return !classical ||
+           (!mlir::isa<classical::SubmitOp, classical::WaitOp>(op) &&
+            !op->hasAttr("classical.variable"));
+  }
+
+  /// What a due of `value` comes to rest at, backward: through the ops
+  /// that only hand it on (passesDue), op by op as the walk would, the
+  /// measurements and the values of no time of their own that an op of
+  /// another kind gives or a block takes. Found once per value.
+  llvm::ArrayRef<mlir::Value> dueLeavesOf(mlir::Value value) {
+    if (auto found = om().dueLeaves.find(value); found != om().dueLeaves.end())
+      return found->second;
+    llvm::SmallVector<mlir::Value, 2> leaves;
+    llvm::SmallVector<mlir::Value, 8> todo{value};
+    llvm::SmallPtrSet<void *, 8> seen;
+    while (!todo.empty()) {
+      mlir::Value next = todo.pop_back_val();
+      if (!seen.insert(next.getAsOpaquePointer()).second)
+        continue;
+      bool measurement = mlir::isa<pulse::MeasurementType>(next.getType());
+      if (!measurement && isTimedType(next.getType()))
+        continue;
+      mlir::Operation *op = next.getDefiningOp();
+      if (!measurement && op && passesDue(op)) {
+        for (mlir::Value operand : op->getOperands())
+          todo.push_back(operand);
+        continue;
+      }
+      leaves.push_back(next);
+    }
+    return om().dueLeaves.try_emplace(value, std::move(leaves)).first->second;
+  }
+
+  /// What forwardLoop takes from a loop's ops alone, the same on every
+  /// entry in a pass: the timed values from before the loop its body
+  /// reads, each once; whether it makes a call; the kind of
+  /// each carried value; those carried from a readout (outcomeFlagsOf),
+  /// with the outcome store's entries of their initial values, block
+  /// arguments, yielded values and results; and the entries of the
+  /// loop's results of no time of their own.
+  struct ForwardLoopFacts {
+    llvm::SmallVector<mlir::Value> outsideReads;
+    bool calls = false;
+    /// Whether it holds a schedule block (BackwardLoopFacts::blocks).
+    bool blocks = false;
+    llvm::SmallVector<Carried> kinds;
+    llvm::SmallVector<unsigned> outcomes;
+    llvm::SmallVector<uint32_t> initSlots, argSlots, yieldSlots, resultSlots;
+    /// With lazyOutcomes, in place of initSlots and yieldSlots.
+    llvm::SmallVector<mlir::Value> initValues, yieldValues;
+    llvm::SmallVector<uint32_t> untimedResults;
   };
 
-  const ConditionReady &conditionReadyOf(mlir::Value condition) {
-    auto [it, inserted] = conditionReady.try_emplace(condition);
-    ConditionReady &at = it->second;
-    if (!inserted)
-      return at;
-    for (auto [measurement, reader] : answerGroup(condition).measured) {
-      int64_t time = ready(measurement);
-      if (!at.any) {
-        at.any = true;
-        at.ready = time;
+  /// Whether a pass goes through `block` once: no loop of the region,
+  /// its own included, holds it.
+  bool passedOnce(mlir::Block &block) const {
+    mlir::Operation *top = region->getParentOp();
+    for (mlir::Operation *parent = block.getParentOp(); parent && parent != top;
+         parent = parent->getParentOp())
+      if (mlir::isa<mlir::scf::ForOp>(parent))
+        return false;
+    return true;
+  }
+
+  /// Whether a pass reaches `loop` once: no loop of the region holds it.
+  bool enteredOnce(mlir::Operation *loop) const {
+    mlir::Operation *top = region->getParentOp();
+    for (mlir::Operation *parent = loop->getParentOp(); parent != top;
+         parent = parent->getParentOp())
+      if (mlir::isa<mlir::scf::ForOp>(parent))
+        return false;
+    return true;
+  }
+
+  /// forwardFactsOf, kept only for a loop a pass reaches more than once:
+  /// one it reaches once has them in `own`.
+  const ForwardLoopFacts &
+  forwardFactsFor(mlir::scf::ForOp loop, std::optional<ForwardLoopFacts> &own) {
+    if (!enteredOnce(loop))
+      return forwardFactsOf(loop);
+    fillForwardFacts(loop, own.emplace());
+    return *own;
+  }
+
+  const ForwardLoopFacts &forwardFactsOf(mlir::scf::ForOp loop) {
+    if (auto found = forwardFacts.find(loop); found != forwardFacts.end())
+      return *found->second;
+    auto facts = std::make_unique<ForwardLoopFacts>();
+    fillForwardFacts(loop, *facts);
+    // The walks may have added entries: look the loop up again.
+    return *(forwardFacts[loop] = std::move(facts));
+  }
+
+  void fillForwardFacts(mlir::scf::ForOp loop, ForwardLoopFacts &facts) {
+    // One walk finds the reads from before the loop (a value read twice
+    // is listed twice), the calls and the blocks.
+    auto note = [&](mlir::Operation *inner) {
+      if (mlir::isa<classical::SubmitOp>(inner))
+        facts.calls = true;
+      else if (mlir::isa<pulse::ScheduleBlockOp>(inner))
+        facts.blocks = true;
+      for (mlir::Value operand : inner->getOperands())
+        if (isTimedType(operand.getType()) &&
+            !loop->isAncestor(operand.getParentRegion()->getParentOp()))
+          facts.outsideReads.push_back(operand);
+    };
+    mlir::Block &body = *loop.getBody();
+    if (!readsOutcomes || lazyOutcomes || om().blockOutcomes.contains(&body)) {
+      walkPostOrder(body, note);
+    } else {
+      // Where a readout is read, the same walk, in the same order, makes
+      // the body's steps (blockOutcomesOf): the ops in its regions first,
+      // then the op, its operands' types looked at once for both.
+      PlanMaker maker;
+      mlir::Operation *terminator = &body.back();
+      for (mlir::Operation &op : body) {
+        for (mlir::Region &nested : op.getRegions())
+          for (mlir::Block &inner : nested)
+            walkPostOrder(inner, note);
+        if (mlir::isa<classical::SubmitOp>(&op))
+          facts.calls = true;
+        else if (mlir::isa<pulse::ScheduleBlockOp>(&op))
+          facts.blocks = true;
+        bool steps = &op != terminator && mayStep(op);
+        uint32_t at = &op != terminator ? maker.index++ : 0;
+        OutcomeStep step;
+        for (mlir::Value operand : op.getOperands()) {
+          mlir::Type type = operand.getType();
+          bool timed = isTimedType(type);
+          if (timed &&
+              !loop->isAncestor(operand.getParentRegion()->getParentOp()))
+            facts.outsideReads.push_back(operand);
+          if (steps)
+            stepOperand(step, operand, type, timed);
+        }
+        if (steps)
+          addStep(maker, op, step, at);
       }
-      at.ready = std::max(at.ready, time);
-      auto known = at.readers.begin();
-      while (known != at.readers.end() && known->first != reader)
-        ++known;
-      if (known == at.readers.end())
-        at.readers.push_back({reader, time});
-      else
-        known->second = std::max(known->second, time);
+      keepPlan(body, maker);
     }
-    return at;
+    // The values carried from a readout: timed when the round's readouts
+    // reach it (roundOutcomeFlagsOf), else a tone's, keeping its time.
+    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    llvm::SmallBitVector round =
+        flags.any() ? roundOutcomeFlagsOf(loop) : llvm::SmallBitVector();
+    auto yield =
+        mlir::cast<mlir::scf::YieldOp>(loop.getBody()->getTerminator());
+    for (auto [index, init] : llvm::enumerate(loop.getInitArgs())) {
+      unsigned at = static_cast<unsigned>(index);
+      bool timed = isTimedType(init.getType());
+      if (!timed && flags.any() && flags.test(at)) {
+        facts.outcomes.push_back(at);
+        facts.kinds.push_back(round.test(at) ? Carried::Timed : Carried::Tone);
+        if (lazyOutcomes) {
+          facts.initValues.push_back(init);
+          facts.yieldValues.push_back(yield.getOperand(at));
+        } else {
+          facts.initSlots.push_back(slotOf(init));
+          facts.yieldSlots.push_back(slotOf(yield.getOperand(at)));
+        }
+        facts.argSlots.push_back(slotOf(loop.getRegionIterArgs()[at]));
+        facts.resultSlots.push_back(slotOf(loop.getResult(at)));
+        continue;
+      }
+      facts.kinds.push_back(carriedKind(init.getType(), timed));
+    }
+    // Only a region that keeps outcomes has entries to clear (endOutcomes).
+    if (readsOutcomes && !lazyOutcomes)
+      for (mlir::Value result : loop.getResults())
+        if (!isTimedType(result.getType()))
+          facts.untimedResults.push_back(slotOf(result));
+  }
+
+  /// The values `loop` carries (`facts`), as the loop is reached: their
+  /// kind; the time each is ready, for one carried from a readout the
+  /// latest time of the readouts it starts from; and of those, each
+  /// reader's time apart from it.
+  void startOutcomes(const ForwardLoopFacts &facts, mlir::scf::ForOp loop,
+                     llvm::SmallVectorImpl<Carried> &kinds,
+                     llvm::SmallVectorImpl<int64_t> &carried,
+                     llvm::SmallVectorImpl<unsigned> &outcomes,
+                     llvm::SmallVectorImpl<Outcome> &offsets) {
+    kinds.assign(facts.kinds.begin(), facts.kinds.end());
+    outcomes.assign(facts.outcomes.begin(), facts.outcomes.end());
+    for (mlir::Value init : loop.getInitArgs())
+      carried.push_back(ready(init));
+    if (outcomes.empty())
+      return;
+    offsets.resize(carried.size());
+    for (auto [at, index] : llvm::enumerate(outcomes)) {
+      Outcome found;
+      if (lazyOutcomes)
+        found = outcomeOf(facts.initValues[at]);
+      const Outcome &from =
+          lazyOutcomes ? found : om().outcomeStore[facts.initSlots[at]].at;
+      int64_t latest = latestOf(from);
+      carried[index] = latest;
+      offsets[index] = offsetsOf(from, latest);
+    }
+  }
+
+  /// A round of the loop (`facts`) starts: its arguments carried from a
+  /// readout come from what the round before yielded.
+  void startRoundOutcomes(const ForwardLoopFacts &facts,
+                          llvm::ArrayRef<Outcome> offsets,
+                          llvm::ArrayRef<int64_t> carried) {
+    for (auto [index, slot] : llvm::zip(facts.outcomes, facts.argSlots))
+      setSlotOutcome(slot, atOffsets(offsets[index], carried[index]));
+  }
+
+  /// What an iteration yields of the values carried from a readout.
+  void nextOutcomes(const ForwardLoopFacts &facts,
+                    llvm::MutableArrayRef<int64_t> next,
+                    llvm::MutableArrayRef<Outcome> nextOffsets) {
+    for (auto [at, index] : llvm::enumerate(facts.outcomes)) {
+      Outcome found;
+      if (lazyOutcomes)
+        found = outcomeOf(facts.yieldValues[at]);
+      const Outcome &from =
+          lazyOutcomes ? found : om().outcomeStore[facts.yieldSlots[at]].at;
+      next[index] = latestOf(from);
+      nextOffsets[index] = offsetsOf(from, next[index]);
+    }
+  }
+
+  /// A loop's results carried from a readout: each its own index's only.
+  void endOutcomes(const ForwardLoopFacts &facts,
+                   llvm::ArrayRef<int64_t> carried,
+                   llvm::ArrayRef<Outcome> offsets) {
+    if (outcomesAt != 0)
+      for (uint32_t slot : facts.untimedResults)
+        setSlotOutcome(slot, {});
+    for (auto [index, slot] : llvm::zip(facts.outcomes, facts.resultSlots))
+      setSlotOutcome(slot, atOffsets(offsets[index], carried[index]));
+  }
+
+  /// Per reader controller of what `condition` comes from, `time` less how
+  /// much later than on the reader an outcome reaches `controller` (-1:
+  /// any of the arm's), on several controllers; `time` on one.
+  Outcome perReader(mlir::Value condition,
+                    llvm::function_ref<int64_t(int64_t)> timeFor) {
+    Outcome due;
+    for (int64_t reader : readersOf(condition)) {
+      int64_t time = timeFor(reader);
+      if (time != kNever)
+        due.push_back({reader, time});
+    }
+    return due;
   }
 
   /// When every operand of `op` is available: data from answers included.
@@ -5940,9 +7902,49 @@ private:
   }
 
   mlir::LogicalResult forwardBlock(mlir::Block &block) {
-    for (mlir::Operation &op : block.without_terminator())
+    // A region that reads no readout, or each in its round, has no step
+    // (forwardOutcome).
+    if (!readsOutcomes || lazyOutcomes) {
+      for (mlir::Operation &op : block.without_terminator())
+        if (mlir::failed(forwardOp(&op)))
+          return mlir::failure();
+      return mlir::success();
+    }
+    // A block in no loop of the region, which the pass goes through once,
+    // has no plan: making one costs more than the steps it saves.
+    if (passedOnce(block)) {
+      bool wasUnplanned = std::exchange(unplanned, true);
+      for (mlir::Operation &op : block.without_terminator()) {
+        stepOp = &op;
+        stepNow = nullptr;
+        if (mlir::failed(forwardOp(&op))) {
+          unplanned = wasUnplanned;
+          return mlir::failure();
+        }
+      }
+      unplanned = wasUnplanned;
+      return mlir::success();
+    }
+    bool wasUnplanned = std::exchange(unplanned, false);
+    auto restore = llvm::make_scope_exit([&] { unplanned = wasUnplanned; });
+    const BlockOutcomes *plan = blockOutcomesOf(block);
+    if (!plan) {
+      for (mlir::Operation &op : block.without_terminator()) {
+        stepOp = &op;
+        stepNow = nullptr;
+        if (mlir::failed(forwardOp(&op)))
+          return mlir::failure();
+      }
+      return mlir::success();
+    }
+    size_t index = 0;
+    for (mlir::Operation &op : block.without_terminator()) {
+      int32_t at = plan->stepOf[index++];
+      stepOp = &op;
+      stepNow = at < 0 ? nullptr : &plan->steps[static_cast<size_t>(at)];
       if (mlir::failed(forwardOp(&op)))
         return mlir::failure();
+    }
     return mlir::success();
   }
 
@@ -6010,6 +8012,17 @@ private:
       }
       if (auto wait = mlir::dyn_cast<classical::WaitOp>(op)) {
         forwardWait(wait);
+        // On several controllers a branch on an answer waits for the
+        // readouts the call was sent too, as they reach each controller.
+        if (several())
+          if (mlir::Operation *submit = wait.getFuture().getDefiningOp()) {
+            Outcome sent;
+            for (mlir::Value operand : submit->getOperands())
+              joinOutcome(sent, outcomeOf(operand), true);
+            for (mlir::Value result : wait->getResults())
+              if (!isTimedType(result.getType()))
+                setOutcome(result, sent);
+          }
         return mlir::success();
       }
     }
@@ -6172,6 +8185,10 @@ private:
     // its probe set that (place), and its operands do not move it.
     if (mlir::isa<pulse::AcquireOp>(op)) [[unlikely]]
       return mlir::success();
+    // An op of a block without a step has nothing to carry (forwardBlock).
+    if (readsOutcomes && !lazyOutcomes &&
+        (stepOp != op || stepNow || unplanned))
+      forwardOutcome(op);
     if (classical) {
       int64_t time = operandsReady(op);
       for (mlir::Value result : op->getResults())
@@ -6431,8 +8448,8 @@ private:
       if (offset >= 0) {
         start = std::max(start, ready(input) - offset);
         // An outcome reaches the block's other controllers later.
-        for (auto [measurement, extra] : carriedOutcomes(block, input))
-          start = std::max(start, ready(measurement) + extra - offset);
+        for (auto [reader, time, extra] : carriedOutcomes(block, input))
+          start = std::max(start, time + extra - offset);
       }
     // A block placed whole is held on every controller.
     if (holding())
@@ -6513,19 +8530,19 @@ private:
         mlir::cast<mlir::scf::YieldOp>(loop.getBody()->getTerminator());
     llvm::SmallVector<Carried> kinds;
     llvm::SmallVector<int64_t> carried;
-    for (mlir::Value init : loop.getInitArgs()) {
-      kinds.push_back(carriedKind(init.getType(), isTimedType(init.getType())));
-      carried.push_back(ready(init));
-    }
+    // The values carried from a readout (outcomeFlagsOf): ready once it
+    // is, and like a tone they keep their time through an iteration that
+    // sets none.
+    llvm::SmallVector<unsigned> outcomes;
+    llvm::SmallVector<Outcome> offsets;
+    std::optional<ForwardLoopFacts> ownFacts;
+    const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
+    startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
     // Times the body reads from outside the loop; like the enclosing floor,
     // they stop mattering once every carried value is past them.
     int64_t outside = floor;
-    loop.getBody()->walk([&](mlir::Operation *inner) {
-      for (mlir::Value operand : inner->getOperands())
-        if (isTimedType(operand.getType()) &&
-            !loop->isAncestor(operand.getParentRegion()->getParentOp()))
-          outside = std::max(outside, ready(operand));
-    });
+    for (mlir::Value operand : loopFacts.outsideReads)
+      outside = std::max(outside, ready(operand));
     // So do the floors of the timelines carried values are on.
     llvm::SmallVector<int64_t> outsideOf;
     for (mlir::Value init : loop.getInitArgs())
@@ -6533,6 +8550,9 @@ private:
           std::max(outside, isLineType(init.getType()) || !isolated()
                                 ? floors[timelineOfValue(init)]
                                 : *llvm::max_element(floors)));
+    // A value from a readout is on no timeline: no floor holds it.
+    for (unsigned index : outcomes)
+      outsideOf[index] = std::numeric_limits<int64_t>::min();
 
     iteration.push_back(0);
     std::optional<int64_t> lastShift;
@@ -6549,9 +8569,19 @@ private:
     int64_t undoAt = ownedUndoAt(loop);
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
-    bool regroupLanes = resources.enabled && mayRegroup && holdsCalls(loop);
+    bool regroupLanes = resources.enabled && mayRegroup && loopFacts.calls;
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
+    // Rounds that move each value by a pace of its own (jumpRounds): the
+    // last round's paces, and the jump the next round checks.
+    bool mayJumpHere = mayJump && !Gridded && !resources.enabled &&
+                       !classical && links.empty() && count >= kFewestJumped &&
+                       (!unjumped || !unjumped->contains(loop)) &&
+                       !loopFacts.blocks;
+    std::optional<RoundPace> lastPace;
+    std::optional<Jump> jump;
+    int64_t jumpTries = kJumpTries, crossings = 0;
+    bool jumped = false;
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
       if constexpr (Gridded) {
@@ -6564,10 +8594,6 @@ private:
           break;
         }
       }
-      // Each iteration places its readouts again, so the conditions on them
-      // are found again.
-      if (!conditionReady.empty())
-        conditionReady.clear();
       // Slots held past an iteration's last request may delay the next
       // ones: their iterations repeat only if the iteration moved them too.
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
@@ -6596,6 +8622,8 @@ private:
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
         readyAt[arg] = time;
+      if (!outcomes.empty())
+        startRoundOutcomes(loopFacts, offsets, carried);
       if (mlir::failed(forwardBlock(*loop.getBody())))
         return mlir::failure();
       lanesLeft = count - 1 - k;
@@ -6606,6 +8634,11 @@ private:
       llvm::SmallVector<int64_t> next;
       for (mlir::Value value : yield.getOperands())
         next.push_back(ready(value));
+      llvm::SmallVector<Outcome> nextOffsets;
+      if (!outcomes.empty()) {
+        nextOffsets.resize(offsets.size());
+        nextOutcomes(loopFacts, next, nextOffsets);
+      }
       int64_t thisEnd = iterationEnd;
       iterationEnd = std::max(savedEnd, iterationEnd);
       auto theseEnds = iterationEnds;
@@ -6628,6 +8661,11 @@ private:
         if (kind == Carried::Timed ||
             (kind == Carried::Tone && after != before))
           bounded = bounded && after >= bound;
+      // Each reader of a value from a readout as far apart from its latest
+      // as in the round before: one may still be at a readout from before
+      // the loop.
+      if (!outcomes.empty())
+        bounded = bounded && llvm::equal(offsets, nextOffsets);
       steady = steady && bounded;
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
@@ -6653,7 +8691,7 @@ private:
           unshifted = Unshifted{carried, next};
         } else if (!grouped) {
           grouped = true;
-          groups = groupsOf(loop);
+          groups = groupsOf(loop, /*backward=*/false);
           if (groups)
             lastGroups = groupShifts(*groups, unshifted->before,
                                      unshifted->after, kinds, false);
@@ -6695,6 +8733,8 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
+      if (!outcomes.empty())
+        offsets = std::move(nextOffsets);
       if (mixed) [[unlikely]] {
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
@@ -6774,12 +8814,55 @@ private:
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
-      if (regroup)
+      if (regroup || jumpSplit)
         break;
+      if (mayJumpHere) [[unlikely]] {
+        // The round a jump landed on: the rounds jumped over played as
+        // their paces had them only if this one does too.
+        if (jump && k == jump->check) {
+          bool own = false;
+          if (!jumpHeld(*jump, loop, previous, carried, kinds, floors,
+                        floorsBefore, 1)) {
+            int64_t at = jumpSplitAt(*jump, previous, carried, kinds, 1, own);
+            // Only the loop's last round goes past its paces of its own:
+            // a round after one that stopped short is split where it
+            // did not hold.
+            if (!own || jump->shortOf) {
+              jumpSplit = Regroup{loop, at};
+              break;
+            }
+          } else if (jump->shortOf && crossings < kMostCrossings) {
+            ++crossings;
+            ++jumpTries;
+          }
+          jump.reset();
+          lastPace.reset();
+        } else if (!jump) {
+          std::optional<RoundPace> pace;
+          if (bounded && waitEnds == waitEndsBefore &&
+              heldFloors == heldFloorsBefore && heldEnds == heldEndsBefore)
+            pace = paceOf(previous, carried, kinds, floors, floorsBefore, 1);
+          if (pace && lastPace && pace->moves == lastPace->moves &&
+              pace->boundMoves == lastPace->boundMoves && jumpTries > 0) {
+            --jumpTries;
+            if (auto made =
+                    jumpRounds(loop, k, count - 1, 1, *pace, carried, floors)) {
+              jump = std::move(made);
+              jumped = true;
+              lastShift.reset();
+              lastGroups.reset();
+              unshifted.reset();
+              k = jump->check - 1;
+              continue;
+            }
+          }
+          lastPace = std::move(pace);
+        }
+      }
       // Regrouping is for a loop that repeats only every few iterations:
       // one whose groups or lanes repeat every iteration is left to the
       // checks above.
-      if (k >= 2 && !repeated && !groupsRepeated && mayRegroup) {
+      if (k >= 2 && !repeated && !groupsRepeated && mayRegroup && !jumped) {
         if (recent.pushed == 0 && ownedRegroupable(loop, 1))
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1,
@@ -6809,6 +8892,8 @@ private:
     iteration.pop_back();
     for (auto [result, time] : llvm::zip(loop.getResults(), carried))
       readyAt[result] = time;
+    if (readsOutcomes)
+      endOutcomes(loopFacts, carried, offsets);
     return mlir::success();
   }
 
@@ -6868,19 +8953,17 @@ private:
         mlir::cast<mlir::scf::YieldOp>(loop.getBody()->getTerminator());
     llvm::SmallVector<Carried> kinds;
     llvm::SmallVector<int64_t> carried;
-    for (mlir::Value init : loop.getInitArgs()) {
-      kinds.push_back(carriedKind(init.getType(), isTimedType(init.getType())));
-      carried.push_back(ready(init));
-    }
+    // The values carried from a readout, as in forwardLoop.
+    llvm::SmallVector<unsigned> outcomes;
+    llvm::SmallVector<Outcome> offsets;
+    std::optional<ForwardLoopFacts> ownFacts;
+    const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
+    startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
     // Times the body reads from outside the loop; like the enclosing floor,
     // they stop mattering once every carried value is past them.
     int64_t outside = floor;
-    loop.getBody()->walk([&](mlir::Operation *inner) {
-      for (mlir::Value operand : inner->getOperands())
-        if (isTimedType(operand.getType()) &&
-            !loop->isAncestor(operand.getParentRegion()->getParentOp()))
-          outside = std::max(outside, ready(operand));
-    });
+    for (mlir::Value operand : loopFacts.outsideReads)
+      outside = std::max(outside, ready(operand));
     // So do the floors of the timelines carried values are on.
     llvm::SmallVector<int64_t> outsideOf;
     for (mlir::Value init : loop.getInitArgs())
@@ -6888,6 +8971,9 @@ private:
           std::max(outside, isLineType(init.getType()) || !isolated()
                                 ? floors[timelineOfValue(init)]
                                 : *llvm::max_element(floors)));
+    // A value from a readout is on no timeline: no floor holds it.
+    for (unsigned index : outcomes)
+      outsideOf[index] = std::numeric_limits<int64_t>::min();
 
     iteration.push_back(0);
     std::optional<int64_t> lastShift;
@@ -6901,17 +8987,13 @@ private:
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
     bool regroupLanes =
-        !Stated && resources.enabled && mayRegroup && holdsCalls(loop);
+        !Stated && resources.enabled && mayRegroup && loopFacts.calls;
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
       if constexpr (Gridded)
         ++ownedCounts.simulated;
-      // Each iteration places its readouts again, so the conditions on them
-      // are found again.
-      if (!conditionReady.empty())
-        conditionReady.clear();
       // Slots held past an iteration's last request may delay the next
       // ones: their iterations repeat only if the iteration moved them too.
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
@@ -6940,6 +9022,8 @@ private:
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
         readyAt[arg] = time;
+      if (!outcomes.empty())
+        startRoundOutcomes(loopFacts, offsets, carried);
       // Each op of a round starts no earlier than a period after it did in
       // the round before (roundCaps).
       [[maybe_unused]] const StatedRounds *capsBefore = roundCaps;
@@ -6967,6 +9051,11 @@ private:
       llvm::SmallVector<int64_t> next;
       for (mlir::Value value : yield.getOperands())
         next.push_back(ready(value));
+      llvm::SmallVector<Outcome> nextOffsets;
+      if (!outcomes.empty()) {
+        nextOffsets.resize(offsets.size());
+        nextOutcomes(loopFacts, next, nextOffsets);
+      }
       int64_t thisEnd = iterationEnd;
       iterationEnd = std::max(savedEnd, iterationEnd);
       auto theseEnds = iterationEnds;
@@ -6990,6 +9079,11 @@ private:
         if (kind == Carried::Timed ||
             (kind == Carried::Tone && after != before))
           bounded = bounded && after >= bound;
+      // Each reader of a value from a readout as far apart from its latest
+      // as in the round before: one may still be at a readout from before
+      // the loop.
+      if (!outcomes.empty())
+        bounded = bounded && llvm::equal(offsets, nextOffsets);
       steady = steady && bounded;
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
@@ -7016,7 +9110,7 @@ private:
           unshifted = Unshifted{carried, next};
         } else if (!grouped) {
           grouped = true;
-          groups = groupsOf(loop);
+          groups = groupsOf(loop, /*backward=*/false);
           if (groups)
             lastGroups = groupShifts(*groups, unshifted->before,
                                      unshifted->after, kinds, false);
@@ -7058,6 +9152,8 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
+      if (!outcomes.empty())
+        offsets = std::move(nextOffsets);
       if (mixed) [[unlikely]] {
         if constexpr (Stated)
           for (const std::optional<int64_t> &group : *lastGroups)
@@ -7183,6 +9279,8 @@ private:
     iteration.pop_back();
     for (auto [result, time] : llvm::zip(loop.getResults(), carried))
       readyAt[result] = time;
+    if (readsOutcomes)
+      endOutcomes(loopFacts, carried, offsets);
     return mlir::success();
   }
 
@@ -7190,15 +9288,24 @@ private:
   /// once per branch.
   struct BranchFacts {
     /// The measurements the condition reads, not through answers
-    /// (conditionMeasurements).
+    /// (conditionMeasurements), whose readouts' waits by line hold the arms
+    /// (pushLineWaits); found only when a backend gave such waits.
     llvm::SmallVector<mlir::Value, 2> measurements;
     /// The results whose times noteYieldTails notes.
     llvm::SmallVector<unsigned, 8> tails;
-    /// Whether what the branch yields is there only once its condition is:
-    /// when the condition reads a measurement, or comes from a classical
-    /// call, an arm may set a tone or a parameter without a timed op, and
-    /// the op that reads it after the if still waits for the condition.
-    bool yieldsAfterCondition = false;
+    /// The outcome store's entry of the condition, if it may have one
+    /// (outcomeMayReach).
+    std::optional<uint32_t> condition;
+    /// Each result of no time of its own that may have an entry, with what
+    /// either arm yields as it.
+    struct Joined {
+      uint32_t result;
+      mlir::Value thenValue, elseValue;
+    };
+    llvm::SmallVector<Joined, 2> joined;
+    /// With lazyOutcomes, what the condition comes from (outcomeLeavesOf):
+    /// in place of `condition` and `joined`.
+    llvm::SmallVector<mlir::Value, 2> leaves;
   };
 
   const BranchFacts &factsOf(mlir::scf::IfOp branch) {
@@ -7206,16 +9313,31 @@ private:
     if (facts)
       return *facts;
     facts = std::make_unique<BranchFacts>();
-    mlir::Value condition = branch.getCondition();
-    facts->measurements = conditionMeasurements(condition, false);
-    facts->yieldsAfterCondition =
-        classical || !conditionMeasurements(condition).empty();
+    if (resultWaits) [[unlikely]]
+      facts->measurements = conditionMeasurements(branch.getCondition(), false);
     for (auto [index, result] : llvm::enumerate(branch.getResults())) {
       mlir::Type type = result.getType();
       if (!mlir::isa<pulse::MeasurementType>(type) &&
           (!classical || isLineType(type) ||
            mlir::isa<pulse::ToneType, classical::LinkType>(type)))
         facts->tails.push_back(static_cast<unsigned>(index));
+    }
+    if (lazyOutcomes) {
+      facts->leaves = outcomeLeavesOf(branch.getCondition());
+      return *facts;
+    }
+    if (outcomeMayReach(branch.getCondition()))
+      facts->condition = slotOf(branch.getCondition());
+    for (auto [index, result] : llvm::enumerate(branch.getResults())) {
+      if (isTimedType(result.getType()) || !outcomeMayReach(result))
+        continue;
+      mlir::Value elseValue;
+      if (!branch.getElseRegion().empty())
+        elseValue = branch.elseYield().getOperand(static_cast<unsigned>(index));
+      facts->joined.push_back(
+          {slotOf(result),
+           branch.thenYield().getOperand(static_cast<unsigned>(index)),
+           elseValue});
     }
     return *facts;
   }
@@ -7278,19 +9400,22 @@ private:
     const BranchFacts &facts = factsOf(branch);
     int64_t savedFloor = floor;
     size_t savedArmFloors = armFloors.size();
-    // On several controllers each outcome reaches each controller apart,
-    // so the measurements an answer comes from bound the arm too, and each
+    // The arms wait for the readouts the condition comes from. On several
+    // controllers each outcome reaches each controller apart, so the
+    // measurements an answer comes from bound the arm too, and each
     // controller's ops wait until the outcomes reach it.
-    if (several()) {
-      const ConditionReady &at = conditionReadyOf(branch.getCondition());
-      if (at.any) {
-        floor = std::max(floor, at.ready);
-        armFloors.push_back(at.readers);
-      }
-    } else {
-      for (mlir::Value measurement : facts.measurements)
-        floor = std::max(floor, ready(measurement));
+    Outcome condition;
+    if (!facts.leaves.empty())
+      condition = outcomeFromLeaves(facts.leaves);
+    else if (facts.condition && outcomesAt != 0)
+      condition = om().outcomeStore[*facts.condition].at;
+    if (!condition.empty()) {
+      floor = std::max(floor, latestOf(condition));
+      if (several())
+        armFloors.push_back(llvm::SmallVector<std::pair<int64_t, int64_t>, 2>(
+            condition.begin(), condition.end()));
     }
+    bool afterCondition = classical || !condition.empty();
     if (classical)
       floor = std::max(floor, ready(branch.getCondition()));
     size_t savedLineWaits = 0;
@@ -7328,7 +9453,7 @@ private:
           it->second = std::max(it->second, time);
       }
     }
-    if (facts.yieldsAfterCondition) {
+    if (afterCondition) {
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
@@ -7336,6 +9461,15 @@ private:
     }
     for (auto [result, time] : llvm::zip(branch.getResults(), results))
       readyAt[result] = time;
+    // A result of no time of its own comes from what the condition and
+    // either arm's yield come from.
+    for (const auto &result : facts.joined) {
+      Outcome joined = condition;
+      joinOutcome(joined, outcomeOf(result.thenValue), true);
+      if (result.elseValue)
+        joinOutcome(joined, outcomeOf(result.elseValue), true);
+      setSlotOutcome(result.result, std::move(joined));
+    }
     floor = savedFloor;
     armFloors.resize(savedArmFloors);
     if (resultWaits) [[unlikely]]
@@ -7353,10 +9487,10 @@ private:
   int64_t late(mlir::Value value) {
     auto it = lateAt.find(value);
     if (it != lateAt.end())
-      return withGroups(value, it->second);
+      return it->second;
     mlir::Type type = value.getType();
     if (mlir::isa<pulse::MeasurementType>(type))
-      return withGroups(value, kNever);
+      return kNever;
     // Nothing waits for an unused future or untimed value; a line, tone or
     // link may run until the makespan.
 #if PULSE_COUPLED
@@ -7643,6 +9777,16 @@ private:
       }
       if (auto wait = mlir::dyn_cast<classical::WaitOp>(op)) {
         backwardWait(wait);
+        // On several controllers what waits for an answer waits for the
+        // readouts the call was sent too (forwardOp).
+        if (several() && anyLate)
+          if (mlir::Operation *submit = wait.getFuture().getDefiningOp()) {
+            Outcome due;
+            for (mlir::Value result : wait->getResults())
+              joinOutcome(due, lateOutcomeOf(result), false);
+            for (mlir::Value operand : submit->getOperands())
+              lateInto(operand, due);
+          }
         return mlir::success();
       }
     }
@@ -7845,9 +9989,117 @@ private:
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
         bound(input, start + offset);
-        for (auto [measurement, extra] : carriedOutcomes(block, input))
-          bound(measurement, start + offset - extra);
+        for (auto [reader, time, extra] : carriedOutcomes(block, input))
+          lateInto(input, Outcome{{reader, start + offset - extra}});
       }
+  }
+
+  /// What backwardLoop takes from a loop's ops alone, the same in every
+  /// call of a pass: the values of its body, nested ones too, cleared
+  /// before each round; whether the body bounds a value from before the
+  /// loop; the kind of each carried value; and those carried from a
+  /// measurement.
+  struct BackwardLoopFacts {
+    llvm::SmallVector<mlir::Value> bodyValues;
+    /// The loop's index for resetLate.
+    int32_t loopSlot = -1;
+    bool readsOutside = false;
+    bool anyOutcome = false;
+    /// Whether the body makes a classical call, or holds a schedule
+    /// block, a call's wrapper or one of the program's own: such a loop
+    /// does not jump (jumpRounds), as a call kept as a call does not, and
+    /// the same program with blocks keeps its rounds as with calls.
+    bool calls = false, blocks = false;
+    llvm::SmallVector<Carried> kinds;
+    llvm::SmallVector<unsigned> outcomes;
+  };
+
+  /// backwardFactsOf, kept only for a loop a pass reaches more than once
+  /// (forwardFactsFor).
+  const BackwardLoopFacts &
+  backwardFactsFor(mlir::scf::ForOp loop,
+                   std::optional<BackwardLoopFacts> &own) {
+    if (!enteredOnce(loop))
+      return backwardFactsOf(loop);
+    fillBackwardFacts(loop, own.emplace());
+    return *own;
+  }
+
+  const BackwardLoopFacts &backwardFactsOf(mlir::scf::ForOp loop) {
+    if (auto found = backwardFacts.find(loop); found != backwardFacts.end())
+      return *found->second;
+    auto facts = std::make_unique<BackwardLoopFacts>();
+    fillBackwardFacts(loop, *facts);
+    // The walks may have added entries: look the loop up again.
+    return *(backwardFacts[loop] = std::move(facts));
+  }
+
+  void fillBackwardFacts(mlir::scf::ForOp loop, BackwardLoopFacts &facts) {
+    // Only a region that reads a readout resets entries (resetLate).
+    if (readsOutcomes)
+      facts.loopSlot = loopSlotOf(loop);
+    auto args = loop.getRegionIterArgs();
+    llvm::SmallVector<mlir::Value> &bodyValues = facts.bodyValues;
+    // Whether the body bounds a value from before the loop.
+    bool readsOutside = false;
+    loop.getBody()->walk([&](mlir::Operation *inner) {
+      if (mlir::isa<classical::SubmitOp>(inner))
+        facts.calls = true;
+      else if (mlir::isa<pulse::ScheduleBlockOp>(inner))
+        facts.blocks = true;
+      for (mlir::Value result : inner->getResults())
+        bodyValues.push_back(result);
+      for (mlir::Region &region : inner->getRegions())
+        for (mlir::Block &nested : region)
+          for (mlir::Value arg : nested.getArguments())
+            bodyValues.push_back(arg);
+      for (mlir::Value operand : inner->getOperands())
+        if (!loop->isAncestor(operand.getParentRegion()->getParentOp()) &&
+            (isTimedType(operand.getType()) ||
+             (classical && !mlir::matchPattern(operand, mlir::m_Constant())) ||
+             // A value computed from a measurement before the loop, which
+             // a branch in the body waits for.
+             (readsOutcomes
+                  ? mayHaveOutcome(operand)
+                  : mlir::isa<pulse::MeasurementType>(operand.getType()))))
+          readsOutside = true;
+    });
+    // The values carried from a measurement: each bounds the measurements
+    // it is computed from, as a carried measurement bounds itself. Timed
+    // round by round only where something reads it past a skip
+    // (outcomesTimedBackward).
+    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    facts.anyOutcome = flags.any();
+    bool outcomesTimed = flags.any() && (readsOutside || timedBackwardOf(loop));
+    for (auto [index, arg, result] : llvm::enumerate(args, loop.getResults())) {
+      mlir::Type type = result.getType();
+      // A measurement the body reads is due by the next iteration's use of
+      // it, so it moves with the loop, as a tone does, when that use moves.
+      bool due = mlir::isa<pulse::MeasurementType>(type) && !arg.use_empty();
+      if (!isTimedType(type) && flags.test(static_cast<unsigned>(index))) {
+        facts.outcomes.push_back(static_cast<unsigned>(index));
+        // One carried unchanged is due by every round's use, as a value
+        // from before the loop: the first round's bound, which the first
+        // round simulated again gives (readsOutside).
+        bool unchanged = !arg.use_empty() &&
+                         carriesUnchanged(loop, static_cast<unsigned>(index));
+        if (unchanged)
+          readsOutside = true;
+        // One the body waits for is due by the round's readers, and moves
+        // as the round does once they are before the loop's later readers;
+        // until then it may stay at those (as a timed value it holds a skip
+        // back). One only a reader after the loop waits for keeps that
+        // time, as a tone does.
+        facts.kinds.push_back(
+            arg.use_empty() || !outcomesTimed || unchanged    ? Carried::Untimed
+            : readInRound(loop, static_cast<unsigned>(index)) ? Carried::Timed
+                                                              : Carried::Tone);
+        continue;
+      }
+      facts.kinds.push_back(due ? Carried::Tone
+                                : carriedKind(type, isLineType(type)));
+    }
+    facts.readsOutside = readsOutside;
   }
 
   mlir::LogicalResult backwardLoop(mlir::scf::ForOp loop) {
@@ -7868,34 +10120,28 @@ private:
     auto args = loop.getRegionIterArgs();
     auto yield =
         mlir::cast<mlir::scf::YieldOp>(loop.getBody()->getTerminator());
-    llvm::SmallVector<mlir::Value> bodyValues;
-    // Whether the body bounds a value from before the loop.
-    bool readsOutside = false;
-    loop.getBody()->walk([&](mlir::Operation *inner) {
-      for (mlir::Value result : inner->getResults())
-        bodyValues.push_back(result);
-      for (mlir::Region &region : inner->getRegions())
-        for (mlir::Block &nested : region)
-          for (mlir::Value arg : nested.getArguments())
-            bodyValues.push_back(arg);
-      for (mlir::Value operand : inner->getOperands())
-        if ((isTimedType(operand.getType()) ||
-             (classical && !mlir::matchPattern(operand, mlir::m_Constant()))) &&
-            !loop->isAncestor(operand.getParentRegion()->getParentOp()))
-          readsOutside = true;
-    });
-    llvm::SmallVector<Carried> kinds;
+    std::optional<BackwardLoopFacts> ownFacts;
+    const BackwardLoopFacts &facts = backwardFactsFor(loop, ownFacts);
+    llvm::ArrayRef<mlir::Value> bodyValues = facts.bodyValues;
+    bool readsOutside = facts.readsOutside;
+    llvm::SmallVector<Carried> kinds(facts.kinds.begin(), facts.kinds.end());
     llvm::SmallVector<int64_t> carried;
-    for (auto [arg, result] : llvm::zip(args, loop.getResults())) {
-      mlir::Type type = result.getType();
-      // A measurement the body reads is due by the next iteration's use of
-      // it, so it moves with the loop, as a tone does, when that use moves.
-      bool due = mlir::isa<pulse::MeasurementType>(type) && !arg.use_empty();
-      kinds.push_back(due ? Carried::Tone
-                          : carriedKind(type, isLineType(type)));
+    // The values carried from a measurement (backwardFactsOf).
+    llvm::ArrayRef<unsigned> outcomes = facts.outcomes;
+    llvm::SmallVector<Outcome> offsets;
+    bool anyOutcome = facts.anyOutcome;
+    for (auto [index, result] : llvm::enumerate(loop.getResults())) {
+      if (!outcomes.empty() && llvm::is_contained(outcomes, index)) {
+        Outcome after = lateOutcomeOf(result);
+        int64_t earliest = earliestOf(after);
+        carried.push_back(earliest);
+        offsets.push_back(offsetsOf(after, earliest));
+        continue;
+      }
+      if (anyOutcome)
+        offsets.emplace_back();
       carried.push_back(late(result));
     }
-
     iteration.push_back(0);
     std::optional<int64_t> lastShift;
     int64_t laneTries = laneTriesPerLoop();
@@ -7913,9 +10159,18 @@ private:
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
     bool regroupLanes =
-        !stated && resources.enabled && mayRegroup && holdsCalls(loop);
+        !stated && resources.enabled && mayRegroup && facts.calls;
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
+    // As forward (jumpRounds).
+    bool mayJumpHere =
+        mayJump && !Gridded && !resources.enabled && !classical &&
+        links.empty() && !stated && count >= kFewestJumped &&
+        (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
+    std::optional<RoundPace> lastPace;
+    std::optional<Jump> jump;
+    int64_t jumpTries = kJumpTries, crossings = 0;
+    bool jumped = false;
     for (int64_t k = count - 1; k >= 0; --k) {
       iteration.back() = k;
       if constexpr (Gridded) {
@@ -7929,14 +10184,18 @@ private:
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
       if (!links.empty() && !lanesBound)
         slotsBefore = heldSlots(links, true);
-      if (!answerGroups.empty())
-        settleGroups(loop);
       for (mlir::Value value : bodyValues)
         lateAt.erase(value);
       for (mlir::Value arg : args)
         lateAt.erase(arg);
+      if (anyLate)
+        resetLate(facts.loopSlot);
       for (auto [value, time] : llvm::zip(yield.getOperands(), carried))
         bound(value, time);
+      for (unsigned index : outcomes)
+        if (carried[index] != kNever)
+          lateInto(yield.getOperand(index),
+                   atOffsets(offsets[index], carried[index]));
       auto ceilingsBefore = ceilings;
       auto heldCeilingsBefore = heldCeilings;
       auto linksBefore = linkLate;
@@ -7973,6 +10232,9 @@ private:
         roundCaps = &*stated;
         roundsBefore = 1;
       }
+      // What the loops inside leave out in this iteration is noted from
+      // here on (tellSkippedStarts).
+      size_t skippedFrom = skippedStarts.size();
       mlir::LogicalResult simulated = backwardBlock(*loop.getBody());
       roundCaps = capsBefore;
       roundsBefore = roundsBeforeBefore;
@@ -7992,12 +10254,23 @@ private:
       llvm::SmallVector<int64_t> next;
       for (mlir::Value arg : args)
         next.push_back(late(arg));
+      llvm::SmallVector<Outcome> nextOffsets;
+      if (!outcomes.empty())
+        nextOffsets.resize(offsets.size());
+      for (unsigned index : outcomes) {
+        Outcome before = lateOutcomeOf(args[index]);
+        next[index] = earliestOf(before);
+        nextOffsets[index] = offsetsOf(before, next[index]);
+      }
 
+      // Each reader of a value from a readout as far apart from its
+      // earliest as in the round before.
+      bool offsetsKept = outcomes.empty() || llvm::equal(offsets, nextOffsets);
       int64_t shift;
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift <= 0 &&
+          !lanesBound && repeated && shift <= 0 && offsetsKept &&
           (!Gridded ||
            (stated ? shift % stated->grid == 0 : onLoopGrid(loop, shift, k))) &&
           slotsHoldSteadyState(loop, -shift) &&
@@ -8009,7 +10282,7 @@ private:
       if (resources.enabled && !steady && laneTries <= 0) {
         if (!cycle)
           cycle.emplace(*this, loop, count, -1);
-        bool others = !lanesBound && repeated && shift <= 0 &&
+        bool others = !lanesBound && repeated && shift <= 0 && offsetsKept &&
                       (!Gridded || (stated ? shift % stated->grid == 0
                                            : onLoopGrid(loop, shift, k))) &&
                       slotsHoldSteadyState(loop, -shift) &&
@@ -8028,7 +10301,7 @@ private:
           unshifted = Unshifted{carried, next};
         } else if (!grouped) {
           grouped = true;
-          groups = groupsOf(loop);
+          groups = groupsOf(loop, /*backward=*/true);
           if (groups && groups->mixedWaits && groups->linkBound)
             groups = groups->linkBound.get();
           track.groups = groups;
@@ -8058,12 +10331,14 @@ private:
       }
       // Each group that moves has an op to move: the syncs of one without
       // would not start where its ops do.
-      bool mixed = nowGroups && !track.earliest.empty() &&
-                   lastGroups == nowGroups &&
+      bool mixed = nowGroups && !track.earliest.empty() && offsetsKept &&
+                   lastGroups == nowGroups && movesAlike(*groups, *nowGroups) &&
                    groupsSteady(loop, *groups, *nowGroups, -1, k);
       if (mixed)
-        for (auto [shift, earliest] : llvm::zip(*nowGroups, track.earliest))
-          if (shift.value_or(0) != 0 && earliest == kNever)
+        for (auto [group, shift, earliest] :
+             llvm::enumerate(*nowGroups, track.earliest))
+          if (shift.value_or(0) != 0 && earliest == kNever &&
+              !groups->valueOnly.test(static_cast<unsigned>(group)))
             mixed = false;
       bool others = mixed && slotsHoldGroups(loop, *groups, *nowGroups, -1) &&
                     slotsMoved(links, slotsBefore, true,
@@ -8099,6 +10374,8 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
+      if (!outcomes.empty())
+        offsets = std::move(nextOffsets);
       if (mixed && stated) [[unlikely]]
         for (const std::optional<int64_t> &group : *lastGroups)
           if (group)
@@ -8108,8 +10385,7 @@ private:
         // iteration's branches, the first iteration's the earliest: skip to
         // it and simulate it. So is an answer taken before the loop, by
         // every iteration's use of it.
-        bool first =
-            !groups->outside.empty() || (classical && readsAnswerBefore(loop));
+        bool first = groups->outside || (classical && readsAnswerBefore(loop));
         int64_t copies = first ? k - 1 : k;
         auto distances = groupDistances(*lastGroups, copies);
         if (distances && extrapolateGroups(carried, previous, kinds, *groups,
@@ -8132,7 +10408,8 @@ private:
               lowerArmStart(armStart, earliest, distance);
           if (!tracks.empty())
             tellSkippedStarts(
-                loop, [&](mlir::Operation *op) -> std::optional<int64_t> {
+                loop, skippedFrom,
+                [&](mlir::Operation *op) -> std::optional<int64_t> {
                   if (groups->ofOp.contains(op))
                     return (*distances)[groups->groupOf(op, /*backward=*/true)];
                   if constexpr (Gridded)
@@ -8174,7 +10451,7 @@ private:
         lowerArmStart(armStart, iterationArmStart, distance);
         // And the groups of a loop around that tracks them.
         if (!tracks.empty()) [[unlikely]]
-          tellSkippedStarts(loop, [&](mlir::Operation *) {
+          tellSkippedStarts(loop, skippedFrom, [&](mlir::Operation *) {
             return std::optional<int64_t>(distance);
           });
         for (auto [c, inIteration] : iterationArmStarts) {
@@ -8207,10 +10484,52 @@ private:
         }
         break;
       }
-      if (regroup || headPeel)
+      if (regroup || headPeel || jumpSplit)
         break;
+      if (mayJumpHere) [[unlikely]] {
+        if (jump && k == jump->check) {
+          bool own = false;
+          if (!jumpHeld(*jump, loop, previous, carried, kinds, ceilings,
+                        ceilingsBefore, -1)) {
+            int64_t at = jumpSplitAt(*jump, previous, carried, kinds, -1, own);
+            // Only the loop's last round goes past its paces of its own:
+            // a round after one that stopped short is split where it
+            // did not hold.
+            if (!own || jump->shortOf) {
+              jumpSplit = Regroup{loop, at};
+              break;
+            }
+          } else if (jump->shortOf && crossings < kMostCrossings) {
+            ++crossings;
+            ++jumpTries;
+          }
+          jump.reset();
+          lastPace.reset();
+        } else if (!jump) {
+          std::optional<RoundPace> pace;
+          if (offsetsKept && pinned.empty() && tracks.empty() &&
+              heldCeilings == heldCeilingsBefore)
+            pace =
+                paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
+          if (pace && lastPace && pace->moves == lastPace->moves &&
+              pace->boundMoves == lastPace->boundMoves && jumpTries > 0) {
+            --jumpTries;
+            if (auto made =
+                    jumpRounds(loop, k, 0, -1, *pace, carried, ceilings)) {
+              jump = std::move(made);
+              jumped = true;
+              lastShift.reset();
+              lastGroups.reset();
+              unshifted.reset();
+              k = jump->check + 1;
+              continue;
+            }
+          }
+          lastPace = std::move(pace);
+        }
+      }
       if (count - 1 - k >= 2 && !repeated && !groupsRepeated && mayRegroup &&
-          !stated) {
+          !stated && !jumped) {
         if (recent.pushed == 0 && ownedRegroupable(loop, -1))
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, k, -1,
@@ -8271,6 +10590,10 @@ private:
     iteration.pop_back();
     for (auto [init, time] : llvm::zip(loop.getInitArgs(), carried))
       bound(init, time);
+    for (unsigned index : outcomes)
+      if (carried[index] != kNever)
+        lateInto(loop.getInitArgs()[index],
+                 atOffsets(offsets[index], carried[index]));
     // Rounds an op of which came out more than a period apart are pinned
     // and the region scheduled again; where that cannot help, the forward
     // schedule, which keeps them so, stands.
@@ -8281,6 +10604,7 @@ private:
   }
 
   mlir::LogicalResult backwardIf(mlir::scf::IfOp branch) {
+    mlir::Value condition = branch.getCondition();
     const BranchFacts &facts = factsOf(branch);
     size_t savedLineWaits = 0;
     if (resultWaits) [[unlikely]] {
@@ -8292,6 +10616,18 @@ private:
     ArmStarts savedArmStarts = takeArmStarts();
     auto savedLinks = linkLate;
     size_t mark = beginArm();
+    // What waits for a result of no time of its own waits for what either
+    // arm yields as it and for the condition, which chose it.
+    if (anyLate)
+      for (auto [index, result] : llvm::enumerate(branch.getResults())) {
+        Outcome due = lateOutcomeOf(result);
+        if (due.empty())
+          continue;
+        lateInto(branch.thenYield().getOperand(index), due);
+        if (!branch.getElseRegion().empty())
+          lateInto(branch.elseYield().getOperand(index), due);
+        lateInto(condition, due);
+      }
     for (auto [value, result] :
          llvm::zip(branch.thenYield().getOperands(), branch.getResults()))
       bound(value, late(result));
@@ -8322,47 +10658,51 @@ private:
       for (auto [c, start] : armStarts)
         earliest = std::min(earliest, start);
       if (earliest != kNever) {
-        AnswerGroup &group = answerGroup(branch.getCondition());
-        for (auto [reader, bounded] : llvm::zip(group.readers, group.latest)) {
-          int64_t latest = armStart == kNever
-                               ? kNever
-                               : armStart - controllers.extra(reader, -1);
-          for (auto [c, start] : armStarts)
-            latest = std::min(latest, start - controllers.extra(reader, c));
-          bounded = std::min(bounded, latest);
-        }
+        lateInto(condition, perReader(condition, [&](int64_t reader) {
+                   int64_t latest =
+                       armStart == kNever
+                           ? kNever
+                           : armStart - controllers.extra(reader, -1);
+                   for (auto [c, start] : armStarts)
+                     latest =
+                         std::min(latest, start - controllers.extra(reader, c));
+                   return latest;
+                 }));
         if (classical)
-          bound(branch.getCondition(), earliest);
+          bound(condition, earliest);
       }
     } else if (armStart != kNever) {
-      for (mlir::Value measurement : facts.measurements)
-        bound(measurement, armStart);
+      lateInto(condition,
+               perReader(condition, [&](int64_t) { return armStart; }));
       if (classical)
-        bound(branch.getCondition(), armStart);
+        bound(condition, armStart);
     }
-    if (facts.yieldsAfterCondition) {
+    if (classical || !readersOf(condition).empty()) {
       int64_t needed = kNever;
       for (mlir::Value result : branch.getResults())
         needed = std::min(needed, late(result));
       if (needed != kNever) {
-        if (several()) {
+        if (several())
           // Each result once the outcomes reach the controllers that play
           // with it (yieldFloorOf).
-          AnswerGroup &group = answerGroup(branch.getCondition());
-          for (auto [index, result] : llvm::enumerate(branch.getResults())) {
-            int64_t at = late(result);
-            if (at == kNever)
-              continue;
-            auto place = static_cast<unsigned>(index);
-            for (auto [reader, bounded] :
-                 llvm::zip(group.readers, group.latest))
-              bounded =
-                  std::min(bounded, at - yieldExtraOf(branch, place, reader));
-          }
-        } else
-          for (mlir::Value measurement : facts.measurements)
-            bound(measurement, needed);
-        bound(branch.getCondition(), needed);
+          lateInto(condition, perReader(condition, [&](int64_t reader) {
+                     int64_t latest = kNever;
+                     for (auto [index, result] :
+                          llvm::enumerate(branch.getResults())) {
+                       int64_t at = late(result);
+                       if (at != kNever)
+                         latest = std::min(
+                             latest,
+                             at - yieldExtraOf(branch,
+                                               static_cast<unsigned>(index),
+                                               reader));
+                     }
+                     return latest;
+                   }));
+        else
+          lateInto(condition,
+                   perReader(condition, [&](int64_t) { return needed; }));
+        bound(condition, needed);
       }
     }
     armStart = std::min(savedArmStart, armStart);
@@ -8383,15 +10723,57 @@ private:
   llvm::DenseMap<mlir::Value, int64_t> lateAt;
   /// The controllers each schedule block plays on (playersOf).
   llvm::DenseMap<mlir::Operation *, llvm::SmallVector<int64_t, 2>> blockPlayers;
-  /// Per branch condition, on several controllers: answerGroup, and the
-  /// groups each measurement is in (group, slot of its reader);
-  /// conditionReadyOf.
-  std::vector<AnswerGroup> answerGroups;
-  llvm::DenseMap<mlir::Value, unsigned> groupOf;
-  llvm::DenseMap<mlir::Value,
-                 llvm::SmallVector<std::pair<unsigned, unsigned>, 1>>
-      memberOf;
-  llvm::DenseMap<mlir::Value, ConditionReady> conditionReady;
+  /// Entries of outcomeStore with a forward entry; whether any backward
+  /// one was written.
+  size_t outcomesAt = 0;
+  bool anyLate = false;
+  /// readersOf's answer where it finds it from outcomeLeavesOf.
+  llvm::SmallVector<int64_t, 2> lazyReaders;
+  uint64_t outcomeClock = 0;
+  /// The op forwardBlock goes through now and its step (forwardOutcome).
+  mlir::Operation *stepOp = nullptr;
+  const OutcomeStep *stepNow = nullptr;
+  /// Whether the block forwardBlock goes through now has no plan, the pass
+  /// going through it once (stepOutcome).
+  bool unplanned = false;
+  /// What the outcome store and the questions about outcomes keep for one
+  /// pass: made only once a region that reads a readout asks (om), so a
+  /// pass without one allocates and frees none of it.
+  struct OutcomeMaps {
+    /// Forward and backward, per value of no time of its own, what its
+    /// readouts give (see Outcome).
+    /// Each holds its first entries in place (a loop carries few), so a
+    /// pass that has few allocates none for them.
+    llvm::SmallVector<OutcomeSlot, 4> outcomeStore;
+    llvm::SmallDenseMap<mlir::Value, uint32_t, 8> outcomeSlotIndex;
+    /// Per loop (loopSlotOf), the clock at its last round start backward.
+    llvm::SmallDenseMap<mlir::Operation *, int32_t, 2> loopSlots;
+    llvm::SmallVector<uint64_t> loopResets;
+    /// blockOutcomesOf of each block.
+    /// Not in place: every pass that makes this map would init and free
+    /// its owning entries, and few hold more than one.
+    llvm::DenseMap<mlir::Block *, std::unique_ptr<BlockOutcomes>> blockOutcomes;
+    /// dueLeavesOf.
+    llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Value, 2>> dueLeaves;
+    /// timedBackwardOf and outcomeFlagsOf, by loop of this pass.
+    llvm::SmallDenseMap<mlir::Operation *, bool, 2> timedBackward;
+    llvm::SmallDenseMap<mlir::Operation *, llvm::SmallBitVector, 2>
+        outcomeFlags;
+    /// mayHaveOutcome, by value, for this pass.
+    llvm::SmallDenseMap<mlir::Value, bool, 16> mayOutcome;
+    llvm::SmallDenseMap<mlir::Operation *, llvm::SmallBitVector, 2>
+        roundOutcomeFlags;
+  };
+
+  OutcomeMaps &om() {
+    if (!outcomeMaps) [[unlikely]]
+      outcomeMaps = std::make_unique<OutcomeMaps>();
+    return *outcomeMaps;
+  }
+
+  /// The maps of outcomes (OutcomeMaps), made once a region that reads a
+  /// readout first asks for one (om).
+  std::unique_ptr<OutcomeMaps> outcomeMaps;
   /// Under rcp, the drive and readout lanes of each timeline.
   Lanes driveLanes, readoutLanes;
   /// Their order (byHeap: one controller, or controllers whose starts may
@@ -8451,12 +10833,23 @@ private:
   /// A link's slots delayed a request: loop iterations may differ, so they
   /// are all simulated.
   bool lanesBound = false;
+  /// groupsOf, forward and backward.
   llvm::DenseMap<mlir::Operation *, std::shared_ptr<const LoopGroups>>
-      groupCache;
+      groupCache[2];
+  /// What reads values past the loops asked (readPast), for groupsOf.
+  llvm::DenseMap<mlir::Value, bool> readsPast;
   /// Whether each loop asked reads an answer taken before it.
   llvm::DenseMap<mlir::Operation *, bool> answersBefore;
+  /// outcomeFlagsOf of a loop that carries no value of no time of its own.
+  llvm::SmallBitVector noOutcomes;
   /// What each branch asked reads on every round (factsOf).
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
+  /// forwardFactsOf of each loop.
+  llvm::DenseMap<mlir::Operation *, std::unique_ptr<ForwardLoopFacts>>
+      forwardFacts;
+  /// backwardFactsOf of each loop.
+  llvm::DenseMap<mlir::Operation *, std::unique_ptr<BackwardLoopFacts>>
+      backwardFacts;
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;
@@ -8595,6 +10988,11 @@ struct NotAffine {
   mlir::scf::ForOp loop;
   int64_t peelFront = 0;
   int64_t peelBack = 0;
+  /// The line whose ops move by different periods (periodMismatch).
+  mlir::Operation *line = nullptr;
+  /// The op whose starts told it (writeTiming), whose samples give the
+  /// loop's round.
+  mlir::Operation *op = nullptr;
 };
 
 /// The iterations to peel off `loop` so that of the starts `line` it plays
@@ -8852,8 +11250,12 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
   };
   // Along loop `level` through `sample`: nothing, where the starts are
   // affine with the loop's period, or what to peel or unroll.
+  // Whether the last line alongLoop found not affine has equal steps, only
+  // not the loop's period.
+  bool evenLine = false;
   auto alongLoop = [&](int64_t level,
                        const Sample &sample) -> std::optional<NotAffine> {
+    evenLine = false;
     auto trips = pulse::constantTripCount(loops[level]).value_or(0);
     // The simulated iterations along this loop, from the samples: an
     // extrapolated loop has few of its trips among them.
@@ -8889,6 +11291,7 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
                            : line[i].first - line[i - 1].first));
     if (llvm::all_equal(steps) && (steps.empty() || steps[0] == periods[level]))
       return std::nullopt;
+    evenLine = llvm::all_equal(steps);
     bool front = line.front().first == 0 && steps.size() >= 2 &&
                  llvm::all_equal(llvm::ArrayRef(steps).drop_front());
     bool back = line.back().first == trips - 1 && steps.size() >= 2 &&
@@ -8908,8 +11311,24 @@ writeTiming(mlir::Operation *op, mlir::Operation *root,
     // and whether only the loop's first or last iteration differs.
     for (int64_t level = static_cast<int64_t>(loops.size()) - 1; level >= 0;
          --level)
-      if (auto problem = alongLoop(level, sample))
+      if (auto problem = alongLoop(level, sample)) {
+        // Steps all equal along this loop, but apart from its period in
+        // another iteration of a loop around: the loop around differs
+        // from round to round (a last round whose results nothing waits
+        // for, say). Peeling this loop would leave each line as it is and
+        // take a pass per iteration: peel the loop around instead, where
+        // it has fewer iterations, whose passes are then the fewer.
+        if (evenLine) {
+          int64_t trips = pulse::constantTripCount(loops[level]).value_or(0);
+          for (int64_t around = level - 1; around >= 0; --around)
+            if (auto outer = alongLoop(around, sample)) {
+              if (pulse::constantTripCount(outer->loop).value_or(0) < trips)
+                return outer;
+              break;
+            }
+        }
         return problem;
+      }
     return NotAffine{loops.back()};
   }
   // The extrapolations of the loops around the op, in list order.
@@ -9116,6 +11535,27 @@ static void peelFront(mlir::scf::ForOp loop) {
   }
 }
 
+/// Run the first `rounds` iterations of `loop` as a loop of their own
+/// before it, which the rest then carry on from: as peelFront that many
+/// times, without a copy of the body per iteration. That loop is returned.
+static mlir::scf::ForOp splitFront(mlir::scf::ForOp loop, int64_t rounds) {
+  int64_t lb = *pulse::constantIndex(loop.getLowerBound());
+  int64_t step = *pulse::constantIndex(loop.getStep());
+  // Numbered before the copy, which keeps the numbers.
+  auto readouts = loopReadouts(loop);
+  mlir::OpBuilder builder(loop);
+  mlir::Value at = indexConstant(builder, loop.getLoc(), lb + rounds * step);
+  auto front = mlir::cast<mlir::scf::ForOp>(builder.clone(*loop));
+  front.setUpperBound(at);
+  loop.getInitArgsMutable().assign(front.getResults());
+  loop.setLowerBound(at);
+  if (!readouts.empty())
+    remapReadouts(readouts,
+                  static_cast<int64_t>(pulse::enclosingLoops(loop).size()), 1,
+                  rounds, false);
+  return front;
+}
+
 /// Execute the last iteration of `loop` after it.
 static void peelBack(mlir::scf::ForOp loop) {
   int64_t lb = *pulse::constantIndex(loop.getLowerBound());
@@ -9240,9 +11680,11 @@ static void unrollFully(mlir::scf::ForOp loop) {
   }
 }
 
-/// A loop in which two ops on one physical line move by different periods
-/// per iteration. Each op's timing is affine, but the line's timeline is not
-/// one pattern repeated, which happens when the first iteration differs.
+/// The loops in which two ops on one physical line move by different
+/// periods per iteration, but none inside another of them. Each op's timing
+/// is affine, but the line's timeline is not one pattern repeated, which
+/// happens when the first iteration differs. All are told at once: copies
+/// of a loop that peeling made each take a round otherwise.
 ///
 /// A link is one line for the submissions that share its order and wait for
 /// its slots together. On a link with an instance per controller each
@@ -9251,16 +11693,24 @@ static void unrollFully(mlir::scf::ForOp loop) {
 /// that timeline's lines do: each instance, and on it each timeline, is a
 /// line. Two of them repeat apart, each with the lines it reads and decides,
 /// as two lines do.
-static std::optional<NotAffine> periodMismatch(mlir::Region &region,
-                                               mlir::Operation *root) {
+static llvm::SmallVector<NotAffine> periodMismatch(mlir::Region &region,
+                                                   mlir::Operation *root) {
+  llvm::SmallVector<NotAffine> problems;
   std::optional<NotAffine> problem;
   pulse::AllocationTracer trace;
   region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-    if (problem || mlir::isa<pulse::ScheduleBlockOp>(op))
+    if (mlir::isa<pulse::ScheduleBlockOp>(op))
       return mlir::WalkResult::skip();
     auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op);
     if (!loop)
       return mlir::WalkResult::advance();
+    // A loop inside one told is left to the rounds after: peeling the one
+    // around copies it.
+    auto told = [&] {
+      problems.push_back(*problem);
+      problem.reset();
+      return mlir::WalkResult::skip();
+    };
     size_t level = pulse::enclosingLoops(loop, root).size();
     llvm::DenseMap<mlir::Operation *, int64_t> periodOf;
     // Whether the submissions of some link move by several periods: then
@@ -9274,7 +11724,7 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
       if (mlir::isa<classical::SubmitOp>(timed))
         linkPeriods = true;
       else
-        problem = NotAffine{loop, 1};
+        problem = NotAffine{loop, 1, 0, trace(line)};
     };
     forEachScheduled(loop.getRegion(), [&](mlir::Operation *timed) {
       llvm::ArrayRef<int64_t> periods = pulse::periodCycles(timed);
@@ -9299,7 +11749,9 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
         if (isLineType(input.getType()))
           check(timed, input, periods[level]);
     });
-    if (problem || !linkPeriods)
+    if (problem)
+      return told();
+    if (!linkPeriods)
       return mlir::WalkResult::advance();
     // By link, the controller whose instance a submission is on (-1: the
     // link's one order) and the timeline it is on (-1: the one of all).
@@ -9319,37 +11771,78 @@ static std::optional<NotAffine> periodMismatch(mlir::Region &region,
       if (!inserted && it->second != periods[level])
         problem = NotAffine{loop, 1};
     });
+    if (problem)
+      return told();
     return mlir::WalkResult::advance();
   });
-  return problem;
+  return problems;
 }
 
 // ── Schedule blocks ──────────────────────────────────────────────────────
 
+/// region.walk<mlir::WalkOrder::PreOrder>(fn), each op visited in the same
+/// order, with `fn` compiled into the loop rather than called through a
+/// function_ref for every op; false where `fn` interrupts it.
+template <typename Fn>
+static bool walkPreOrder(mlir::Region &region, Fn &&fn) {
+  for (mlir::Block &block : region)
+    for (mlir::Operation &op : block) {
+      mlir::WalkResult result = fn(&op);
+      if (result.wasInterrupted())
+        return false;
+      if (result.wasSkipped())
+        continue;
+      for (mlir::Region &nested : op.getRegions())
+        if (!walkPreOrder(nested, fn))
+          return false;
+    }
+  return true;
+}
+
 /// The schedule blocks in `region` that no other block in it encloses, once
 /// each line in it, outside those blocks, has one timeline
-/// (checkOneAcquisition).
+/// (checkOneAcquisition); and whether an op of `region` reads a readout
+/// (readsReadout).
 [[gnu::always_inline]] static inline mlir::FailureOr<
     llvm::SmallVector<pulse::ScheduleBlockOp>>
-placeableBlocks(mlir::Region &region) {
+placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
-  mlir::WalkResult walk =
-      region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
-        if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
-          blocks.push_back(block);
-          return mlir::WalkResult::skip();
-        }
+  // A function's body reads nothing from outside it (readsReadout).
+  bool outside = !mlir::isa<mlir::func::FuncOp>(region.getParentOp());
+  readsOutcomes = false;
+  // The body of a block in a region that reads no readout reads none
+  // either: that region's walk went through it (`mayRead` false), and
+  // nothing it reads from that region comes from one.
+  bool settled = !mayRead;
+  if (!settled)
+    for (mlir::Block &block : region)
+      for (mlir::BlockArgument argument : block.getArguments())
+        if (mlir::isa<pulse::MeasurementType>(argument.getType()) &&
+            measurementRead(argument))
+          readsOutcomes = settled = true;
+  bool whole = walkPreOrder(region, [&](mlir::Operation *op) {
+    if (!settled && readsReadout(op, region, outside))
+      readsOutcomes = settled = true;
+    if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
+      blocks.push_back(block);
+      if (!settled)
+        block.getBody().walk([&](mlir::Operation *inner) {
+          if (!settled && readsReadout(inner, region, outside))
+            readsOutcomes = settled = true;
+        });
+      return mlir::WalkResult::skip();
+    }
 #if PULSE_COUPLED
-        if ((mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
-             (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(op))) &&
+    if ((mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) ||
+         (pulse::kCoupled && mlir::isa<pulse::GetCouplingLineOp>(op))) &&
 #else
         if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op) &&
 #endif
-            mlir::failed(pulse::checkOneAcquisition(op)))
-          return mlir::WalkResult::interrupt();
-        return mlir::WalkResult::advance();
-      });
-  if (walk.wasInterrupted())
+        mlir::failed(pulse::checkOneAcquisition(op)))
+      return mlir::WalkResult::interrupt();
+    return mlir::WalkResult::advance();
+  });
+  if (!whole)
     return mlir::failure();
   return blocks;
 }
@@ -10196,25 +12689,346 @@ refuseBeforeZero(mlir::Operation *op) {
 /// Rounds of a region's scheduling that may peel several iterations at once.
 constexpr int64_t kWidePeelRounds = 8;
 
+/// The most iterations peeled off one end of a loop as copies of its body;
+/// more are split off as a loop of their own (splitFront), whose rounds
+/// then take no more scheduling than the loop's did.
+constexpr int64_t kMostPeeled = 1024;
+
+/// Whether `problem` asks for more than kMostPeeled iterations off an end
+/// of a loop and leaves more than kMostPeeled of it: one written out
+/// (nearly) whole is written out as ever, as splitting it would leave a
+/// loop to write out again, one iteration fewer each pass.
+static bool splitsLoop(const NotAffine &problem) {
+  if (problem.peelFront <= kMostPeeled && problem.peelBack <= kMostPeeled)
+    return false;
+  std::optional<int64_t> trips = pulse::constantTripCount(problem.loop);
+  return trips && *trips - problem.peelFront - problem.peelBack > kMostPeeled;
+}
+
 /// Rounds of a region's scheduling that may regroup a loop's iterations.
 constexpr int64_t kRegroupRounds = 4;
+
+/// Rounds of a region's scheduling that may split a loop where a jump over
+/// its rounds did not hold (Scheduler::jumpRounds); past them, loops are
+/// not jumped over.
+constexpr int64_t kJumpSplitRounds = 16;
 
 /// Schedule `region`, its schedule blocks done, in rounds until its schedule
 /// is affine.
 /// With `Stated`, a region that holds a loop that states its period: the
 /// code for a region without one finds such a loop and fails, having noted
 /// it (statedRegionMet), and the region is scheduled again with this.
+/// The cycles a round of `loop` takes in the last rounds `op` was
+/// simulated in: the step between its last two starts along the loop, in
+/// the same iterations of the loops around and inside. 0 where it has none.
+static int64_t
+roundOf(mlir::Operation *op, mlir::scf::ForOp loop, mlir::Operation *root,
+        const llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Sample, 1>>
+            &samples) {
+  auto loops = pulse::enclosingLoops(op, root);
+  auto level = static_cast<size_t>(llvm::find(loops, loop) - loops.begin());
+  auto found = samples.find(op);
+  if (level >= loops.size() || found == samples.end() || found->second.empty())
+    return 0;
+  const Sample &last = found->second.back();
+  if (last.iteration.size() != loops.size())
+    return 0;
+  std::optional<std::pair<int64_t, int64_t>> before;
+  for (const Sample &other : found->second) {
+    if (other.iteration.size() != loops.size())
+      continue;
+    bool along = true;
+    for (size_t i = 0; i < loops.size(); ++i)
+      if (i != level && other.iteration[i] != last.iteration[i])
+        along = false;
+    if (along && other.iteration[level] == last.iteration[level] - 1)
+      before = {other.iteration[level], other.start};
+  }
+  if (!before)
+    return 0;
+  return std::abs(last.start - before->second);
+}
+
+/// Whether `loop` carries a value computed from a measurement.
+static bool carriesAnOutcome(mlir::scf::ForOp loop) {
+  for (unsigned index = 0; index < loop.getNumResults(); ++index)
+    if (carriesOutcome(loop, index))
+      return true;
+  return false;
+}
+
+/// Whether the rounds of `loop` read an outcome: an op of its body reads a
+/// measurement, or the loop carries a value from a readout. Rounds that
+/// read none are peeled one at a time, as they are told, and a loop of
+/// them stays a loop, of one round too.
+static bool readsAnOutcome(mlir::scf::ForOp loop) {
+  // A schedule block (a call's wrapper) hands its measurements on: only
+  // what it is given counts.
+  return loop.getBody()
+             ->walk<mlir::WalkOrder::PreOrder>([](mlir::Operation *op) {
+               if (llvm::any_of(op->getOperandTypes(), [](mlir::Type type) {
+                     return mlir::isa<pulse::MeasurementType>(type);
+                   }))
+                 return mlir::WalkResult::interrupt();
+               return mlir::isa<pulse::ScheduleBlockOp>(op)
+                          ? mlir::WalkResult::skip()
+                          : mlir::WalkResult::advance();
+             })
+             .wasInterrupted() ||
+         carriesAnOutcome(loop);
+}
+
+// ── Smallest form of the loops written ──────────────────────────────────
+//
+// Peeling writes rounds of a loop out before it until the rest repeat, and
+// a split can leave a loop of one round. Once the schedule is written, a
+// round written out just before a loop that repeats as the loop's rounds
+// do is taken back into the loop, and a loop of one round that reads an
+// outcome is written out: the same ops start at the same times, in fewer
+// ops.
+
+/// An op's properties without its start and periods, for comparing a
+/// round written out with the loop's body.
+static mlir::Attribute propertiesBesideTiming(mlir::Operation *op) {
+  auto dict = mlir::dyn_cast_or_null<mlir::DictionaryAttr>(
+      op->getPropertiesAsAttribute());
+  if (!dict)
+    return op->getPropertiesAsAttribute();
+  llvm::SmallVector<mlir::NamedAttribute> kept;
+  for (mlir::NamedAttribute entry : dict)
+    if (entry.getName() != "start_cycles" && entry.getName() != "period_cycles")
+      kept.push_back(entry);
+  return mlir::DictionaryAttr::get(op->getContext(), kept);
+}
+
+/// Take the round written out just before `loop` into it, where that round
+/// is the loop's body with the loop's arguments, each op one period of the
+/// loop earlier (any period, for a loop of one round), and nothing else
+/// reads what it makes. Only a body of ops without regions or readouts,
+/// that does not read the loop's index, is looked at. Whether it was.
+static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
+  if (!loop->getDiscardableAttrDictionary().empty() ||
+      !loop.getInductionVar().use_empty())
+    return false;
+  std::optional<int64_t> trips = pulse::constantTripCount(loop);
+  std::optional<int64_t> lb = pulse::constantIndex(loop.getLowerBound());
+  std::optional<int64_t> step = pulse::constantIndex(loop.getStep());
+  if (!trips || *trips < 1 || !lb || !step || *lb - *step < 0)
+    return false;
+  llvm::SmallVector<mlir::Operation *, 8> body;
+  for (mlir::Operation &op : loop.getBody()->without_terminator()) {
+    if (op.getNumRegions() > 0 || isReadoutOp(&op) ||
+        mlir::isa<mlir::arith::ConstantOp, pulse::ProbeOp>(op))
+      return false;
+    // A timed op of the pulse dialect (not a classical submission, whose
+    // order on its link is its own), or one without effects.
+    if (pulse::startCycles(&op) ? op.getName().getDialectNamespace() != "pulse"
+                                : !mlir::isMemoryEffectFree(&op))
+      return false;
+    body.push_back(&op);
+  }
+  if (body.empty())
+    return false;
+  // The ops written out before the loop, in order; constants between them
+  // (the bounds peeling left) are passed over.
+  llvm::SmallVector<mlir::Operation *, 8> round(body.size(), nullptr);
+  mlir::Operation *at = loop->getPrevNode();
+  for (size_t k = body.size(); k-- > 0;) {
+    while (at && mlir::isa<mlir::arith::ConstantOp>(at))
+      at = at->getPrevNode();
+    if (!at)
+      return false;
+    round[k] = at;
+    at = at->getPrevNode();
+  }
+  // What the round took for each of the loop's arguments, and for each
+  // value of the body the round's value.
+  unsigned n = loop.getNumRegionIterArgs();
+  llvm::SmallVector<mlir::Value, 8> took(n);
+  llvm::DenseMap<mlir::Value, mlir::Value> as;
+  auto argOf = [&](mlir::Value value) -> int {
+    auto arg = mlir::dyn_cast<mlir::BlockArgument>(value);
+    if (!arg || arg.getOwner() != loop.getBody() || arg.getArgNumber() == 0)
+      return -1;
+    return static_cast<int>(arg.getArgNumber() - 1);
+  };
+  for (auto [b, c] : llvm::zip(body, round)) {
+    if (b->getName() != c->getName() ||
+        b->getNumOperands() != c->getNumOperands() ||
+        !llvm::equal(b->getResultTypes(), c->getResultTypes()) ||
+        b->getDiscardableAttrDictionary() !=
+            c->getDiscardableAttrDictionary() ||
+        propertiesBesideTiming(b) != propertiesBesideTiming(c))
+      return false;
+    for (auto [bo, co] : llvm::zip(b->getOperands(), c->getOperands())) {
+      if (int arg = argOf(bo); arg >= 0) {
+        if (took[arg] && took[arg] != co)
+          return false;
+        took[arg] = co;
+      } else if (auto found = as.find(bo); found != as.end()) {
+        if (found->second != co)
+          return false;
+      } else if (bo != co) {
+        return false;
+      }
+    }
+    for (auto [br, cr] : llvm::zip(b->getResults(), c->getResults()))
+      as[br] = cr;
+  }
+  // The loop starts from what the round yields; a value the body hands on
+  // unread is what the loop starts from.
+  auto yield = loop.getBody()->getTerminator();
+  for (unsigned j = 0; j < n; ++j) {
+    mlir::Value y = yield->getOperand(j), expected;
+    if (int arg = argOf(y); arg >= 0) {
+      if (!took[arg]) {
+        if (static_cast<unsigned>(arg) != j)
+          return false;
+        took[arg] = loop.getInitArgs()[j];
+      }
+      expected = took[arg];
+    } else if (auto found = as.find(y); found != as.end()) {
+      expected = found->second;
+    } else {
+      expected = y;
+    }
+    if (loop.getInitArgs()[j] != expected)
+      return false;
+  }
+  if (llvm::any_of(took, [](mlir::Value v) { return !v; }))
+    return false;
+  // Nothing else reads what the round makes.
+  llvm::SmallPtrSet<mlir::Operation *, 8> inRound(round.begin(), round.end());
+  for (mlir::Operation *c : round)
+    for (mlir::OpOperand &use : c->getUses())
+      if (!inRound.contains(use.getOwner()) && use.getOwner() != loop)
+        return false;
+  // Each op one period earlier: the loop's, or for one round any.
+  llvm::SmallVector<std::pair<int64_t, int64_t>, 8> moved(body.size());
+  for (auto [k, pair] : llvm::enumerate(llvm::zip(body, round))) {
+    auto [b, c] = pair;
+    std::optional<int64_t> sb = pulse::startCycles(b);
+    if (!sb)
+      continue;
+    std::optional<int64_t> sc = pulse::startCycles(c);
+    llvm::ArrayRef<int64_t> pb = pulse::periodCycles(b);
+    llvm::ArrayRef<int64_t> pc = pulse::periodCycles(c);
+    if (!sc || pb.size() != level + 1 || pc.size() != level ||
+        pb.take_front(level) != pc)
+      return false;
+    int64_t apart = *sb - *sc;
+    if (*trips > 1 ? apart != pb[level] : apart <= 0)
+      return false;
+    moved[k] = {*sc, apart};
+  }
+  for (auto [k, b] : llvm::enumerate(body)) {
+    if (!pulse::startCycles(b))
+      continue;
+    pulse::setStartCycles(b, moved[k].first);
+    llvm::SmallVector<int64_t, 4> periods(pulse::periodCycles(b));
+    periods[level] = moved[k].second;
+    pulse::setPeriodCycles(b, periods);
+  }
+  mlir::OpBuilder builder(loop);
+  loop.getInitArgsMutable().assign(took);
+  mlir::Value from = loop.getLowerBound();
+  loop.setLowerBound(indexConstant(builder, loop.getLoc(), *lb - *step));
+  for (mlir::Operation *c : llvm::reverse(round))
+    c->erase();
+  if (auto constant = from.getDefiningOp<mlir::arith::ConstantOp>();
+      constant && constant->use_empty())
+    constant->erase();
+  return true;
+}
+
+/// Write out `loop`, a loop of one round, in place, its ops keeping their
+/// starts without the loop's period.
+static void writeOutOneRound(mlir::scf::ForOp loop, size_t level) {
+  mlir::Operation *before = loop->getPrevNode();
+  mlir::Operation *after = loop->getNextNode();
+  mlir::Block *block = loop->getBlock();
+  llvm::SmallVector<mlir::Value, 3> bounds{
+      loop.getLowerBound(), loop.getUpperBound(), loop.getStep()};
+  peelFront(loop);
+  for (mlir::Operation *op = before ? before->getNextNode() : &block->front();
+       op && op != after;) {
+    mlir::Operation *next = op->getNextNode();
+    op->walk([&](mlir::Operation *inner) {
+      if (!pulse::startCycles(inner))
+        return;
+      llvm::ArrayRef<int64_t> periods = pulse::periodCycles(inner);
+      if (periods.size() <= level)
+        return;
+      llvm::SmallVector<int64_t, 4> kept(periods);
+      kept.erase(kept.begin() + static_cast<std::ptrdiff_t>(level));
+      pulse::setPeriodCycles(inner, kept);
+    });
+    if (mlir::isa<mlir::arith::ConstantOp>(op) && op->use_empty())
+      op->erase();
+    op = next;
+  }
+  for (mlir::Value bound : bounds)
+    if (auto constant = bound.getDefiningOp<mlir::arith::ConstantOp>();
+        constant && constant->use_empty())
+      constant->erase();
+}
+
+/// The smallest form of the loops of `region` once its schedule is
+/// written: rounds written out before a loop that repeat as its rounds do
+/// are taken back into it, and a loop of one round that reads an outcome
+/// (readsAnOutcome) is written out.
+static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
+  llvm::SmallVector<mlir::scf::ForOp, 8> loops;
+  region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
+    if (mlir::isa<pulse::ScheduleBlockOp>(op))
+      return mlir::WalkResult::skip();
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+      loops.push_back(loop);
+    return mlir::WalkResult::advance();
+  });
+  // Inner loops first: taking rounds back changes the body around them.
+  for (mlir::scf::ForOp loop : llvm::reverse(loops)) {
+    if (!loop->getPrevNode() && pulse::constantTripCount(loop) != 1)
+      continue;
+    size_t level = pulse::enclosingLoops(loop, root).size();
+    while (loop->getPrevNode() && takeRoundBack(loop, level)) {
+    }
+    if (pulse::constantTripCount(loop) == 1 &&
+        loop->getDiscardableAttrDictionary().empty() && readsAnOutcome(loop) &&
+        llvm::all_of(loop.getBody()->without_terminator(),
+                     [&](mlir::Operation &op) {
+                       return !pulse::startCycles(&op) ||
+                              pulse::periodCycles(&op).size() == level + 1;
+                     }))
+      writeOutOneRound(loop, level);
+  }
+}
+
 template <bool Gridded, bool Stated>
 static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers) {
+               const pulse::Controllers &controllers, bool readsOutcomes) {
   // Each round either writes an affine schedule, removes an iteration from
   // a loop, (a bounded number of times) regroups one, or schedules the same
   // round once more without the alap last end, so this terminates.
-  int64_t widePeels = 0, regroups = 0, headPeels = 0;
+  int64_t widePeels = 0, regroups = 0, headPeels = 0, jumpSplits = 0;
+  // On several controllers with calls a wait carries the outcomes its call
+  // was sent (forwardOpOf): those keep the store.
+  bool lazyOutcomes =
+      readsOutcomes && !(classical && Gridded && controllers.enabled());
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
+  // The loops a line's ops moved apart in (periodMismatch), with the line
+  // and the rounds last peeled off for it.
+  llvm::DenseMap<mlir::Operation *, std::pair<mlir::Operation *, int64_t>>
+      mismatchPeels;
+  // The loops whose first rounds were peeled off as they differ, with the
+  // rounds last peeled.
+  llvm::DenseMap<mlir::Operation *, int64_t> frontPeels;
+  int64_t latency = readoutLatencyOf(resources, controllers);
+  // The loops a jump did not hold in where no split helps (jumpSplitAt).
+  llvm::DenseSet<mlir::Operation *> unjumped;
   // Loops regrouped on shifts of their own grids alone (regroupsOwned); of
   // those no forward pass skipped yet, each as it was before, to put back
   // if one goes through it (Scheduler::OwnedRegroups); and those put back.
@@ -10237,6 +13051,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   auto forget = [&](mlir::Operation *erased) {
     erased->walk([&](mlir::scf::ForOp loop) {
       regroupedBy.erase(loop);
+      mismatchPeels.erase(loop);
+      frontPeels.erase(loop);
       regroupedOwned.erase(loop);
       refusedOwned.erase(loop);
       dropOriginal(loop);
@@ -10254,13 +13070,21 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // (1); where neither can be, the forward schedule that keeps each loop's
   // period stands (2).
   [[maybe_unused]] int statedStage = 0;
+  // The rounds gone through: past the first, a loop may have been peeled,
+  // split or written out.
+  int64_t rounds = 0;
   while (true) {
+    ++rounds;
     // Dropped before the round peels or unrolls a loop, which erases ops.
     ArithmeticCycles::Scope arithmeticCycles;
     Scheduler<Gridded> scheduler(region, resources, classical, grid,
                                  controllers, &timelines);
+    scheduler.readsOutcomes = readsOutcomes;
+    scheduler.lazyOutcomes = lazyOutcomes;
     scheduler.mayRegroup = regroups < kRegroupRounds;
     scheduler.mayPeelHead = headPeels < kRegroupRounds;
+    scheduler.mayJump = jumpSplits < kJumpSplitRounds;
+    scheduler.unjumped = &unjumped;
     scheduler.regroupedBy = regroupedBy;
     scheduler.uncapped = std::exchange(uncapped, false);
     if constexpr (Gridded) {
@@ -10280,8 +13104,20 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       }
     }
     auto regrouped = [&] {
-      if (scheduler.headPeel || scheduler.regroup)
+      if (scheduler.headPeel || scheduler.regroup || scheduler.jumpSplit)
         arithmeticCycles.drop();
+      if (scheduler.jumpSplit) [[unlikely]] {
+        ++jumpSplits;
+        mlir::scf::ForOp loop = scheduler.jumpSplit->loop;
+        int64_t at = scheduler.jumpSplit->iterations;
+        if (at <= 0 || at >= *pulse::constantTripCount(loop)) {
+          unjumped.insert(loop);
+          return true;
+        }
+        dropOriginal(loop);
+        splitFront(loop, at);
+        return true;
+      }
       if (scheduler.headPeel) {
         ++headPeels;
         dropOriginal(scheduler.headPeel->loop);
@@ -10383,9 +13219,6 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       // A round under the last end that cannot be written or does not keep
       // to it is scheduled again without it, as before it; only where that
       // cannot be written either does the forward schedule stand.
-      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
-        llvm::errs() << "M round lastEnd=" << (scheduler.lastEnd != kNever)
-                     << "\n";
       if (scheduler.lastEnd != kNever && !scheduler.keepsLastEnd()) {
         uncapped = true;
         continue;
@@ -10420,6 +13253,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     // not a comparison with every problem.
     llvm::SmallVector<NotAffine> problems;
     llvm::DenseSet<mlir::Operation *> problemLoops, aroundProblems;
+    llvm::DenseMap<mlir::Operation *, size_t> problemOf;
     auto apart = [&](mlir::scf::ForOp loop) {
       if (aroundProblems.contains(loop))
         return false;
@@ -10444,9 +13278,28 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
           beforeZero = op;
         return;
       }
-      if (!apart(problem->loop))
+      if (!apart(problem->loop)) {
+        // Ops of a loop already told that would have many iterations
+        // peeled off an end (split, below) are told in the same round,
+        // which then splits or peels each end as far as one of them asks.
+        auto told = problemOf.find(problem->loop);
+        if (told == problemOf.end())
+          return;
+        NotAffine &first = problems[told->second];
+        auto peels = [](const NotAffine &p) {
+          return p.peelFront + p.peelBack > 0;
+        };
+        auto many = [](const NotAffine &p) { return splitsLoop(p); };
+        if (peels(first) && peels(*problem) &&
+            (many(first) || many(*problem))) {
+          first.peelFront = std::max(first.peelFront, problem->peelFront);
+          first.peelBack = std::max(first.peelBack, problem->peelBack);
+        }
         return;
+      }
+      problemOf[problem->loop] = problems.size();
       problems.push_back(*problem);
+      problems.back().op = op;
       problemLoops.insert(problem->loop);
       mlir::Operation *around = problem->loop;
       while (around && aroundProblems.insert(around).second)
@@ -10489,8 +13342,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         expectation.setDurationCycles(int64_t{0});
       });
     if (problems.empty())
-      if (auto problem = periodMismatch(region, root))
-        problems.push_back(*problem);
+      problems = periodMismatch(region, root);
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
       // backward round that would gave way to the forward schedule above
@@ -10530,13 +13382,68 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     };
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
-      if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS")) // TEMPORARY
-        llvm::errs() << "M p trips="
-                     << pulse::constantTripCount(problem.loop).value_or(-1)
-                     << " f=" << problem.peelFront << " b=" << problem.peelBack
-                     << " narrow=" << narrow << " n=" << problems.size()
-                     << "\n";
-      if (narrow && problem.peelFront + problem.peelBack > 1)
+      // A line of a loop whose ops still move apart once its first round is
+      // peeled off moves apart in every round: where the rounds read an
+      // outcome (readsAnOutcome), twice as many are peeled each time it
+      // does so again, and the rest written out where that is no more than
+      // as many.
+      bool doubled = false;
+      bool reads = readsAnOutcome(problem.loop);
+      if (problem.line && reads) {
+        auto [it, fresh] =
+            mismatchPeels.try_emplace(problem.loop, problem.line, 1);
+        if (!fresh && it->second.first == problem.line) {
+          int64_t trips = *pulse::constantTripCount(problem.loop);
+          it->second.second *= 2;
+          problem.peelFront = it->second.second;
+          if (problem.peelFront >= trips)
+            problem.peelFront = 0;
+        } else if (!fresh) {
+          it->second = {problem.line, 1};
+        }
+        if (problem.peelFront == 0)
+          mismatchPeels.erase(problem.loop);
+        doubled = problem.peelFront != 1;
+      } else if (problem.peelFront > 0 && reads) {
+        // A loop whose first rounds still differ once some are peeled off
+        // settles later than they told: twice as many are peeled each time
+        // it does so again. Rounds that wait on an outcome carried from a
+        // readout settle once its latency is past: as many rounds as that
+        // takes, and one more, go at the first peel.
+        int64_t trips = *pulse::constantTripCount(problem.loop);
+        auto [it, fresh] = frontPeels.try_emplace(problem.loop, 0);
+        int64_t want = fresh ? problem.peelFront : 2 * it->second;
+        if (fresh && latency > 0 && problem.op)
+          if (int64_t round =
+                  roundOf(problem.op, problem.loop, root, scheduler.samples);
+              round > 0 && carriesAnOutcome(problem.loop))
+            want = (latency + round - 1) / round + 1;
+        problem.peelFront = std::max(problem.peelFront, want);
+        it->second = problem.peelFront;
+        if (problem.peelFront + problem.peelBack >= trips) {
+          problem.peelFront = problem.peelBack = 0;
+          frontPeels.erase(it);
+        }
+        doubled = problem.peelFront > 1;
+      }
+      // Many iterations to peel off an end leave the loop in two; a few
+      // off the other end are peeled as ever.
+      if (splitsLoop(problem)) [[unlikely]] {
+        int64_t trips = *pulse::constantTripCount(problem.loop);
+        if (problem.peelFront > kMostPeeled)
+          splitFront(problem.loop, problem.peelFront);
+        else
+          for (int64_t i = 0; i < problem.peelFront; ++i)
+            peelFront(problem.loop);
+        trips -= problem.peelFront;
+        if (problem.peelBack > kMostPeeled)
+          splitFront(problem.loop, trips - problem.peelBack);
+        else
+          for (int64_t i = 0; i < problem.peelBack; ++i)
+            peelBack(problem.loop);
+        continue;
+      }
+      if (narrow && !doubled && problem.peelFront + problem.peelBack > 1)
         problem.peelFront = problem.peelBack = 0;
       // A loop regrouped on its own grids that the round went through after
       // all, or that peeling would leave a few iterations of, which would
@@ -10561,6 +13468,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     }
   }
 
+  // Only a region whose loops were reshaped has rounds written out or a
+  // loop of one round left to take in.
+  if (rounds > 1)
+    smallestLoops(region, root);
   return mlir::success();
 }
 
@@ -10579,12 +13490,12 @@ static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers);
+               const pulse::Controllers &controllers, bool mayRead);
 static mlir::LogicalResult
 scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
                         Resources resources, bool isAlap, bool classical,
                         const Timelines &timelines, const pulse::LineGrid &grid,
-                        const pulse::Controllers &controllers);
+                        const pulse::Controllers &controllers, bool mayRead);
 
 /// `Calls` where the region's function holds wrappers of pulse.call ops
 /// (pulse::wrapCalls): scheduleRegionWithCalls; a function without calls is
@@ -10594,8 +13505,9 @@ template <bool Calls>
 scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
                  Resources resources, bool isAlap, bool classical,
                  const Timelines &timelines, const pulse::LineGrid &grid,
-                 const pulse::Controllers &controllers) {
-  auto blocks = placeableBlocks(region);
+                 const pulse::Controllers &controllers, bool mayRead) {
+  bool readsOutcomes = true;
+  auto blocks = placeableBlocks(region, readsOutcomes, mayRead);
   if (mlir::failed(blocks))
     return mlir::failure();
   for (pulse::ScheduleBlockOp block : *blocks) {
@@ -10605,7 +13517,7 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
     if (mlir::failed((Calls ? scheduleRegionWithCalls : scheduleRegion)(
             block.getBody(), block, latencyOf(resources),
             block.getPolicy() == pulse::SchedulePolicy::ALAP, classical,
-            timelines, grid, controllers)))
+            timelines, grid, controllers, readsOutcomes)))
       return mlir::failure();
     writeShape(block, classical, readinessOf(resources, controllers));
     if (mlir::failed(
@@ -10617,20 +13529,20 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
   bool traced = grid.enabled() || controllers.enabled();
   if (mlir::failed(traced ? scheduleRounds<true, false>(
                                 region, root, resources, isAlap, classical,
-                                timelines, grid, controllers)
+                                timelines, grid, controllers, readsOutcomes)
                           : scheduleRounds<false, false>(
                                 region, root, resources, isAlap, classical,
-                                timelines, grid, controllers))) {
+                                timelines, grid, controllers, readsOutcomes))) {
     // A region that holds a loop that states its period is scheduled by the
     // code that knows of them.
     if (!std::exchange(statedRegionMet, false)) [[likely]]
       return mlir::failure();
     if (mlir::failed(traced ? scheduleRounds<true, true>(
                                   region, root, resources, isAlap, classical,
-                                  timelines, grid, controllers)
+                                  timelines, grid, controllers, readsOutcomes)
                             : scheduleRounds<false, true>(
                                   region, root, resources, isAlap, classical,
-                                  timelines, grid, controllers)))
+                                  timelines, grid, controllers, readsOutcomes)))
       return mlir::failure();
   }
 
@@ -10648,18 +13560,18 @@ static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers) {
+               const pulse::Controllers &controllers, bool mayRead) {
   return scheduleRegionOf<false>(region, root, resources, isAlap, classical,
-                                 timelines, grid, controllers);
+                                 timelines, grid, controllers, mayRead);
 }
 
 static mlir::LogicalResult
 scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
                         Resources resources, bool isAlap, bool classical,
                         const Timelines &timelines, const pulse::LineGrid &grid,
-                        const pulse::Controllers &controllers) {
+                        const pulse::Controllers &controllers, bool mayRead) {
   return scheduleRegionOf<true>(region, root, resources, isAlap, classical,
-                                timelines, grid, controllers);
+                                timelines, grid, controllers, mayRead);
 }
 
 /// Whether `function` holds a pulse.call.
@@ -10872,7 +13784,8 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   // A function without calls is scheduled as in a module without any.
   if (mlir::failed((calls ? scheduleRegionWithCalls : scheduleRegion)(
           function.getBody(), function, resources, isAlap, data, timelines,
-          pulse::LineGrid(clocks), pulse::Controllers(clocks))) ||
+          pulse::LineGrid(clocks), pulse::Controllers(clocks),
+          /*mayRead=*/true)) ||
       mlir::failed(checkProgramBudget(function, waited)) ||
       mlir::failed(checkDelayedLength(function, clocks)) ||
       mlir::failed(checkProgramLimits(function, clocks, waited))) {
