@@ -12,10 +12,7 @@ the id pytest gives it in the full product.
 Two ways to ask for it:
 
 * ``@pytest.mark.pairwise`` above stacked ``@pytest.mark.parametrize``
-  decorators. Each decorator is one factor. ``together=("a", "b")`` makes
-  the decorators of ``a`` and ``b`` one factor, so each combination of the
-  two meets every value of the others: for a pair of parameters the code
-  under test is known to read together. ``keep=["id", ...]`` runs the
+  decorators. Each decorator is one factor. ``keep=["id", ...]`` runs the
   combinations of those ids beside the all-pairs ones: a case the level
   table names, or one that alone catches a fault the pairs miss.
 * ``select(cases, key, keep)`` for a list of cases built as a product:
@@ -29,8 +26,9 @@ selection is deterministic and the same on every Python version.
 
 from __future__ import annotations
 
+import math
 import sys
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Sequence, Sized
 from typing import Any
 
 import pytest
@@ -98,68 +96,92 @@ def select[T](
     """The cases, in order, whose factors (``key(case)``) hold every pair
     of values found together among *cases*, and the cases in *keep*; all
     of them under ``--full-products``."""
+    kept = list(keep)
+    if any(case not in cases for case in kept):
+        raise ValueError("select(keep=...) names a case that is not among the cases")
     if FULL:
         return list(cases)
     picked = set(cover_pairs([tuple(key(case)) for case in cases]))
-    kept = set(keep)
     return [case for index, case in enumerate(cases) if index in picked or case in kept]
 
 
-def _factors(item: pytest.Item, together: Sequence[Sequence[str]]) -> list[tuple[str, ...]]:
+def _factors(item: pytest.Item) -> list[tuple[tuple[str, ...], int | None]]:
     """The factors of *item*: the argnames of each of its parametrize
-    decorators, the decorators named together joined into one."""
-    groups = []
+    decorators, with how many values the decorator gives (None when it
+    cannot be told), in the order pytest joins their ids."""
+    factors = []
     for mark in item.iter_markers("parametrize"):
         names = mark.args[0] if mark.args else mark.kwargs["argnames"]
         if isinstance(names, str):
             names = [name.strip() for name in names.split(",") if name.strip()]
-        groups.append(tuple(names))
-    for joined in together:
-        merged = tuple(name for group in groups if set(group) & set(joined) for name in group)
-        if set(joined) - set(merged):
-            raise pytest.UsageError(f"{item.nodeid}: pairwise(together=...) names {joined}")
-        groups = [group for group in groups if not set(group) & set(joined)] + [merged]
-    return groups
+        values = mark.args[1] if len(mark.args) > 1 else mark.kwargs.get("argvalues")
+        factors.append((tuple(names), len(values) if isinstance(values, Sized) else None))
+    return factors
 
 
-def _pairwise(items: list[pytest.Item]) -> list[pytest.Item]:
+def _named(config: pytest.Config) -> set[str]:
+    """The cases named on the command line by their parameters, as the
+    tail of their node ids."""
+    return {arg.replace("\\", "/") for arg in config.args if "::" in arg and "[" in arg}
+
+
+def _pairwise(config: pytest.Config, items: list[pytest.Item]) -> list[pytest.Item]:
     """*items* without the combinations of marked tests that all-pairs
-    leaves out."""
+    leaves out.
+
+    A test is cut only when every combination of its product was
+    collected, so a run of some of its cases (by node id, or with
+    ``--lf``) runs every one it collected. A case named on the command line
+    always runs.
+    """
     tests: dict[tuple[str, str], list[int]] = {}
     for index, item in enumerate(items):
         if item.get_closest_marker("pairwise") is not None and hasattr(item, "callspec"):
             key = (item.parent.nodeid if item.parent else "", item.originalname)
             tests.setdefault(key, []).append(index)
+    named = _named(config)
     dropped: set[int] = set()
     for indices in tests.values():
         first = items[indices[0]]
         mark = first.get_closest_marker("pairwise")
-        together = mark.kwargs.get("together", ())
-        if together and isinstance(together[0], str):
-            together = [together]
         keep = set(mark.kwargs.get("keep", ()))
-        factors = _factors(first, together)
+        factors = _factors(first)
         if len(factors) < 3:
             raise pytest.UsageError(
                 f"{first.nodeid}: pairwise needs three factors or more; "
                 f"with {len(factors)} it would run every combination anyway"
             )
-        # A value is told by its identity: the parametrize decorator hands
-        # each case the same object for the same entry.
-        rows = [
-            tuple(
-                tuple(id(items[index].callspec.params[name]) for name in group) for group in factors
-            )
-            for index in indices
-        ]
-        seeds = [n for n, index in enumerate(indices) if items[index].callspec.id in keep]
-        if len(seeds) != len(keep):
-            found = {items[indices[n]].callspec.id for n in seeds}
+        covered = {name for names, _ in factors for name in names}
+        for index in indices:
+            callspec = items[index].callspec
+            if set(callspec.params) - covered or len(callspec._idlist) != len(factors):
+                raise pytest.UsageError(
+                    f"{items[index].nodeid}: pairwise cuts only parametrize decorators; "
+                    f"{sorted(set(callspec.params) - covered)} come from elsewhere"
+                )
+        sizes = [size for _, size in factors]
+        whole = None not in sizes and len(indices) == math.prod(sizes)
+        if not whole:
+            continue
+        ids = [items[index].callspec.id for index in indices]
+        if keep - set(ids):
             raise pytest.UsageError(
-                f"{first.nodeid}: pairwise(keep=...) names no case {sorted(keep - found)}"
+                f"{first.nodeid}: pairwise(keep=...) names no case {sorted(keep - set(ids))}"
             )
-        picked = set(cover_pairs(rows)) | set(seeds)
-        dropped |= {index for n, index in enumerate(indices) if n not in picked}
+        if FULL:
+            continue
+        # A value is told by its place among the decorator's values: its id
+        # there, which pytest makes unique within the decorator.
+        rows = [tuple(items[index].callspec._idlist) for index in indices]
+        picked = set(cover_pairs(rows))
+        for n, index in enumerate(indices):
+            nodeid = items[index].nodeid
+            if (
+                n not in picked
+                and ids[n] not in keep
+                and not any(arg.endswith(nodeid) for arg in named)
+            ):
+                dropped.add(index)
     return [item for index, item in enumerate(items) if index not in dropped]
 
 
@@ -183,10 +205,9 @@ def register(config: pytest.Config) -> None:
 # what they see and count is the cut.
 @pytest.hookimpl(wrapper=True)
 def pytest_collection_modifyitems(config: pytest.Config, items: list[Any]) -> Any:
-    if not FULL:
-        kept = _pairwise(items)
-        if len(kept) < len(items):
-            left = set(map(id, kept))
-            config.hook.pytest_deselected(items=[item for item in items if id(item) not in left])
-            items[:] = kept
+    kept = _pairwise(config, items)
+    if len(kept) < len(items):
+        left = set(map(id, kept))
+        config.hook.pytest_deselected(items=[item for item in items if id(item) not in left])
+        items[:] = kept
     return (yield)
