@@ -21,7 +21,8 @@ are equal in count, the cases of each file spread over all of them.
 id><TAB><outcome><TAB><seconds><TAB><reason>``, the reason the phase and the
 first error line of a failure, and prints a failed test's name and reason as it
 fails, so a job cut off by its time limit still says what failed and where
-the time went. ``python tools/ci/test-durations.py`` turns the logs of a CI
+the time went. Under ``--last-failed`` every test that failed last time
+runs, whatever its part. ``python tools/ci/test-durations.py`` turns the logs of a CI
 run into ``durations.json``.
 """
 
@@ -114,7 +115,10 @@ class ShardPlugin:
     # After --level, -m and -k have deselected.
     @pytest.hookimpl(trylast=True)
     def pytest_collection_modifyitems(self, config: pytest.Config, items: list[pytest.Item]):
-        if not self.shard:
+        # --last-failed collects only the failed tests: split again, they
+        # would fall into other parts and never run (tests/_run.py's second
+        # run keeps --shard). The cache holds this job's failures, so run them all.
+        if not self.shard or config.getoption("lf", False):
             return
         index, count = self.shard
         parts = split([item.nodeid for item in items], count, load())

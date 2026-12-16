@@ -115,7 +115,7 @@ def test_alone():
 """
 
 
-def _pytest(project, *args):
+def _env():
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(
         [str(_ROOT)] + ([env["PYTHONPATH"]] if env.get("PYTHONPATH") else [])
@@ -123,10 +123,14 @@ def _pytest(project, *args):
     for name in ("PYTEST_ADDOPTS", "FORCE_COLOR", "PY_COLORS"):
         env.pop(name, None)
     env["NO_COLOR"] = "1"
+    return env
+
+
+def _pytest(project, *args):
     return subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", *args],
         cwd=project,
-        env=env,
+        env=_env(),
         capture_output=True,
         text=True,
         timeout=300,
@@ -161,44 +165,104 @@ def test_the_shards_of_a_run_hold_its_tests_once_and_log_each(tmp_path, workers)
     assert sorted(ran) == sorted(expected)
 
 
+def test_the_second_run_of_a_shard_runs_all_its_failed_tests(tmp_path):
+    """tests/_run.py runs a shard's failed tests again with --last-failed and
+    the same --shard: each must run again, none moved to another part."""
+    (tmp_path / "conftest.py").write_text(textwrap.dedent(_CONFTEST).lstrip())
+    (tmp_path / "pytest.ini").write_text("[pytest]\n")
+    (tmp_path / "test_some.py").write_text(
+        "import pytest\n\n"
+        "@pytest.mark.parametrize('case', range(24))\n"
+        "def test_swept(case):\n"
+        "    assert case % 4 != 1\n"
+    )
+    failed_anywhere = []
+    for index in (1, 2, 3):
+        # Each CI job has a cache of its own.
+        cache = tmp_path / f".cache-{index}"
+        log = tmp_path / f"durations-{index}.tsv"
+        run = subprocess.run(
+            [
+                sys.executable,
+                str(_ROOT / "tests" / "_run.py"),
+                "-q",
+                "-o",
+                f"cache_dir={cache}",
+                f"--shard={index}/3",
+                f"--durations-log={log}",
+            ],
+            cwd=tmp_path,
+            env=_env(),
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+        assert run.returncode == 1, run.stdout + run.stderr
+        rows = [line.split("\t") for line in log.read_text().splitlines()]
+        # The first run logs its 8 tests (equal weights, 24 tests, 3 parts).
+        first, second = rows[:8], rows[8:]
+        failed = sorted(row[0] for row in first if row[1] == "failed")
+        again = sorted(row[0] for row in second)
+        assert failed and again == failed, run.stdout
+        failed_anywhere += failed
+    assert sorted(failed_anywhere) == sorted(
+        f"test_some.py::test_swept[{n}]" for n in range(1, 24, 4)
+    )
+
+
+_CI = _ROOT / ".github" / "workflows" / "ci.yml"
+_TOOL = _ROOT / "tools" / "ci" / "test-durations.py"
+# A wheel's copy of the tests (tests/_sources.py) has neither.
+_SOURCE_TREE = pytest.mark.skipif(
+    not (_CI.exists() and _TOOL.exists()), reason="needs the source tree's .github/ and tools/"
+)
+
+
 def _ci_job(name):
-    text = (_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    text = _CI.read_text(encoding="utf-8")
     start = text.index(f"\n  {name}:\n") + 1
     end = re.search(r"(?m)^  [A-Za-z][\w-]*:\n", text[start + 1 :])
     return text[start : start + 1 + end.start()]
 
 
+@_SOURCE_TREE
 @pytest.mark.parametrize(
-    ("job", "first"), [("test", 0), ("test-macos", 0), ("test-free-threaded", 1)]
+    ("job", "build", "first"),
+    [
+        ("test", "build", 0),
+        ("test-macos", "build-macos", 0),
+        ("test-free-threaded", "build-free-threaded", 1),
+    ],
 )
-def test_ci_gives_each_shard_its_part_of_one_shard_count(job, first):
+def test_ci_gives_each_shard_its_part_of_one_shard_count(job, build, first):
     """The parts of a push to main are 1 to SHARDS, and pytest gets SHARDS;
-    a pull request runs one. Part 0 of the test job is the leg's checks."""
+    part 0 of the test job is the leg's checks. A pull request runs no test
+    job: its build job runs the tests whole."""
     text = _ci_job(job)
-    lists = re.search(
-        r"shard: \$\{\{ fromJSON\(.*'(\[[\d, ]+\])' \|\| '(\[[\d, ]+\])'\) \}\}", text
-    )
-    pull_request, push = (json.loads(group) for group in lists.groups())
-    shards = re.search(
-        r"SHARDS: \$\{\{ github.event_name == 'pull_request' && 1 \|\| (\d+) \}\}", text
-    )
-    count = int(shards.group(1))
+    push = json.loads(re.search(r"\n        shard: (\[[\d, ]+\])\n", text).group(1))
+    count = int(re.search(r"\n      SHARDS: (\d+)\n", text).group(1))
     assert push == list(range(first, count + 1))
-    assert pull_request == list(range(first, 2))
-    # test-macos runs the test job's steps.
-    steps = _ci_job("test") if "    steps: *test-steps\n" in text else text
+    assert "github.event_name != 'pull_request'" in text.split("\n    needs:")[0]
+    assert re.search(r"\n      PART: .*'tests'", text)
+    # The test job runs its build job's steps.
+    built = _ci_job(build)
+    anchor = re.search(r"\n    steps: &([\w-]+)\n", built)
+    steps = built if anchor else _ci_job("build")
+    name = anchor.group(1) if anchor else "leg-steps"
+    assert f"\n    steps: *{name}\n" in text
+    assert "\n      PART: ${{ github.event_name == 'pull_request' && 'all' || 'build' }}\n" in built
     assert "|| format('{0}/{1}', matrix.shard, env.SHARDS) }}" in steps
     assert '--shard="$SHARD" --durations-log="$RUNNER_TEMP/durations.tsv"' in steps
 
 
 def _durations_tool():
-    path = _ROOT / "tools" / "ci" / "test-durations.py"
-    spec = importlib.util.spec_from_file_location("test_durations", path)
+    spec = importlib.util.spec_from_file_location("test_durations", _TOOL)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
 
 
+@_SOURCE_TREE
 def test_the_tool_keeps_slow_tests_by_id_and_the_rest_by_file(tmp_path):
     tool = _durations_tool()
     first, second = tmp_path / "a" / "durations.tsv", tmp_path / "b" / "durations.tsv"
