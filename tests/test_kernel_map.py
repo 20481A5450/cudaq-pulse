@@ -14,6 +14,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse._errors import InvalidTypeError, InvalidValueError
+from cudaq_pulse.ops import expectation
 from cudaq_pulse.quantum_systems import PhysicalQudit
 from cudaq_pulse.quantum_systems.drift import Drift
 
@@ -780,6 +781,9 @@ def test_a_value_known_at_run_time_on_the_other_tone_at_the_own_frequency_is_acc
     assert _probe_check(answer_on_the_other_tone_at_the_own_frequency, qs, 0, levels=3) < 1e-9
 
 
+# ── States evolved together: one run of the stepper for a batch of them ──
+
+
 @pulse.kernel
 def drive_pair(a, b):
     da, db = get_drive_line(a), get_drive_line(b)
@@ -789,56 +793,188 @@ def drive_pair(a, b):
     wait(da, 20 * pulse.ns)
 
 
+@pulse.kernel
+def drive_then_idle(a, b):
+    da, db = get_drive_line(a), get_drive_line(b)
+    drive(da, square(40, PI_AMP / 2))
+    drive(db, square(40, PI_AMP / 2))
+    sync(da, db)
+    wait(da, 400 * pulse.ns)
+    wait(db, 400 * pulse.ns)
+    drive(da, square(40, PI_AMP / 2))
+
+
+@pulse.kernel
+def measured(q):
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    sync(d, r)
+    readout(r, square(40, 0.05))
+
+
+def z(a):
+    return np.eye(len(a)) - 2 * a.conj().T @ a
+
+
+@pulse.kernel
+def taken(q):
+    d = get_drive_line(q)
+    drive(d, square(40, PI_AMP / 2))
+    n = expectation(q, z)
+    shift_phase(d.tone, 0.3)
+    drive(d, square(40, PI_AMP / 4))
+    return n
+
+
+def _batches(monkeypatch):
+    """The sizes of the batches ``simulate_map`` tries (``made``) and of
+    those the stepper runs (``run``), as they come."""
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    made: list[int] = []
+    run: list[int] = []
+
+    class Counted(simulate_module._Batch):
+        __slots__ = ()
+
+        def __init__(self, states):
+            made.append(len(states))
+            super().__init__(states)
+
+    batched = simulate_module._batched
+
+    def counted(batch, *args, **kwargs):
+        run.append(len(batch.states))
+        return batched(batch, *args, **kwargs)
+
+    monkeypatch.setattr(simulate_module, "_Batch", Counted)
+    monkeypatch.setattr(simulate_module, "_batched", counted)
+    return made, run
+
+
+def _one_at_a_time(*args, **options):
+    """``simulate_map`` with every batch refused: its states run one by one."""
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    def refused(*_, **__):
+        raise simulate_module._UnbatchedError
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(simulate_module, "_batched", refused)
+        return pulse.simulate_map(*args, **options)
+
+
+def _state_by_state(lowered, levels):
+    """The superoperator of *lowered* as ``simulate_map`` defines it, from
+    one ``simulate`` of each state, written out here."""
+    from cudaq_pulse.runtime._map import _reference_turns
+
+    dims = (levels,) * len(lowered.qudits)
+    dim = math.prod(dims)
+
+    def end(psi):
+        return np.asarray(pulse.simulate(lowered, initial_state=psi, levels=levels).density_matrix)
+
+    basis = np.eye(dim, dtype=complex)
+    diagonal = [end(basis[i]) for i in range(dim)]
+    columns = np.zeros((dim * dim, dim * dim), dtype=complex)
+    for i in range(dim):
+        columns[:, i * dim + i] = diagonal[i].reshape(-1)
+        for j in range(i + 1, dim):
+            plus = end((basis[i] + basis[j]) / math.sqrt(2))
+            turned = end((basis[i] + 1j * basis[j]) / math.sqrt(2))
+            off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
+            columns[:, i * dim + j] = off.reshape(-1)
+            columns[:, j * dim + i] = off.conj().T.reshape(-1)
+    turns = _reference_turns(lowered, lowered.quantum_system, float(lowered.duration))
+    phase = np.zeros(dim)
+    for flat in range(dim):
+        rest = flat
+        for k in range(len(dims)):
+            phase[flat] += (rest % levels) * turns[k]
+            rest //= levels
+    u = np.exp(-1j * phase)
+    return np.outer(u, u.conj()).reshape(-1)[:, None] * columns
+
+
 @pytest.mark.parametrize("levels", [2, 3])
 def test_a_map_evolves_its_states_together_as_it_would_one_at_a_time(levels, monkeypatch):
     """The states of a map run as one batch through the stepper (kept maps
     at 4 levels in all, RK4 on the states at 9); one at a time, they give
     the same map to rounding."""
-    from cudaq_pulse.runtime import simulate as simulate_module
+    qs = _target(t1_us=30.0, qudit_count=2)
+    program = drive_pair.lower(qs.qudits[0], qs.qudits[1])
+    with monkeypatch.context() as m:
+        made, run = _batches(m)
+        together = pulse.simulate_map(program, levels=levels)
+    assert made == run == [levels**4]
+    alone = _one_at_a_time(program, levels=levels)
+    np.testing.assert_allclose(together.superoperator, alone.superoperator, rtol=0, atol=1e-12)
+    np.testing.assert_allclose(
+        together.superoperator, _state_by_state(program, levels), rtol=0, atol=1e-12
+    )
+
+
+def test_a_map_of_more_states_than_a_batch_takes_runs_them_in_batches(monkeypatch):
+    """16 states, batches of at most 5: four runs, of 5, 5, 5 and 1, a pair's
+    sum and its turned sum in two of them, and the map as one at a time."""
+    from cudaq_pulse.runtime import _map
 
     qs = _target(t1_us=30.0, qudit_count=2)
     program = drive_pair.lower(qs.qudits[0], qs.qudits[1])
-    batched = simulate_module._batched
-    batches: list[int] = []
-
-    def counted(batch, *args, **kwargs):
-        batches.append(len(batch.states))
-        return batched(batch, *args, **kwargs)
-
-    def refused(*args, **kwargs):
-        raise simulate_module._UnbatchedError
-
     with monkeypatch.context() as m:
-        m.setattr(simulate_module, "_batched", counted)
-        together = pulse.simulate_map(program, levels=levels)
-    assert batches == [levels**4]
-    with monkeypatch.context() as m:
-        m.setattr(simulate_module, "_batched", refused)
-        alone = pulse.simulate_map(program, levels=levels)
+        m.setattr(_map, "_MAP_BATCH_BYTES", 5 * _map._COPIES * 16 * 4 * 4)
+        made, run = _batches(m)
+        together = pulse.simulate_map(program, levels=2)
+    assert run == [5, 5, 5, 1]
+    alone = _one_at_a_time(program, levels=2)
     np.testing.assert_allclose(together.superoperator, alone.superoperator, rtol=0, atol=1e-12)
 
 
-def test_a_measured_program_runs_its_states_one_at_a_time(monkeypatch):
-    from cudaq_pulse.runtime import simulate as simulate_module
+def test_coupled_qudits_idle_as_a_batch_as_they_would_one_at_a_time(monkeypatch):
+    """Two coupled qudits 100 MHz apart, with decay: their idle stretch is
+    propagated exactly (runtime/_idle.py), on the whole batch, and the map
+    is the map of their states one at a time."""
+    from cudaq_pulse.quantum_systems import Coupling
+    from cudaq_pulse.runtime import _idle
 
-    @pulse.kernel
-    def measured(q):
-        d, r = get_drive_line(q), get_readout_line(q)
-        drive(d, square(40, PI_AMP / 2))
-        sync(d, r)
-        readout(r, square(40, 0.05))
+    plain = _target(t1_us=30.0, qudit_count=2)
+    qs = pulse.quantum_system(
+        name="coupled", qudits=dict(plain.qudits), couplings=[Coupling((0, 1), 5.0e6)]
+    )
+    program = drive_then_idle.lower(qs.qudits[0], qs.qudits[1])
+    advanced: list[int] = []
+    advance = _idle.Idle.advance
 
-    refusals: list[type] = []
-    batched = simulate_module._batched
+    def counted(self, state, t, duration_ns):
+        advanced.append(state.ndim)
+        return advance(self, state, t, duration_ns)
 
-    def counted(*args, **kwargs):
-        try:
-            return batched(*args, **kwargs)
-        except simulate_module._UnbatchedError as refusal:
-            refusals.append(type(refusal))
-            raise
+    with monkeypatch.context() as m:
+        m.setattr(_idle.Idle, "advance", counted)
+        made, run = _batches(m)
+        together = pulse.simulate_map(program, levels=3)
+    assert run == [81] and 3 in advanced
+    alone = _one_at_a_time(program, levels=3)
+    np.testing.assert_allclose(together.superoperator, alone.superoperator, rtol=0, atol=1e-12)
 
-    monkeypatch.setattr(simulate_module, "_batched", counted)
-    found = pulse.simulate_map(measured, _target(t1_us=30.0).qudits[0], levels=2)
-    assert refusals == [simulate_module._UnbatchedError]
-    assert found.superoperator.shape == (4, 4)
+
+@pytest.mark.parametrize(
+    ("kernel", "args", "tried"),
+    [(measured, (), [4]), (taken, (), [4]), (answer_then_set, (False,), [])],
+    ids=["measured", "expectation", "call"],
+)
+def test_a_program_the_batch_does_not_take_runs_its_states_one_at_a_time(
+    kernel, args, tried, monkeypatch
+):
+    """A program that measures or takes an expectation refuses its first
+    batch before anything is evolved, one that calls a function is not
+    tried; their states run one at a time, and the map is that of one
+    ``simulate`` of each."""
+    qs = _target(t1_us=30.0)
+    program = kernel.lower(qs.qudits[0], *args)
+    with monkeypatch.context() as m:
+        made, run = _batches(m)
+        found = pulse.simulate_map(program, levels=2)
+    assert made == tried and run == []
+    np.testing.assert_allclose(found.superoperator, _state_by_state(program, 2), rtol=0, atol=1e-12)

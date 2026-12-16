@@ -47,8 +47,11 @@ if TYPE_CHECKING:
 
 __all__ = ["KernelMap", "simulate_map"]
 
-# The states simulate_map evolves together take at most this many bytes.
-_BATCH_BYTES = 1 << 25
+# The states simulate_map evolves together, and what one step of the stepper
+# forms from them (_COPIES of their stack: RK4's slopes and its arguments,
+# the Lindbladian's products), take at most this many bytes.
+_MAP_BATCH_BYTES = 1 << 25
+_COPIES = 12
 
 _PAULI = {
     "I": np.eye(2, dtype=complex),
@@ -544,30 +547,63 @@ def simulate_map(
         dim = math.prod(dims)
         basis = np.eye(dim, dtype=complex)
         # Each basis state, then for each pair i < j their sum and their sum
-        # with j turned by i, normalized: dim**2 states.
-        states = [basis[i] for i in range(dim)]
+        # with j turned by i, normalized: dim**2 states, the k-th made when
+        # it runs.
         pairs = [(i, j) for i in range(dim) for j in range(i + 1, dim)]
-        for i, j in pairs:
-            states.append((basis[i] + basis[j]) / math.sqrt(2))
-            states.append((basis[i] + 1j * basis[j]) / math.sqrt(2))
-        try:
-            # Where the program allows, one run of the stepper for a batch of
-            # them, the batch's density matrices at most _BATCH_BYTES.
-            size = max(1, _BATCH_BYTES // (16 * dim * dim))
-            ends: list[npt.NDArray[np.complex128]] = []
-            for lo in range(0, len(states), size):
-                stack = np.stack([np.outer(s, s.conj()) for s in states[lo : lo + size]])
-                ends.extend(np.asarray(run(_Batch(stack)).density_matrix))
-        except _UnbatchedError:
-            ends = [np.asarray(run(s).density_matrix) for s in states]
-        diagonal = ends[:dim]
+
+        def state(k: int) -> npt.NDArray[np.complex128]:
+            if k < dim:
+                return basis[k]
+            i, j = pairs[(k - dim) // 2]
+            turn = 1.0 if (k - dim) % 2 == 0 else 1j
+            return (basis[i] + turn * basis[j]) / math.sqrt(2)
+
+        # Each state's end goes into its column as it comes: a basis state's
+        # is its column; a pair's sum waits for its turned sum, and the two
+        # with the basis states' ends give the pair's two columns.
         columns = np.zeros((dim * dim, dim * dim), dtype=complex)
-        for i in range(dim):
-            columns[:, i * dim + i] = diagonal[i].reshape(-1)
-        for (i, j), plus, turned in zip(pairs, ends[dim::2], ends[dim + 1 :: 2], strict=True):
-            off = plus + 1j * turned - 0.5 * (1 + 1j) * (diagonal[i] + diagonal[j])
+        waiting: list[npt.NDArray[np.complex128]] = []
+
+        def put(k: int, rho: npt.NDArray[np.complex128]) -> None:
+            if k < dim:
+                columns[:, k * dim + k] = rho.reshape(-1)
+                return
+            if (k - dim) % 2 == 0:
+                waiting.append(rho.copy())
+                return
+            i, j = pairs[(k - dim) // 2]
+            ends_i = columns[:, i * dim + i].reshape(dim, dim)
+            ends_j = columns[:, j * dim + j].reshape(dim, dim)
+            off = waiting.pop() + 1j * rho - 0.5 * (1 + 1j) * (ends_i + ends_j)
             columns[:, i * dim + j] = off.reshape(-1)
             columns[:, j * dim + i] = off.conj().T.reshape(-1)
+
+        # Where the program allows, one run of the stepper for each batch of
+        # states, the batch and what a step forms from it at most
+        # _MAP_BATCH_BYTES. A program that calls functions, or on the GPU, is
+        # not tried; one that measures or takes expectations refuses the
+        # first batch before anything is evolved. Either runs its states one
+        # at a time.
+        size = max(1, _MAP_BATCH_BYTES // (_COPIES * 16 * dim * dim))
+        together = backend == "cpu" and not getattr(lowered, "classical", ())
+        k = 0
+        while k < dim * dim:
+            if not together:
+                put(k, np.asarray(run(state(k)).density_matrix))
+                k += 1
+                continue
+            stop = min(k + size, dim * dim)
+            stack = np.stack([np.outer(s, s.conj()) for s in map(state, range(k, stop))])
+            try:
+                ends = np.asarray(run(_Batch(stack)).density_matrix)
+            except _UnbatchedError:
+                together = False
+                continue
+            del stack
+            for rho in ends:
+                put(k, rho)
+                k += 1
+            del ends
         phase = np.zeros(dim)
         for flat in range(dim):
             rest = flat
@@ -575,7 +611,7 @@ def simulate_map(
                 phase[flat] += (rest % levels_k) * turns[k]
                 rest //= levels_k
         u = np.exp(-1j * phase)
-        columns = (np.outer(u, u.conj()).reshape(-1))[:, None] * columns
+        columns *= np.outer(u, u.conj()).reshape(-1)[:, None]
         return KernelMap(columns, tuple(lowered.qudits), dims)
     except PulseError as error:
         _short_traceback(error)

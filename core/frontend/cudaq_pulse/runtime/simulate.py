@@ -1558,6 +1558,11 @@ def _simulate_compiled(
             break
     functions = tuple(getattr(compiled, "classical", ()))
     tree = bool(functions) or readout != "ideal"
+    batch = isinstance(initial_state, _Batch)
+    if batch and (tree or backend != "cpu"):
+        # simulate_map's states run one at a time: refused before any module
+        # is made for them.
+        raise _UnbatchedError
     if functions:
         # Calls are bound one execution at a time, on the concrete module
         # with loops that hold calls unrolled.
@@ -1603,6 +1608,16 @@ def _simulate_compiled(
         levels=level_fields,
         module=module,
     )
+    if batch:
+        # A program that takes expectations, or measures before it ends,
+        # runs simulate_map's states one at a time: refused before its events
+        # are listed.
+        try:
+            found = module.next_measurement([])
+        except _ExpectationsHeldError:
+            raise _UnbatchedError from None
+        if found is not None and (t_end is None or found[4] <= t_end):
+            raise _UnbatchedError
 
     path_end = t_end is None and bool(functions)
     if t_end is None:
@@ -1645,8 +1660,6 @@ def _simulate_compiled(
             base,
             lock,
             arguments,
-            tree=tree,
-            backend=backend,
             cpu_backend=cpu_backend,
             t_start=t_start,
             t_end=t_end,
@@ -1750,22 +1763,16 @@ def _batched(
     lock: Any,
     arguments: list[float],
     *,
-    tree: bool,
-    backend: str,
     cpu_backend: Callable[..., _Backend],
     t_start: float,
     t_end: float,
 ) -> SimulationResult:
     """The states of *batch* evolved together over the program by the CPU
     backend: its ``density_matrix`` stacks theirs, in order. A program that
-    measures before *t_end*, calls functions or takes expectations
-    (``next_measurement`` raises ``_ExpectationsHeldError``), and the GPU
-    backend, refuse the batch with ``_UnbatchedError``."""
+    measures before it ends, calls functions or takes expectations, and the
+    GPU backend, refused the batch before (``_simulate_compiled``)."""
     dim = math.prod(dims)
-    if tree or backend != "cpu" or batch.states.shape[1:] != (dim, dim):
-        raise _UnbatchedError
-    found = module.next_measurement([])
-    if found is not None and found[4] <= t_end:
+    if batch.states.shape[1:] != (dim, dim):
         raise _UnbatchedError
     engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
     states = batch.states
@@ -2479,8 +2486,10 @@ class _Stepper:
                 if r.ndim == 2:
                     out += (jumps @ r @ adjoints).sum(axis=0)
                 else:
-                    # A batch of states (simulate_map): each state's jumps.
-                    out += (jumps @ r[:, None] @ adjoints).sum(axis=1)
+                    # A batch of states (simulate_map): one jump at a time,
+                    # so that no stack of a jump per state is formed.
+                    for c, cd in zip(jumps, adjoints, strict=True):
+                        out += c @ r @ cd
             return out
 
         def sides(hs: Any) -> tuple[Any, Any]:
