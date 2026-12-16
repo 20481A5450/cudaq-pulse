@@ -100,6 +100,7 @@ they share it:
        Wire,
        replace,
    )
+   from cudaq_pulse.controller import ReadoutLine
    from cudaq_pulse.quantum_systems import PhysicalQudit
 
    lab_clock = Reference(0.1)
@@ -315,7 +316,9 @@ measured and which derived:
 
    q0 = QuantumElement(0)
    halves = system.with_measured({q0.readout.probe: 18.0, q0.readout: 40.0})
-   assert halves.control_system.controllers[1].readout_lines[0].delay_ns == 18.0
+   assert tuple(halves.control_system.controllers[1].readout_lines) == (
+       ReadoutLine(0, delay_ns=18.0, acquire_offset_ns=40.0),
+   )
 
 .. code-block:: text
 

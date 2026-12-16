@@ -17,6 +17,7 @@ the core on its grid, the wire's latency after the readout ends.
 import math
 
 import cudaq_pulse as pulse
+from cudaq_pulse.controller import ReadoutLine
 from cudaq_pulse.electronics import (
     ADC,
     DAC,
@@ -115,7 +116,11 @@ assert core.cycles_per_timestep == 2 and core.min_pulse_cycles == 4
 # 216 ns at 0.5 GHz: the return line, the ADC and the discriminator.
 assert readout_unit.feedback_latency_cycles == 108
 assert readout_unit.peer_latency_cycles == {0: 57, 2: 15}
-assert readout_unit.readout_lines[0].delay_ns == 16.0  # the probe line
+# The probe line's delay, and the round trip (probe + return) after which
+# an acquisition of its probe opens.
+assert tuple(readout_unit.readout_lines) == (
+    ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, acquire_offset_ns=32.0),
+)
 assert bespoke.waveform_memory == "shared" and bespoke.max_frequencies_per_line == 4
 
 qudits = {
