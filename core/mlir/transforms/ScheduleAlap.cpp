@@ -600,8 +600,10 @@ readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
   // a wait gives each measurement, or the function takes it; one a loop
   // carries, a branch yields or an op hands on is read where it is given
   // to them.
-  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp, pulse::CallOp,
-                pulse::ScheduleBlockOp, classical::WaitOp>(op))
+  // (pulse.call by name: this file does not declare its class.)
+  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp, pulse::ScheduleBlockOp,
+                classical::WaitOp>(op) ||
+      op->getName().getStringRef() == "pulse.call")
     for (mlir::Value result : op->getResults())
       if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
           measurementRead(result))
