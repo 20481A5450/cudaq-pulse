@@ -488,6 +488,19 @@ def test_a_qudit_is_keyed_by_its_index_an_int_0_or_more(key, index, problem):
     ]
 
 
+@pytest.mark.parametrize("index", [-1, True, 0.0, "0", [0], {}, None])
+def test_a_system_file_reports_a_qudit_index_at_its_field(index):
+    data = _system_data()
+    data.pop("layout")
+    data["qudits"][0]["index"] = index
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(data)
+    [problem] = raised.value.problems
+    assert problem.path == "qudits[0].index"
+    assert problem.value == index
+    assert [str(problem)] == _qudit_problems({0: PhysicalQudit(index, 5.0e9, 50.0, 40.0)})
+
+
 def test_qudit_indices_need_not_be_consecutive():
     qudits = {i: PhysicalQudit(i, 5.0e9 + 1.0e8 * i, 50.0, 40.0) for i in (0, 5)}
     assert pulse.quantum_system(name="sparse", qudits=qudits).physical_qudits == qudits

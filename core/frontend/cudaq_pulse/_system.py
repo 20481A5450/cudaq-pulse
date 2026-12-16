@@ -4367,6 +4367,15 @@ class _Reader:
                 if isinstance(index, int) and not isinstance(index, bool) and index >= 0:
                     self.rejected_qudit_indices.add(index)
                 continue
+            index = fields["index"]
+            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+                self.problem(
+                    f"{where}.index",
+                    f"{index!r} is not a qudit index, an int 0 or more",
+                    value=index,
+                    fix="give each qudit its index as an int, 0 or more",
+                )
+                continue
             qudit = self.build(where, PhysicalQudit, **fields)
             if qudit is not None:
                 qudits[qudit.index] = qudit

@@ -3153,6 +3153,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A system file reports an invalid qudit index at `qudits[i].index`.**
+  Boolean, float, string, list, mapping and null indices now raise
+  `QuantumSystemDefinitionError` with the same diagnostic as `quantum_system()`,
+  instead of failing while building or validating the qudit mapping (#955).
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
