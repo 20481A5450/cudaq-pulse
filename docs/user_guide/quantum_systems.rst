@@ -394,15 +394,22 @@ return a qubit from ``|2>`` to ``|1>`` before a herald or a reset:
        d = get_drive_line(q)
        drive(d, d.get_calibration(pulse.gates.X, transition=(1, 2)), tone=d.tones[(1, 2)])
 
-``calibrations`` of a ``PhysicalQudit`` or ``Coupling`` gives what it
-publishes and nothing derived, read-only and keyed as ``calibrations=``
-takes them, so a calibration step can change one and keep the rest:
+``get_calibration`` is the one way to read a calibration of a
+``PhysicalQudit`` or ``Coupling``: it gives what is published and derives
+the rest, so an ``X`` published without an amplitude reads with the pi
+amplitude its drive gives. ``replace(calibrations=...)`` sets the
+calibrations as a whole, so a calibration step reads those it keeps with
+``get_calibration`` and passes them with the one it changes; one it leaves
+out is no longer published:
 
 .. code-block:: python
 
    q = qs.physical_qudits[4]
-   x = q.calibrations[pulse.gates.X]                          # a DragPulse, as published
-   tuned = q.replace(calibrations={**q.calibrations, pulse.gates.X: x.replace(amplitude=0.13)})
+   x = q.get_calibration(pulse.gates.X)                       # a DragPulse
+   readout = q.get_calibration(pulse.gates.READOUT)           # a ReadoutPulse
+   tuned = q.replace(
+       calibrations={pulse.gates.X: x.replace(amplitude=0.13), pulse.gates.READOUT: readout}
+   )
    qs = qs.replace(qudits={**qs.physical_qudits, 4: tuned})
 
 Tuning and coupling controls

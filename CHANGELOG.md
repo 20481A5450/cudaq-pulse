@@ -2102,6 +2102,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`get_calibration(gate)` is the one way to read a calibration.** The
+  `calibrations` property of `PhysicalQudit` and `Coupling`, a raw view of
+  what was published, is gone: on `transmon_surface17` it gave an `X` whose
+  `amplitude` was `None`, while `qudit.get_calibration(pulse.gates.X)` gives
+  the pi amplitude the drive derives. Read each calibration with
+  `get_calibration`; `calibrations=` of the constructors and of `replace`
+  still sets them, as a whole, and system files hold them as before. A
+  calibration step that changed one and kept the rest with
+  `replace(calibrations={**q.calibrations, X: x})` now passes the ones it
+  keeps, read with `get_calibration`.
+
 - **`sync()` of one line does nothing.** A line is already in step with
   itself, so `sync(d)`, `sync([d])` and generic code such as
   `sync(*[get_drive_line(q) for q in qudits])` given one qudit compile and

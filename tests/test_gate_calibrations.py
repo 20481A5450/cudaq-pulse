@@ -186,34 +186,34 @@ def test_a_qudit_checks_its_calibrations():
         _qudit(calibrations=[X])
 
 
-def test_calibrations_give_what_is_published_by_gate():
+def test_get_calibration_is_the_one_way_to_read_a_calibration():
     x12 = DragPulse(duration_ns=40.0, sigma_ns=10.0, amplitude=0.2)
     qudit = _qudit(calibrations={"x": _X, READOUT: _READOUT, ("x", (1, 2)): x12})
-    published = qudit.calibrations
-    assert published == {X: _X, READOUT: _READOUT, (X, (1, 2)): x12}
-    assert all(type(k) is Gate or (type(k[0]) is Gate and k[1] == (1, 2)) for k in published)
-    # Only what is published: X90 is derived, not given.
-    assert X90 not in published
-    assert qudit.get_calibration(X90) is not None
-    with pytest.raises(TypeError):
-        published[X] = x12  # type: ignore[index]
-    assert _qudit(calibrations={}).calibrations == {}
-    assert qudit.replace(calibrations=published) == qudit
-    tuned = qudit.replace(calibrations={**published, X: x12})
+    coupling = _device().couplings[0]
+    # No raw view of what is published: X's amplitude, unpublished, is derived.
+    assert not hasattr(qudit, "calibrations") and not hasattr(coupling, "calibrations")
+    assert _X.amplitude is None and qudit.get_calibration(X).amplitude is not None
+    assert qudit.get_calibration(X, (1, 2)) == x12
+    assert qudit.get_calibration(READOUT) == _READOUT
+    assert coupling.get_calibration(CZ) == FluxCZ(
+        duration_ns=60.0, buffer_ns=10.0, interaction_frequency_hz=4.4e9
+    )
+    # replace(calibrations=) sets them as a whole: one changed, the rest kept.
+    tuned = qudit.replace(
+        calibrations={X: x12, READOUT: qudit.get_calibration(READOUT), (X, (1, 2)): x12}
+    )
     assert tuned.get_calibration(X) == x12
     assert tuned.get_calibration(READOUT) == _READOUT
-    coupling = _device().couplings[0]
-    assert dict(coupling.calibrations) == {
-        CZ: FluxCZ(duration_ns=60.0, buffer_ns=10.0, interaction_frequency_hz=4.4e9)
-    }
+    assert tuned.get_calibration(X, (1, 2)) == x12
+    assert qudit.replace(calibrations={"x": _X, READOUT: _READOUT, ("x", (1, 2)): x12}) == qudit
 
 
-def test_calibrations_of_a_shipped_system_are_its_published_pulses():
+def test_every_qudit_of_a_shipped_system_gives_an_x_and_a_readout():
     dev = pulse.quantum_system("transmon_surface17")
     for qudit in dev.physical_qudits.values():
-        for gate, published in qudit.calibrations.items():
-            assert qudit.get_calibration(*(gate if type(gate) is tuple else (gate,))) is not None
-            assert type(published) is (ReadoutPulse if gate == READOUT else DragPulse)
+        assert type(qudit.get_calibration(X)) is DragPulse
+        assert qudit.get_calibration(X).amplitude is not None
+        assert type(qudit.get_calibration(READOUT)) is ReadoutPulse
 
 
 # ── On a quantum system ─────────────────────────────────────────────────────────────
