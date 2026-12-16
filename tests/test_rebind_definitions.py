@@ -479,7 +479,16 @@ class _Schedules(list):
 def schedules(monkeypatch) -> Iterator[list[int]]:
     """How many times load schedules a program: each time it places a
     function's calls it makes the builder's ``_NoTrace``, which a swap that
-    keeps every call where it was does not."""
+    keeps every call where it was does not.
+
+    Loads take their contexts from a pool of their own, which
+    ``shared_context_stats`` does not count: one that the tests before
+    filled near its budget would retire inside the test, and a swap would
+    read its module again. Unless the run lowered the budget (which
+    ``swapped_by`` allows for), the test's loads keep to one context."""
+    if native.shared_context_budget()[0] >= DEFAULT_CONTEXT_MODULES:
+        monkeypatch.setenv("CUDAQ_PULSE_CONTEXT_MAX_MODULES", str(1 << 40))
+        monkeypatch.setenv("CUDAQ_PULSE_CONTEXT_MAX_WORDS", str(1 << 40))
     made = _Schedules([0])
 
     class Counted(_load._NoTrace):
@@ -511,20 +520,15 @@ def swapped_by(
     placement it writes the module out of, in a retired context: it then
     reads the module again or places the program as its first swap did
     (*first* times), and gives what a fresh load gives all the same."""
-    # The read the program's swaps share, if a swap made it: loads retire
-    # their own contexts (shared_context_stats counts the compiler's), and a
-    # swap whose read is in a retired one reads the module again.
-    state = getattr(record(program), "state", None)
-    held = None if state is None else state.held
     before = schedules[0]
     swapped = program.rebind_definitions(definitions)
     count = schedules[0] - before
     # A budget below the default retires contexts often enough that a read or
     # a placement made before this test may be in a retired one.
-    retired = (
-        native.shared_context_budget()[0] < DEFAULT_CONTEXT_MODULES
-        or native.shared_context_stats()[0] != getattr(schedules, "contexts", None)
-        or (held is not None and state.held is not held)
+    retired = native.shared_context_budget()[
+        0
+    ] < DEFAULT_CONTEXT_MODULES or native.shared_context_stats()[0] != getattr(
+        schedules, "contexts", None
     )
     if swapped is program:
         assert count == 0
