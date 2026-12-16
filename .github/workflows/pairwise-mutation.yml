@@ -38,6 +38,7 @@ jobs:
       - name: Collect, before and after
         env:
           PYTHONPATH: ${{ github.workspace }}/build/dev/python
+          GATE_TESTS: .github/pairwise-gate/tests.txt
         run: |
           mkdir -p gate
           git worktree add "$RUNNER_TEMP/main" origin/main

@@ -65,6 +65,10 @@ def counts(before: str, after: str, main: str, out: str) -> None:
     o.mkdir(parents=True, exist_ok=True)
     sb, sa, sm = set(b), set(a), set(m)
     removed = [n for n in b if n not in sa]
+    only = os.environ.get("GATE_TESTS")
+    if only:
+        wanted = {line.strip() for line in open(only) if line.strip()}
+        removed = [n for n in removed if _base(n) in wanted]
     converted = sorted({_base(n) for n in removed})
     kept = [n for n in a if _base(n) in set(converted)]
     (o / "removed.txt").write_text("\n".join(removed) + "\n")
@@ -121,9 +125,10 @@ def plan(out: str, shards: int) -> None:
         by_line = data.contexts_by_lineno(filename)
         lines = {}
         for line, contexts in by_line.items():
-            r = sorted(c for c in contexts if c in removed)
-            if r:
-                lines[line] = (sorted(c for c in contexts if c in kept), r)
+            for test in sorted({_base(c) for c in contexts if c in removed}):
+                r = sorted(c for c in contexts if c in removed and _base(c) == test)
+                k = sorted(c for c in contexts if c in kept and _base(c) == test)
+                lines.setdefault(line, []).append((test, k, r))
         if not lines:
             continue
         source, _ = pre(Path(real).read_text())
@@ -138,19 +143,20 @@ def plan(out: str, shards: int) -> None:
                 continue
             if focus is not None and f"{rel}:{mid.line_number}:{mid.index}" not in focus:
                 continue
-            k, r = lines[mid.line_number + 1]
-            mutants.append(
-                {
-                    "file": real,
-                    "module": rel,
-                    "line": mid.line,
-                    "index": mid.index,
-                    "line_number": mid.line_number,
-                    "kept": k,
-                    "removed": r,
-                }
-            )
-            per_module[rel] += 1
+            for test, k, r in lines[mid.line_number + 1]:
+                mutants.append(
+                    {
+                        "test": test,
+                        "file": real,
+                        "module": rel,
+                        "line": mid.line,
+                        "index": mid.index,
+                        "line_number": mid.line_number,
+                        "kept": k,
+                        "removed": r,
+                    }
+                )
+                per_module[rel] += 1
     for n, m in enumerate(mutants):
         m["id"] = n
     cost = sum(6 + sum(durations.get(t, 0.0) for t in m["kept"]) for m in mutants)
@@ -263,7 +269,7 @@ def merge(out: str) -> int:
     per = collections.defaultdict(collections.Counter)
     lost, not_run = [], 0
     for r in rows:
-        c = per[r["module"]]
+        c = per[r.get("test", r["module"])]
         c["mutants"] += 1
         killed_before = r["before"] in ("killed", "timeout")
         killed_after = r["after"] in ("killed", "timeout")
@@ -275,12 +281,12 @@ def merge(out: str) -> int:
         if killed_before and not killed_after:
             lost.append(r)
     lines = [
-        "| module | mutants | killed before | killed after | lost | not run |",
+        "| test or module | mutants | killed before | killed after | lost | not run |",
         "|---|---:|---:|---:|---:|---:|",
     ]
     total = collections.Counter()
     for module, c in sorted(per.items()):
-        lost_here = sum(1 for r in lost if r["module"] == module)
+        lost_here = sum(1 for r in lost if r.get("test", r["module"]) == module)
         total.update(c)
         total["lost"] += lost_here
         lines.append(
