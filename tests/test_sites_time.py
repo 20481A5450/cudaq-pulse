@@ -14,7 +14,10 @@ numbered, and its node read back as the move node the move op will give.
 
 from __future__ import annotations
 
+import json
 import math
+import subprocess
+import sys
 
 import cudaq_pulse as pulse
 import pytest
@@ -712,9 +715,26 @@ def test_segments_hold_no_more_as_the_rounds_grow():
     assert peak < 1_000_000
 
 
+# _held_while_reading in a process of its own. tracemalloc counts what
+# every thread holds, and on a free-threaded Python a process with other
+# threads (an xdist worker's, a pool a test left) frees what segments() let
+# go only later, so the peak there counts memory segments() no longer holds.
+_HELD = """
+import json, sys
+sys.path.insert(0, {root!r})
+from tests import test_sites_time as t
+print(json.dumps(t._held_while_reading({rounds})))
+"""
+
+
 @pytest.mark.level2
-def test_segments_of_a_million_rounds_hold_no_more():
-    peak, count = _held_while_reading(10**6)
+def test_segments_of_a_million_rounds_hold_no_more(pytestconfig):
+    script = _HELD.format(root=str(pytestconfig.rootpath), rounds=10**6)
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script], capture_output=True, text=True, timeout=600, check=False
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    peak, count = json.loads(done.stdout.splitlines()[-1])
     assert count == 4 * 10**6 + 1
     assert peak < 1_000_000
 
