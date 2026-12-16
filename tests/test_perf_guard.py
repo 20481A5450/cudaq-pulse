@@ -1904,14 +1904,19 @@ def test_phase_changes_beside_a_coupling_line_compile_in_linear_time(pumped):
 @pytest.mark.scaling
 def test_a_pump_tone_compiles_in_the_time_of_a_baseband_coupling_line():
     # The checks of a drive at a coupling line's tone find where its line
-    # and tone were acquired: walked back once for each value, 1,600 rounds
+    # and tone were acquired: walked back once for each value, the rounds
     # compile in about the time of the same rounds at baseband; walked back
-    # from each pulse, in twice it, and in four times the time for twice
-    # the rounds.
-    seconds = cpu_seconds_each(
-        {pumped: _coupled_rounds(pumped)(1600) for pumped in (False, True)}, run_s=0.25
-    )
-    assert seconds[True] < 1.3 * seconds[False], seconds
+    # from each pulse, in twice it at 1,600 rounds and three times it at
+    # 3,200, the walks growing with the square of the rounds. They are native
+    # code: the Python work is counted, the CPU time the best of several,
+    # the two programs taken in turn. At 1,600 rounds and under 1.3 times,
+    # a shared macOS runner once measured 1.39.
+    runs = {pumped: _coupled_rounds(pumped)(3200) for pumped in (False, True)}
+    work = {pumped: python_work(runs[pumped]) for pumped in runs}
+    for count in work[False]:
+        assert work[True][count] <= work[False][count] * 1.5, (count, work)
+    seconds = cpu_seconds_each(runs, run_s=0.25)
+    assert seconds[True] < 2 * seconds[False], seconds
 
 
 def _pumped_kept_loops(synced: bool, loops: int, inner: int = 0):
