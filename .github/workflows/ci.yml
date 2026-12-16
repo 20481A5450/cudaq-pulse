@@ -194,20 +194,19 @@ jobs:
           uv run --no-sync python benchmarks/compiler/controller_export.py --small
 
       # Scaling guards compare two sizes in one process, so a shared
-      # runner's speed cancels out: a regression fails the job. All of them
-      # run where their result can differ: one Linux x86-64 leg (3.12),
-      # macOS (another allocator and libc) and the free-threaded leg
-      # (test-free-threaded: its locking differs). The other legs run the
-      # ones whose code depends on the Python version: the bytecode decoder
-      # and the tracer, which read each version's own bytecode.
+      # runner's speed cancels out: a regression fails the job. Every guard
+      # traces kernels, and the tracer decodes each Python version's own
+      # bytecode (kernel/_bytecode_normalize.py), so all of them run once
+      # per version: on every Linux x86-64 leg, the free-threaded one
+      # (test-free-threaded) included, and on macOS (another allocator and
+      # libc). The Linux aarch64 legs run versions an x86-64 leg runs, on
+      # the same libc and allocator; no guard depends on the architecture
+      # (a guard that did would be marked to run there too).
       - name: Perf guard (scaling and memory)
-        env:
-          WHOLE: ${{ matrix.platform == 'macos-aarch64' || (matrix.platform == 'linux-x86_64' && matrix.python == '3.12') }}
-        run: |
-          only=
-          if [ "$WHOLE" != true ]; then only="decoded or traced or traces or tracing"; fi
-          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest \
-            tests/test_perf_guard.py --run-benchmarks -m scaling -q ${only:+-k "$only"}
+        if: matrix.platform != 'linux-aarch64'
+        run: >
+          PYTHONPATH=build/dev/python uv run --no-sync python -m pytest
+          tests/test_perf_guard.py --run-benchmarks -m scaling -q
 
       # Times against the checked-in baselines are noisy on shared runners;
       # a regression is reported as a warning on the run, not a failure.
@@ -275,7 +274,10 @@ jobs:
     if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && needs.changes.outputs.python == 'true' }}
     needs: changes
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    # The tree (about 12 min), a wait for the base measured beside it (at
+    # most 5 min, tools/perf-gate-fetch-base.sh) and, without it, the base
+    # measured here (about 13 min).
+    timeout-minutes: 40
     # actions: read, to take the base perf-gate-base measured.
     permissions:
       contents: read
@@ -345,7 +347,6 @@ jobs:
           PERF_BASELINE: ${{ inputs.perf_baseline }}
           BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
-          BASE_ARTIFACT: perf-gate-base-${{ github.run_attempt }}
         run: |
           base="$BEFORE"
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base="$(git rev-parse HEAD^1)"; fi
@@ -358,7 +359,7 @@ jobs:
           uv run --no-sync python tools/perf-gate.py \
             ${strict:+--strict} ${base:+--base-commit "$base"} \
             --base-measured perf-gate/base \
-            --fetch-base "sh tools/perf-gate-fetch-base.sh perf-gate/base $BASE_ARTIFACT" \
+            --fetch-base "sh tools/perf-gate-fetch-base.sh perf-gate/base perf-gate-base-" \
             --out perf-gate/perf_gate.json --dumps perf-gate/callgrind \
             --summary "$GITHUB_STEP_SUMMARY"
 
