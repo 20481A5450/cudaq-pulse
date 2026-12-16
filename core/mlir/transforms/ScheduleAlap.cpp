@@ -12768,13 +12768,33 @@ static bool carriesAnOutcome(mlir::scf::ForOp loop) {
   return false;
 }
 
+/// Whether the rounds of `loop` read an outcome: an op of its body reads a
+/// measurement, or the loop carries a value from a readout. Rounds that
+/// read none are peeled one at a time, as they are told, and a loop of
+/// them stays a loop, of one round too.
+static bool readsAnOutcome(mlir::scf::ForOp loop) {
+  return loop.getBody()
+             ->walk([](mlir::Operation *op) {
+               return llvm::any_of(op->getOperandTypes(),
+                                   [](mlir::Type type) {
+                                     return mlir::isa<pulse::MeasurementType>(
+                                         type);
+                                   })
+                          ? mlir::WalkResult::interrupt()
+                          : mlir::WalkResult::advance();
+             })
+             .wasInterrupted() ||
+         carriesAnOutcome(loop);
+}
+
 // ── Smallest form of the loops written ──────────────────────────────────
 //
 // Peeling writes rounds of a loop out before it until the rest repeat, and
 // a split can leave a loop of one round. Once the schedule is written, a
 // round written out just before a loop that repeats as the loop's rounds
-// do is taken back into the loop, and a loop of one round is written out:
-// the same ops start at the same times, in fewer ops.
+// do is taken back into the loop, and a loop of one round that reads an
+// outcome is written out: the same ops start at the same times, in fewer
+// ops.
 
 /// An op's properties without its start and periods, for comparing a
 /// round written out with the loop's body.
@@ -12964,7 +12984,8 @@ static void writeOutOneRound(mlir::scf::ForOp loop, size_t level) {
 
 /// The smallest form of the loops of `region` once its schedule is
 /// written: rounds written out before a loop that repeat as its rounds do
-/// are taken back into it, and a loop of one round is written out.
+/// are taken back into it, and a loop of one round that reads an outcome
+/// (readsAnOutcome) is written out.
 static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
   llvm::SmallVector<mlir::scf::ForOp, 8> loops;
   region.walk<mlir::WalkOrder::PreOrder>([&](mlir::Operation *op) {
@@ -12982,7 +13003,7 @@ static void smallestLoops(mlir::Region &region, mlir::Operation *root) {
     while (loop->getPrevNode() && takeRoundBack(loop, level)) {
     }
     if (pulse::constantTripCount(loop) == 1 &&
-        loop->getDiscardableAttrDictionary().empty() &&
+        loop->getDiscardableAttrDictionary().empty() && readsAnOutcome(loop) &&
         llvm::all_of(loop.getBody()->without_terminator(),
                      [&](mlir::Operation &op) {
                        return !pulse::startCycles(&op) ||
@@ -13464,11 +13485,13 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
       // A line of a loop whose ops still move apart once its first round is
-      // peeled off moves apart in every round: twice as many are peeled
-      // each time it does so again, and the rest written out where that is
-      // no more than as many.
+      // peeled off moves apart in every round: where the rounds read an
+      // outcome (readsAnOutcome), twice as many are peeled each time it
+      // does so again, and the rest written out where that is no more than
+      // as many.
       bool doubled = false;
-      if (problem.line) {
+      bool reads = readsAnOutcome(problem.loop);
+      if (problem.line && reads) {
         auto [it, fresh] =
             mismatchPeels.try_emplace(problem.loop, problem.line, 1);
         if (!fresh && it->second.first == problem.line) {
@@ -13483,7 +13506,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         if (problem.peelFront == 0)
           mismatchPeels.erase(problem.loop);
         doubled = problem.peelFront != 1;
-      } else if (problem.peelFront > 0) {
+      } else if (problem.peelFront > 0 && reads) {
         // A loop whose first rounds still differ once some are peeled off
         // settles later than they told: twice as many are peeled each time
         // it does so again. Rounds that wait on an outcome carried from a

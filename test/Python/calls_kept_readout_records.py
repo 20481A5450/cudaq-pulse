@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-# RUN: %python %s | FileCheck --strict-whitespace --dump-input-context=100000 %s
+# RUN: %python %s | FileCheck --strict-whitespace %s
 
 # Shots whose readouts are calls that return their measurements, written by
 # tests/test_calls_kept_records.py (imported from the source tree), under
@@ -44,14 +44,6 @@ def case(name, text):
     print(f"// CASE: {name}")
     print(text)
 
-
-# TEMPORARY diagnostic: the scheduled shot of rounds of gates first.
-for policy in ("asap", "rcp"):
-    kept, _ = write(SHOTS[0], 2)
-    module = native.MLIRPipeline().parse_to_module(kept)
-    module.schedule(policy)
-    print(f"// DIAG {policy}")
-    print(module.print().split("func.func @shot")[1])
 
 for build in SHOTS:
     for policy in POLICIES:
