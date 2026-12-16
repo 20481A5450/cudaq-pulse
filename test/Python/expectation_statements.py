@@ -162,7 +162,7 @@ starts = [x.split("start_cycles = ")[1].split(" ")[0] for x in statement_lines(t
 case("ordered_starts", "\n".join([*starts, "end"]))
 
 # CHECK-LABEL: // CASE: ordered_starts{{$}}
-# CHECK-NEXT:  {{^}}[[START:.*]]{{$}}
+# CHECK-NEXT:  {{^}}[[START:[^ ]+]]{{$}}
 # CHECK-NEXT:  {{^}}[[START]]{{$}}
 # CHECK-NEXT:  {{^}}end{{$}}
 
