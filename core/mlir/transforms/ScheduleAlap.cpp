@@ -596,14 +596,22 @@ static bool isLineType(mlir::Type type) {
 /// for every round. placeableBlocks asks each op.
 [[gnu::always_inline]] static inline bool
 readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
-  // A measurement is a result or a function's argument; one carried by a
-  // loop or handed to a block is read where it is given.
+  // A readout or an acquisition gives each measurement, or the function
+  // takes it; one a loop carries, a branch yields or a block hands on is
+  // read where it is given to them.
+  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op))
+    for (mlir::Value result : op->getResults())
+      if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
+          measurementRead(result))
+        return true;
+  if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
+    return false;
+  // A block's body may also take a measurement in its own arguments or
+  // from ops of another kind outside it.
   for (mlir::Value result : op->getResults())
     if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
         measurementRead(result))
       return true;
-  if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
-    return false;
   for (mlir::Value operand : op->getOperands()) {
     mlir::Type type = operand.getType();
     if (isTimedType(type) || mlir::isa<classical::LinkType>(type))
@@ -6892,8 +6900,10 @@ private:
     uint32_t index = 0;
     for (mlir::Operation &op : block.without_terminator()) {
       uint32_t at = index++;
-      // An op whose results all have a time of their own has no step.
-      if (llvm::all_of(op.getResultTypes(),
+      // An op that reads nothing, or whose results all have a time of
+      // their own, has no step.
+      if (op.getNumOperands() == 0 ||
+          llvm::all_of(op.getResultTypes(),
                        [](mlir::Type type) { return isTimedType(type); }))
         continue;
       OutcomeStep step;
@@ -7911,7 +7921,8 @@ private:
     // its probe set that (place), and its operands do not move it.
     if (mlir::isa<pulse::AcquireOp>(op)) [[unlikely]]
       return mlir::success();
-    if (readsOutcomes)
+    // An op of a block without a step has nothing to carry (forwardBlock).
+    if (readsOutcomes && (stepOp != op || stepNow))
       forwardOutcome(op);
     if (classical) {
       int64_t time = operandsReady(op);
