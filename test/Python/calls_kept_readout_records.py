@@ -45,6 +45,14 @@ def case(name, text):
     print(text)
 
 
+# TEMPORARY diagnostic: the scheduled shot of rounds of gates first.
+for policy in ("asap", "rcp"):
+    kept, _ = write(SHOTS[0], 2)
+    module = native.MLIRPipeline().parse_to_module(kept)
+    module.schedule(policy)
+    print(f"// DIAG {policy}")
+    print(module.print().split("func.func @shot")[1])
+
 for build in SHOTS:
     for policy in POLICIES:
         kept, _ = write(build, 2)
