@@ -231,16 +231,21 @@ def test_each_ci_job_runs_for_the_class_that_can_break_it():
 
 
 def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
-    """It is steps of the test job, so the summary waits for it with the
-    job: on the Linux x86-64, Python 3.12 leg, last, with the installed
-    component in an environment outside the checkout."""
+    """It is steps of the legs' jobs (the build job's, which the test job
+    runs too), so the summary waits for it with them: on the Linux x86-64,
+    Python 3.12 leg, with the checks, last, with the installed component in
+    an environment outside the checkout."""
     ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     assert "editor-types" not in _jobs("ci.yml")
-    test = re.split(r"\n\n  (?=[#A-Za-z])", ci[ci.index("\n  test:\n") + 1 :])[0]
+    test = re.split(r"\n\n  (?=[#A-Za-z])", ci[ci.index("\n  build:\n") + 1 :])[0]
+    assert "    steps: &leg-steps\n" in test
     steps = test.split("\n      - ")[1:]
     editor = [step for step in steps if step.startswith("name: Editor types, ")]
     assert len(editor) == 3 and editor == steps[-3:]
-    leg = "if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12' && matrix.shard == 0\n"
+    leg = (
+        "if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12'"
+        " && (env.PART == 'checks' || env.PART == 'all')\n"
+    )
     assert all(leg in step and "continue-on-error" not in step for step in editor)
     install, environment, check = editor
     assert "cmake --install build/dev --component CudaqPulse --prefix installed" in install
@@ -452,6 +457,17 @@ def test_a_gpu_only_run_and_a_baseline_run_are_held_to_their_own_plans():
     assert _summary(_results(_NATIVE_JOBS), native, PERF_BASELINE="true").returncode == 1
 
 
+def test_a_pull_request_is_held_to_one_job_per_leg():
+    # Its build jobs test the legs; the test jobs are skipped.
+    python = _answers("python")
+    tests = ("test", "test-macos", "test-free-threaded")
+    legs = _results(tuple(job for job in _PYTHON_JOBS if job not in tests))
+    assert _summary(legs, python, PULL_REQUEST="true").returncode == 0
+    assert _summary(legs, python, PULL_REQUEST="false").returncode == 1
+    assert _summary(_results(_PYTHON_JOBS), python, PULL_REQUEST="true").returncode == 1
+    assert _summary(_results(_PYTHON_JOBS), python, PULL_REQUEST="false").returncode == 0
+
+
 def _condition(text):
     """A job's ``if:`` as a Python expression of the run's context and the
     classifier's answers; only the forms the workflow uses are read."""
@@ -461,6 +477,7 @@ def _condition(text):
     for old, new in (
         ("!startsWith(github.ref, 'refs/heads/pull-request/')", "(not gpu_only)"),
         ("!inputs.perf_baseline", "(not perf_baseline)"),
+        ("github.event_name != 'pull_request'", "(not pull_request)"),
         ("&&", "and"),
     ):
         text = text.replace(old, new)
@@ -477,11 +494,15 @@ def test_the_plan_is_the_condition_of_each_job():
     conditions = {job: _condition(condition) for job, (_, condition) in jobs.items() if job in _ALL}
     assert set(conditions) == set(_ALL)
     plan = _ok().plan
-    for gpu_only, perf_baseline, widest in itertools.product(
-        (False, True), (False, True), ("none", "docs", "python", "native")
+    for gpu_only, perf_baseline, pull_request, widest in itertools.product(
+        (False, True), (False, True), (False, True), ("none", "docs", "python", "native")
     ):
         answers = {name: value == "true" for name, value in _answers(widest).items()}
-        context = {"gpu_only": gpu_only, "perf_baseline": perf_baseline}
+        context = {
+            "gpu_only": gpu_only,
+            "perf_baseline": perf_baseline,
+            "pull_request": pull_request,
+        }
         planned = plan(**answers, **context)
         assert set(planned) == set(_ALL)
         for job, condition in conditions.items():

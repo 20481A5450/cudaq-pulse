@@ -475,7 +475,7 @@ def _job(name):
 
 
 @pytest.mark.level0
-@pytest.mark.parametrize("job", ["test", "test-free-threaded"])
+@pytest.mark.parametrize("job", ["build", "build-free-threaded"])
 def test_each_test_job_runs_level_0_and_the_changed_files_on_a_pull_request(job):
     text = _job(job)
     options = re.search(r"PYTEST_ADDOPTS: >-\n((?:            .*\n)+)", text).group(1)
@@ -499,7 +499,7 @@ def test_each_test_job_runs_level_0_and_the_changed_files_on_a_pull_request(job)
 
 
 @pytest.mark.level0
-@pytest.mark.parametrize("job", ["test", "test-free-threaded"])
+@pytest.mark.parametrize("job", ["build", "build-free-threaded"])
 def test_the_paths_are_listed_as_the_changes_action_lists_them(job):
     """One comparison for the classes of a change and for its test files; the
     base reaches the shell quoted, through the environment."""
