@@ -20,11 +20,11 @@ from typing import TYPE_CHECKING, Any, overload
 
 from ._errors import UnsupportedError, _hide
 from .controller import (
-    _HOLDERS,
     _PLAYED,
     WaveformMemoryScope,
     _checks_pulse_lengths,
     _exclusive,
+    _holder,
     _lease,
     _native_clock,
     _peak_amplitude,
@@ -1257,7 +1257,7 @@ class Shared:
     """What ``parts`` of the controllers of one control system share, made
     once for all of them: the tree of the system's events with the loops
     each lies in; by controller, the pulses it plays (``owner`` gives the
-    controller of an event that is played, else ``None``); and the waits
+    controller of an event that is played or a probe, else ``None``); and the waits
     with a timeout, the same for every controller that cannot stop
     waiting."""
 
@@ -1272,7 +1272,11 @@ class Shared:
     ) -> None:
         self.tree, self.chains = _tree(events, repeats, periods)
         self.owner = owner
-        self.timed: dict[int, list[Any]] = _split(self.tree, owner)
+        # A probe is its controller's (``owner``) for the detectors its
+        # windows hold; the checks of drives and readouts leave it out.
+        self.timed: dict[int, list[Any]] = _split(
+            self.tree, lambda i: None if events[i]["kind"] == "probe" else owner(i)
+        )
         self._timeouts: list[Any] | None = None
 
     def timeouts(self, lowered: ScheduledKernel, events: Sequence[Mapping[str, Any]]) -> list[Any]:
@@ -1455,12 +1459,12 @@ def parts(
             free = previous["end_cycles"] + at + hold
             start = previous["start_cycles"] + at
             return _Text(
-                f"detector {detectors[event['qudit']]}: {_HOLDERS[event['kind']]} of qudit "
+                f"detector {detectors[event['qudit']]}: {_holder(event)} of qudit "
                 f"{event['qudit']} at ",
                 (event["start_cycles"] + de, key),
                 " starts before the detector is free at ",
                 (free, key) if there else free,
-                f" ({_HOLDERS[previous['kind']]} of qudit {previous['qudit']} at ",
+                f" ({_holder(previous)} of qudit {previous['qudit']} at ",
                 (start, key) if there else start,
                 ")",
             )
@@ -1477,7 +1481,12 @@ def parts(
             readouts = _keep(
                 tree,
                 lambda i: (
-                    i in read or (held_by[i] is not events[i] and events[i]["qudit"] in detectors)
+                    i in read
+                    or (
+                        held_by[i] is not events[i]
+                        and events[i]["qudit"] in detectors
+                        and (mine is None or mine(i))
+                    )
                 ),
             )
         for detector in sorted({detectors[events[i]["qudit"]] for i in _events_of(readouts)}):

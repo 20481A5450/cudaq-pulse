@@ -2,10 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Acquisition windows hold the detector of their qudit.
 
-The windows of a probe (``pulse.acquire``) hold the detector
-``Controller.detectors`` gives its qudit from the first window's start to
-the last one's end, plus ``detector_recovery_cycles``; the probe itself
-holds none. A window or readout that starts while another holds the same
+The windows of a probe (``pulse.acquire``) are one acquisition on the
+detector ``Controller.detectors`` gives its qudit: it is held from the
+first window's start to the last window's end, gaps included, and
+``detector_recovery_cycles`` follows the last window. The probe pulse
+itself holds nothing. A window or readout that starts while another holds the same
 detector is refused with both named, by the native check, by the walk of
 every iteration and by the walk of one copy of a rolled loop alike.
 ``ScheduledKernel.detail()`` names each window's detector, so a backend
@@ -22,7 +23,7 @@ from cudaq_pulse import Controller, ControlSystem, controller
 from cudaq_pulse.controller import ControllerLimitError, check
 from cudaq_pulse.quantum_systems import PhysicalQudit
 
-QUDITS = 2
+QUDITS = 3
 # Both qudits on detector 0, or each on its own.
 SHARED = Controller(detectors={0: 0, 1: 0}, detector_recovery_cycles=16)
 APART = Controller(detectors={0: 0, 1: 1}, detector_recovery_cycles=16)
@@ -34,8 +35,8 @@ def _target(system: ControlSystem | None = None) -> Any:
         for k in range(QUDITS)
     }
     if system is None:
-        return pulse.quantum_system(name="two", qudits=qudits)
-    return pulse.quantum_system(name="two", qudits=qudits, control_system=system)
+        return pulse.quantum_system(name="three", qudits=qudits)
+    return pulse.quantum_system(name="three", qudits=qudits, control_system=system)
 
 
 QPU = _target()
@@ -49,7 +50,7 @@ def _kernel(offset: int, *, rounds: int = 0, readout_first: bool = False) -> Any
     16 cycles, qudit 0 frees a shared detector 56 cycles in."""
 
     @pulse.kernel
-    def windows(q0, q1):
+    def windows(q0, q1, q2):
         r0, r1 = get_readout_line(q0), get_readout_line(q1)
         if readout_first:
             readout(r0, square(40, 0.05))
@@ -64,7 +65,7 @@ def _kernel(offset: int, *, rounds: int = 0, readout_first: bool = False) -> Any
         )
 
     @pulse.kernel
-    def rounds_of_windows(q0, q1):
+    def rounds_of_windows(q0, q1, q2):
         r0, r1 = get_readout_line(q0), get_readout_line(q1)
         for _ in range(rounds):
             first = probe(r0, square(100, 0.05))
@@ -209,3 +210,249 @@ def test_windows_in_a_loop_of_a_million_rounds_are_counted_without_playing_it(of
         period = 100
         assert found[0] == _message(0)
         assert found[999_999] == _message(999_999 * period)
+
+
+# ── Several windows of one probe ─────────────────────────────────────────────
+
+
+def _two_windows(second: int, other: int) -> Any:
+    """Qudit 0's probe with windows of 30 cycles 10 and *second* cycles in,
+    and qudit 1's window of 30 cycles *other* cycles into a probe beside it."""
+
+    @pulse.kernel
+    def several(q0, q1, q2):
+        r0, r1 = get_readout_line(q0), get_readout_line(q1)
+        first = probe(r0, square(100, 0.05))
+        acquire(first, 10, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+        acquire(
+            first, second, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0))
+        )
+        beside = probe(r1, square(100, 0.05))
+        acquire(
+            beside, other, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0))
+        )
+
+    return several
+
+
+@pytest.mark.level0
+def test_a_probes_windows_are_one_acquisition_held_across_their_gap(monkeypatch):
+    # Windows over 10 to 40 and 70 to 100: the detector is held from 10 to
+    # 100, then 16 cycles of recovery; a window in the gap is refused.
+    assert _agree(monkeypatch, _two_windows(70, 50), SHARED) == [
+        "detector 0: the acquisition window of qudit 1 at 50 starts before the detector is "
+        "free at 116 (the acquisition windows of qudit 0 at 10)"
+    ]
+    assert _agree(monkeypatch, _two_windows(70, 116), SHARED) == []
+
+
+def test_overlapping_windows_of_one_probe_do_not_hold_each_other_off(monkeypatch):
+    # Windows over 10 to 40 and 20 to 50: one acquisition, held to 50.
+    assert _agree(monkeypatch, _two_windows(20, 66), SHARED) == []
+    assert _agree(monkeypatch, _two_windows(20, 60), SHARED) == [
+        "detector 0: the acquisition window of qudit 1 at 60 starts before the detector is "
+        "free at 66 (the acquisition windows of qudit 0 at 10)"
+    ]
+
+
+# ── Branches and loops ───────────────────────────────────────────────────────
+
+
+@pulse.kernel
+def _window_in_an_arm(q0, q1, q2):
+    """A window of qudit 0 in one arm of an if on qudit 2's readout, a
+    readout of qudit 1 at the same time in the other."""
+    r0, r1, r2 = get_readout_line(q0), get_readout_line(q1), get_readout_line(q2)
+    if readout(r2, square(40, 0.05)):
+        held = probe(r0, square(100, 0.05))
+        acquire(held, 10, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+    else:
+        readout(r1, square(40, 0.05))
+
+
+def test_a_window_in_one_arm_is_not_held_against_a_readout_in_the_other(monkeypatch):
+    assert _agree(monkeypatch, _window_in_an_arm, SHARED) == []
+
+
+def _stated(offset: int) -> Any:
+    """Rounds of 150 cycles (``pulse.round_period``): qudit 0's window of
+    30 cycles 120 cycles in, past its probe, and qudit 1's window of 30
+    cycles *offset* cycles in."""
+
+    @pulse.kernel
+    def stated(q0, q1, q2):
+        r0, r1 = get_readout_line(q0), get_readout_line(q1)
+        for _ in range(4):
+            pulse.round_period(150)
+            late = probe(r0, square(100, 0.05))
+            acquire(
+                late, 120, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0))
+            )
+            early = probe(r1, square(100, 0.05))
+            acquire(
+                early,
+                offset,
+                (square(30, 1.0), square(30, 0.0)),
+                ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)),
+            )
+
+    return stated
+
+
+@pytest.mark.parametrize("offset", [10, 16])
+def test_a_window_is_held_into_the_next_round_of_a_loop_that_states_its_period(monkeypatch, offset):
+    # Qudit 0's window of round k frees the detector at 150 k + 166; qudit
+    # 1's window of round k + 1 starts at 150 (k + 1) + offset.
+    starts = sorted(
+        {
+            w.probe.start_cycles
+            for w in _lowered(_stated(offset)).detail().acquisitions
+            if w.probe.qudit == 1
+        }
+    )
+    assert [b - a for a, b in zip(starts, starts[1:], strict=False)] == [150, 150, 150]
+    expected = [
+        f"detector 0: the acquisition window of qudit 1 at {start + offset} starts before the "
+        f"detector is free at {start + 16} (the acquisition window of qudit 0 at "
+        f"{start - 30})"
+        for start in starts[1:]
+    ]
+    assert _agree(monkeypatch, _stated(offset), SHARED) == (expected if offset < 16 else [])
+
+
+# ── Windows whose place is not known ─────────────────────────────────────────
+
+PROBED = (
+    "!pulse.readout_line, !pulse.waveform, !pulse.tone\n"
+    "        -> !pulse.readout_line, !pulse.tone, !pulse.probe"
+)
+LINES = "!pulse.readout_line, !pulse.tone"
+LEVELS = "levels(%z, %z, %thr, %one, %z, %z)\n        : i64 -> !pulse.measurement"
+
+
+def _unknown_offset() -> str:
+    """Qudit 0's window at an offset made at run time from a value, so no
+    check knows it; qudit 1's window 50 cycles into a probe beside it."""
+    return f"""module attributes {{pulse.param_names = ["thr", "x"]}} {{
+  func.func @main(%thr: f64, %x: f64, %q0: !pulse.qudit, %q1: !pulse.qudit,
+      %q2: !pulse.qudit) {{
+    %r, %rt = pulse.get_readout_line %q0 : (!pulse.qudit) -> ({LINES})
+    %s, %st = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({LINES})
+    %n = arith.constant 100 : i64
+    %c30 = arith.constant 30 : i64
+    %c50 = arith.constant 50 : i64
+    %a = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %one = arith.constant 1.0 : f64
+    %off = arith.fptosi %x : f64 to i64
+    %w = pulse.square %n, %a, %z : i64, f64, f64 -> !pulse.waveform
+    %wt = pulse.square %c30, %one, %z : i64, f64, f64 -> !pulse.waveform
+    %r1, %rt1, %p = pulse.probe %r, %w, %rt : {PROBED}
+    %m = pulse.acquire %p, %off, %wt, {LEVELS}
+    %s1, %st1, %p1 = pulse.probe %s, %w, %st : {PROBED}
+    %m1 = pulse.acquire %p1, %c50, %wt, {LEVELS}
+    return
+  }}
+}}"""
+
+
+def test_a_window_at_an_unknown_offset_holds_the_detector_over_its_probe(monkeypatch):
+    def load(qpu: Any) -> Any:
+        return pulse.load(
+            _unknown_offset(),
+            entry="main",
+            qudits=list(qpu.qudits),
+            values={"thr": 0.002, "x": 20.0},
+            schedule="asap",
+        )
+
+    lowered = load(QPU)
+    assert lowered.detail().acquisitions[0].offset_cycles is None
+    refused = [
+        "detector 0: the acquisition window of qudit 1 at 50 starts before the detector is "
+        "free at 116 (the acquisition window of qudit 0 at 0)"
+    ]
+    assert _walked(monkeypatch, lowered, SHARED, True) == refused
+    assert _detector(check(lowered, SHARED)) == refused
+    assert _detector(controller._native_check(lowered, SHARED)) == refused
+    with pytest.raises(ControllerLimitError) as error:
+        load(_target(ControlSystem(controllers=[SHARED])))
+    assert _detector(error.value.violations) == refused
+
+
+@pytest.mark.parametrize(
+    ("offset", "held"), [(None, (0, 100)), (40, (0, 100)), (130, (0, 130)), (-20, (-20, 100))]
+)
+def test_a_window_of_unknown_length_holds_the_probe_and_its_offset(offset, held):
+    # No program the frontends make leaves a window's length unknown to the
+    # check; the rule is the native check's too (ControllerProgram.h).
+    probe_event = {
+        "kind": "probe",
+        "start_cycles": 1000,
+        "end_cycles": 1100,
+        "duration_cycles": 100,
+        "acquisitions": [{"offset_cycles": offset, "window_cycles": None}],
+    }
+    leased = controller._lease(probe_event)
+    assert leased is not None
+    assert (leased["start_cycles"], leased["end_cycles"]) == (1000 + held[0], 1000 + held[1])
+
+
+# ── Control systems ──────────────────────────────────────────────────────────
+
+
+def test_each_controller_holds_the_detectors_of_its_own_probes(monkeypatch):
+    # Qudit 0's line on controller 0, which states a detector for qudit 1
+    # too; qudit 1's on controller 1. Windows over 10 to 40 and 50 to 80
+    # would meet on one detector, but controller 0 records only qudit 0's.
+    first = Controller(
+        drive_lines=[0], readout_lines=[0], detectors={0: 0, 1: 0}, detector_recovery_cycles=16
+    )
+    second = Controller(
+        drive_lines=[1, 2], readout_lines=[1, 2], detectors={1: 7}, detector_recovery_cycles=16
+    )
+    program = _lowered(_kernel(50), _target(ControlSystem(controllers=[first, second])))
+    mine = [
+        [
+            (w.probe.qudit, w.window_start_cycles, w.detector)
+            for w in program.detail(controller=c).acquisitions
+        ]
+        for c in (0, 1)
+    ]
+    assert mine == [[(0, 10, 0)], [(1, 50, 7)]]
+
+
+def test_a_detector_follows_the_qudit_each_call_binds():
+    @pulse.kernel
+    def bound(q: pulse.Qudit):
+        line = get_readout_line(q)
+        held = probe(line, square(100, 0.05))
+        acquire(held, 10, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+
+    qpu = _target(ControlSystem(controllers=[Controller(detectors={0: 4, 1: 5})]))
+    compiled = pulse.compile(bound, quantum_system=qpu)
+    assert [
+        [(w.probe.qudit, w.detector) for w in compiled.lower(q).detail().acquisitions]
+        for q in qpu.qudits
+    ] == [[(0, 4)], [(1, 5)], [(2, None)]]
+
+
+def test_windows_of_qudits_each_call_binds_are_checked_per_call():
+    @pulse.kernel
+    def bound(a: pulse.Qudit, b: pulse.Qudit):
+        first, second = get_readout_line(a), get_readout_line(b)
+        held = probe(first, square(100, 0.05))
+        acquire(held, 10, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+        later = probe(second, square(100, 0.05))
+        acquire(later, 50, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+
+    qpu = _target(ControlSystem(controllers=[SHARED]))
+    compiled = pulse.compile(bound, quantum_system=qpu, schedule="asap")
+    with pytest.raises(ControllerLimitError) as error:
+        compiled.lower(qpu.qudits[0], qpu.qudits[1])
+    assert _detector(error.value.violations) == [
+        "detector 0: the acquisition window of qudit 1 at 50 starts before the detector is "
+        "free at 56 (the acquisition window of qudit 0 at 10)"
+    ]
+    # Qudit 2 has no detector.
+    assert compiled.lower(qpu.qudits[0], qpu.qudits[2]) is not None

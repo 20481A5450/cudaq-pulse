@@ -303,8 +303,10 @@ apart(const std::pair<int64_t, int64_t> *arms, const DetectorReadout &a,
 
 /// What holds a detector, as a violation names it.
 const char *whatHolds(const DetectorReadout &r) {
-  return r.window ? "the acquisition window of qudit "
-                  : "the readout of qudit ";
+  if (!r.windows)
+    return "the readout of qudit ";
+  return r.windows > 1 ? "the acquisition windows of qudit "
+                       : "the acquisition window of qudit ";
 }
 
 std::string violation(int64_t detector, const DetectorReadout &event,

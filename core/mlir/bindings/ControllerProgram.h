@@ -2760,20 +2760,36 @@ rootShape(const std::vector<ControllerWalk::WaveformNode> &nodes) {
 
 /// The cycles from the start of probe `r` to its first acquisition
 /// window's start and to its last one's end, which hold the detector of its
-/// qudit; none for a probe without windows. A window whose operands do not
-/// say where it lies is taken to start with the probe and end with it, as
-/// the scheduler takes it.
-inline std::optional<std::pair<int64_t, int64_t>>
-windowSpan(const ControllerRecord &r) {
-  std::optional<std::pair<int64_t, int64_t>> span;
+/// qudit, and the number of windows; none for a probe without windows. A
+/// probe's windows are one acquisition. A window whose offset is not known
+/// is taken to span the probe, and one whose offset is known but not its
+/// length to span the probe and its offset (controller._lease).
+struct WindowSpan {
+  int64_t from;
+  int64_t to;
+  uint32_t windows;
+};
+inline std::optional<WindowSpan> windowSpan(const ControllerRecord &r) {
+  std::optional<WindowSpan> span;
+  int64_t duration = *r.duration;
   for (mlir::Operation *user :
        mlir::cast<pulse::ProbeOp>(r.op).getProbe().getUsers())
     if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
-      int64_t from = acquire.getWindowStartCycles().value_or(0);
-      int64_t to = acquire.getWindowEndCycles().value_or(*r.duration);
-      span = span ? std::pair{std::min(span->first, from),
-                              std::max(span->second, to)}
-                  : std::pair{from, to};
+      std::optional<int64_t> offset = acquire.getWindowStartCycles();
+      std::optional<int64_t> end = acquire.getWindowEndCycles();
+      int64_t from = 0, to = duration;
+      if (offset && end) {
+        from = *offset;
+        to = *end;
+      } else if (offset) {
+        from = std::min<int64_t>(*offset, 0);
+        to = std::max(*offset, duration);
+      }
+      if (!span)
+        span = WindowSpan{from, to, 0};
+      span->from = std::min(span->from, from);
+      span->to = std::max(span->to, to);
+      ++span->windows;
     }
   return span;
 }
@@ -2801,7 +2817,7 @@ heldDetectors(const std::vector<ControllerRecord> &records,
     if (detector == limits.detectors.end())
       continue;
     // A timed probe holds the detector over its windows, if it has any.
-    std::optional<std::pair<int64_t, int64_t>> span;
+    std::optional<WindowSpan> span;
     if (!readout && !(span = windowSpan(r)))
       continue;
     anySampled |= !r.samples.empty();
@@ -2809,9 +2825,9 @@ heldDetectors(const std::vector<ControllerRecord> &records,
     seen.index = i;
     seen.qudit = r.qudit;
     seen.detector = detector->second;
-    seen.window = span.has_value();
-    seen.start = span ? *r.start + span->first : *r.start;
-    seen.stop = span ? *r.start + span->second : *r.stop();
+    seen.windows = span ? span->windows : 0;
+    seen.start = span ? *r.start + span->from : *r.start;
+    seen.stop = span ? *r.start + span->to : *r.stop();
     seen.weight = r.weight;
     seen.depth = static_cast<uint32_t>(r.iteration.size());
     seen.arms = static_cast<uint32_t>(arms.size());
@@ -2830,7 +2846,7 @@ heldDetectors(const std::vector<ControllerRecord> &records,
     // loop's period is told from two of them.
     if (seen.timed && r.duration && isKind(r.kind, "probe")) [[unlikely]]
       if (auto span = windowSpan(r))
-        seen.start += span->first;
+        seen.start += span->from;
     seen.weight = r.weight;
     seen.samples = &r.samples;
     return seen;

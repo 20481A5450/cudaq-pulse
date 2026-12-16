@@ -46,15 +46,20 @@ in the walk, which a condition's ``readouts`` name; an acquisition's
 ``index`` is the kernel's number of its measurement, as
 ``SimulationResult.measurements`` names it (its ``readout``), and with its
 probe's ``iteration`` it names one outcome. A probe's acquisitions are listed
-by ``index``. An acquisition's ``detector`` is the detector of the
-controller that records it (``Controller.detectors`` of the probe's qudit),
-or ``None`` when the controller states none for that qudit; the windows of
-one probe hold it from the first one's start to the last one's end, plus
-``detector_recovery_cycles``, and the controller check refuses a readout or
-window that starts while another holds the same detector. A branch on a
-window names its probe's event in its condition's ``readouts``, and the window in ``measurements``: in a program
+by ``index``. A branch on a window names its probe's event in its
+condition's ``readouts``, and the window in ``measurements``: in a program
 that holds a probe, each condition lists the kernel's numbers of the
-measurements it reads, which are the ``index`` of each window. Records are per occurrence, as format ``/1`` lists events.
+measurements it reads, which are the ``index`` of each window. Records are
+per occurrence, as format ``/1`` lists events.
+
+An acquisition's ``detector`` is the detector of the controller that records
+it (``Controller.detectors`` of the probe's qudit, the one a call binds in a
+program whose qudits are bound per call), or ``None`` when the controller
+states none for that qudit. The windows of one probe are one acquisition on that detector: it is
+held from the first window's start to the last window's end, gaps between
+windows included, and ``detector_recovery_cycles`` follows the last window.
+The controller check refuses a readout or acquisition that starts while
+another holds the same detector.
 
 .. code-block:: python
 

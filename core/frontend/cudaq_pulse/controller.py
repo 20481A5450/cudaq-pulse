@@ -2978,29 +2978,43 @@ def _exclusive(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
 
 _STARTED = operator.itemgetter("start_cycles", "index")
 
-# What holds a detector, by event kind, as a violation names it.
-_HOLDERS = {"readout": "the readout", "probe": "the acquisition window"}
+
+def _holder(event: Mapping[str, Any]) -> str:
+    """What holds a detector in *event*, as a violation names it: a readout,
+    or the acquisition windows of a probe, which are one acquisition."""
+    if event["kind"] != "probe":
+        return "the readout"
+    if len(event["acquisitions"]) > 1:
+        return "the acquisition windows"
+    return "the acquisition window"
 
 
 def _lease(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """Timed probe *event* with the cycles its acquisition windows hold its
-    qudit's detector as its start and end: from the first window's start
-    to the last one's end (a window whose offset or length is not known
-    taken to start with the probe and end with it, as the scheduler takes
-    it). ``None`` for a probe without windows, which holds no detector, or
-    one that is not timed."""
+    qudit's detector as its start and end. The windows of a probe are one
+    acquisition: they hold the detector from the first one's start to the
+    last one's end, and the recovery follows the last. A window whose offset
+    is not known is taken to span the probe, and one whose offset is known
+    but not its length to span the probe and its offset. ``None`` for a
+    probe without windows, which holds no detector, or one that is not
+    timed (another controller's)."""
     windows = event.get("acquisitions")
     start = event["start_cycles"]
     if not windows or start is None or event["end_cycles"] is None:
         return None
     duration = event["duration_cycles"]
-    first = min(w["offset_cycles"] or 0 for w in windows)
-    last = max(
-        duration
-        if w["offset_cycles"] is None or w["window_cycles"] is None
-        else w["offset_cycles"] + w["window_cycles"]
-        for w in windows
-    )
+    first = last = None
+    for w in windows:
+        offset, length = w["offset_cycles"], w["window_cycles"]
+        if offset is None:
+            lo, hi = 0, duration
+        elif length is None:
+            lo, hi = min(offset, 0), max(offset, duration)
+        else:
+            lo, hi = offset, offset + length
+        first = lo if first is None else min(first, lo)
+        last = hi if last is None else max(last, hi)
+    assert first is not None and last is not None
     return {**event, "start_cycles": start + first, "end_cycles": start + last}
 
 
@@ -3026,13 +3040,13 @@ def _pairs(
 def _busy(
     events: Sequence[Mapping[str, Any]], hold: int
 ) -> list[tuple[Mapping[str, Any], Mapping[str, Any], int]]:
-    """Each readout of *events*, those of one detector, that starts while
-    an earlier one holds the detector on a path they share, with that one
-    and when it frees the detector: its end plus *hold*. Readouts of
-    different lines overlap in time, so a readout is held against every
-    earlier one that is not in another arm of a branch it is in, and is
-    listed with the one that frees the detector last (of several, the
-    first started)."""
+    """Each readout or acquisition of *events* (``_lease``), those of one
+    detector, that starts while an earlier one holds the detector on a path
+    they share, with that one and when it frees the detector: its end plus
+    *hold*. Readouts and acquisitions of different lines overlap in time,
+    so one is held against every earlier one that is not in another arm of
+    a branch it is in, and is listed with the one that frees the detector
+    last (of several, the first started)."""
     from bisect import bisect_left, insort
 
     found = []
@@ -3213,14 +3227,14 @@ def _violations(
                 *filter(None, (_lease(e) for e in events if e["kind"] == "probe")),
             ]
         for event in held_by:
-            if event["kind"] in _HOLDERS and event["qudit"] in limits.detectors:
+            if event["kind"] in ("readout", "probe") and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)
         for detector, items in sorted(by_acquirer.items()):
             for previous, event, free in _busy(items, limits.detector_recovery_cycles):
                 found.append(
-                    f"detector {detector}: {_HOLDERS[event['kind']]} of qudit {event['qudit']} "
+                    f"detector {detector}: {_holder(event)} of qudit {event['qudit']} "
                     f"at {event['start_cycles']} starts before the detector is free at {free} "
-                    f"({_HOLDERS[previous['kind']]} of qudit {previous['qudit']} at "
+                    f"({_holder(previous)} of qudit {previous['qudit']} at "
                     f"{previous['start_cycles']})"
                 )
     if limits.update_buses:
