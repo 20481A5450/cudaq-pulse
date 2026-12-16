@@ -138,7 +138,7 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
    .. grid-item-card:: ``35_compose_control_hardware.py``
 
-      Control hardware composed from parts with ``pulse.hw``: a four-core AWG declared once as a component, a readout unit, and a tile whose two outputs share one tone bank and one memory; lines, wires and a measured latency; the control system they derive, where each number comes from, and an active reset across instruments compiled against it; the guide :doc:`user_guide/hardware_composition` explains each part
+      Control hardware composed from parts with ``pulse.electronics``: a four-core AWG declared once as a component, a readout unit, and a tile whose two outputs share one tone bank and one memory; drive lines, readout probe and return lines, wires and a measured latency; the control system they derive, where each number comes from, and an active reset across instruments compiled against it; the guide :doc:`user_guide/hardware_composition` explains each part
 
       Source: :example:`35_compose_control_hardware.py <35_compose_control_hardware.py>`
 

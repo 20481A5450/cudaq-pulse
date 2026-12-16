@@ -518,22 +518,40 @@ PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=3)  # type: ignore[arg-type]
 pulse.quantum_system("transmon_lattice:3", tunings={0: flux})  # type: ignore[call-arg]
 
 
-# Control hardware composed from parts (pulse.hw).
-class TypedCore(pulse.hw.Component):
-    sequencer = pulse.hw.Sequencer(0.3, reference=pulse.hw.Reference(0.1))
-    tones = pulse.hw.Tones(4)
-    out = pulse.hw.Output(
-        sequencer, (pulse.hw.DAC(2.4, grid_samples=16),), tones, pulse.hw.Memory(64)
+# Control hardware composed from parts (pulse.electronics).
+class TypedCore(pulse.electronics.Component):
+    sequencer = pulse.electronics.Sequencer(0.3, reference=pulse.electronics.Reference(0.1))
+    tones = pulse.electronics.Tones(4)
+    out = pulse.electronics.Output(
+        sequencer,
+        (pulse.electronics.DAC(2.4, grid_samples=16),),
+        tones,
+        pulse.electronics.Memory(64),
     )
 
 
-typed_core = TypedCore(tones=pulse.hw.Tones(8))
-assert_type(typed_core.tones[1], pulse.hw.Port)
-assert_type(pulse.hw.replace(typed_core, lambda c: c.tones, pulse.hw.Tones(16)), TypedCore)
-typed_line = pulse.hw.Line(typed_core.out, pulse.hw.Cable(20.0, loss_db=2), pulse.hw.Qudit(0).drive)
+typed_core = TypedCore(tones=pulse.electronics.Tones(8))
+assert_type(typed_core.tones[1], pulse.electronics.Port)
+assert_type(
+    pulse.electronics.replace(typed_core, lambda c: c.tones, pulse.electronics.Tones(16)), TypedCore
+)
+typed_line = pulse.electronics.Line(
+    typed_core.out,
+    pulse.electronics.Cable(20.0, loss_db=2),
+    pulse.electronics.QuantumElement(0).drive,
+)
 assert_type(typed_line.delay_ns, float)
-typed_hw = pulse.hw.System(parts={"core": typed_core}, lines=[typed_line])
-assert_type(typed_hw.control_system, pulse.ControlSystem)
-assert_type(typed_hw.explain(), str)
-pulse.hw.Tones("4")  # type: ignore[arg-type]
-pulse.hw.Line(typed_core.out, typed_core.tones, pulse.hw.Qudit(0).drive)  # type: ignore[arg-type]
+assert_type(typed_line.element, int)
+typed_fine = pulse.electronics.Output(
+    TypedCore.sequencer,
+    (pulse.electronics.DAC(2.4),),
+    TypedCore.tones,
+    pulse.electronics.Memory(64),
+    pulse.electronics.FineDelay(0.5, 4.0),
+)
+assert_type(typed_fine.fine_delay, pulse.electronics.FineDelay | None)
+typed_electronics = pulse.electronics.System(parts={"core": typed_core}, lines=[typed_line])
+assert_type(typed_electronics.control_system, pulse.ControlSystem)
+assert_type(typed_electronics.explain(), str)
+pulse.electronics.Tones("4")  # type: ignore[arg-type]
+pulse.electronics.Line(typed_core.out, typed_core.tones, pulse.electronics.QuantumElement(0).drive)  # type: ignore[arg-type]

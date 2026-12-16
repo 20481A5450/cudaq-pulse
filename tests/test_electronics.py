@@ -1,0 +1,806 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""pulse.electronics: control hardware composed from parts, and the control system it derives."""
+
+import math
+import subprocess
+import sys
+
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse.controller import DriveLine, ReadoutLine
+from cudaq_pulse.electronics import (
+    ADC,
+    DAC,
+    Amplifier,
+    Attenuator,
+    Cable,
+    Component,
+    DigitalLink,
+    Discriminator,
+    FineDelay,
+    Input,
+    Line,
+    Memory,
+    Output,
+    Port,
+    QuantumElement,
+    Reference,
+    Sequencer,
+    Stage,
+    System,
+    Tones,
+    Wire,
+    replace,
+)
+from cudaq_pulse.quantum_systems import PhysicalQudit
+
+LAB_CLOCK = Reference(0.1)
+
+
+class AWGCore(Component):
+    sequencer = Sequencer(0.3, reference=LAB_CLOCK)
+    tones = Tones(4)
+    memory = Memory(64_000_000)
+    i = DAC(2.4, grid_samples=16, min_samples=32)
+    q = DAC(2.4, grid_samples=16, min_samples=32)
+    out = Output(sequencer, (i, q), tones, memory)
+
+
+class FourCoreAWG(Component):
+    cores = [AWGCore(), AWGCore(), AWGCore(), AWGCore()]
+
+
+class ReadoutUnit(Component):
+    sequencer = Sequencer(0.5, reference=LAB_CLOCK, issue_cycles=4)
+    tones = Tones(8)
+    probe = Output(sequencer, (DAC(2.0),), tones, Memory(1 << 20))
+    discriminator = Discriminator(140.0)
+    read = Input(sequencer, ADC(2.0, pipeline_ns=60.0), discriminator, tones)
+
+
+class Tile(Component):
+    sequencer = Sequencer(0.6, reference=LAB_CLOCK)
+    tones = Tones(4)
+    memory = Memory(1 << 20)
+    a = Output(sequencer, (DAC(2.4, grid_samples=8, min_samples=16),), tones, memory)
+    b = Output(sequencer, (DAC(2.4, grid_samples=8, min_samples=16),), tones, memory)
+
+
+def _system(measured_ns=330.0):
+    awg, qa, tile = FourCoreAWG(), ReadoutUnit(), Tile()
+    q = [QuantumElement(k) for k in range(3)]
+    dio = Wire(qa.read, awg.cores[0].sequencer, via=DigitalLink(100.0))
+    serdes = Wire(qa.discriminator, tile.sequencer, via=DigitalLink(30.0))
+    system = System(
+        parts={"lab_clock": LAB_CLOCK, "awg": awg, "qa": qa, "tile": tile},
+        lines=[
+            Line(awg.cores[0].out, Attenuator(20), Cable(20.0, loss_db=3), q[0].drive),
+            Line(tile.a, Cable(10.0), q[1].drive),
+            Line(tile.b, Cable(10.0), q[2].drive),
+            *[Line(qa.probe, Cable(16.0), q[k].readout) for k in range(3)],
+            *[Line(q[k].readout, Cable(16.0), Amplifier(40), qa.read) for k in range(3)],
+        ],
+        wires=[dio, serdes],
+        measured={} if measured_ns is None else {dio: measured_ns},
+    )
+    return system, dio, serdes
+
+
+# ---- ownership, swaps, the selector, sharing -----------------------------------
+
+
+def test_each_instance_owns_a_copy_and_keeps_the_sharing_inside():
+    a, b = AWGCore(), AWGCore()
+    assert a.tones is not b.tones and a.sequencer is not b.sequencer
+    assert a.out.tones is a.tones and a.out.sequencer is a.sequencer
+    assert a.out.dacs == (a.i, a.q)
+    # A part only referred to stays the same object.
+    assert a.sequencer.reference is b.sequencer.reference is LAB_CLOCK
+    # The class's own parts are a template, never used by an instance.
+    assert a.tones is not AWGCore.tones
+
+
+def test_parts_made_inside_a_declared_part_are_owned_too():
+    one, two = Tile(), Tile()
+    assert one.a.dacs[0] is not two.a.dacs[0]
+    assert one.a.tones is one.b.tones and one.a.memory is one.b.memory
+    first, second = ReadoutUnit(), ReadoutUnit()
+    assert first.read.adc is not second.read.adc
+
+
+def test_nested_components_are_copied_whole():
+    one, two = FourCoreAWG(), FourCoreAWG()
+    assert one.cores[0] is not two.cores[0]
+    assert one.cores[0].tones is not one.cores[1].tones
+    assert one.cores[3].out.tones is one.cores[3].tones
+
+
+def test_a_swap_replaces_the_part_everywhere_it_was_used():
+    bank = Tones(16)
+    core = AWGCore(tones=bank)
+    assert core.tones is bank and core.out.tones is bank
+    assert AWGCore().tones.count == 4
+
+
+def test_a_swap_names_a_declared_part_of_the_same_type():
+    with pytest.raises(pulse.InvalidValueError, match="AWGCore has no part 'nco'; its parts are"):
+        AWGCore(nco=Tones(2))
+    with pytest.raises(pulse.InvalidTypeError, match="AWGCore.tones is a Tones; a swap must"):
+        AWGCore(tones=Memory(8))
+
+
+def test_a_component_is_read_only():
+    core = AWGCore()
+    with pytest.raises(AttributeError, match="read-only"):
+        core.tones = Tones(8)  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        core.sequencer.clock_ghz = 1.0  # type: ignore[misc]
+
+
+def test_the_selector_replaces_a_deep_part_in_a_copy():
+    awg = FourCoreAWG()
+    bigger = replace(awg, lambda h: h.cores[2].tones, Tones(16))
+    assert bigger.cores[2].tones.count == 16 and bigger.cores[2].out.tones is bigger.cores[2].tones
+    assert awg.cores[2].tones.count == 4
+    assert bigger.cores[0] is not awg.cores[0] and bigger.cores[0].tones.count == 4
+    assert bigger.cores[0].sequencer.reference is LAB_CLOCK
+
+
+def test_a_selector_that_returns_a_list_replaces_each_part():
+    awg = FourCoreAWG()
+    each = replace(awg, lambda h: [c.tones for c in h.cores[:2]], Tones(8))
+    assert [c.tones.count for c in each.cores] == [8, 8, 4, 4]
+    assert each.cores[0].tones is not each.cores[1].tones
+    bank = Tones(8)
+    shared = replace(awg, lambda h: [c.tones for c in h.cores[:2]], [bank, bank])
+    assert shared.cores[0].tones is shared.cores[1].tones is bank
+    assert shared.cores[1].out.tones is bank
+
+
+def test_the_selector_must_pick_a_part_the_object_owns():
+    awg = FourCoreAWG()
+    with pytest.raises(pulse.InvalidValueError, match="not a part FourCoreAWG owns"):
+        replace(awg, lambda h: Tones(3), Tones(8))
+    with pytest.raises(pulse.InvalidValueError, match="picked 2 parts and 1 replacements"):
+        replace(awg, lambda h: [h.cores[0].tones, h.cores[1].tones], [Tones(8)])
+
+
+def test_sharing_and_wires_are_in_one_graph_listing():
+    system, _, _ = _system()
+    text = system.graph()
+    assert "  tile.tones: tile.a, tile.b" in text
+    assert "  tile.memory: tile.a, tile.b" in text
+    assert "  qa.read -> awg.cores[0].sequencer via link 100 ns" in text
+    assert "  qa.discriminator -> tile.sequencer via link 30 ns" in text
+    assert "  awg.cores[0].out -> element 0 drive via Attenuator 0, Cable 20: 20 ns, -23 dB" in text
+    assert "  qa.probe -> element 1 readout via Cable 16: 16 ns, +0 dB" in text
+    assert "  element 2 readout -> qa.read via Cable 16, Amplifier 0: 16 ns, +40 dB" in text
+
+
+def test_a_wire_declared_inside_a_component_is_found():
+    class Instrument(Component):
+        sequencer = Sequencer(0.5)
+        discriminator = Discriminator(40.0)
+        tones = Tones(2)
+        read = Input(sequencer, ADC(2.0), discriminator, tones)
+        out = Output(sequencer, (DAC(2.0),), tones, Memory(1024))
+        probe = Output(sequencer, (DAC(2.0),), tones, Memory(1024))
+        loop = Wire(read, sequencer)
+
+    unit = Instrument()
+    assert unit.loop.source is unit.read and unit.loop.target is unit.sequencer
+    system = System(
+        parts={"unit": unit},
+        lines=[
+            Line(unit.out, QuantumElement(0).drive),
+            Line(unit.probe, QuantumElement(0).readout),
+            Line(QuantumElement(0).readout, unit.read),
+        ],
+    )
+    assert system.wires == (unit.loop,)
+    assert system.control_system.controllers[0].feedback_latency_cycles == 20
+
+
+# ---- ports and lines -----------------------------------------------------------
+
+
+def test_a_bank_is_indexed_by_tone_with_bounds():
+    bank = Tones(4)
+    assert bank[2] == Port(bank, "tone", 2)
+    assert len(bank) == 4 and list(bank)[3] == bank[3]
+    with pytest.raises(pulse.IndexOutOfRangeError, match=r"tones\[4\] is out of range: .* 4 tones"):
+        bank[4]
+    with pytest.raises(IndexError):
+        bank[-1]
+
+
+def test_element_ports_compare_by_index():
+    assert QuantumElement(3).drive == QuantumElement(3).drive
+    assert QuantumElement(3).drive != QuantumElement(3).readout
+    assert repr(QuantumElement(3).readout) == "QuantumElement(3).readout"
+
+
+def test_a_line_takes_its_kind_and_delay_from_its_ends_and_stages():
+    core, qa = AWGCore(), ReadoutUnit()
+    drive = Line(core.out, Attenuator(20), Cable(14.2, loss_db=3), QuantumElement(0).drive)
+    assert (drive.kind, drive.element, drive.hardware) == ("drive", 0, core.out)
+    assert drive.delay_ns == pytest.approx(14.2) and drive.gain_db == pytest.approx(-23)
+    read = Line(
+        QuantumElement(1).readout,
+        Stage(delay_ns=2.0, band_hz=(4e9, 8e9)),
+        Amplifier(30, 1.5),
+        qa.read,
+    )
+    assert (read.kind, read.element, read.delay_ns) == ("return", 1, 3.5)
+    probe = Line(qa.probe, Cable(9.0), QuantumElement(1).readout)
+    assert (probe.kind, probe.element, probe.hardware) == ("probe", 1, qa.probe)
+
+
+def test_a_line_must_end_on_the_right_port():
+    core, qa = AWGCore(), ReadoutUnit()
+    with pytest.raises(pulse.InvalidTypeError, match="from an Output to an element's port"):
+        Line(qa.read, QuantumElement(0).drive)
+    with pytest.raises(
+        pulse.InvalidValueError, match="a Line into an Input starts from an element's readout port"
+    ):
+        Line(QuantumElement(0).drive, qa.read)
+    with pytest.raises(pulse.InvalidTypeError, match="stage 0 of a Line must be a Stage"):
+        Line(core.out, core.tones, QuantumElement(0).drive)  # type: ignore[arg-type]
+
+
+def test_part_values_are_checked_where_they_are_made():
+    with pytest.raises(pulse.InvalidValueError, match="Sequencer.clock_ghz must be positive"):
+        Sequencer(0.0)
+    with pytest.raises(pulse.InvalidValueError, match="Tones.count must be at least 1"):
+        Tones(0)
+    with pytest.raises(pulse.InvalidTypeError, match="Output.tones must be a Tones"):
+        Output(Sequencer(1.0), (DAC(1.0),), Memory(4), Memory(4))  # type: ignore[arg-type]
+
+
+# ---- clock rules ---------------------------------------------------------------
+
+
+def test_a_sequencer_clock_must_be_a_whole_multiple_of_its_reference():
+    core = AWGCore(sequencer=Sequencer(0.35, reference=LAB_CLOCK))
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"core\.sequencer: its 0\.35 GHz clock is not a whole multiple of its 0\.1 GHz "
+        r"reference lab_clock",
+    ):
+        System(
+            parts={"lab_clock": LAB_CLOCK, "core": core},
+            lines=[Line(core.out, QuantumElement(0).drive)],
+        )
+
+
+def test_a_timestep_is_the_fewest_whole_cycles_that_are_whole_sample_grids():
+    # A 12-sample grid at 8 samples per cycle is 3 cycles (two grids).
+    core = AWGCore(i=DAC(2.4, grid_samples=12), q=DAC(2.4, grid_samples=12))
+    system = System(parts={"core": core}, lines=[Line(core.out, QuantumElement(0).drive)])
+    assert system.control_system.controllers[0].cycles_per_timestep == 3
+    assert "12-sample grid of core.i at 8 samples per cycle = 3" in system.explain()
+    # 2.4 GS/s on a 1 GHz sequencer, as a Controller takes it: 5 cycles are
+    # 12 samples.
+    out = Output(Sequencer(1.0), (DAC(2.4),), Tones(1), Memory(64))
+    (made,) = System(
+        parts={"out": out}, lines=[Line(out, QuantumElement(0).drive)]
+    ).control_system.controllers
+    assert (made.sample_rate_ghz, made.cycles_per_timestep) == (2.4, 5)
+    with pytest.raises(
+        pulse.InvalidValueError, match=r"its 2\.4000001 GHz rate has no whole-sample"
+    ):
+        odd = Output(Sequencer(1.0), (DAC(2.4000001),), Tones(1), Memory(64))
+        System(parts={"odd": odd}, lines=[Line(odd, QuantumElement(0).drive)])
+
+
+def test_the_lines_of_one_sequencer_sample_at_one_rate():
+    core = AWGCore(q=DAC(1.2, grid_samples=8))
+    with pytest.raises(
+        pulse.InvalidValueError, match=r"core\.i runs at 2\.4 GHz and core\.q at 1\.2"
+    ):
+        System(parts={"core": core}, lines=[Line(core.out, QuantumElement(0).drive)])
+
+
+# ---- what a system checks ------------------------------------------------------
+
+
+def test_a_line_from_hardware_outside_the_parts_is_refused():
+    core = AWGCore()
+    with pytest.raises(
+        pulse.InvalidValueError, match="the Output of the drive line of element 0 is not"
+    ):
+        System(parts={}, lines=[Line(core.out, QuantumElement(0).drive)])
+
+
+def test_an_element_has_one_line_of_each_kind():
+    core = AWGCore()
+    with pytest.raises(pulse.InvalidValueError, match="element 0 has two drive lines"):
+        System(
+            parts={"core": core},
+            lines=[
+                Line(core.out, QuantumElement(0).drive),
+                Line(core.out, QuantumElement(0).drive),
+            ],
+        )
+
+
+def test_one_output_to_several_elements_is_one_shared_line_of_one_delay():
+    core = AWGCore()
+    system = System(
+        parts={"core": core},
+        lines=[
+            Line(core.out, Cable(20.0), QuantumElement(0).drive),
+            Line(core.out, Cable(20.0), QuantumElement(1).drive),
+        ],
+    )
+    (line,) = system.control_system.controllers[0].drive_lines
+    assert line == DriveLine([0, 1], delay_ns=20.0, max_concurrent_tones=2)
+    with pytest.raises(
+        pulse.InvalidValueError, match=r"over drive lines of different delays \(20 ns, 10 ns\)"
+    ):
+        System(
+            parts={"core": core},
+            lines=[
+                Line(core.out, Cable(20.0), QuantumElement(0).drive),
+                Line(core.out, Cable(10.0), QuantumElement(1).drive),
+            ],
+        )
+
+
+# ---- measured values -----------------------------------------------------------
+
+
+def test_a_measured_latency_below_the_derived_bound_is_an_error_naming_the_wire():
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"wire qa\.read -> awg\.cores\[0\]\.sequencer via link 100 ns: measured 250 ns, "
+        r"below the 316 ns its parts take \(return line 16 \+ ADC 60 \+ discriminator 140 \+ "
+        r"link 100\)",
+    ):
+        _system(measured_ns=250.0)
+
+
+def test_a_measured_latency_above_the_bound_is_used_and_the_gap_reported():
+    system, dio, _ = _system(measured_ns=330.0)
+    assert "measured 330 ns, 14 ns above the 316 ns derived" in system.explain()
+    qa = system.control_system.controllers[1]
+    # 330 ns at 0.5 GHz is 165 cycles, 108 of them the feedback latency
+    # (216 ns: the return line, the ADC and the discriminator).
+    assert qa.feedback_latency_cycles == 108
+    assert qa.peer_latency_cycles == {0: 57, 2: 15}
+    # Re-measured: the same system derived again.
+    later = system.with_measured({dio: 340.0})
+    assert later.control_system.controllers[1].peer_latency_cycles == {0: 62, 2: 15}
+    assert system.measured == {dio: 330.0}
+
+
+def test_measured_names_a_wire_of_the_system():
+    system, _, _ = _system()
+    stray = Wire(Discriminator(1.0), Sequencer(1.0))
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"measured names wire Discriminator\(latency_ns=1\.0\) -> "
+        r"Sequencer\(clock_ghz=1\.0, .*\), which the system does not have",
+    ):
+        system.with_measured({stray: 10.0})
+
+
+# ---- provenance and lowering ---------------------------------------------------
+
+
+def test_every_derived_number_says_where_it_comes_from():
+    system, _, _ = _system()
+    text = system.explain()
+    for line in (
+        "awg.cores[0].sequencer -> controllers[0] at 0.3 GHz",
+        "  sample rate 2.4 GHz <- awg.cores[0].i, awg.cores[0].q",
+        "  timestep 2 cycles <- lcm of 16-sample grid of awg.cores[0].i at 8 samples per cycle "
+        "= 2; 16-sample grid of awg.cores[0].q at 8 samples per cycle = 2; issue every 1",
+        "  shortest pulse 4 cycles <- 32 samples of awg.cores[0].i at 8 samples per cycle",
+        "  drive line of element 0: delay 20 ns <- Attenuator 0 + Cable 20 = 3 timesteps of "
+        "6.66667 ns",
+        "  probe line of elements 0, 1, 2: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns",
+        "    round trip of element 1: 32 ns derived (probe 16 + return 16), not measured; a "
+        "Controller has no field for the time from probe to acquisition, so it is not lowered",
+        "  feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)",
+        "  waveform memory shared, 1048576 samples <- tile.memory used by tile.a, tile.b",
+        "reference clock 0.1 GHz <- lab_clock, shared by every sequencer",
+    ):
+        assert line in text.splitlines(), line
+    assert "tile.tones: one bank of 4 tones shared by tile.a, tile.b" in text
+    assert "comes in a later release" in text
+
+
+def test_the_system_lowers_to_todays_controllers():
+    system, _, _ = _system()
+    cs = system.control_system
+    assert isinstance(cs, pulse.ControlSystem) and cs.reference_clock_ghz == 0.1
+    core, qa, tile = cs.controllers
+    assert (core.model, qa.model, tile.model) == (
+        "awg.cores[0].sequencer",
+        "qa.sequencer",
+        "tile.sequencer",
+    )
+    assert (core.clock_ghz, core.sample_rate_ghz, core.cycles_per_timestep) == (0.3, 2.4, 2)
+    assert (core.min_pulse_cycles, core.max_frequencies_per_line) == (4, 4)
+    assert (core.waveform_memory, core.waveform_memory_samples) == ("per_line", 64_000_000)
+    assert tuple(core.drive_lines) == (DriveLine(0, delay_ns=20.0),)
+    assert core.max_fine_delay_ns == 0
+    assert (qa.clock_ghz, qa.sample_rate_ghz, qa.cycles_per_timestep) == (0.5, 2.0, 4)
+    assert tuple(qa.readout_lines) == (
+        ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3),
+    )
+    assert tile.waveform_memory == "shared" and tile.max_frequencies_per_line == 4
+    assert tuple(tile.drive_lines) == (DriveLine(1, delay_ns=10.0), DriveLine(2, delay_ns=10.0))
+    # The other cores play no line and are not lowered.
+    assert len(cs.controllers) == 3
+
+
+def test_sequencers_without_one_reference_lower_without_a_reference_clock():
+    core = AWGCore(sequencer=Sequencer(0.3))
+    system = System(parts={"core": core}, lines=[Line(core.out, QuantumElement(0).drive)])
+    assert system.control_system.reference_clock_ghz is None
+    assert "reference clock none" in system.explain()
+
+
+# ---- end to end ----------------------------------------------------------------
+
+
+def _reset(system, target):
+    """The schedule of a reset of qudit *target* on the readout of qudit 0."""
+    qudits = {
+        k: PhysicalQudit(k, 5.0e9 + 0.2e9 * k, 50.0, 30.0, anharmonicity_hz=-2.0e8)
+        for k in range(3)
+    }
+    qs = pulse.quantum_system(
+        name="composed", qudits=qudits, clock_ghz=3.0, control_system=system.control_system
+    )
+
+    @pulse.kernel
+    def reset_self(q0):
+        d0 = get_drive_line(q0)  # noqa: F821
+        r0 = get_readout_line(q0)  # noqa: F821
+        pi = gaussian(40 * pulse.ns, 0.5, 10.0)  # noqa: F821
+        drive(d0, pi)  # noqa: F821
+        sync(d0, r0)  # noqa: F821
+        if readout(r0, square(400 * pulse.ns, 0.05)):  # noqa: F821
+            drive(d0, pi)  # noqa: F821
+
+    @pulse.kernel
+    def reset_other(q0, q):
+        d0 = get_drive_line(q0)  # noqa: F821
+        d = get_drive_line(q)  # noqa: F821
+        r0 = get_readout_line(q0)  # noqa: F821
+        pi = gaussian(40 * pulse.ns, 0.5, 10.0)  # noqa: F821
+        drive(d0, pi)  # noqa: F821
+        sync(d0, r0)  # noqa: F821
+        if readout(r0, square(400 * pulse.ns, 0.05)):  # noqa: F821
+            drive(d, pi)  # noqa: F821
+
+    if target == 0:
+        events = reset_self.lower(qs.qudits[0]).schedule
+    else:
+        events = reset_other.lower(qs.qudits[0], qs.qudits[target]).schedule
+    (measured,) = [e for e in events if e.kind == "readout"]
+    return measured, [e for e in events if e.kind == "drive" and e.qudit == target][-1]
+
+
+@pytest.mark.parametrize(
+    ("measured_ns", "target", "latency_ns", "delay_ns", "grid"),
+    [
+        # The core's grid: 2 cycles at 0.3 GHz, 20 program cycles at 3 GHz.
+        pytest.param(330.0, 0, 330.0, 20.0, 20, id="core-measured"),
+        pytest.param(None, 0, 316.0, 20.0, 20, id="core-derived"),
+        # The tile's: 2 cycles at 0.6 GHz, 10 program cycles.
+        pytest.param(None, 2, 246.0, 10.0, 10, id="tile-derived"),
+    ],
+)
+def test_a_cross_instrument_reset_waits_the_wire_latency_on_the_grid(
+    measured_ns, target, latency_ns, delay_ns, grid
+):
+    system, _, _ = _system(measured_ns)
+    ended, conditional = _reset(system, target)
+    # Program cycles at 3 GHz. The drive reaches the qudit its line's delay
+    # after it leaves its output, and leaves on the first step of its
+    # sequencer's grid at least the wire's latency after the readout ends.
+    leaves = conditional.start - round(delay_ns * 3)
+    assert leaves == math.ceil((ended.end + latency_ns * 3) / grid) * grid
+
+
+# ---- loading -------------------------------------------------------------------
+
+
+def test_importing_cudaq_pulse_does_not_load_electronics():
+    code = (
+        "import sys, cudaq_pulse as p\n"
+        "before = 'cudaq_pulse.electronics' in sys.modules\n"
+        "p.electronics.Tones(2)\n"
+        "print(before, 'cudaq_pulse.electronics' in sys.modules)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False True"
+
+
+def test_a_list_of_parts_is_swapped_for_a_list_of_the_same_kind():
+    eight = FourCoreAWG(cores=[AWGCore() for _ in range(8)])
+    assert len(eight.cores) == 8 and eight.cores[7].out.tones is eight.cores[7].tones
+    with pytest.raises(
+        pulse.InvalidTypeError, match=r"FourCoreAWG.cores is a list of AWGCore; item 1"
+    ):
+        FourCoreAWG(cores=[AWGCore(), Tile()])
+
+
+# ---- swaps keep the parts beside them on the new part --------------------------
+
+
+class Rack(Component):
+    qa = ReadoutUnit()
+    cores = [AWGCore(), AWGCore()]
+    dio = Wire(qa.read, cores[0].sequencer, via=DigitalLink(50.0))
+    trigger = Wire(qa.discriminator, cores[1].sequencer)
+
+
+def test_a_swap_moves_the_wires_beside_it_onto_the_new_part():
+    rack = Rack(qa=ReadoutUnit())
+    assert rack.dio.source is rack.qa.read and rack.trigger.source is rack.qa.discriminator
+    more = Rack(cores=[AWGCore(), AWGCore(), AWGCore()])
+    assert more.dio.target is more.cores[0].sequencer
+    assert more.trigger.target is more.cores[1].sequencer
+    deep = replace(Rack(), lambda r: r.qa, ReadoutUnit())
+    assert deep.dio.source is deep.qa.read
+    # The swapped-in parts are lowered with the wire, which an orphan was not.
+    system = System(
+        parts={"rack": rack},
+        lines=[
+            Line(rack.cores[0].out, QuantumElement(0).drive),
+            Line(rack.qa.probe, QuantumElement(0).readout),
+            Line(QuantumElement(0).readout, rack.qa.read),
+        ],
+    )
+    # Its controllers follow the parts: rack.qa first, then rack.cores[0].
+    assert system.control_system.controllers[0].peer_latency_cycles == {1: 25}
+    assert "wire rack.qa.read -> rack.cores[0].sequencer via link 50 ns" in system.explain()
+
+
+def test_a_swap_that_takes_away_a_part_a_wire_uses_names_both():
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"Rack\(cores=\.\.\.\): trigger\.target uses cores\[1\]\.sequencer, which the swap "
+        r"of cores takes away: the new part has no Sequencer at \[1\]\.sequencer",
+    ):
+        Rack(cores=[AWGCore()])
+
+
+def test_a_part_reached_only_through_a_wire_is_not_named_and_is_refused():
+    outside = ReadoutUnit()
+
+    class Box(Component):
+        core = AWGCore()
+        hook = Wire(outside.read, core.sequencer)
+
+    box = Box()
+    assert box.hook.source is outside.read
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"the source of wire Input\(.*\) -> box\.core\.sequencer is not among the "
+        "system's parts",
+    ):
+        System(parts={"box": box}, lines=[Line(box.core.out, QuantumElement(0).drive)])
+
+
+def test_replace_takes_a_tuple_from_the_selector():
+    core = AWGCore()
+    faster = replace(core, lambda c: c.out.dacs, DAC(4.8, grid_samples=16))
+    assert [d.rate_ghz for d in faster.out.dacs] == [4.8, 4.8]
+    assert faster.out.dacs == (faster.i, faster.q) and faster.i is not faster.q
+
+
+# ---- measured values are numbers, each against its bound -----------------------
+
+
+def test_a_measured_value_must_be_finite():
+    with pytest.raises(pulse.InvalidValueError, match="must be a finite number of ns, .* inf"):
+        _system(measured_ns=math.inf)
+
+
+def test_a_measured_wire_is_checked_even_when_its_input_reads_no_line():
+    core, qa = AWGCore(), ReadoutUnit()
+    dio = Wire(qa.read, core.sequencer, via=DigitalLink(100.0))
+    with pytest.raises(
+        pulse.InvalidValueError, match=r"measured 1 ns, below the 300 ns its parts take"
+    ):
+        System(
+            parts={"core": core, "qa": qa},
+            lines=[Line(core.out, QuantumElement(0).drive)],
+            wires=[dio],
+            measured={dio: 1.0},
+        )
+    system = System(
+        parts={"core": core, "qa": qa},
+        lines=[Line(core.out, QuantumElement(0).drive)],
+        wires=[dio],
+        measured={dio: 305.0},
+    )
+    assert "its source reads no line, not lowered" in system.explain()
+
+
+def test_with_measured_merges_into_the_measured_values():
+    system, dio, serdes = _system(measured_ns=330.0)
+    later = system.with_measured({serdes: 260.0})
+    assert later.measured == {dio: 330.0, serdes: 260.0}
+    assert later.control_system.controllers[1].peer_latency_cycles == {0: 57, 2: 22}
+
+
+# ---- one controller, one count of tones and its own memory ---------------------
+
+
+def test_banks_of_different_counts_on_one_sequencer_are_refused():
+    class Mixed(Component):
+        sequencer = Sequencer(0.5)
+        drive_out = Output(sequencer, (DAC(2.0),), Tones(2), Memory(64))
+        probe = Output(sequencer, (DAC(2.0),), Tones(8), Memory(64))
+        read = Input(sequencer, ADC(2.0), Discriminator(10.0), Tones(8))
+
+    unit = Mixed()
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"unit\.sequencer: its lines' tone banks hold different counts \(unit\.drive_out"
+        r"\.tones 2, unit\.probe\.tones 8, unit\.read\.tones 8\)",
+    ):
+        System(
+            parts={"unit": unit},
+            lines=[
+                Line(unit.drive_out, QuantumElement(0).drive),
+                *[Line(unit.probe, QuantumElement(k).readout) for k in range(4)],
+                *[Line(QuantumElement(k).readout, unit.read) for k in range(4)],
+            ],
+        )
+
+
+def test_one_memory_on_two_sequencers_is_refused():
+    memory = Memory(1000)
+
+    class Two(Component):
+        s1 = Sequencer(1.0)
+        s2 = Sequencer(1.0)
+        a = Output(s1, (DAC(1.0),), Tones(2), memory)
+        b = Output(s2, (DAC(1.0),), Tones(2), memory)
+
+    two = Two()
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"two\.a\.memory is read by two\.a, two\.b, on sequencers two\.s1, two\.s2",
+    ):
+        System(
+            parts={"two": two},
+            lines=[Line(two.a, QuantumElement(0).drive), Line(two.b, QuantumElement(1).drive)],
+        )
+
+
+def test_a_line_delay_does_not_depend_on_the_order_of_its_stages():
+    out = Output(Sequencer(1.0), (DAC(1.0),), Tones(2), Memory(64))
+    a = Line(out, Cable(0.1), Cable(0.2), Cable(0.3), QuantumElement(0).drive)
+    b = Line(out, Cable(0.3), Cable(0.2), Cable(0.1), QuantumElement(1).drive)
+    assert a.delay_ns == b.delay_ns == 0.6
+
+
+# ---- a readout's probe and return ----------------------------------------------
+
+
+def test_a_readout_line_takes_its_delay_from_the_probe_and_its_feedback_from_the_return():
+    qa = ReadoutUnit()
+    q0 = QuantumElement(0)
+    system = System(
+        parts={"qa": qa},
+        lines=[Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)],
+    )
+    (unit,) = system.control_system.controllers
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0),)
+    assert unit.feedback_latency_cycles == 120  # 40 + 60 + 140 ns at 0.5 GHz
+    assert "round trip of element 0: 64 ns derived (probe 24 + return 40)" in system.explain()
+
+
+def test_a_measured_round_trip_is_a_lower_bound_and_its_gap_goes_to_the_return():
+    qa = ReadoutUnit()
+    q0 = QuantumElement(0)
+    lines = [Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)]
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"element 0: measured round trip 60 ns, below the 64 ns its lines take "
+        r"\(probe 24 \+ return 40\)",
+    ):
+        System(parts={"qa": qa}, lines=lines, measured={q0.readout: 60.0})
+    system = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 84.0})
+    (unit,) = system.control_system.controllers
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0),)
+    assert unit.feedback_latency_cycles == 130  # a 60 ns return
+    assert "the probe keeps 24 ns, the return takes 60 ns" in system.explain()
+
+
+def test_a_readout_needs_its_probe_and_its_return_on_one_sequencer():
+    qa, other = ReadoutUnit(), ReadoutUnit()
+    q0 = QuantumElement(0)
+    with pytest.raises(
+        pulse.InvalidValueError, match="element 0 has a return line to qa.read and no probe"
+    ):
+        System(parts={"qa": qa}, lines=[Line(q0.readout, qa.read)])
+    with pytest.raises(
+        pulse.InvalidValueError, match="element 0 has a probe line from qa.probe and no return"
+    ):
+        System(parts={"qa": qa}, lines=[Line(qa.probe, q0.readout)])
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match="the probe and the return of a readout are on one sequencer",
+    ):
+        System(
+            parts={"qa": qa, "other": other},
+            lines=[Line(qa.probe, q0.readout), Line(q0.readout, other.read)],
+        )
+
+
+def test_an_output_drives_or_probes_not_both():
+    core = AWGCore()
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match="core.out drives element 0 and probes the readout of element 1",
+    ):
+        System(
+            parts={"core": core},
+            lines=[
+                Line(core.out, QuantumElement(0).drive),
+                Line(core.out, QuantumElement(1).readout),
+            ],
+        )
+
+
+# ---- fine delay ----------------------------------------------------------------
+
+
+def _fine(delay_ns, fine=None):
+    out = Output(Sequencer(0.3), (DAC(2.4, grid_samples=16),), Tones(2), Memory(1 << 20), fine)
+    return System(parts={"out": out}, lines=[Line(out, Cable(delay_ns), QuantumElement(0).drive)])
+
+
+def test_a_line_delay_goes_on_the_grid_and_the_rest_into_fine_delay():
+    system = _fine(21.5, FineDelay(0.5, 4.0))
+    (made,) = system.control_system.controllers
+    assert made.max_fine_delay_ns == 4.0
+    assert (
+        "  drive line of element 0: delay 21.5 ns <- Cable 21.5 = 3 timesteps of 6.66667 ns + "
+        "1.5 ns fine delay (out.fine_delay)" in system.explain().splitlines()
+    )
+
+
+def test_a_delay_the_fine_delay_cannot_reach_names_the_nearest_that_fit():
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"delayed 21\.7 ns, 1\.7 ns past 3 timesteps of 6\.66667 ns, which out\.fine_delay "
+        r"cannot add in steps of 0\.5 ns; calibrate the delay to 21\.5 or 22 ns",
+    ):
+        _fine(21.7, FineDelay(0.5, 4.0))
+    with pytest.raises(
+        pulse.InvalidValueError, match=r"1\.5 ns past 3 timesteps .* more than the 1 ns of fine"
+    ):
+        _fine(21.5, FineDelay(0.5, 1.0))
+
+
+def test_without_fine_delay_the_compiler_still_refuses_an_off_grid_delay():
+    @pulse.kernel
+    def pulse_once(q):
+        drive(get_drive_line(q), gaussian(40 * pulse.ns, 0.5, 10.0))  # noqa: F821
+
+    def lowered(system):
+        qs = pulse.quantum_system(
+            name="fine",
+            qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8)},
+            clock_ghz=0.3,
+            control_system=system.control_system,
+        )
+        return pulse_once.lower(qs.qudits[0])
+
+    system = _fine(21.5)
+    assert "1.5 ns off the grid, with no fine delay" in system.explain()
+    with pytest.raises(pulse.CompilationError, match="the controller has no fine delay"):
+        lowered(system)
+    assert lowered(_fine(21.5, FineDelay(0.5, 4.0))).schedule

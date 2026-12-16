@@ -117,7 +117,7 @@ RELATED: dict[str, Entry] = {
     },
     "user_guide/hardware_composition": {
         "start": "tutorials/control_electronics",
-        "see": ["user_guide/control_systems", "api/hw", "api/quantum_systems"],
+        "see": ["user_guide/control_systems", "api/electronics", "api/quantum_systems"],
     },
     "user_guide/backend_program": {
         "start": "targets/transmons/tutorials/kernel_to_controller",
@@ -181,7 +181,7 @@ RELATED: dict[str, Entry] = {
         "start": "targets/transmons/tutorials/kernel_to_controller",
         "see": ["user_guide/controller_backends", "user_guide/backend_program"],
     },
-    "api/hw": {
+    "api/electronics": {
         "start": None,
         "see": ["user_guide/control_systems", "api/quantum_systems"],
     },

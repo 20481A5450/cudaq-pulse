@@ -35,7 +35,7 @@ parameters and results. ``pulse.gates`` names the gates a quantum system is
 calibrated for, whose pulses ``get_calibration`` gives. ``pulse.controller``
 exports a compiled kernel to a controller and states a controller's limits,
 ``pulse.backends`` finds the controller backends installed beside
-cudaq-pulse, and ``pulse.hw`` composes control hardware from parts
+cudaq-pulse, and ``pulse.electronics`` composes control hardware from parts
 (sequencers, converters, tone banks, lines, wires) into a ``ControlSystem``.
 """
 
@@ -107,8 +107,8 @@ __version__: str = _build_config.PACKAGE_VERSION
 # use.
 if TYPE_CHECKING:
     from . import backends as backends
+    from . import electronics as electronics
     from . import gates as gates
-    from . import hw as hw
     from . import systems as systems
     from . import viz as viz
     from ._capability import Capability as Capability
@@ -171,7 +171,7 @@ _LAZY_MODULES = {
     "gates": ".gates",
     "systems": ".systems",
     # Composing control hardware from parts is not what compiling needs.
-    "hw": ".hw",
+    "electronics": ".electronics",
 }
 
 __all__ = [
@@ -233,7 +233,7 @@ __all__ = [
     "controller",
     "backends",
     "gates",
-    "hw",
+    "electronics",
     "Event",
 ]
 

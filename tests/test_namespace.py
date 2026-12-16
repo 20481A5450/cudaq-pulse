@@ -67,7 +67,7 @@ TOP_LEVEL = {
     "controller",
     "backends",
     "gates",
-    "hw",
+    "electronics",
     "Event",
     "__version__",
 }

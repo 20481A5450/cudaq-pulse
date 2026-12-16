@@ -13,26 +13,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
-- **`pulse.hw`: control hardware composed from parts.** Sequencers, DACs
-  and ADCs, `Tones` banks, waveform `Memory`, a `Discriminator`, a
-  `Reference` clock and `Link`s make `Output` and `Input` parts; a
-  `Component` is a class whose class attributes are parts, declared once and
-  copied by each call, with `Cls(name=part)` and `pulse.hw.replace(obj,
-  selector, part)` to swap a part everywhere it is used. One object passed to
-  two places is shared, and a `Wire` carries a measured bit between
-  instruments. `Line(output, *stages, Qudit(k).drive)` and its readout
-  counterpart run through `Cable`, `Attenuator`, `Amplifier` and `Stage`
-  parts. `pulse.hw.System(parts=, lines=, wires=, measured=)` derives a
-  `pulse.ControlSystem` (each controller's clock, sample rate, timestep,
-  shortest pulse, memory, tones per line, line delays, feedback latency and
-  per-wire peer latency) and `explain()` says where each number comes from.
-  A measured latency below what the parts add up to is an error naming the
-  wire; one above it is used and the gap reported. The clock rules (a
-  sequencer's clock a whole multiple of its reference, a DAC's grid whole
-  sequencer cycles) are checked when the system is made. Lines that share a
-  tone bank are each held to the bank's count; the bank-wide check of the
-  tones they use at once comes in a later release. `pulse.hw` loads on first
-  use. Guide: "Compose Control Hardware from Parts"; example:
+- **`pulse.electronics`: control hardware composed from parts.** Sequencers,
+  DACs and ADCs, `Tones` banks, waveform `Memory`, a `FineDelay`, a
+  `Discriminator`, a `Reference` clock and `DigitalLink`s make `Output` and
+  `Input` parts; a `Component` is a class whose class attributes are parts,
+  declared once and copied by each call, with `Cls(name=part)` and
+  `pulse.electronics.replace(obj, selector, part)` to swap a part everywhere
+  it is used, the wires beside it included. One object passed to two places
+  is shared, and a `Wire` carries a measured bit between instruments. A
+  `Line` runs through `Cable`, `Attenuator`, `Amplifier` and `Stage` parts:
+  from an output to `QuantumElement(k).drive`, or, for a readout, from an
+  output to `QuantumElement(k).readout` (the probe) and from there to an
+  input (the return). `pulse.electronics.System(parts=, lines=, wires=,
+  measured=)` derives a `pulse.ControlSystem` (each controller's clock,
+  sample rate, timestep, shortest pulse, memory, tones per line, line
+  delays split between the timestep grid and fine delay, feedback latency
+  and per-wire peer latency) and `explain()` says where each number comes
+  from. A measured wire latency or readout round trip below what the parts
+  add up to is an error naming the wire or the element; one above it is
+  used and the gap reported. The clock rules (a sequencer's clock a whole
+  multiple of its reference, a DAC's rate a ratio of small whole numbers to
+  its sequencer's clock) are checked when the system is made. Lines that
+  share a tone bank are each held to the bank's count; the bank-wide check
+  of the tones they use at once comes in a later release. `pulse.electronics`
+  loads on first use. Guide: "Compose Control Hardware from Parts"; example:
   `examples/35_compose_control_hardware.py`.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,

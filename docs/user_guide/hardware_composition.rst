@@ -5,7 +5,7 @@
 Compose Control Hardware from Parts
 ===================================
 
-This page covers ``pulse.hw``: describing control electronics as the parts
+This page covers ``pulse.electronics``: describing control electronics as the parts
 they are made of (sequencers, converters, tone banks, memories, cables,
 wires) and letting the library derive the ``pulse.ControlSystem`` that
 :doc:`control_systems` describes field by field. It is for people who own
@@ -19,7 +19,7 @@ work out each controller's limits by hand.
 What it derives
 ---------------
 
-A ``pulse.hw.System`` of parts, lines and wires derives a
+A ``pulse.electronics.System`` of parts, lines and wires derives a
 ``pulse.ControlSystem``: one ``pulse.Controller`` for each sequencer that
 plays a line, with these fields.
 
@@ -34,21 +34,27 @@ plays a line, with these fields.
    * - ``sample_rate_ghz``
      - The rate of its ``DAC`` and ``ADC`` parts, which must agree.
    * - ``cycles_per_timestep``
-     - The least common multiple of each DAC's ``grid_samples`` in
-       sequencer cycles and the sequencer's ``issue_cycles``.
+     - The least common multiple of each DAC's grid in sequencer cycles
+       (the fewest whole cycles that are whole grids: 5 cycles for a
+       2.4 GSa/s DAC on a 1 GHz sequencer) and the sequencer's
+       ``issue_cycles``.
    * - ``min_pulse_cycles``
      - The largest ``min_samples`` of its DACs, in cycles, rounded up.
    * - ``waveform_memory_samples`` and ``waveform_memory``
      - The smallest ``Memory`` of its outputs; ``"shared"`` when two of its
        lines read one ``Memory`` object.
    * - ``max_frequencies_per_line``
-     - The ``count`` of the smallest ``Tones`` bank its lines use.
+     - The ``count`` of the ``Tones`` banks its lines use, which must hold
+       one count.
    * - ``drive_lines`` and ``readout_lines``
-     - A ``DriveLine`` or ``ReadoutLine`` for each ``Line``, whose
-       ``delay_ns`` is the sum of the line's stages.
+     - A ``DriveLine`` for each output that drives and a ``ReadoutLine``
+       for each output that probes, whose ``delay_ns`` is the sum of the
+       line's stages.
+   * - ``max_fine_delay_ns``
+     - The range of its outputs' ``FineDelay`` parts (0 without one).
    * - ``feedback_latency_cycles``
-     - The ADC's ``pipeline_ns`` and the ``Discriminator``'s
-       ``latency_ns``, in cycles, rounded up.
+     - The return line, the ADC's ``pipeline_ns`` and the
+       ``Discriminator``'s ``latency_ns``, in cycles, rounded up.
    * - ``peer_latency_cycles``
      - Per ``Wire``: the cycles from the readout's end to the target's
        first chance to act, beyond the feedback latency.
@@ -69,20 +75,21 @@ they share it:
    import math
 
    import cudaq_pulse as pulse
-   from cudaq_pulse.hw import (
+   from cudaq_pulse.electronics import (
        ADC,
        DAC,
        Amplifier,
        Attenuator,
        Cable,
        Component,
+       DigitalLink,
        Discriminator,
+       FineDelay,
        Input,
        Line,
-       Link,
        Memory,
        Output,
-       Qudit,
+       QuantumElement,
        Reference,
        Sequencer,
        System,
@@ -110,8 +117,10 @@ they share it:
 
    class ReadoutUnit(Component):
        sequencer = Sequencer(0.5, reference=lab_clock, issue_cycles=4)
+       tones = Tones(8)
+       probe = Output(sequencer, (DAC(2.0),), tones, Memory(1 << 20))
        discriminator = Discriminator(140.0)
-       read = Input(sequencer, ADC(2.0, pipeline_ns=60.0), discriminator, Tones(8))
+       read = Input(sequencer, ADC(2.0, pipeline_ns=60.0), discriminator, tones)
 
 Each call of the class is a new instrument. It copies the parts its class
 declares, and the parts those own, keeping the sharing among them; a part
@@ -136,7 +145,7 @@ given bank: every part that used the old bank, ``out`` here, uses the new
 one. A swap must be of the declared part's type, and an unknown name is an
 error that lists the parts.
 
-A part deeper inside is swapped with ``pulse.hw.replace`` and a function
+A part deeper inside is swapped with ``pulse.electronics.replace`` and a function
 that selects it. It returns a changed copy, made as a call of the class
 makes one:
 
@@ -146,52 +155,74 @@ makes one:
    assert larger.cores[2].out.tones.count == 16
    assert awg.cores[2].tones.count == 4
 
-A selector that returns a list replaces each part in it: each gets its own
-copy of the one part given, or, given a list of as many parts, the part at
-the same place (the same object twice to share it).
+A selector that returns a list or a tuple replaces each part in it: each
+gets its own copy of the one part given, or, given a list of as many parts,
+the part at the same place (the same object twice to share it).
+
+A part beside a swapped one that uses a part inside it follows the swap.
+In a rack that declares a readout unit, two cores and a wire from the unit's
+input to the first core, ``Rack(qa=ReadoutUnit())`` gives a wire from the
+new unit's input, and ``Rack(cores=[...])`` a wire to the new first core.
+When the new part has nothing at that place (a wire to ``cores[1]``, and one
+core swapped in), the swap is an ``InvalidValueError`` that names the use
+and the place.
 
 Ports, lines and wires
 ----------------------
 
 Every part a line or a wire ends on is a port or a part. A bank of tones is
 indexed by tone, ``core.tones[2]``, and an index past its end is an
-``IndexError`` that gives the bank's size. A qudit is reached through
-``Qudit(k)``, whose ports are ``drive`` and ``readout``.
+``IndexError`` that gives the bank's size. An element of the quantum chip
+is reached through ``QuantumElement(k)``, whose ports are ``drive`` and
+``readout``.
 
-A ``Line`` runs from an ``Output`` through stages to a qudit's drive port,
-or from its readout port through stages to an ``Input``. Its kind comes from
-the port it ends on, and the sum of its stages' delays becomes the
-``delay_ns`` of the ``DriveLine`` or ``ReadoutLine``. The stages are
+A ``Line`` runs through stages between an output or input and an element's
+port. Its kind comes from its ends:
+
+- ``"drive"``: from an ``Output`` to an element's drive port. The sum of
+  its stages' delays is the ``delay_ns`` of its ``DriveLine``.
+- ``"probe"``: from an ``Output`` to an element's readout port, the
+  outgoing half of a readout. Its delay is the ``delay_ns`` of its
+  ``ReadoutLine``.
+- ``"return"``: from an element's readout port to an ``Input``, the half
+  that comes back. Its delay is part of the feedback latency: the bit is
+  known after the signal returns, the ADC's pipeline and the
+  discriminator.
+
+An element read out has one probe line and one return line, on one
+sequencer, and an output drives or probes, not both. The stages are
 ``Cable``, ``Attenuator``, ``Amplifier`` and the generic ``Stage``
-(``delay_ns``, ``gain_db``, ``band_hz``). Lines of one ``Output`` or
-``Input`` to several qudits become one shared line, which plays as many
-tones at once as it has qudits, up to the count of its bank, and must have
-one delay.
+(``delay_ns``, ``gain_db``, ``band_hz``). Lines of one ``Output`` to
+several elements become one shared line, which plays as many tones at once
+as it has elements, up to the count of its bank, and must have one delay;
+so must the return lines into one ``Input``.
 
 A ``Wire`` carries the measured bit of an ``Input`` (or its
-``Discriminator``) to a ``Sequencer`` (or an ``Output``'s) over a ``Link``.
+``Discriminator``) to a ``Sequencer`` (or an ``Output``'s) over a ``DigitalLink``.
 Its latency is per wire, not per controller:
 
 .. code-block:: python
 
    qa = ReadoutUnit()
-   dio = Wire(qa.read, awg.cores[0].sequencer, via=Link(100.0))
+   dio = Wire(qa.read, awg.cores[0].sequencer, via=DigitalLink(100.0))
    system = System(
        parts={"lab_clock": lab_clock, "awg": awg, "qa": qa},
        lines=[
-           Line(awg.cores[0].out, Attenuator(20), Cable(20.0, loss_db=3), Qudit(0).drive),
-           Line(Qudit(0).readout, Cable(16.0), Amplifier(40), qa.read),
+           Line(awg.cores[0].out, Attenuator(20), Cable(20.0, loss_db=3), QuantumElement(0).drive),
+           Line(qa.probe, Cable(16.0), QuantumElement(0).readout),
+           Line(QuantumElement(0).readout, Cable(16.0), Amplifier(40), qa.read),
        ],
        wires=[dio],
-       measured={dio: 312.0},
+       measured={dio: 330.0},
    )
    print(system.graph())
 
 ``graph()`` lists the parts that several others share, the wires and the
 lines in one listing. Errors and listings name each part by where it is
-reached first from ``parts``: ``awg.cores[0].tones``. Name a part that is
-shared across instruments, such as the reference clock, in ``parts`` to give
-it a name of its own.
+reached first from ``parts`` through the parts that own it:
+``awg.cores[0].tones``. A part only referred to, such as the reference
+clock a sequencer locks to, is named when it is in ``parts`` itself. The
+parts a line or a wire ends on must be among ``parts``.
 
 Where each number comes from
 ----------------------------
@@ -211,9 +242,12 @@ Where each number comes from
      ...
    qa.sequencer -> controllers[1] at 0.5 GHz
      ...
-     feedback 200 ns = 100 cycles <- ADC 60 (qa.read.adc) + discriminator 140 (qa.discriminator)
-     wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 312 ns, 12 ns above the
-     300 ns derived (ADC 60 + discriminator 140 + link 100); using 312 ns = 156 cycles
+     probe line of element 0: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns
+       round trip of element 0: 32 ns derived (probe 16 + return 16), not measured; ...
+     feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)
+     wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 330 ns, 14 ns above the
+     316 ns derived (return line 16 + ADC 60 + discriminator 140 + link 100); using 330 ns =
+     165 cycles
 
 ``control_system`` plugs into a quantum system as any control system does:
 
@@ -242,27 +276,65 @@ Where each number comes from
    ended = next(e for e in events if e.kind == "readout").end
    conditional = [e for e in events if e.kind == "drive"][-1]
    leaves = conditional.start - 20 * 3  # the drive line's 20 ns, in 3 GHz cycles
-   assert leaves == math.ceil((ended + 312 * 3) / 20) * 20
+   assert leaves == math.ceil((ended + 330 * 3) / 20) * 20
 
 The conditional drive leaves the core on its grid (2 cycles at 0.3 GHz,
-20 program cycles), the wire's measured 312 ns after the readout ends.
+20 program cycles), the wire's measured 330 ns after the readout ends.
 
 Measured latencies
 ------------------
 
-What the parts add up to is a lower bound. A measured latency, in
-``measured``, is the time from the end of a readout to the first cycle the
-wire's target can act on its bit:
+What the parts add up to is a lower bound. ``measured`` maps a wire to the
+time from the end of a readout to the first cycle the wire's target can act
+on its bit, and an element's readout port, ``QuantumElement(k).readout``,
+to the readout's round trip from the probe output to the input. Each must
+be a finite number of ns:
 
-- below the bound, it is an ``InvalidValueError`` that names the wire and
-  both values: a measurement or a part is wrong;
+- below the bound, it is an ``InvalidValueError`` that names the wire or
+  the element and both values: a measurement or a part is wrong;
 - above it, the measured value is used, and ``explain()`` reports the gap.
 
-The derived bound counts the instruments' parts and the link; the stages
-of the readout line are its delay, as on any ``ReadoutLine``.
+Every measured wire is checked, also one whose input reads no line. A round
+trip cannot tell its two halves apart: the probe line keeps its derived
+delay, and the return line takes the rest, which the feedback latency and
+the wires from that input then count. A ``pulse.Controller`` has no field
+for the time from a readout's probe to its acquisition, so the round trip
+is shown by ``explain()`` and not lowered.
+
 Latencies drift: ``system.with_measured({wire: ns})`` is the same system
-derived again with new values. Re-measuring them as the system runs is not
-done for you.
+derived again with these values merged into its own. Re-measuring them as
+the system runs is not done for you.
+
+Fine delay
+----------
+
+An output may hold a ``FineDelay(step_ns, range_ns)``: a delay below its
+sequencer's timestep, in steps of ``step_ns`` up to ``range_ns``. A line's
+delay goes on the timestep grid in whole timesteps and the rest into the
+fine delay, and ``explain()`` shows the split:
+
+.. code-block:: python
+
+   tuned = Output(
+       Sequencer(0.3), (DAC(2.4, grid_samples=16),), Tones(2), Memory(1 << 20),
+       FineDelay(0.5, 4.0),
+   )
+   fine = System(parts={"tuned": tuned}, lines=[Line(tuned, Cable(21.5), QuantumElement(0).drive)])
+   assert fine.control_system.controllers[0].max_fine_delay_ns == 4.0
+   print(fine.explain())
+
+.. code-block:: text
+
+   drive line of element 0: delay 21.5 ns <- Cable 21.5 = 3 timesteps of 6.66667 ns + 1.5 ns
+   fine delay (tuned.fine_delay)
+
+A delay the fine delay cannot reach, past its range or between its steps,
+is an ``InvalidValueError`` that gives the nearest delays that fit. Without
+a ``FineDelay``, a delay off the grid is a compile error, which gives the
+nearest delays that fit. A controller adds fine delay to all its lines or
+none, so an output without one beside an output with one must have its
+lines on the grid. The controller states the fine delay's range, not its
+step: the step is checked here.
 
 Clock rules
 -----------
@@ -272,10 +344,9 @@ They are checked when the system is made, and the error names the part:
 - a sequencer's clock must be a whole multiple of its ``Reference``
   (``core.sequencer: its 0.35 GHz clock is not a whole multiple of its
   0.1 GHz reference lab_clock``);
-- a DAC's sample grid must be whole cycles of its sequencer, or divide one
-  cycle evenly (``core.i: a 12-sample grid at 8 samples per cycle of
-  core.sequencer is 3/2 cycles; a sample grid must be whole sequencer
-  cycles``);
+- a DAC's rate must be a ratio of small whole numbers to its sequencer's
+  clock; the timestep is then the fewest whole cycles that are whole sample
+  grids (a 12-sample grid at 8 samples per cycle is 3 cycles);
 - the converters of one sequencer run at one rate.
 
 The program clock of the quantum system must be a whole-cycle ratio of
@@ -291,11 +362,16 @@ no more:
   tones (``max_frequencies_per_line``). The check of the tones all the
   bank's lines use at once comes in a later release, and ``explain()`` says
   so for each shared bank.
-- A ``Memory`` shared by two lines makes the controller's memory
-  ``"shared"``; memories of different sizes on one sequencer are held to
-  the smallest.
-- An output has no fine delay: a line whose delay is not a whole number of
-  its controller's timesteps is a compile error, which gives the nearest
-  delays that fit.
-- The quantum side is a qudit's drive and readout ports. Coupling lines and
-  other modalities are not composed yet.
+- A ``Memory`` shared by two lines of one sequencer makes the controller's
+  memory ``"shared"``; memories of different sizes on one sequencer are
+  held to the smallest. A ``Memory`` read by outputs of two sequencers is
+  refused until the check of what it holds for all of them comes, in a
+  later release.
+- One controller holds all its lines to one count of tones, so the banks of
+  one sequencer must hold one count.
+- The quantum side is an element's drive and readout ports. Coupling lines
+  and other modalities are not composed yet.
+- The planned MLIR form is a standalone ``electronics`` dialect (ops
+  ``electronics.component``, ``electronics.instance``, ``electronics.line``
+  and ``electronics.wire``; attributes ``#electronics.*``), which does not
+  depend on Pulse and which Pulse depends on, in a later release.

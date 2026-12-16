@@ -53,7 +53,7 @@ def _count(owner: str, name: str, value: Any, *, least: int = 1) -> int:
 
 
 def short(value: Any) -> str:
-    """*value* in a few words, for a message: ``an Output``, ``Qudit(0).drive``."""
+    """*value* in a few words, for a message: ``an Output``, ``QuantumElement(0).drive``."""
     if isinstance(value, Part) and not isinstance(value, Stage):
         name = type(value).__name__
         return f"{'an' if name[0] in 'AEIOU' else 'a'} {name}"
@@ -73,8 +73,8 @@ def _one_of(owner: str, name: str, value: Any, kinds: type | tuple[type, ...]) -
 @dataclass(frozen=True, eq=False)
 class Port:
     """A named port of a part, and its index on a part that has several of
-    it: ``tones[2]`` is ``Port(tones, "tone", 2)`` and ``Qudit(0).drive`` is
-    ``Port(Qudit(0), "drive")``. Lines and wires end on ports or parts.
+    it: ``tones[2]`` is ``Port(tones, "tone", 2)`` and ``QuantumElement(0).drive`` is
+    ``Port(QuantumElement(0), "drive")``. Lines and wires end on ports or parts.
     Ports compare by their part, name and index."""
 
     part: Any
@@ -90,7 +90,7 @@ class Port:
         ) == (other.name, other.index)
 
     def __hash__(self) -> int:
-        part = self.part if isinstance(self.part, Qudit) else id(self.part)
+        part = self.part if isinstance(self.part, QuantumElement) else id(self.part)
         return hash((part, self.name, self.index))
 
     def __repr__(self) -> str:
@@ -212,27 +212,43 @@ class Discriminator(Part):
 
 
 @dataclass(frozen=True, eq=False)
-class Link(Part):
+class DigitalLink(Part):
     """A connection that carries a measured bit, ``latency_ns`` from end to
     end: a digital I/O cable, a serial link, a backplane."""
 
     latency_ns: float
 
     def __post_init__(self) -> None:
-        _set(self, "latency_ns", _number("Link", "latency_ns", self.latency_ns))
+        _set(self, "latency_ns", _number("DigitalLink", "latency_ns", self.latency_ns))
+
+
+@dataclass(frozen=True, eq=False)
+class FineDelay(Part):
+    """A delay an output adds below its sequencer's timestep: any whole
+    number of ``step_ns`` up to ``range_ns``. A line's delay goes on the
+    timestep grid in whole timesteps and the rest into this."""
+
+    step_ns: float
+    range_ns: float
+
+    def __post_init__(self) -> None:
+        _set(self, "step_ns", _number("FineDelay", "step_ns", self.step_ns, positive=True))
+        _set(self, "range_ns", _number("FineDelay", "range_ns", self.range_ns))
 
 
 @dataclass(frozen=True, eq=False)
 class Output(Part):
     """An analog output: the ``sequencer`` that issues its waveforms, its
-    ``dacs`` (one, or two for I and Q), the ``tones`` it modulates with and
-    the waveform ``memory`` it reads from. Outputs given one bank or one
-    memory share it."""
+    ``dacs`` (one, or two for I and Q), the ``tones`` it modulates with,
+    the waveform ``memory`` it reads from, and its ``fine_delay``
+    (``None``: none). Outputs given one bank or one memory share it. An
+    output drives elements or probes their readout, not both."""
 
     sequencer: Sequencer
     dacs: tuple[DAC, ...]
     tones: Tones
     memory: Memory
+    fine_delay: FineDelay | None = None
 
     def __post_init__(self) -> None:
         _one_of("Output", "sequencer", self.sequencer, Sequencer)
@@ -244,6 +260,8 @@ class Output(Part):
         _set(self, "dacs", dacs)
         _one_of("Output", "tones", self.tones, Tones)
         _one_of("Output", "memory", self.memory, Memory)
+        if self.fine_delay is not None:
+            _one_of("Output", "fine_delay", self.fine_delay, FineDelay)
 
 
 @dataclass(frozen=True, eq=False)
@@ -274,13 +292,13 @@ class Wire(Part):
 
     source: Input | Discriminator = field(metadata=_REFERS)
     target: Sequencer | Output = field(metadata=_REFERS)
-    via: Link | None = None
+    via: DigitalLink | None = None
 
     def __post_init__(self) -> None:
         _one_of("Wire", "source", self.source, (Input, Discriminator))
         _one_of("Wire", "target", self.target, (Sequencer, Output))
         if self.via is not None:
-            _one_of("Wire", "via", self.via, Link)
+            _one_of("Wire", "via", self.via, DigitalLink)
 
 
 # ---- stages of a line --------------------------------------------------------
@@ -362,18 +380,18 @@ class Amplifier(Stage):
 
 
 @dataclass(frozen=True)
-class Qudit:
-    """A qudit of the quantum system as the control hardware reaches it, by
-    its ``index`` (``PhysicalQudit.index``): its ports ``drive`` and
-    ``readout`` are where lines end. Qudits compare by index."""
+class QuantumElement:
+    """An element of the quantum chip as the control hardware reaches it,
+    by its ``index`` (``PhysicalQudit.index``): its ports ``drive`` and
+    ``readout`` are where lines end and start. Elements compare by index."""
 
     index: int
 
     def __post_init__(self) -> None:
-        _count("Qudit", "index", self.index, least=0)
+        _count("QuantumElement", "index", self.index, least=0)
 
     def __repr__(self) -> str:
-        return f"Qudit({self.index})"
+        return f"QuantumElement({self.index})"
 
     @property
     def drive(self) -> Port:
@@ -382,19 +400,28 @@ class Qudit:
 
     @property
     def readout(self) -> Port:
-        """The port a readout line starts from."""
+        """The port a readout probe goes into and its return comes out of."""
         return Port(self, "readout")
 
 
 class Line:
-    """The run of stages from a hardware output to a qudit's port, or from a
-    qudit's port to a hardware input: ``Line(core.out, Attenuator(20),
-    Cable(14.2), Qudit(0).drive)`` is a drive line and
-    ``Line(Qudit(0).readout, Cable(16.0), Amplifier(40, delay_ns=2.5),
-    qa.read)`` a readout line. Its ``kind`` comes from the port it ends on
-    (``"drive"``, ``"readout"``), and the sum of its stages' delays is its
-    ``delay_ns``, the delay of the ``DriveLine`` or ``ReadoutLine`` it
-    becomes."""
+    """A run of stages between control hardware and an element's port, one
+    of three kinds, by its ends:
+
+    * ``"drive"``: from an ``Output`` to an element's drive port,
+      ``Line(core.out, Attenuator(20), Cable(14.2),
+      QuantumElement(0).drive)``;
+    * ``"probe"``: from an ``Output`` to an element's readout port, the
+      outgoing half of a readout, ``Line(qa.probe, Cable(12.0),
+      QuantumElement(0).readout)``;
+    * ``"return"``: from an element's readout port to an ``Input``, the
+      half that comes back, ``Line(QuantumElement(0).readout, Cable(16.0),
+      Amplifier(40, delay_ns=2.5), qa.read)``.
+
+    The sum of its stages' delays is its ``delay_ns``. A drive line's is the
+    delay of the ``DriveLine`` it becomes, and a probe's the delay of the
+    ``ReadoutLine``; a probe and its return together are the readout's
+    round trip."""
 
     __slots__ = ("source", "stages", "target")
     source: Output | Port
@@ -411,22 +438,22 @@ class Line:
                     f"stage {k} of a Line must be a Stage (a Cable, an Attenuator, an "
                     f"Amplifier, ...), got {short(stage)}"
                 )
-        drive = isinstance(source, Output) and isinstance(target, Port)
-        readout = isinstance(source, Port) and isinstance(target, Input)
-        if not (drive or readout):
+        out = isinstance(source, Output) and isinstance(target, Port)
+        back = isinstance(source, Port) and isinstance(target, Input)
+        if not (out or back):
             raise InvalidTypeError(
-                "a Line runs from an Output to a qudit's port (Qudit(k).drive), or from a "
-                f"qudit's port (Qudit(k).readout) to an Input; got {short(source)} to "
-                f"{short(target)}"
+                "a Line runs from an Output to an element's port (QuantumElement(k).drive or "
+                ".readout), or from an element's readout port to an Input; got "
+                f"{short(source)} to {short(target)}"
             )
-        port = target if drive else source
+        port = target if out else source
         assert isinstance(port, Port)
-        if not isinstance(port.part, Qudit):
-            raise InvalidTypeError(f"a Line ends on a qudit's port, got {short(port)}")
-        if port.name != ("drive" if drive else "readout"):
+        if not isinstance(port.part, QuantumElement):
+            raise InvalidTypeError(f"a Line ends on an element's port, got {short(port)}")
+        if back and port.name != "readout":
             raise InvalidValueError(
-                f"a Line from an Output ends on a qudit's drive port and one into an Input "
-                f"starts from its readout port; got {short(source)} to {short(target)}"
+                "a Line into an Input starts from an element's readout port; got "
+                f"{short(source)} to {short(target)}"
             )
         object.__setattr__(self, "source", source)
         object.__setattr__(self, "stages", tuple(stages))
@@ -437,14 +464,17 @@ class Line:
 
     @property
     def kind(self) -> str:
-        """``"drive"`` or ``"readout"``: the port it ends on."""
-        return "drive" if isinstance(self.source, Output) else "readout"
+        """``"drive"``, ``"probe"`` or ``"return"``, by its ends."""
+        if isinstance(self.target, Input):
+            return "return"
+        assert isinstance(self.target, Port)
+        return "drive" if self.target.name == "drive" else "probe"
 
     @property
-    def qudit(self) -> int:
-        """The index of the qudit it reaches."""
+    def element(self) -> int:
+        """The index of the element it reaches."""
         port = self.target if isinstance(self.target, Port) else self.source
-        assert isinstance(port, Port) and isinstance(port.part, Qudit)
+        assert isinstance(port, Port) and isinstance(port.part, QuantumElement)
         return port.part.index
 
     @property
@@ -456,13 +486,14 @@ class Line:
 
     @property
     def delay_ns(self) -> float:
-        """The sum of its stages' delays, in ns."""
-        return sum(s.delay_ns for s in self.stages)
+        """The sum of its stages' delays, in ns (summed exactly, so the
+        order of the stages does not change it)."""
+        return math.fsum(s.delay_ns for s in self.stages)
 
     @property
     def gain_db(self) -> float:
         """The sum of its stages' gains, in dB."""
-        return sum(s.gain_db for s in self.stages)
+        return math.fsum(s.gain_db for s in self.stages)
 
     def __repr__(self) -> str:
         return "Line(" + ", ".join(repr(x) for x in (self.source, *self.stages, self.target)) + ")"
@@ -534,10 +565,114 @@ def _reachable(roots: Sequence[Any]) -> Iterator[Any]:
             todo.extend(p for p in _items(value) if isinstance(p, Part))
 
 
-def _copy(values: dict[str, Any], swaps: dict[int, Any]) -> dict[str, Any]:
+# Where a part sits, from the roots: ("cores", 0, "sequencer").
+Address = tuple[str | int, ...]
+
+
+def address_text(address: Address) -> str:
+    """``cores[0].sequencer`` for ``("cores", 0, "sequencer")``."""
+    text = ""
+    for key in address:
+        if isinstance(key, int):
+            text += f"[{key}]"
+        elif key:
+            text += f".{key}" if text else key
+    return text
+
+
+def _homes(values: dict[str, Any]) -> dict[int, tuple[Address, Any]]:
+    """The address of each part and list of parts that *values* own, where
+    it is reached first through owned fields, by id."""
+    homes: dict[int, tuple[Address, Any]] = {}
+
+    def visit(address: Address, value: Any) -> None:
+        if id(value) in homes:
+            return
+        if isinstance(value, list | tuple):
+            homes[id(value)] = (address, value)
+            for k, item in enumerate(value):
+                visit((*address, k), item)
+        elif isinstance(value, Part):
+            homes[id(value)] = (address, value)
+            for key, child, own in children(value):
+                if own:
+                    visit((*address, key), child)
+
+    for name, value in values.items():
+        visit((name,), value)
+    return homes
+
+
+def _at(value: Any, address: Address) -> Any:
+    """What sits at *address* inside *value*, or ``None``."""
+    for key in address:
+        if isinstance(key, int):
+            if not isinstance(value, list | tuple) or not 0 <= key < len(value):
+                return None
+            value = value[key]
+        elif isinstance(value, Component):
+            if key not in declared_parts(type(value)):
+                return None
+            value = getattr(value, key)
+        elif is_dataclass(value) and key in {f.name for f in fields(value)}:
+            value = getattr(value, key)
+        else:
+            return None
+    return value
+
+
+def _follow_swaps(
+    values: dict[str, Any], swaps: dict[int, Any], memo: dict[int, Any], where: str
+) -> None:
+    """Puts in *memo*, for each part inside a swapped one, the part at the
+    same address inside its swap, so that a part beside the swapped one
+    that uses a part inside it (a wire from ``qa.read``) uses the new one.
+    A part beside it that uses a part the swap has no counterpart for is an
+    ``InvalidValueError``."""
+    homes = _homes(values)
+    swapped = {homes[i][0]: swaps[i] for i in swaps if i in homes}
+    missing: dict[int, tuple[Address, Address]] = {}
+    dropped: set[int] = set(swaps)
+    for key, (address, part) in homes.items():
+        if key in swaps:
+            continue
+        for at, new in swapped.items():
+            if address[: len(at)] != at or len(address) == len(at):
+                continue
+            dropped.add(key)
+            if not isinstance(part, Part):
+                break
+            counterpart = _at(new, address[len(at) :])
+            if isinstance(counterpart, type(part)):
+                memo[key] = counterpart
+            else:
+                missing[key] = (address, at)
+            break
+    if not missing:
+        return
+    for user in _reachable(list(values.values())):
+        if id(user) in dropped:
+            continue
+        for field_name, value, _own in children(user):
+            for item in _items(value):
+                if id(item) in missing:
+                    address, at = missing[id(item)]
+                    found = homes.get(id(user))
+                    user_text = address_text((*found[0], field_name)) if found else short(user)
+                    raise InvalidValueError(
+                        f"{where}: {user_text} uses {address_text(address)}, which the swap of "
+                        f"{address_text(at) or 'the part'} takes away: the new part has no "
+                        f"{type(item).__name__} at {address_text(('', *address[len(at) :]))}; "
+                        "swap that use too, or keep the part it uses"
+                    )
+
+
+def _copy(values: dict[str, Any], swaps: dict[int, Any], where: str = "") -> dict[str, Any]:
     """Copies of *values*: of every part they own, keeping the sharing among
     them; a part they only refer to stays the same object, and a part whose
-    id *swaps* names is replaced by its value there (not copied)."""
+    id *swaps* names is replaced by its value there (not copied), as is
+    each part inside it that a part beside it uses, by the part at the same
+    address in the swap."""
     roots = list(values.values())
     owned = _owned(roots)
     memo: dict[int, Any] = {}
@@ -545,6 +680,8 @@ def _copy(values: dict[str, Any], swaps: dict[int, Any]) -> dict[str, Any]:
         if id(part) not in owned:
             memo[id(part)] = part
     memo.update(swaps)
+    if swaps:
+        _follow_swaps(values, swaps, memo, where)
     return copy.deepcopy(values, memo)
 
 
@@ -552,7 +689,7 @@ class Component(Part):
     """A part made of parts: a class whose class attributes are parts (or
     lists of parts), declared once::
 
-        class AWGCore(pulse.hw.Component):
+        class AWGCore(pulse.electronics.Component):
             sequencer = Sequencer(0.3, reference=lab_clock)
             tones = Tones(4)
             memory = Memory(64_000_000)
@@ -567,7 +704,7 @@ class Component(Part):
     ``AWGCore(tones=Tones(16))`` swaps the declared part ``tones`` for the
     given one, which every part that used it then uses (``out.tones`` is the
     new bank). A swap must be of the declared part's type. A component is
-    read-only: ``pulse.hw.replace`` makes a changed copy."""
+    read-only: ``pulse.electronics.replace`` makes a changed copy."""
 
     def __init__(self, **swaps: Part | Sequence[Part]) -> None:
         declared = declared_parts(type(self))
@@ -580,13 +717,14 @@ class Component(Part):
                 )
             _check_swap(f"{type(self).__name__}.{name}", declared[name], new)
             replaced[id(declared[name])] = new
-        for name, value in _copy(declared, replaced).items():
+        where = f"{type(self).__name__}({', '.join(f'{n}=...' for n in swaps)})"
+        for name, value in _copy(declared, replaced, where).items():
             object.__setattr__(self, name, value)
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(
             f"{type(self).__name__} is read-only; swap {name!r} with "
-            f"{type(self).__name__}({name}=...) or pulse.hw.replace"
+            f"{type(self).__name__}({name}=...) or pulse.electronics.replace"
         )
 
     def __delattr__(self, name: str) -> None:
@@ -621,24 +759,27 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
     *new*; everything that used the old part uses the new one. *obj* is a
     component or a part, and *select* a function of it::
 
-        big = pulse.hw.replace(hd, lambda h: h.cores[2].tones, Tones(16))
+        big = pulse.electronics.replace(hd, lambda h: h.cores[2].tones, Tones(16))
 
     The copy is made as ``Cls()`` makes one: the parts *obj* owns are
     copied, keeping their sharing, and the parts it only refers to stay the
     same objects; *new* is used as it is given. A selector that returns a
-    list replaces each part in it: given one *new* part, each gets its own
-    copy of it, and given a list of as many, the part at the same place (the
-    same object twice to share it). A selected part must be one *obj* owns,
-    of *new*'s type."""
+    list or tuple replaces each part in it: given one *new* part, each gets
+    its own copy of it, and given a list of as many, the part at the same
+    place (the same object twice to share it). A selected part must be one
+    *obj* owns, of *new*'s type. A part beside a replaced one that uses a
+    part inside it uses the part at the same place in *new*; one that uses
+    a part *new* has no counterpart for is an ``InvalidValueError``."""
     picked = select(obj)
-    spots = list(picked) if isinstance(picked, list) else [picked]
+    several = isinstance(picked, list | tuple)
+    spots = list(picked) if several else [picked]
     if isinstance(new, list):
         if len(new) != len(spots):
             raise InvalidValueError(
                 f"the selector picked {len(spots)} parts and {len(new)} replacements were given"
             )
         news = list(new)
-    elif isinstance(picked, list):
+    elif several:
         news = [_copy({"": new}, {})[""] for _ in spots]
     else:
         news = [new]
@@ -656,16 +797,16 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
     if isinstance(obj, Component):
         values = {name: getattr(obj, name) for name in declared_parts(type(obj))}
         made = object.__new__(type(obj))
-        for name, value in _copy(values, swaps).items():
+        for name, value in _copy(values, swaps, "replace").items():
             object.__setattr__(made, name, value)
         return made
-    copied = _copy({"": obj}, swaps)[""]
+    copied = _copy({"": obj}, swaps, "replace")[""]
     return copied  # type: ignore[no-any-return]
 
 
 def walk(parts: dict[str, Any]) -> Iterator[tuple[str, Any]]:
-    """(name, part) of every part reachable from *parts*, each once, by the
-    first name it is reached under: ``hd.cores[0].tones``."""
+    """(name, part) of every part *parts* own, each once, by the first name
+    it is reached under through owned fields: ``hd.cores[0].tones``."""
     seen: set[int] = set()
 
     def visit(name: str, part: Any) -> Iterator[tuple[str, Any]]:
@@ -673,7 +814,11 @@ def walk(parts: dict[str, Any]) -> Iterator[tuple[str, Any]]:
             return
         seen.add(id(part))
         yield name, part
-        for key, value, _own in children(part):
+        for key, value, own in children(part):
+            if not own:
+                # A part it only refers to (a wire's ends, a reference
+                # clock) is named where it is owned, or not at all.
+                continue
             if isinstance(value, list | tuple):
                 for k, item in enumerate(value):
                     yield from visit(f"{name}.{key}[{k}]", item)

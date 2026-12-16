@@ -5,9 +5,10 @@
 A four-core AWG in the style of an HDAWG is declared once as a component
 (each core a sequencer, two DACs, a bank of tones and a waveform memory),
 beside a readout unit and a bespoke tile whose two outputs share one tone
-bank and one memory. Lines run from outputs to qudits and from qudits to
-the readout unit; wires carry the measured bit to the AWG core and to the
-tile, one of them with a measured latency. The system derives a
+bank and one memory. Drive lines run from outputs to the quantum elements;
+each readout has a probe line from the readout unit to the element and a
+return line back to it. Wires carry the measured bit to the AWG core and to
+the tile, one of them with a measured latency. The system derives a
 ``pulse.ControlSystem``, says where each number comes from, and an active
 reset across instruments compiles against it: the conditional drive leaves
 the core on its grid, the wire's latency after the readout ends.
@@ -16,20 +17,20 @@ the core on its grid, the wire's latency after the readout ends.
 import math
 
 import cudaq_pulse as pulse
-from cudaq_pulse.hw import (
+from cudaq_pulse.electronics import (
     ADC,
     DAC,
     Amplifier,
     Attenuator,
     Cable,
     Component,
+    DigitalLink,
     Discriminator,
     Input,
     Line,
-    Link,
     Memory,
     Output,
-    Qudit,
+    QuantumElement,
     Reference,
     Sequencer,
     System,
@@ -59,9 +60,14 @@ class FourCoreAWG(Component):
 
 
 class ReadoutUnit(Component):
+    """A readout unit: one bank of eight tones that the probe output plays
+    and the input demodulates, and a discriminator 140 ns after the ADC."""
+
     sequencer = Sequencer(0.5, reference=lab_clock, issue_cycles=4)
+    tones = Tones(8)
+    probe = Output(sequencer, (DAC(2.0),), tones, Memory(1 << 20))
     discriminator = Discriminator(140.0)
-    read = Input(sequencer, ADC(2.0, pipeline_ns=60.0), discriminator, Tones(8))
+    read = Input(sequencer, ADC(2.0, pipeline_ns=60.0), discriminator, tones)
 
 
 class Tile(Component):
@@ -83,19 +89,20 @@ assert tile.a.tones is tile.b.tones  # the tile's outputs share theirs
 larger = replace(awg, lambda h: h.cores[3].tones, Tones(16))
 assert larger.cores[3].out.tones.count == 16 and awg.cores[3].tones.count == 4
 
-q = [Qudit(k) for k in range(3)]
-dio = Wire(qa.read, awg.cores[0].sequencer, via=Link(100.0))
-serdes = Wire(qa.discriminator, tile.sequencer, via=Link(30.0))
+q = [QuantumElement(k) for k in range(3)]
+dio = Wire(qa.read, awg.cores[0].sequencer, via=DigitalLink(100.0))
+serdes = Wire(qa.discriminator, tile.sequencer, via=DigitalLink(30.0))
 system = System(
     parts={"lab_clock": lab_clock, "awg": awg, "qa": qa, "tile": tile},
     lines=[
         Line(awg.cores[0].out, Attenuator(20), Cable(20.0, loss_db=3), q[0].drive),
         Line(tile.a, Cable(10.0, loss_db=1), q[1].drive),
         Line(tile.b, Cable(10.0, loss_db=1), q[2].drive),
+        *[Line(qa.probe, Cable(16.0), q[k].readout) for k in range(3)],
         *[Line(q[k].readout, Cable(16.0), Amplifier(40), qa.read) for k in range(3)],
     ],
     wires=[dio, serdes],
-    measured={dio: 312.0},  # 12 ns above what the parts add up to
+    measured={dio: 330.0},  # 14 ns above what the parts add up to
 )
 print(system.graph())
 print()
@@ -105,8 +112,10 @@ print()
 control_system = system.control_system
 core, readout_unit, bespoke = control_system.controllers
 assert core.cycles_per_timestep == 2 and core.min_pulse_cycles == 4
-assert readout_unit.feedback_latency_cycles == 100  # 200 ns at 0.5 GHz
-assert readout_unit.peer_latency_cycles == {0: 56, 2: 15}
+# 216 ns at 0.5 GHz: the return line, the ADC and the discriminator.
+assert readout_unit.feedback_latency_cycles == 108
+assert readout_unit.peer_latency_cycles == {0: 57, 2: 15}
+assert readout_unit.readout_lines[0].delay_ns == 16.0  # the probe line
 assert bespoke.waveform_memory == "shared" and bespoke.max_frequencies_per_line == 4
 
 qudits = {
@@ -136,9 +145,9 @@ for event in scheduled.schedule:
 
 # Program cycles at 3 GHz. The conditional drive leaves the core 20 ns (its
 # line's delay) before it reaches the qudit, on the core's grid of 2 cycles at
-# 0.3 GHz (20 program cycles), at least 312 ns after the readout ends.
+# 0.3 GHz (20 program cycles), at least 330 ns after the readout ends.
 ended = next(e for e in scheduled.schedule if e.kind == "readout").end
 conditional = [e for e in scheduled.schedule if e.kind == "drive"][-1]
 leaves = conditional.start - 20 * 3
-assert leaves == math.ceil((ended + 312 * 3) / 20) * 20
+assert leaves == math.ceil((ended + 330 * 3) / 20) * 20
 print(f"the conditional drive leaves the core {(leaves - ended) / 3.0:.2f} ns after the readout")

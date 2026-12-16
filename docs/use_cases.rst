@@ -34,7 +34,7 @@ Read first: :doc:`tutorials/control_electronics`.
   program a backend receives), :doc:`user_guide/writing_backends` (a
   backend and its validation),
   :doc:`user_guide/quantum_systems` (system files).
-- Reference: :doc:`api/controller`, :doc:`api/hw`, :doc:`api/quantum_systems`.
+- Reference: :doc:`api/controller`, :doc:`api/electronics`, :doc:`api/quantum_systems`.
 - Examples: :example:`controller_backend/sequencer_backend.py`,
   :example:`controller_backend/text_backend.py`,
   :example:`isa_lowering/toy_isa.py`, :example:`23_define_a_qpu.py`,
