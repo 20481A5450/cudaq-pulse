@@ -12762,8 +12762,6 @@ static bool carriesAnOutcome(mlir::scf::ForOp loop) {
 /// read none are peeled one at a time, as they are told, and a loop of
 /// them stays a loop, of one round too.
 static bool readsAnOutcome(mlir::scf::ForOp loop) {
-  if (std::getenv("CUDAQ_PULSE_TEST_ALL_READ")) // TEMPORARY
-    return true;
   // A schedule block (a call's wrapper) hands its measurements on: only
   // what it is given counts.
   return loop.getBody()
@@ -13019,8 +13017,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // On several controllers with calls a wait carries the outcomes its call
   // was sent (forwardOpOf): those keep the store.
   bool lazyOutcomes =
-      readsOutcomes && !(classical && Gridded && controllers.enabled()) &&
-      !std::getenv("CUDAQ_PULSE_SCHEDULE_OUTCOME_STORE"); // TEMPORARY
+      readsOutcomes && !(classical && Gridded && controllers.enabled());
   llvm::DenseMap<mlir::Operation *, int64_t> regroupedBy;
   // The loops a line's ops moved apart in (periodMismatch), with the line
   // and the rounds last peeled off for it.
