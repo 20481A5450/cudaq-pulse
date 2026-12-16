@@ -596,10 +596,12 @@ static bool isLineType(mlir::Type type) {
 /// for every round. placeableBlocks asks each op.
 [[gnu::always_inline]] static inline bool
 readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
-  // A readout or an acquisition gives each measurement, or the function
-  // takes it; one a loop carries, a branch yields or a block hands on is
-  // read where it is given to them.
-  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op))
+  // A readout, an acquisition, a call (kept as a call, or its wrapper) or
+  // a wait gives each measurement, or the function takes it; one a loop
+  // carries, a branch yields or an op hands on is read where it is given
+  // to them.
+  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp, pulse::CallOp,
+                pulse::ScheduleBlockOp, classical::WaitOp>(op))
     for (mlir::Value result : op->getResults())
       if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
           measurementRead(result))
