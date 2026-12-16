@@ -207,11 +207,8 @@ _BEFORE_A_LOOP = {
         + _drive(2, _P3),
         True,
     ),
-    # Written as one expression, the compiler of CPython 3.14 jumps from the
-    # test of m2 past the test `and` makes of `m2 or m1`: no i1 is made
-    # before the loop, the body tests the results themselves, and the loop
-    # is written out. Before 3.14 it is kept, as above. The program is
-    # Python's either way.
+    # Written as one expression: the loop is kept, as above, on CPython
+    # 3.12 to 3.15. The program is Python's either way.
     "a kept condition in one expression": (
         "    c = (m2 or m1) and m0\n"
         + _LOOP
@@ -220,7 +217,7 @@ _BEFORE_A_LOOP = {
         + _drive(1, _P3)
         + "        else:\n"
         + _drive(2, _P3),
-        None,
+        True,
     ),
     "a kept condition in one expression, its result read in the body": (
         "    c = (m2 or m1) and m0\n"
@@ -232,7 +229,7 @@ _BEFORE_A_LOOP = {
         + "        if m1:\n"
         + _drive(3, _P3)
         + _ROUND.format(name="m1"),
-        None,
+        True,
     ),
     # The condition holds the result the body rebinds, and the body tests
     # it on its results: the name enters the loop on a value of its own
@@ -891,11 +888,13 @@ case("each_arm_drives", kinds)
 # CHECK-NOT: scf.for
 
 # CHECK-LABEL: // CASE: before_a_kept_condition_in_one_expression{{$}}
+# CHECK: scf.for
 
 # CHECK-LABEL: // CASE: before_a_kept_condition_in_one_expression_written_out{{$}}
 # CHECK-NOT: scf.for
 
 # CHECK-LABEL: // CASE: before_a_kept_condition_in_one_expression_its_result_read_in_the_body{{$}}
+# CHECK: scf.for
 
 # CHECK-LABEL: // CASE: before_a_kept_condition_in_one_expression_its_result_read_in_the_body_written_out{{$}}
 # CHECK-NOT: scf.for
