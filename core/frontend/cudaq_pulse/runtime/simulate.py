@@ -1297,7 +1297,7 @@ def _batch_refused(lowered: Any, backend: str) -> bool:
     functions, measures or takes expectations (what ``_simulate_compiled``
     refuses a ``_Batch`` for), found from its module without a simulation.
     A module that cannot say is tried; the simulation refuses it."""
-    if backend != "cpu" or getattr(lowered, "classical", ()):
+    if backend != "cpu" or bool(getattr(lowered, "classical", None)):
         return True
     try:
         return lowered._module.next_measurement([]) is not None

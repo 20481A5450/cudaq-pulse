@@ -51,11 +51,16 @@ __all__ = ["KernelMap", "simulate_map"]
 # forms from them (_COPIES of their stack: RK4's slopes and its arguments,
 # the Lindbladian's products), take at most this many bytes: about what a
 # core's cache holds, past which a batch's array operations wait on memory
-# and run slower than the states one at a time (81 levels: 1.35 times as
-# long in batches of 26). A register so large that one state fills it runs
-# its states one at a time.
+# (81 levels in batches of 26 took 1.35 times as long as one at a time).
 _MAP_BATCH_BYTES = 1 << 21
 _COPIES = 12
+
+# Batches are formed for registers of at most this many levels in all. A
+# map's time against its states one at a time, on one runner: 0.28 (4
+# levels), 0.08 (8), 0.23 (9), 0.63 to 0.78 (16); past 16 the gain is a few
+# percent or none (0.94 at 25, 1.00 at 36), and 27 levels took 0.93 on one
+# runner and 1.20 on another.
+_MAP_BATCH_UP_TO = 16
 
 _PAULI = {
     "I": np.eye(2, dtype=complex),
@@ -592,9 +597,9 @@ def simulate_map(
         # states, the batch and what a step forms from it at most
         # _MAP_BATCH_BYTES. A program that calls functions, measures or takes
         # expectations, or on the GPU, is not tried, and runs its states one
-        # at a time; so does a register too large for batches of two.
-        size = _MAP_BATCH_BYTES // (_COPIES * 16 * dim * dim)
-        together = size > 1 and not _batch_refused(lowered, backend)
+        # at a time; so does a register of more than _MAP_BATCH_UP_TO levels.
+        size = max(1, _MAP_BATCH_BYTES // (_COPIES * 16 * dim * dim))
+        together = dim <= _MAP_BATCH_UP_TO and not _batch_refused(lowered, backend)
         k = 0
         while k < dim * dim:
             if not together:
