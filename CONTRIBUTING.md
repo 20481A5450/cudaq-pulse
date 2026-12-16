@@ -240,6 +240,26 @@ change that touches what a level 1 or 2 test checks, without touching the
 test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
+The push to `main` and a manual run build each leg once and split its
+levels 0 to 2 into 8 jobs (`SHARDS` in `ci.yml`), each in one worker
+process per CPU, an idle worker taking tests from a busy one (pytest-xdist,
+`-n auto --dist worksteal`); a pull request builds and tests each leg in
+one job and one process.
+`--shard I/N` keeps part I of N of the selected tests, balanced by the times
+in `tests/durations.json` (`tests/_shard.py`); the same locally:
+`pytest tests --level 2 -n auto --dist worksteal -m "not gpu" --shard 1/8`.
+Each CI job uploads its tests' times (`--durations-log`), and
+`python tools/ci/test-durations.py <logs>` writes `tests/durations.json`
+from them. A test that starts pytest in a child process drops
+`PYTEST_ADDOPTS` from the child's environment, so the child runs with the
+options the test writes.
+
+A sweep over random seeds runs a fixed list of about 20 seeds as its own
+cases and every seed in one level 3 case beside it, `<test>_at_every_seed`
+(`tests/_seeds.py`). That case names each seed that fails and the command
+that replays it, `CUDAQ_PULSE_SEEDS=<seed> pytest <its id>`; to run a seed in
+CI from then on, add it to the list of fixed seeds the report names.
+
 The levels are for the pytest suite only. The lit suite in `test/`, the C++
 runtime host tests and the perf gate have no level and are not selected by
 `--level`: a job that runs `pytest --level 0` keeps running them beside it.
@@ -913,8 +933,8 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 
 - `ci.yml`: ruff and pre-commit; build, lit, pytest, mypy, and the benchmark
   baseline on Linux x86_64 (Python 3.12 to 3.15), Linux aarch64 (3.12 and
-  3.15), and macOS (3.12 to 3.14 on a push to `main` and a manual run;
-  3.12 alone on a pull request, which has few macOS runners), and the lit
+  3.15), and macOS (3.12; macOS runners are few, and the nightly run
+  tests 3.13 to 3.15 there), and the lit
   and pytest suites on
   free-threaded CPython 3.14t with the GIL off (level 0 holds three tests
   of `tests/test_threads.py`, so every pull request runs threads there;
@@ -952,7 +972,7 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 - `property-nightly.yml`: the property tests (every test file that imports
   hypothesis) with random examples, the slow physics checks (`nightly`),
   the perf guard, and check-pulse at every test level on the platforms and
-  Python versions of `ci.yml` and on macOS with Python 3.15, every night and
+  Python versions of `ci.yml` and on macOS with Python 3.13 to 3.15, every night and
   on manual dispatch, with the seed in the job summary and the example
   database kept in the Actions cache. Two jobs run the suite once more each
   under a hash seed drawn for the run, which the job's name, the run's
@@ -987,7 +1007,7 @@ for the native and python classes, which is every change that can move it.
 `tests/test_ci_changes.py` holds the classes, the condition on each job, the
 tests that `test-docs` runs and the summary.
 
-One gap: the editor-types steps of `test (linux-x86_64, py3.12)` type-check
+One gap: the editor-types steps of the Linux x86-64, Python 3.12 leg type-check
 the Python code blocks of the pages and do not run for a change to the pages
 alone; they run on `main` after the merge.
 
