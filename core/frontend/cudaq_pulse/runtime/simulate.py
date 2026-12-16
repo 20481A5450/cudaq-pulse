@@ -1449,66 +1449,6 @@ class _CpuBackend(_Backend):
     def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
         return self.density(state)
 
-    def _adaptive(
-        self,
-        rho: Any,
-        static: Any,
-        driven: list[tuple[int, Any, Any]],
-        jumps: list[Any],
-        decay: Any,
-        t0: float,
-        t1: float,
-    ) -> Any:
-        """*rho* from *t0* to *t1* with the default step adapted: the
-        stretches where no pulse plays as with the fixed step (exactly where
-        that pays), the pulses in adaptive steps (``_adaptive.evolve``)."""
-        from . import _adaptive
-        from ._idle import plays_throughout
-
-        throughout = [d for d in driven if plays_throughout(d[0], d[1])]
-        pulses = [d for d in driven if not plays_throughout(d[0], d[1])]
-        windows: list[list[float]] = []
-        for _, params, _ in pulses:
-            lo, hi = _propagate.support(params)
-            lo, hi = max(lo, t0), min(hi, t1)
-            if hi <= lo:
-                continue
-            if windows and lo <= windows[-1][1]:
-                windows[-1][1] = max(windows[-1][1], hi)
-            else:
-                windows.append([lo, hi])
-        windows.sort()
-        merged: list[list[float]] = []
-        for lo, hi in windows:
-            if merged and lo <= merged[-1][1]:
-                merged[-1][1] = max(merged[-1][1], hi)
-            else:
-                merged.append([lo, hi])
-        t = t0
-        for lo, hi in [*merged, [t1, t1]]:
-            if lo > t:
-                # Nothing plays: the fixed step's machinery, exact where it pays.
-                n = self.steps(t, lo)
-                stepper = _Stepper(self.dims, static, throughout, jumps, decay, (lo - t) / n)
-                done = None
-                if throughout:
-                    from ._idle import step_through
-
-                    done = step_through(stepper, self.dims, rho, t, n, self.dt_ns)
-                elif stepper._exact_pays(n, static):
-                    done = stepper.idle(rho, n)
-                if done is None:
-                    done = _adaptive.evolve(
-                        rho, static, throughout, jumps, decay, t, lo, self.dt_ns, self.cycle_ns
-                    )
-                rho = done
-            if hi > lo:
-                rho = _adaptive.evolve(
-                    rho, static, driven, jumps, decay, lo, hi, self.dt_ns, self.cycle_ns
-                )
-            t = max(t, hi)
-        return rho
-
     def evolve(self, state: Any, entries: list[list[int]], t0: float, t1: float) -> Any:
         steps = self.steps(t0, t1)
         with self.lock:
@@ -1530,10 +1470,11 @@ class _CpuBackend(_Backend):
         decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
         if t1 <= t0:
             return state
-        if self.adaptive:
-            return self._adaptive(state, static, driven, jumps, decay, t0, t1)
         h = (t1 - t0) / steps
         stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
+        if self.adaptive:
+            stepper.t0 = t0
+            stepper.cycle = self.cycle_ns
         if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
             # Couplings of detuned qudits play throughout: idle stretches
             # are propagated in the frame that turns with them.
@@ -2336,6 +2277,27 @@ class _Stepper:
         self._rk4_cost = 4 * (4 + 2 * len(jumps)) * self.dim**3 + 5e4
         self._exact_base = float(self.dim) ** 6
 
+    # Set where the default step adapts (``_adaptive``): the interval's
+    # start and the clock cycle (ns). Steps a register too large for kept
+    # maps would take with RK4 then take adaptive steps instead.
+    t0 = 0.0
+    cycle: float | None = None
+
+    def _adapts(self) -> bool:
+        return self.cycle is not None and self.dim > _propagate.MAX_MAPPED_DIM
+
+    def _adaptive(self, rho: Any, static: Any, driven: list[Any], n: int) -> Any:
+        """*n* steps from ``done``, in adaptive steps (``_adaptive.evolve``)."""
+        from . import _adaptive
+
+        start = self.t0 + self.done * self.h
+        end = start + n * self.h
+        self.done += n
+        assert self.cycle is not None
+        return _adaptive.evolve(
+            rho, static, driven, self.jumps, self.decay, start, end, self.h, self.cycle
+        )
+
     def _exact_pays(self, n: int, hamiltonian: npt.NDArray[np.complex128]) -> bool:
         if self.dim <= 8:
             return True
@@ -2351,6 +2313,8 @@ class _Stepper:
     def constant(self, rho: Any, n: int, values: npt.NDArray[np.float64]) -> Any:
         """*n* steps with every drive coefficient at *values*."""
         hamiltonian = self.static + np.tensordot(values, self.operators, axes=1)
+        if not self._exact_pays(n, hamiltonian) and self._adapts():
+            return self._adaptive(rho, hamiltonian, [], n)
         self.done += n
         if not self._exact_pays(n, hamiltonian):
             hs = np.broadcast_to(hamiltonian, (n * 3, self.dim, self.dim))
@@ -2454,6 +2418,8 @@ class _Stepper:
     def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
         """RK4 over steps whose coefficients (terms x steps x 3) vary."""
         n = values.shape[1]
+        if self._adapts():
+            return self._adaptive(rho, self.static, self.driven, n)
         self.done += n
         if self.dim > _propagate.MAX_MAPPED_DIM:
             flat = values.reshape(len(self.operators), n * 3).T

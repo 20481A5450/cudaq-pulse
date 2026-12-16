@@ -155,11 +155,19 @@ def evolve(
     with np.errstate(over="ignore", invalid="ignore"):
         for edge in edges:
             active = [k for k, (lo, hi) in enumerate(supports) if lo < edge and hi > t]
-            most = min((_QUARTER / rates[k] for k in active if rates[k] > 0.0), default=math.inf)
             k1 = None
             while t < edge - 1e-12 * max(1.0, abs(edge)):
-                h = min(h, most, edge - t)
+                h = min(h, edge - t)
                 values = coefficients(t, h, active)
+                # A quarter turn of each term that turns and is not zero on
+                # the step (a coupling at strength 0 turns, but adds nothing).
+                most = min(
+                    (_QUARTER / rates[k] for k in active if rates[k] > 0.0 and values[k].any()),
+                    default=math.inf,
+                )
+                if h > most:
+                    h = most
+                    values = coefficients(t, h, active)
                 stages = [generator(t, values, i) for i in range(7)]
                 k = [lindblad(rho, stages[0]) if k1 is None else k1]
                 for i in range(1, 7):
