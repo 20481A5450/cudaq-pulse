@@ -1192,16 +1192,24 @@ def _fastest(
     Each qudit turns in the frame of its 0-1 transition: a coherence of two
     of its levels turns at the difference of their energies' offsets from
     evenly spaced levels, which is zero with two levels, and an exchange
-    coupling at the qudits' detuning."""
+    coupling at the qudits' detuning. A coupling that states its own
+    operator turns as that operator's parts do, where its static term is
+    simulated: not at strength 0 (a pulse on its coupling line gives the
+    term, and shortens the step itself, ``_coupled.mapped_step``), nor on a
+    buffer the model leaves out (``CatModel(buffer="eliminated")``)."""
     fastest = 0.0
     source = ("", 0, 0)
     if levels.__class__ is not int or levels > 2:
         fastest, q, d = _level_spread(target, active, levels)
         source = ("levels", q, d)
     qudits = target.qudits
+    model = target.model
+    left_out = set(model.cats.values()) if getattr(model, "_buffer", None) == "eliminated" else ()
     for c in target.couplings:
         a, b = c.qudits
         if a in active and b in active:
+            if c.operator is not None and (c.strength_hz == 0 or a in left_out or b in left_out):
+                continue
             if c.operator is None:
                 detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
                 if detuning > fastest:

@@ -3194,6 +3194,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first call that takes IQ points on. A program whose IQ answers choose its
   branches (a measured `if` on a discriminated point) follows the branches
   the corrected points choose, and can follow more of them than before.
+- **A coupling that states its own operator at strength 0 no longer sets
+  the simulation's step.** Its static term is no term, yet the default step
+  and the check of a `dt_ns` passed counted it at the rate the operator
+  turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
+  `dt_ns=1.0` warned of it although the result differs from the default
+  step's by 1.2e-11. The same holds for the coupling of a buffer that
+  `CatModel(buffer="eliminated")` leaves out. A pulse on such a coupling's
+  line, where its term does turn, shortens the step where it plays to 20
+  steps per period of that term.
+
 - **The slew check reads a kept loop that sets or turns its tone's phase
   from five rounds.** A `set_phase`, or a `shift_phase` not folded into the
   next drive, in a kept loop made the check of `max_slew_per_ns` build one
