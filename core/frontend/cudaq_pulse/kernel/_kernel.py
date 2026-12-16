@@ -389,8 +389,10 @@ def _differences(first: QuantumSystem, second: QuantumSystem, one: str, other: s
         def first_difference(x: Any, y: Any, path: str) -> str | None:
             if isinstance(x, dict) and isinstance(y, dict):
                 for key in [*x, *(k for k in y if k not in x)]:
-                    if x.get(key) != y.get(key):
-                        return first_difference(x.get(key), y.get(key), f"{path}.{key}")
+                    if key not in x or key not in y:
+                        return f"{path} has no {key!r} in {one if key not in x else other}"
+                    if x[key] != y[key]:
+                        return first_difference(x[key], y[key], f"{path}.{key}")
                 return None
             if isinstance(x, list) and isinstance(y, list):
                 if len(x) != len(y):
