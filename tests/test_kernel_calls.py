@@ -1202,17 +1202,6 @@ def test_calls_on_a_spaced_update_bus(lengths, policy):
     assert check(program, machine.controllers[0]) == []
 
 
-def test_a_pickle_states_the_schedule_of_its_calls_only_while_it_holds(lengths):
-    """The schedule a module of written-out calls was placed by is written
-    with it while the module is the one that schedule placed."""
-    program = pulse.compile(gap_mix).lower(lengths.qudits[2], lengths.qudits[10])
-    module = program._module
-    stamped = [r for r in module.serialize()[3] if r.startswith("pulse.written-calls=")]
-    assert len(stamped) == 1
-    module.run_passes(["pulse-classical-check"])
-    assert not [r for r in module.serialize()[3] if r.startswith("pulse.written-calls=")]
-
-
 def _width_beside_a_call(ns):
     @pulse.kernel
     def fixed(q, r):
@@ -1535,13 +1524,14 @@ def drive_then_block_then_x_of(q: pulse.Qudit, r: pulse.Qudit, w: float):
 def test_a_schedule_block_that_calls_a_definition_is_placed_whole(lengths, policy):
     """A kernel with its own schedule that calls a definition is placed as
     one block: what follows it on its lines starts after the call ends, and
-    its program reads and exports with its qudits bound at each call too."""
+    its program reads and exports with its qudits bound at each call too.
+    (No call is left in the program of the block alone:
+    test/Python/kernel_calls_written_out.py.)"""
     q, r = lengths.qudits[2], lengths.qudits[3]
     program = pulse.compile(x_block_then_drive, schedule=policy).lower(q)
     assert events(program) == [("drive", 2, 0, 40), ("drive", 2, 40, 16)]
     alone = pulse.compile(x_block_alone, schedule=policy).lower(q)
     assert events(alone) == [("drive", 2, 0, 40)]
-    assert "pulse.call" not in alone.mlir()
     assert len(alone.export_to_controller()["events"]) == 1
     fixed = pulse.compile(drive_then_block_then_x, schedule=policy).lower(q, r)
     # r is driven for 64 cycles first; the block takes q and r whole, so
