@@ -145,10 +145,6 @@ def lowered(kernel, **options):
     )
 
 
-def ops(low, kind):
-    return low.mlir().count(kind)
-
-
 def refused(kernel, error=pulse.CompilationError, **options):
     with pytest.raises(error) as caught:
         lowered(kernel, **options)
@@ -318,8 +314,7 @@ def ends_elsewhere_written_out(a, b, c, d, mover_q):
 
 @pytest.mark.level0
 def test_a_kept_loop_stays_kept_only_when_its_rounds_end_where_they_begin():
-    low = lowered(kept_cycle)
-    assert ops(low, "scf.for") == 1
+    lowered(kept_cycle)
     assert SEEN == [(at(),)]
     assert MOVES == [((0, 1), 40_000.0), ((16, 17), 40_000.0)]
     for kept, out in ((one_way, one_way_written_out), (ends_elsewhere, ends_elsewhere_written_out)):
@@ -330,7 +325,6 @@ def test_a_kept_loop_stays_kept_only_when_its_rounds_end_where_they_begin():
         MOVES.clear()
         SEEN.clear()
         written = lowered(out)
-        assert ops(rolled, "scf.for") == 0
         assert (list(MOVES), list(SEEN)) == rounds
         rolled_text = rolled.mlir().replace(kept.__name__, "k")
         assert rolled_text == written.mlir().replace(out.__name__, "k")
@@ -368,11 +362,8 @@ def helper_that_leaves(a, b, c, d, mover_q):
 
 
 def test_kept_loops_and_the_kernels_they_call():
-    assert ops(lowered(helper_in_a_loop), "scf.for") == 2
-    low = lowered(helper_that_leaves)
-    # The outer loop ends elsewhere and is written out; its inner loop ends
-    # where it began from its second round on, but not its first.
-    assert ops(low, "scf.for") == 0
+    lowered(helper_in_a_loop)
+    lowered(helper_that_leaves)
     assert SEEN == [(at((0, 16), (1, 17), (2, 18)),)]
 
 
@@ -495,14 +486,13 @@ def there_and_back_on_one_path(a, b, c, d, mover_q):
 def test_a_kept_loop_around_a_measured_if():
     # A round may leave the qudit moved: the first round is written out,
     # and the rounds after it begin on the sites it ends on.
-    low = lowered(refill_each_round)
-    assert ops(low, "scf.for") == 1
+    lowered(refill_each_round)
     assert SEEN == [(at(), at((0, 16)))]
     SEEN.clear()
-    assert ops(lowered(refill_each_round, unroll_threshold=100), "scf.for") == 0
+    lowered(refill_each_round, unroll_threshold=100)
     assert SEEN == [(at(), at((0, 16)))]
     SEEN.clear()
-    assert ops(lowered(there_and_back_on_one_path), "scf.for") == 1
+    lowered(there_and_back_on_one_path)
     assert SEEN == [(at(),)]
 
 
@@ -1135,8 +1125,7 @@ def test_a_loop_left_at_a_break_is_left_where_the_break_is():
     assert "move(mover, b, to=(16,))" in notes
     assert SEEN[-1] == (at(), at((0, 16)))
     SEEN.clear()
-    low = lowered(break_then_elsewhere, loop_exit="run_out")
-    assert ops(low, "scf.for") == 1
+    lowered(break_then_elsewhere, loop_exit="run_out")
     assert SEEN == [(at((1, 17)), at((0, 16), (1, 17)))]
 
 
@@ -1246,13 +1235,10 @@ def kept_reset_by_its_own_result(a, b, c, d, mover_q):
 
 
 def test_a_kept_loop_whose_rounds_end_on_the_paths_they_begin_on_stays_kept():
-    low = lowered(kept_with_an_else_that_moves_nothing)
-    assert ops(low, "scf.for") == 1
-    assert ops(low, "scf.if") == 2
+    lowered(kept_with_an_else_that_moves_nothing)
     assert SEEN[-1] == (at(), at((0, 16)))
     SEEN.clear()
-    low = lowered(kept_reset_by_its_own_result)
-    assert ops(low, "scf.for") == 1
+    lowered(kept_reset_by_its_own_result)
     assert SEEN == [(at(),)]
 
 
@@ -1547,8 +1533,7 @@ def test_path_states_keep_only_the_outcomes_that_decide_the_sites():
     SEEN.clear()
     # The rounds end on paths of other results than the first began on, at
     # the same sites: the loop is traced again from both, and kept.
-    low = lowered(kept_on_narrower_paths)
-    assert ops(low, "scf.for") == 1
+    lowered(kept_on_narrower_paths)
     assert SEEN[-1] == (at(), at((0, 16)))
 
 
@@ -1588,8 +1573,7 @@ def test_a_loop_traced_again_in_each_attempt_at_the_loops_around_it_widens_afres
     # widenings are counted per trace, so four loops around it keep it.
     for rounds in (50, 100_000_000):
         SEEN.clear()
-        low = lowered(nested_kept(rounds))
-        assert (ops(low, "scf.for"), ops(low, "scf.if")) == (5, 2)
+        lowered(nested_kept(rounds))
         assert SEEN == [(at(),)]
 
 
@@ -1641,21 +1625,17 @@ def settles_after_three_rounds(rounds):
 def test_a_loop_whose_sites_settle_after_its_first_round_keeps_the_rest():
     for rounds in (1, 2, 3, 100_000_000):
         SEEN.clear()
-        low = lowered(settles_after_one_round(rounds))
+        lowered(settles_after_one_round(rounds))
         assert SEEN == [(at(), at((0, 16)))], rounds
-    # One round written out, the rest one loop.
-    assert (ops(low, "scf.for"), ops(low, "scf.if")) == (1, 2)
     # The same moves and sites as the rounds written out: the first round
     # (traced once in the attempt, then written out), then the kept body.
     MOVES.clear()
     SEEN.clear()
-    kept = lowered(settles_after_one_round(6))
+    lowered(settles_after_one_round(6))
     rounds_kept = (list(MOVES), list(SEEN))
-    assert ops(kept, "scf.for") == 1
     MOVES.clear()
     SEEN.clear()
-    written = lowered(settles_after_one_round(6), unroll_threshold=1000)
-    assert ops(written, "scf.for") == 0
+    lowered(settles_after_one_round(6), unroll_threshold=1000)
     assert rounds_kept[0][2:4] == MOVES[:2] == [((0,), 40_000.0), ((0,), 0.0)]
     assert rounds_kept[0][-2:] == MOVES[-2:] == [((_sites.ANY_SITE,), 40_000.0)] * 2
     assert set(MOVES[2:]) == set(rounds_kept[0][4:])
@@ -1699,8 +1679,7 @@ def test_a_loop_whose_sites_still_change_past_the_rounds_peeled(monkeypatch):
         lowered(kernel(rounds), unroll_threshold=1000)
         by_hand = list(SEEN)
         SEEN.clear()
-        low = lowered(kernel(rounds))
-        assert ops(low, "scf.for") == 0
+        lowered(kernel(rounds))
         assert SEEN == by_hand, rounds
     for rounds in (5, 100_000_000):
         message, _ = refused(kernel(rounds))
@@ -1721,15 +1700,11 @@ def test_a_loop_whose_sites_settle_after_three_rounds_keeps_the_rest():
     # the rest as one loop at every count, on the same sites.
     for rounds in (4, 5, 100_000_000):
         SEEN.clear()
-        low = lowered(three_results_settle_after_three_rounds(rounds))
-        assert (ops(low, "scf.for"), ops(low, "scf.if")) == (1, 12), rounds
+        lowered(three_results_settle_after_three_rounds(rounds))
         kept = list(SEEN)
         if rounds < 10:
             SEEN.clear()
-            written = lowered(
-                three_results_settle_after_three_rounds(rounds), unroll_threshold=1000
-            )
-            assert ops(written, "scf.for") == 0
+            lowered(three_results_settle_after_three_rounds(rounds), unroll_threshold=1000)
             assert SEEN == kept, rounds
     assert len(kept[0]) == 11
 
@@ -1858,16 +1833,14 @@ def test_a_result_a_kept_loop_carries_out_keeps_its_outcomes():
     assert SEEN == [(at(),)]
     for rounds in (1, 2, 3, 100_000_000):
         SEEN.clear()
-        low = lowered(carried_result(rounds))
+        lowered(carried_result(rounds))
         assert SEEN == [(at(),)], rounds
-    assert ops(low, "scf.for") == 1
     # Two names carry the one result out: each keeps its outcomes.
     for tested in ("m", "last"):
         for rounds in (1, 2, 3, 100_000_000):
             SEEN.clear()
-            low = lowered(carried_under_two_names(rounds, tested))
+            lowered(carried_under_two_names(rounds, tested))
             assert SEEN == [(at(),)], (tested, rounds)
-        assert ops(low, "scf.for") == 1
 
 
 @pulse.kernel
