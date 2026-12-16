@@ -591,24 +591,33 @@ static bool isLineType(mlir::Type type) {
 /// a readout (Scheduler::readsOutcomes): the passes skip that work. Peeling
 /// and writing out rounds copy ops, so the answer holds for every round.
 static bool mayReadOutcomes(mlir::Region &region) {
-  return region
-      .walk([&](mlir::Operation *op) {
+  // In a function, isolated from above, every value is the region's own.
+  bool outside =
+      !region.getParentOp()->hasTrait<mlir::OpTrait::IsIsolatedFromAbove>();
+  llvm::SmallVector<mlir::Region *, 8> todo{&region};
+  while (!todo.empty()) {
+    for (mlir::Block &block : *todo.pop_back_val())
+      for (mlir::Operation &op : block) {
+        for (mlir::Region &nested : op.getRegions())
+          todo.push_back(&nested);
         if (mlir::isa<mlir::func::ReturnOp>(op))
-          return mlir::WalkResult::advance();
-        for (mlir::Value operand : op->getOperands()) {
+          continue;
+        for (mlir::Value operand : op.getOperands()) {
           mlir::Type type = operand.getType();
           if (mlir::isa<pulse::MeasurementType>(type))
-            return mlir::WalkResult::interrupt();
-          if (isTimedType(type) || mlir::isa<classical::LinkType>(type) ||
-              region.isAncestor(operand.getParentRegion()))
+            return true;
+          if (!outside || isTimedType(type) ||
+              mlir::isa<classical::LinkType>(type))
             continue;
           mlir::Operation *def = operand.getDefiningOp();
-          if (!def || def->getNumOperands() != 0)
-            return mlir::WalkResult::interrupt();
+          if ((def && def->getNumOperands() == 0) ||
+              region.isAncestor(operand.getParentRegion()))
+            continue;
+          return true;
         }
-        return mlir::WalkResult::advance();
-      })
-      .wasInterrupted();
+      }
+  }
+  return false;
 }
 
 /// Visit the timed ops and schedule blocks of `region`, but not the ops in
@@ -7055,6 +7064,8 @@ private:
   struct ForwardLoopFacts {
     llvm::SmallVector<mlir::Value> outsideReads;
     bool calls = false;
+    /// blocksIn.
+    bool blocks = false;
     llvm::SmallVector<Carried> kinds;
     llvm::SmallVector<unsigned> outcomes;
     llvm::SmallVector<uint32_t> initSlots, argSlots, yieldSlots, resultSlots;
@@ -7068,19 +7079,16 @@ private:
     auto facts = std::make_unique<ForwardLoopFacts>();
     // One walk finds the reads from before the loop (a value read twice
     // is listed twice), the calls (holdsCalls) and the blocks (blocksIn).
-    bool blocks = false;
     loop.getBody()->walk([&](mlir::Operation *inner) {
       if (mlir::isa<classical::SubmitOp>(inner))
         facts->calls = true;
       else if (mlir::isa<pulse::ScheduleBlockOp>(inner))
-        blocks = true;
+        facts->blocks = true;
       for (mlir::Value operand : inner->getOperands())
         if (isTimedType(operand.getType()) &&
             !loop->isAncestor(operand.getParentRegion()->getParentOp()))
           facts->outsideReads.push_back(operand);
     });
-    loopCalls.try_emplace(loop, facts->calls);
-    loopBlocks.try_emplace(loop, blocks);
     // The values carried from a readout: timed when the round's readouts
     // reach it (roundOutcomeFlagsOf), else a tone's, keeping its time.
     llvm::SmallBitVector flags = outcomeFlagsOf(loop);
@@ -7601,8 +7609,13 @@ private:
 
   mlir::LogicalResult forwardBlock(mlir::Block &block) {
     // A region that reads no readout has no step (forwardOutcome).
-    const BlockOutcomes *plan =
-        readsOutcomes ? blockOutcomesOf(block) : nullptr;
+    if (!readsOutcomes) {
+      for (mlir::Operation &op : block.without_terminator())
+        if (mlir::failed(forwardOp(&op)))
+          return mlir::failure();
+      return mlir::success();
+    }
+    const BlockOutcomes *plan = blockOutcomesOf(block);
     if (!plan) {
       for (mlir::Operation &op : block.without_terminator()) {
         stepOp = &op;
@@ -7860,7 +7873,8 @@ private:
     // its probe set that (place), and its operands do not move it.
     if (mlir::isa<pulse::AcquireOp>(op)) [[unlikely]]
       return mlir::success();
-    forwardOutcome(op);
+    if (readsOutcomes)
+      forwardOutcome(op);
     if (classical) {
       int64_t time = operandsReady(op);
       for (mlir::Value result : op->getResults())
@@ -8248,7 +8262,7 @@ private:
     bool mayJumpHere = mayJump && !Gridded && !resources.enabled &&
                        !classical && links.empty() && count >= kFewestJumped &&
                        (!unjumped || !unjumped->contains(loop)) &&
-                       !blocksIn(loop);
+                       !loopFacts.blocks;
     std::optional<RoundPace> lastPace;
     std::optional<Jump> jump;
     int64_t jumpTries = kJumpTries, crossings = 0;
@@ -9653,6 +9667,8 @@ private:
 
   /// holdsCalls, walked once per loop of a pass.
   bool callsIn(mlir::scf::ForOp loop) {
+    if (auto facts = forwardFacts.find(loop); facts != forwardFacts.end())
+      return facts->second->calls;
     auto [found, inserted] = loopCalls.try_emplace(loop, false);
     if (inserted)
       found->second = holdsCalls(loop);
@@ -9664,6 +9680,8 @@ private:
   /// not jump (jumpRounds): a call kept as a call does not, and the same
   /// program with blocks keeps its rounds as with calls.
   bool blocksIn(mlir::scf::ForOp loop) {
+    if (auto facts = forwardFacts.find(loop); facts != forwardFacts.end())
+      return facts->second->blocks;
     auto [found, inserted] = loopBlocks.try_emplace(loop, false);
     if (inserted)
       found->second = loop.getBody()
