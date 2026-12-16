@@ -144,9 +144,10 @@ jobs:
 
   # The pytest suite of each leg, in parts of about equal time (tests/_shard.py,
   # tests/durations.json), and the leg's other checks as part 0.
-  # The macOS legs of the build job, apart so that the Linux legs' tests do
-  # not wait for a macOS runner: 3.12 on a pull request, whose macOS runners
-  # are few, and 3.12 to 3.14 on a push to main and a manual run.
+  # The macOS leg of the build job, apart so that the Linux legs' tests do
+  # not wait for a macOS runner: Python 3.12, on a pull request and on a
+  # push to main and a manual run. macOS runners are few; the nightly run
+  # (property-nightly.yml) tests macOS with Python 3.13 to 3.15.
   build-macos:
     name: build and lit (macos-aarch64, py${{ matrix.python }})
     if: ${{ !startsWith(github.ref, 'refs/heads/pull-request/') && !inputs.perf_baseline && needs.changes.outputs.python == 'true' }}
@@ -157,7 +158,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [macos-aarch64]
-        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.12", "3.13", "3.14"]') }}
+        python: ["3.12"]
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     steps: *build-steps
@@ -399,7 +400,7 @@ jobs:
       fail-fast: false
       matrix:
         platform: [macos-aarch64]
-        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.12"]' || '["3.12", "3.13", "3.14"]') }}
+        python: ["3.12"]
         shard: ${{ fromJSON(github.event_name == 'pull_request' && '[0, 1]' || '[0, 1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "11.0"

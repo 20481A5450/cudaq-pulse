@@ -932,8 +932,8 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 
 - `ci.yml`: ruff and pre-commit; build, lit, pytest, mypy, and the benchmark
   baseline on Linux x86_64 (Python 3.12 to 3.15), Linux aarch64 (3.12 and
-  3.15), and macOS (3.12 to 3.14 on a push to `main` and a manual run;
-  3.12 alone on a pull request, which has few macOS runners), and the lit
+  3.15), and macOS (3.12; macOS runners are few, and the nightly run
+  tests 3.13 to 3.15 there), and the lit
   and pytest suites on
   free-threaded CPython 3.14t with the GIL off (level 0 holds three tests
   of `tests/test_threads.py`, so every pull request runs threads there;
@@ -971,7 +971,7 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 - `property-nightly.yml`: the property tests (every test file that imports
   hypothesis) with random examples, the slow physics checks (`nightly`),
   the perf guard, and check-pulse at every test level on the platforms and
-  Python versions of `ci.yml` and on macOS with Python 3.15, every night and
+  Python versions of `ci.yml` and on macOS with Python 3.13 to 3.15, every night and
   on manual dispatch, with the seed in the job summary and the example
   database kept in the Actions cache. Two jobs run the suite once more each
   under a hash seed drawn for the run, which the job's name, the run's
