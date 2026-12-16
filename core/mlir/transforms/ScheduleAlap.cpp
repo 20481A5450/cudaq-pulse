@@ -1518,6 +1518,7 @@ public:
     if (tailNoted && !uncapped && tailMayPassOps())
       noteLastEnd();
     samples.clear();
+    callsInArms.clear();
     extrapolations.clear();
     covers.clear();
     resetLanes(makespan, /*backward=*/true);
@@ -3565,15 +3566,18 @@ private:
       // A call starts each controller where it first needs it.
       pulse::ScheduleBlockOp call;
       BlockShape shape;
+      bool inArm = false;
       CallStarts starts;
       if (owned && callsOnControllers) [[unlikely]]
-        if ((call = callProxyOf(op)))
+        if ((call = callProxyOf(op))) {
           shape = shapeOf(call);
+          inArm = callsInArms.contains(call);
+        }
       for (const Sample &sample : llvm::reverse(found->second)) {
         if (!inIteration(sample.iteration))
           break;
         if (call) {
-          callStartsOf(call, shape, sample.start, starts);
+          callStartsOf(call, shape, sample.start, inArm, starts);
           if (!starts.empty()) {
             for (auto [at, c] : starts)
               move(op, at, c, false);
@@ -6418,20 +6422,20 @@ private:
 
   /// Where the call `block` wraps (of shape `shape`), placed at `start`,
   /// first needs each controller: (cycle, controller) for each line it has
-  /// operations on and, in an arm (armsAround), each tone it changes
-  /// (changesTone), at the cycle its shape states; a tone's controller is
-  /// that of the line it is the tone of. Empty for a call of neither, which
-  /// starts on no one controller.
+  /// operations on and, if the call is in an arm (`inArm`), each tone it
+  /// changes (changesTone), at the cycle its shape states; a tone's
+  /// controller is that of the line it is the tone of. Empty for a call of
+  /// neither, which starts on no one controller.
   using CallStarts = llvm::SmallVector<std::pair<int64_t, int64_t>, 4>;
   void callStartsOf(pulse::ScheduleBlockOp block, const BlockShape &shape,
-                    int64_t start, CallStarts &starts) {
+                    int64_t start, bool inArm, CallStarts &starts) {
     starts.clear();
     if constexpr (Gridded)
       for (auto [index, input, offset] :
            llvm::enumerate(block.getInputs(), shape.in))
         if (offset >= 0 &&
             (isLineType(input.getType()) ||
-             (armsAround > 0 &&
+             (inArm &&
               changesTone(block, input, static_cast<unsigned>(index)))))
           starts.push_back({start + offset, controllerOfLine(input)});
   }
@@ -6467,6 +6471,9 @@ private:
   /// it on, loops, schedule blocks, branches and the functions of calls in
   /// it. A call whose function is missing or has no body may change it, so
   /// the answer for it is yes.
+  /// The functions of the calls placed now are of one block of no regions
+  /// and no calls (checkPlaceable in ScheduleCalls.cpp); the rest of the
+  /// walk keeps the answer right where that is widened.
   bool changesTone(pulse::ScheduleBlockOp block, mlir::Value input,
                    unsigned index) {
     if (!mlir::isa<pulse::ToneType>(input.getType()))
@@ -6491,6 +6498,7 @@ private:
           name ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir::func::FuncOp>(
                      at, name)
                : mlir::func::FuncOp();
+      // An external or declared-only function counts as a change.
       if (!function || function.isExternal()) {
         changed = true;
         return;
@@ -6534,6 +6542,11 @@ private:
         } else if (mlir::isa<pulse::IQAcquireOp>(user)) {
           // It reads the tone and hands nothing of it on.
           continue;
+        } else if (user->getNumRegions() > 0) {
+          // Another op of regions (scf.while, scf.index_switch, ...) that
+          // takes the tone may change it in them: not followed, so yes.
+          changed = true;
+          break;
         }
         // A pulse or call hands the tone on in its results.
         for (mlir::Value result : user->getResults())
@@ -6551,6 +6564,11 @@ private:
   /// How many arms of branches the backward pass is in: only there does a
   /// call wait for an outcome where it changes a tone (callStartsOf).
   int armsAround = 0;
+
+  /// The calls the backward pass placed in an arm (armsAround): the loops
+  /// that extrapolate them later, from outside the arm, read it here, not
+  /// from where the pass is then.
+  llvm::SmallPtrSet<mlir::Operation *, 8> callsInArms;
 
   /// record() of the call `block` wraps, placed at `start` by the backward
   /// pass, which first needs each controller where `starts` says
@@ -7994,8 +8012,11 @@ private:
     if (classical)
       start = takeBlockSlots(block, start, /*backward=*/true);
     if (call) [[unlikely]] {
+      bool inArm = armsAround > 0;
+      if (inArm)
+        callsInArms.insert(block);
       CallStarts starts;
-      callStartsOf(block, shape, start, starts);
+      callStartsOf(block, shape, start, inArm, starts);
       recordCall(block, start, starts);
       noteCallArmStarts(start, starts);
     } else {
@@ -8410,6 +8431,15 @@ private:
         if (found == samples.end())
           return;
         auto &list = found->second;
+        // A call starts each controller where it first needs it.
+        pulse::ScheduleBlockOp call;
+        BlockShape shape;
+        bool inArm = false;
+        if (!tracks.empty() && several() && callsOnControllers) [[unlikely]]
+          if ((call = callProxyOf(op))) {
+            shape = shapeOf(call);
+            inArm = callsInArms.contains(call);
+          }
         while (!list.empty() && list.back().iteration.size() > depth &&
                list.back().iteration[depth] == 0 &&
                llvm::ArrayRef(list.back().iteration).take_front(depth) ==
@@ -8418,11 +8448,9 @@ private:
             skippedNegative = true;
           // A loop around that leaves iterations out moves this start too.
           if (!tracks.empty()) {
-            // A call starts each controller where it first needs it.
             CallStarts starts;
-            if (several() && callsOnControllers) [[unlikely]]
-              if (pulse::ScheduleBlockOp call = callProxyOf(op))
-                callStartsOf(call, shapeOf(call), list.back().start, starts);
+            if (call) [[unlikely]]
+              callStartsOf(call, shape, list.back().start, inArm, starts);
             auto skip = [&](int64_t start, int64_t owner) {
               skippedStarts.push_back(
                   {op,

@@ -91,10 +91,15 @@ def shot(
     rz: bool = True,
     arm: str = "else",
     shifted: bool = False,
+    inside: bool = False,
+    outer: bool = False,
 ) -> str:
     """mz on qudit 3; in the *arm* of its outcome, loops of *trips* rounds
     around @mix on qudits 0 and 1 and (with *rz*) @rz on qudit 2, qudit 2's
-    lines carried through them; then mz on qudit 2."""
+    lines carried through them; then mz on qudit 2. With *inside*, the
+    loops are around the branch instead, which each round takes; with
+    *outer*, all of it is in the same arm of a branch on the same outcome
+    too."""
     body = [
         f"    %a0, %at0 = pulse.get_drive_line %qa : (!pulse.qudit) -> ({D}, {T})",
         f"    %b0, %bt0 = pulse.get_drive_line %qb : (!pulse.qudit) -> ({D}, {T})",
@@ -109,6 +114,34 @@ def shot(
         f"    %bit = pulse.is_set %m : {M} -> i1",
     ]
     given = ["%a0", "%at0", "%b0", "%bt0", "%c0", "%ct0"]
+
+    def branch(name: str, names: list[str], work: list[str], out: list[str]) -> list[str]:
+        # In the *arm* of the outcome, *work*, which gives *out*.
+        idle = [f"      scf.yield {', '.join(names)} : {LINES}"]
+        work = [*work, f"      scf.yield {', '.join(out)} : {LINES}"]
+        then, other = (idle, work) if arm == "else" else (work, idle)
+        return [
+            f"    {name}:6 = scf.if %bit -> ({LINES}) {{",
+            *then,
+            "    } else {",
+            *other,
+            "    }",
+        ]
+
+    def calls(names: list[str]) -> tuple[list[str], list[str]]:
+        # @mix and @rz on the lines *names*, and the lines they give.
+        work = [
+            f"      %g:4 = pulse.call @mix({', '.join(names[:4])})"
+            f" : ({D}, {T}, {D}, {T}) -> ({D}, {T}, {D}, {T})"
+        ]
+        out = ["%g#0", "%g#1", "%g#2", "%g#3", names[4], names[5]]
+        if rz:
+            work.append(
+                f"      %h:2 = pulse.call @rz({names[4]}, {names[5]}) : ({D}, {T}) -> ({D}, {T})"
+            )
+            out[4:] = ["%h#0", "%h#1"]
+        return work, out
+
     work = [f"      %n{depth} = arith.constant {n} : index" for depth, n in enumerate(trips)]
     names = given
     for depth in range(len(trips)):
@@ -119,25 +152,23 @@ def shot(
             f" iter_args({pairs}) -> ({LINES}) {{"
         )
         names = carried
-    work.append(
-        f"      %g:4 = pulse.call @mix({', '.join(names[:4])})"
-        f" : ({D}, {T}, {D}, {T}) -> ({D}, {T}, {D}, {T})"
-    )
-    out = ["%g#0", "%g#1", "%g#2", "%g#3", names[4], names[5]]
-    if rz:
-        work.append(
-            f"      %h:2 = pulse.call @rz({names[4]}, {names[5]}) : ({D}, {T}) -> ({D}, {T})"
-        )
-        out[4:] = ["%h#0", "%h#1"]
+    inner, out = calls(names)
+    if inside:
+        work += branch("%e", names, inner, out)
+        out = [f"%e#{k}" for k in range(6)]
+    else:
+        work += inner
     for depth in reversed(range(len(trips))):
         work.append(f"      scf.yield {', '.join(out)} : {LINES}\n      }}")
         out = [f"%f{depth}#{k}" for k in range(6)]
-    work.append(f"      scf.yield {', '.join(out)} : {LINES}")
-    idle = [f"      scf.yield {', '.join(given)} : {LINES}"]
-    then, other = (idle, work) if arm == "else" else (work, idle)
-    body += [f"    %o:6 = scf.if %bit -> ({LINES}) {{", *then, "    } else {", *other, "    }"]
+    if inside and not outer:
+        body += work
+        last = out
+    else:
+        body += branch("%o", given, work, out)
+        last = [f"%o#{k}" for k in range(6)]
     body.append(
-        f"    %y1, %y2, %y3, %y4, %m2 = pulse.call @mz(%o#4, %o#5, %cr, %crt)"
+        f"    %y1, %y2, %y3, %y4, %m2 = pulse.call @mz({last[4]}, {last[5]}, %cr, %crt)"
         f" : ({D}, {T}, {R}, {T}) -> ({D}, {T}, {R}, {T}, {M})"
     )
     return (
@@ -183,8 +214,10 @@ def in_arm(program, layout) -> list[tuple[str, int, int, int]]:
             if e["qudit"] not in group:
                 continue
             if e["kind"] == "drive":
+                assert e["start_cycles"] is not None, e
                 drives.append(("drive", e["qudit"], c, e["start_cycles"]))
             for change in e.get("frame_updates", ()):
+                assert change["start_cycles"] is not None, e
                 changes[change["id"]] = ("change", e["qudit"], c, change["start_cycles"])
     return drives + list(changes.values())
 
@@ -240,6 +273,24 @@ def test_a_call_that_changes_a_tone_before_it_plays_it_waits_outside_loops_too(p
     """@mix changes qudit 1's tone at its start, 20 cycles before its drive
     on qudit 1's line: on the controller of qudit 1, after the outcome."""
     check(shot((), shifted=True, rz=False), FOUND, policy, 1, False, True)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("shifted", [False, True], ids=["mix", "shifted mix"])
+@pytest.mark.parametrize("trips", [(2, 4), (4, 2), (2, 8), (16,)], ids=str)
+def test_calls_in_arms_in_loops_wait_for_the_outcome_in_an_arm_or_not(trips, shifted, policy):
+    """The loops around the branch, which each round takes: the calls are
+    in an arm wherever the loops extrapolate them from, and the same nest in
+    an arm of a branch on the same outcome too is scheduled the same."""
+    rounds = 1
+    for n in trips:
+        rounds *= n
+    schedules = []
+    for outer in (False, True):
+        text = shot(trips, shifted=shifted, inside=True, outer=outer)
+        check(text, FOUND, policy, rounds, True, shifted)
+        schedules.append(sorted(in_arm(load(text, FOUND, policy), FOUND)))
+    assert schedules[0] == schedules[1]
 
 
 def _cases(count: int, seed: int):
