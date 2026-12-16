@@ -3677,8 +3677,8 @@ def _parse_description(path: str, text: str) -> Controller:
     if not problems:
         try:
             return Controller(**given)
-        except (TypeError, ValueError) as bad:
-            first = bad
+        except (TypeError, ValueError) as refused:
+            first = refused
     from ._controller_checks import collect
 
     # Every bad value too, each at its key (_controller_checks); a model or
