@@ -35,7 +35,7 @@ func.func @main() {
   %step = arith.constant 1 : index
   %ro = pulse.square %c64, %amp, %zero : i64, f64, f64 -> !w
   %x = pulse.square %c40, %amp, %zero : i64, f64, f64 -> !w
-  
+
   %res:5 = scf.for %i = %lb to %ub step %step
       iter_args(%d = %d0, %t = %t0, %c = %none, %r = %r0, %tr = %tr0)
       -> (!d, !t, i64, !r, !t) {
@@ -46,7 +46,7 @@ func.func @main() {
     %c2 = arith.addi %c, %one : i64
     scf.yield %d2, %t2, %c2, %r2, %tr2 : !d, !t, i64, !r, !t
   }
-  
+
   return
 }
 
@@ -77,7 +77,7 @@ func.func @main() {
   %step = arith.constant 1 : index
   %ro = pulse.square %c64, %amp, %zero : i64, f64, f64 -> !w
   %x = pulse.square %c40, %amp, %zero : i64, f64, f64 -> !w
-  
+
   %res:5 = scf.for %i = %lb to %ub step %step
       iter_args(%d = %d0, %t = %t0, %c = %none, %r = %r0, %tr = %tr0)
       -> (!d, !t, i64, !r, !t) {
@@ -95,6 +95,6 @@ func.func @main() {
     %c2 = arith.addi %c, %one : i64
     scf.yield %d2, %t2, %c2, %r2, %tr2 : !d, !t, i64, !r, !t
   }
-  
+
   return
 }
