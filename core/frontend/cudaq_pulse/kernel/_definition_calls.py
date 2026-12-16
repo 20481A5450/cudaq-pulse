@@ -615,10 +615,26 @@ def _called_name(base: type) -> str:
     return f"_Called_{base.__module__.replace('.', '_')}_{base.__qualname__}"
 
 
+class _ClassOf:
+    """Pickled in place of the class of programs of class *base* that hold
+    the numbers their calls name (``program_reduce``): read back, it is that
+    class, made in a new process the first time it is asked for. No module
+    ``__getattr__`` finds the class by its name, which every ``from ...
+    import`` of this module would call."""
+
+    __slots__ = ("base",)
+
+    def __init__(self, base: type) -> None:
+        self.base = base
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (_called_class, (self.base,))
+
+
 def _called_class(base: Any) -> Any:
     """The class of programs of class *base* that hold the numbers their
-    calls name: a class of this module, named after *base*, so that such a
-    program pickles."""
+    calls name: a class of this module, named after *base*, that pickles as
+    a ``_ClassOf`` it."""
     cls = _CALLED.get(base)
     if cls is None:
         qualname = _called_name(base)
@@ -631,28 +647,12 @@ def _called_class(base: Any) -> Any:
                 "__qualname__": qualname,
                 "_with_values": _with_values,
                 "_definition_calls": True,
+                "_pickled_as": _ClassOf(base),
             },
         )
         _CALLED[base] = cls
         globals()[qualname] = cls
     return cls
-
-
-def __getattr__(name: str) -> Any:
-    """The class of programs a pickle names (``_Called_<base>``), made in a
-    new process the first time it is asked for: any class of program a
-    compile gives, those its modules derive from ``ScheduledKernel`` too."""
-    if name.startswith("_Called_"):
-        from .. import _coupling_limits, _kept_lengths, _programs  # noqa: F401
-        from ..compiler import ScheduledKernel
-
-        work: list[type] = [ScheduledKernel]
-        while work:
-            base = work.pop()
-            work.extend(base.__subclasses__())
-            if "_definition_calls" not in base.__dict__ and name == _called_name(base):
-                return _called_class(base)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class Recompile:
