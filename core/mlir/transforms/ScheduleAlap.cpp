@@ -13151,13 +13151,12 @@ static mlir::LogicalResult
 scheduleRegion(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers, bool mayRead = true);
+               const pulse::Controllers &controllers, bool mayRead);
 static mlir::LogicalResult
 scheduleRegionWithCalls(mlir::Region &region, mlir::Operation *root,
                         Resources resources, bool isAlap, bool classical,
                         const Timelines &timelines, const pulse::LineGrid &grid,
-                        const pulse::Controllers &controllers,
-                        bool mayRead = true);
+                        const pulse::Controllers &controllers, bool mayRead);
 
 /// `Calls` where the region's function holds wrappers of pulse.call ops
 /// (pulse::wrapCalls): scheduleRegionWithCalls; a function without calls is
@@ -13446,7 +13445,8 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   // A function without calls is scheduled as in a module without any.
   if (mlir::failed((calls ? scheduleRegionWithCalls : scheduleRegion)(
           function.getBody(), function, resources, isAlap, data, timelines,
-          pulse::LineGrid(clocks), pulse::Controllers(clocks))) ||
+          pulse::LineGrid(clocks), pulse::Controllers(clocks),
+          /*mayRead=*/true)) ||
       mlir::failed(checkProgramBudget(function, waited)) ||
       mlir::failed(checkDelayedLength(function, clocks)) ||
       mlir::failed(checkProgramLimits(function, clocks, waited))) {
