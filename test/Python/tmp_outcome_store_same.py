@@ -20,12 +20,12 @@ root = Path(sys.argv[1])
 same = differ = 0
 
 
-def run(cmd: str, store: bool) -> tuple[int, str, str]:
+def run(cmd: str, store: bool) -> tuple[int, bytes, bytes]:
     env = dict(os.environ)
     env.pop(VAR, None)
     if store:
         env[VAR] = "1"
-    r = subprocess.run(cmd, shell=True, env=env, capture_output=True, text=True, timeout=600)
+    r = subprocess.run(cmd, shell=True, env=env, capture_output=True, timeout=600)
     return r.returncode, r.stdout, r.stderr
 
 

@@ -12762,14 +12762,16 @@ static bool carriesAnOutcome(mlir::scf::ForOp loop) {
 /// read none are peeled one at a time, as they are told, and a loop of
 /// them stays a loop, of one round too.
 static bool readsAnOutcome(mlir::scf::ForOp loop) {
+  // A schedule block (a call's wrapper) hands its measurements on: only
+  // what it is given counts.
   return loop.getBody()
-             ->walk([](mlir::Operation *op) {
-               return llvm::any_of(op->getOperandTypes(),
-                                   [](mlir::Type type) {
-                                     return mlir::isa<pulse::MeasurementType>(
-                                         type);
-                                   })
-                          ? mlir::WalkResult::interrupt()
+             ->walk<mlir::WalkOrder::PreOrder>([](mlir::Operation *op) {
+               if (llvm::any_of(op->getOperandTypes(), [](mlir::Type type) {
+                     return mlir::isa<pulse::MeasurementType>(type);
+                   }))
+                 return mlir::WalkResult::interrupt();
+               return mlir::isa<pulse::ScheduleBlockOp>(op)
+                          ? mlir::WalkResult::skip()
                           : mlir::WalkResult::advance();
              })
              .wasInterrupted() ||
