@@ -628,6 +628,13 @@ jobs:
           if [ -n "$base" ]; then
             uv run --no-sync python tools/perf-gate.py --base-commit "$base" --base-only perf-gate/base
           fi
+      # The hit rate; the perf-gate job saves the cache.
+      - if: ${{ !cancelled() }}
+        uses: ./.github/actions/ccache
+        with:
+          step: save
+          key: perf-gate
+          save: "false"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}
@@ -872,6 +879,12 @@ jobs:
         run: uv run --no-sync cmake --preset dev
       - name: Build
         run: uv run --no-sync cmake --build build/dev
+      # The hit rate; the build job saves the cache.
+      - uses: ./.github/actions/ccache
+        with:
+          step: save
+          key: linux-x86_64-py3.12
+          save: "false"
       # In one worker process per CPU, as the test job's, with its BLAS
       # threads: serially, the job took 50 minutes.
       - name: The tests that read the pages

@@ -301,6 +301,14 @@ def test_only_a_push_to_main_saves_the_compiler_cache():
         assert "step: setup" in text[setup : setup + 120], job
         build = min(text.index(word) for word in ("cmake", "perf-gate.py --build") if word in text)
         assert setup < build, job
+    # The jobs that read another job's cache only print its hit rate.
+    for job in ("perf-gate-base", "test-docs"):
+        steps = _job_text("ci.yml", job).split("uses: ./.github/actions/ccache\n")[1:]
+        assert [step.split("\n")[1].strip() for step in steps] == ["step: setup", "step: save"], job
+        assert 'save: "false"' not in steps[0] and 'save: "false"\n' in steps[1], job
+    for job in ("build", "build-free-threaded", "old-compilers", "perf-gate"):
+        text = _job_text("ci.yml", job)
+        assert "step: save\n" in text and 'save: "false"' not in text, job
 
 
 def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
