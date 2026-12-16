@@ -36,6 +36,24 @@ func.func @captured_line(%d0: !d, %t0: !t, %x: !w) {
 
 // -----
 
+!t = !pulse.tone
+!w = !pulse.waveform
+
+// A coupling line from outside the block must come in as an operand too.
+module attributes {pulse.coupling_lines} {
+func.func @captured_coupling_line(%c0: !pulse.coupling_line, %t0: !t, %x: !w) {
+  %t1 = pulse.schedule_block asap (%t0) : (!t) -> (!t) {
+  ^bb0(%t: !t):
+    // expected-error @+1 {{uses a line, tone, measurement or link from outside its pulse.schedule_block}}
+    %c1 = pulse.drive_baseband %c0, %x : !pulse.coupling_line, !w -> !pulse.coupling_line
+    pulse.yield %t : !t
+  }
+  return
+}
+}
+
+// -----
+
 !d = !pulse.drive_line
 !t = !pulse.tone
 

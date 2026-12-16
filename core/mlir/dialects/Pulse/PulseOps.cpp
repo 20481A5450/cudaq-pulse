@@ -378,8 +378,8 @@ void IsSetOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
 /// The types AnyTimedType admits: lines, tones, measurements, and the
 /// classical dialect's links and call handles.
 static bool isTimedValueType(Type type) {
-  return isa<DriveLineType, ReadoutLineType, MoveLineType, ToneType,
-             MeasurementType>(type) ||
+  return isa<DriveLineType, ReadoutLineType, MoveLineType, CouplingLineType,
+             ToneType, MeasurementType>(type) ||
          type.getDialect().getNamespace() == "classical";
 }
 

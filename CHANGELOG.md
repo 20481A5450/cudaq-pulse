@@ -3162,6 +3162,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A `pulse.schedule_block` refuses a coupling line taken from outside
+  it.** Its verifier checked lines, tones and measurements used across the
+  block's boundary but not coupling lines, so a pulse on a coupling line
+  captured from outside the block was accepted, where the same on a drive
+  line is refused. A coupling line now comes in as an operand like any
+  other line.
+
 - **A definition scheduled again for a coarser timestep keeps the offset of
   a line's first pulse.** A timed definition whose first pulse on a line
   starts some cycles in, with no wait or sync before it, lost that offset in
