@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any
 from .._errors import InvalidTypeError, InvalidValueError, _hide
 from ._parts import (
     DAC,
-    Discriminator,
     Input,
     Line,
     Output,
@@ -74,7 +73,9 @@ class System:
     output to its readout port and a return line from there to an input.
     ``wires`` are the ``Wire`` objects that carry measured bits between
     instruments (wires that components declare inside themselves are found
-    there too); a line's or a wire's ends must be among ``parts``.
+    there too); a line's or a wire's ends must be among ``parts``, and a
+    wire from a ``Discriminator`` needs an ``Input`` among them that uses
+    it.
     ``measured`` maps a wire to its measured latency in ns, from the end of
     a readout at the element to the first cycle the wire's target can act
     on its bit; an element's readout port (``QuantumElement(k).readout``)
@@ -385,6 +386,7 @@ class System:
                 isinstance(key, Port)
                 and isinstance(key.part, QuantumElement)
                 and key.name in _HALVES
+                and key.index is None
             ):
                 what = f"{_HALVES[key.name]} of element {key.part.index}"
                 if key.part.index not in probes:
@@ -455,8 +457,16 @@ class System:
                 latest = max((line.element for line in lines), key=lambda k: back_ns[k])
                 returned[id(i)] = (back_ns[latest], back_why[latest])
 
-        def local(i: Input) -> tuple[float, str]:
+        def local(i: Input, derived: bool = False) -> tuple[float, str]:
+            """The latency from a readout's end to its bit, through *i*:
+            the return line (its derived delay where *derived*, else what
+            a measured round trip leaves for it), the ADC and the
+            discriminator."""
             back, why = returned.get(id(i), (0.0, ""))
+            if derived:
+                lines = by_input.get(id(i), [])
+                back = max((line.delay_ns for line in lines), default=0.0)
+                why = f"return line {back:g}" if lines else ""
             text = f"{why} + " if why else ""
             return (
                 back + i.adc.pipeline_ns + i.discriminator.latency_ns,
@@ -467,23 +477,30 @@ class System:
         wire_ns: dict[Wire, tuple[float, str, Input | None]] = {}
         for wire in self._wires:
             reader = _reader(wire, all_inputs)
+            if reader is None:
+                raise InvalidValueError(
+                    f"wire {self._wire_text(wire)}: its source {self._named(wire.source)} is the "
+                    "discriminator of no Input among the system's parts, so no readout gives it "
+                    "a bit; start the wire from the Input, or add the Input that uses it"
+                )
             link = wire.via.latency_ns if wire.via is not None else 0.0
-            if reader is not None:
-                base, base_text = local(reader)
-            else:
-                assert isinstance(wire.source, Discriminator)
-                base = wire.source.latency_ns
-                base_text = f"discriminator {base:g}"
-            derived = base + link
-            parts_text = f"{base_text} + link {link:g}"
+            # The bound counts the return line as its stages derive it; a
+            # wire not measured uses what a measured round trip leaves it.
+            bound, bound_text = local(reader, derived=True)
+            bound += link
             measured = self._measured_value(wire, f"latency of wire {self._wire_text(wire)}")
             if measured is None:
+                base, base_text = local(reader)
+                derived = base + link
                 wire_ns[wire] = (
                     derived,
-                    f"{_ns(derived)} derived ({parts_text}), not measured",
+                    f"{_ns(derived)} derived ({base_text} + link {link:g}), not measured",
                     reader,
                 )
-            elif measured < derived - _TOLERANCE * max(1.0, derived):
+                continue
+            derived = bound
+            parts_text = f"{bound_text} + link {link:g}"
+            if measured < derived - _TOLERANCE * max(1.0, derived):
                 raise InvalidValueError(
                     f"wire {self._wire_text(wire)}: measured {_ns(measured)}, below the "
                     f"{_ns(derived)} its parts take ({parts_text}); a measured latency "

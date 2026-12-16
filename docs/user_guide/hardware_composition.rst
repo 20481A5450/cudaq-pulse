@@ -144,7 +144,10 @@ Swap a part
 ``AWGCore(tones=Tones(16))`` is a core whose declared part ``tones`` is the
 given bank: every part that used the old bank, ``out`` here, uses the new
 one. A swap must be of the declared part's type, and an unknown name is an
-error that lists the parts.
+error that lists the parts. A swap built from the class's parts,
+``AWGCore(out=Output(AWGCore.sequencer, ...))``, is copied with each
+instance and uses that instance's parts; a swap that uses none of them is
+used as given, so one bank given to two instances is shared by both.
 
 A part deeper inside is swapped with ``pulse.electronics.replace`` and a function
 that selects it. It returns a changed copy, made as a call of the class

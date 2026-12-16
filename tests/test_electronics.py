@@ -963,3 +963,122 @@ def test_without_fine_delay_the_compiler_still_refuses_an_off_grid_delay():
     with pytest.raises(pulse.CompilationError, match="the controller has no fine delay"):
         lowered(system)
     assert lowered(_fine(21.5, FineDelay(0.5, 4.0))).schedule
+
+
+# ---- a swapped-in part that uses the class's parts -----------------------------
+
+
+def test_a_swap_built_from_the_class_parts_uses_each_copys_parts():
+    def made():
+        return AWGCore(
+            out=Output(AWGCore.sequencer, (AWGCore.i, AWGCore.q), Tones(4), AWGCore.memory)
+        )
+
+    one, two = made(), made()
+    assert one.out.sequencer is one.sequencer and one.out.memory is one.memory
+    assert one.out.dacs == (one.i, one.q)
+    assert one.sequencer is not two.sequencer and one.out is not two.out
+    # Two instruments, two controllers, each memory its own.
+    system = System(
+        parts={"one": one, "two": two},
+        lines=[Line(one.out, QuantumElement(0).drive), Line(two.out, QuantumElement(1).drive)],
+    )
+    assert len(system.control_system.controllers) == 2
+    assert "one.sequencer: one.out" not in system.graph()
+    base = AWGCore()
+    swapped = replace(
+        base, lambda c: c.out, Output(base.sequencer, (base.i, base.q), base.tones, base.memory)
+    )
+    assert swapped.out.sequencer is swapped.sequencer is not base.sequencer
+    unit = ReadoutUnit(
+        read=Input(ReadoutUnit.sequencer, ADC(2.0), ReadoutUnit.discriminator, ReadoutUnit.tones)
+    )
+    assert unit.read.sequencer is unit.sequencer and unit.read.discriminator is unit.discriminator
+    # A swap that uses none of the class's parts is used as given.
+    bank = Tones(16)
+    assert AWGCore(tones=bank).tones is bank
+
+
+def test_a_list_given_to_a_swap_is_a_list_of_the_instances_own():
+    cores = [AWGCore(), AWGCore(), AWGCore()]
+    awg = FourCoreAWG(cores=cores)
+    assert awg.cores is not cores and awg.cores == cores
+    cores.append(AWGCore())
+    assert len(awg.cores) == 3
+
+
+def test_a_wire_one_level_up_follows_a_nested_swap():
+    class Hall(Component):
+        rack = Rack()
+        link = Wire(rack.qa.read, rack.cores[1].sequencer)
+
+    hall = Hall(rack=Rack(qa=ReadoutUnit()))
+    assert hall.link.source is hall.rack.qa.read
+    assert hall.link.target is hall.rack.cores[1].sequencer
+    assert hall.rack.dio.source is hall.rack.qa.read
+    deep = replace(Hall(), lambda h: h.rack.qa, ReadoutUnit())
+    assert deep.link.source is deep.rack.qa.read is deep.rack.dio.source
+
+
+def test_replace_refuses_a_part_picked_twice_or_with_a_part_inside_it():
+    rack = Rack()
+    with pytest.raises(pulse.InvalidValueError, match=r"picked qa twice"):
+        replace(rack, lambda r: [r.qa, r.qa], [ReadoutUnit(), ReadoutUnit()])
+    with pytest.raises(pulse.InvalidValueError, match=r"picked qa and qa\.read, a part inside it"):
+        replace(rack, lambda r: [r.qa, r.qa.read], [ReadoutUnit(), ReadoutUnit.read])
+    with pytest.raises(pulse.InvalidValueError, match=r"swapped where it is declared"):
+        replace(rack, lambda r: r.cores, [AWGCore()])
+
+
+# ---- wires, measured keys and stages -------------------------------------------
+
+
+def test_a_measured_round_trip_does_not_raise_the_bound_of_a_measured_wire():
+    core, qa = AWGCore(), ReadoutUnit()
+    q0 = QuantumElement(0)
+    dio = Wire(qa.read, core.sequencer, via=DigitalLink(100.0))
+    system = System(
+        parts={"core": core, "qa": qa},
+        lines=[
+            Line(core.out, q0.drive),
+            Line(qa.probe, Cable(12.0), q0.readout),
+            Line(q0.readout, Cable(18.5), qa.read),
+        ],
+        wires=[dio],
+        # The round trip leaves the return 28 ns; the wire's bound counts
+        # the return line's 18.5 ns: 318.5 ns.
+        measured={q0.readout: 40.0, dio: 320.0},
+    )
+    assert "measured 320 ns, 1.5 ns above the 318.5 ns derived" in system.explain()
+
+
+def test_a_wire_from_a_discriminator_no_input_uses_is_refused():
+    core, spare = AWGCore(), Discriminator(5.0)
+    with pytest.raises(
+        pulse.InvalidValueError,
+        match=r"its source spare is the discriminator of no Input among the system's parts",
+    ):
+        System(
+            parts={"core": core, "spare": spare},
+            lines=[Line(core.out, QuantumElement(0).drive)],
+            wires=[Wire(spare, core.sequencer)],
+        )
+
+
+def test_measured_keys_that_refine_nothing_are_refused():
+    system, _, _ = _system()
+    with pytest.raises(pulse.InvalidTypeError, match="measured maps a Wire"):
+        system.with_measured({Port(QuantumElement(0), "readout", 2): 40.0})
+
+
+def test_stages_take_finite_numbers_and_a_well_formed_band():
+    with pytest.raises(pulse.InvalidValueError, match="Amplifier.gain_db must be finite"):
+        Amplifier(math.inf)
+    with pytest.raises(pulse.InvalidValueError, match="Stage.gain_db must be finite"):
+        Stage(0.0, math.nan)
+    with pytest.raises(pulse.InvalidValueError, match=r"band_hz must be \(low, high\), finite"):
+        Stage(band_hz=(0.0, math.inf))
+    with pytest.raises(pulse.InvalidTypeError, match=r"band_hz must be \(low, high\), two numbers"):
+        Stage(band_hz=(1.0,))  # type: ignore[arg-type]
+    with pytest.raises(pulse.InvalidTypeError, match="Wire.source must be an Input or"):
+        Wire(Tones(2), Sequencer(1.0))  # type: ignore[arg-type]

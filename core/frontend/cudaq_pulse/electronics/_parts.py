@@ -67,7 +67,8 @@ def _set(part: Part, name: str, value: Any) -> None:
 def _one_of(owner: str, name: str, value: Any, kinds: type | tuple[type, ...]) -> None:
     if not isinstance(value, kinds):
         names = " or ".join(k.__name__ for k in (kinds if isinstance(kinds, tuple) else (kinds,)))
-        raise InvalidTypeError(f"{owner}.{name} must be a {names}, got {short(value)}")
+        article = "an" if names[0] in "AEIOU" else "a"
+        raise InvalidTypeError(f"{owner}.{name} must be {article} {names}, got {short(value)}")
 
 
 @dataclass(frozen=True, eq=False)
@@ -331,14 +332,27 @@ class Stage(Part):
     def __post_init__(self) -> None:
         kind = type(self).__name__
         _set(self, "delay_ns", _number(kind, "delay_ns", self.delay_ns))
-        if isinstance(self.gain_db, bool) or not isinstance(self.gain_db, int | float):
-            raise InvalidTypeError(f"{kind}.gain_db must be a number, got {self.gain_db!r}")
-        _set(self, "gain_db", float(self.gain_db))
+        gain = self.gain_db
+        if isinstance(gain, bool) or not isinstance(gain, int | float):
+            raise InvalidTypeError(f"{kind}.gain_db must be a number, got {gain!r}")
+        if not math.isfinite(gain):
+            raise InvalidValueError(f"{kind}.gain_db must be finite, got {gain!r}")
+        _set(self, "gain_db", float(gain))
         if self.band_hz is not None:
-            low, high = self.band_hz
-            if not 0 <= low < high:
+            band = self.band_hz
+            if (
+                not isinstance(band, tuple | list)
+                or len(band) != 2
+                or any(isinstance(f, bool) or not isinstance(f, int | float) for f in band)
+            ):
+                raise InvalidTypeError(
+                    f"{kind}.band_hz must be (low, high), two numbers of Hz, got {band!r}"
+                )
+            low, high = band
+            if not (math.isfinite(low) and math.isfinite(high) and 0 <= low < high):
                 raise InvalidValueError(
-                    f"{kind}.band_hz must be (low, high) with 0 <= low < high, got {self.band_hz!r}"
+                    f"{kind}.band_hz must be (low, high), finite, with 0 <= low < high, "
+                    f"got {band!r}"
                 )
             _set(self, "band_hz", (float(low), float(high)))
 
@@ -693,10 +707,27 @@ def _copy(values: dict[str, Any], swaps: dict[int, Any], where: str = "") -> dic
     for part in _reachable(roots):
         if id(part) not in owned:
             memo[id(part)] = part
-    memo.update(swaps)
     if swaps:
-        _follow_swaps(values, swaps, memo, where)
+        placed = {key: _placed(new, owned, memo) for key, new in swaps.items()}
+        memo.update(placed)
+        _follow_swaps(values, placed, memo, where)
     return copy.deepcopy(values, memo)
+
+
+def _placed(new: Any, owned: set[int], memo: dict[int, Any]) -> Any:
+    """What a swap puts in place of a part: *new* as given, unless it uses
+    a part of the template being copied (*owned*: ``AWGCore.sequencer`` in
+    ``AWGCore(out=Output(AWGCore.sequencer, ...))``), when it is copied with
+    the copy, through *memo*, so that it uses the copy's part; a list is
+    a list of its own."""
+    reached = list(_reachable(_items(new)))
+    if any(id(part) in owned for part in reached):
+        its_own = _owned(_items(new))
+        for part in reached:
+            if id(part) not in owned and id(part) not in its_own:
+                memo.setdefault(id(part), part)
+        return copy.deepcopy(new, memo)
+    return list(new) if isinstance(new, list) else new
 
 
 class Component(Part):
@@ -717,8 +748,12 @@ class Component(Part):
     sequencer refers to ``lab_clock``, stays the same object.
     ``AWGCore(tones=Tones(16))`` swaps the declared part ``tones`` for the
     given one, which every part that used it then uses (``out.tones`` is the
-    new bank). A swap must be of the declared part's type. A component is
-    read-only: ``pulse.electronics.replace`` makes a changed copy."""
+    new bank). A swap must be of the declared part's type. A swap built
+    from the class's parts, ``AWGCore(out=Output(AWGCore.sequencer, ...))``,
+    is copied with each instance and uses the instance's parts; one that
+    uses none of them is used as given, and a list given is copied into a
+    list of the instance's own. A component is read-only:
+    ``pulse.electronics.replace`` makes a changed copy."""
 
     def __init__(self, **swaps: Part | Sequence[Part]) -> None:
         declared = declared_parts(type(self))
@@ -777,7 +812,9 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
 
     The copy is made as ``Cls()`` makes one: the parts *obj* owns are
     copied, keeping their sharing, and the parts it only refers to stay the
-    same objects; *new* is used as it is given. A selector that returns a
+    same objects; *new* is used as it is given, unless it uses parts of
+    *obj* (``Output(hd.sequencer, ...)``): then it is copied with the copy
+    and uses the copy's parts. A selector that returns a
     list or tuple replaces each part in it: given one *new* part, each gets
     its own copy of it, and given a list of as many, the part at the same
     place (the same object twice to share it). A selected part must be one
@@ -790,7 +827,10 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
     if isinstance(new, list):
         if len(new) != len(spots):
             raise InvalidValueError(
-                f"the selector picked {len(spots)} parts and {len(new)} replacements were given"
+                f"the selector picked {len(spots)} parts and {len(new)} replacements were given; "
+                "replace swaps the parts it picks one for one: a list of another length is "
+                "swapped where it is declared, Cls(name=[...]), as in replace(obj, lambda o: "
+                "o.inner, Inner(name=[...]))"
             )
         news = list(new)
     elif several:
@@ -798,14 +838,33 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
     else:
         news = [new]
     owned = _owned([obj])
+    homes = _homes(
+        {name: getattr(obj, name) for name in declared_parts(type(obj))}
+        if isinstance(obj, Component)
+        else {"": obj}
+    )
     swaps: dict[int, Any] = {}
     for old, part in zip(spots, news, strict=True):
         if not isinstance(old, Part) or id(old) not in owned:
             raise InvalidValueError(
                 f"the selector picked {short(old)}, which is not a part {type(obj).__name__} owns"
             )
+        if id(old) in swaps:
+            raise InvalidValueError(
+                f"the selector picked {address_text(homes[id(old)][0]) or short(old)} twice; "
+                "pick each part once"
+            )
         _check_swap(type(old).__name__, old, part)
         swaps[id(old)] = part
+    at = {key: homes[key][0] for key in swaps if key in homes}
+    for key, address in at.items():
+        for other, outer in at.items():
+            if other != key and len(outer) < len(address) and address[: len(outer)] == outer:
+                raise InvalidValueError(
+                    f"the selector picked {address_text(outer) or type(obj).__name__} and "
+                    f"{address_text(address)}, a part inside it; replace the one, or the other "
+                    "inside the part given for the one"
+                )
     if id(obj) in swaps:
         return swaps[id(obj)]  # type: ignore[no-any-return]
     if isinstance(obj, Component):
