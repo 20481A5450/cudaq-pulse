@@ -554,7 +554,7 @@ def simulate_map(
             # Where the program allows, one run of the stepper for a batch of
             # them, the batch's density matrices at most _BATCH_BYTES.
             size = max(1, _BATCH_BYTES // (16 * dim * dim))
-            ends = []
+            ends: list[npt.NDArray[np.complex128]] = []
             for lo in range(0, len(states), size):
                 stack = np.stack([np.outer(s, s.conj()) for s in states[lo : lo + size]])
                 ends.extend(np.asarray(run(_Batch(stack)).density_matrix))

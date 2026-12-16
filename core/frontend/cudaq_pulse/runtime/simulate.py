@@ -2084,7 +2084,7 @@ def _simulate_tree(
 
 
 def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:
-    if state.__class__ is _Batch:
+    if isinstance(state, _Batch):
         raise _UnbatchedError
     if state is None:
         psi = np.zeros(dim, dtype=np.complex128)
