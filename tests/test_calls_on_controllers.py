@@ -801,3 +801,64 @@ def test_a_loop_whose_arm_waits_for_an_outcome_on_another_grid_is_scheduled_as_w
     if policy == "asap":
         arm = [e[2] for e in rolled if e[0] == "drive" and e[3] == 24]
         assert arm[:7] == [246, 447, 645, 846, 1047, 1245, 1446]
+
+
+OFFSET_GATE = f"""
+module {{
+  func.func private @g(%d0: {D}, %t0: {T}, %d1: {D}, %t1: {T}) -> ({D}, {T}, {D}, {T})
+      attributes {{pulse.length_cycles = 12 : i64, {TIMED}}} {{
+    %n = arith.constant 8 : i64
+    %amp = arith.constant 0.2 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %a1, %at1 = pulse.drive %d0, %w, %t0 <{{duration_cycles = 8 : i64, start_cycles = 0 : i64}}>
+        : {DRIVE}
+    %b1, %bt1 = pulse.drive %d1, %w, %t1 <{{duration_cycles = 8 : i64, start_cycles = 4 : i64}}>
+        : {DRIVE}
+    return %a1, %at1, %b1, %bt1 : {D}, {T}, {D}, {T}
+  }}
+  func.func @shot(%qa: !pulse.qudit, %qb: !pulse.qudit) {{
+    %a, %at = pulse.get_drive_line %qa : (!pulse.qudit) -> ({D}, {T})
+    %b, %bt = pulse.get_drive_line %qb : (!pulse.qudit) -> ({D}, {T})
+    %n = arith.constant 8 : i64
+    %amp = arith.constant 0.1 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %a0, %at0 = pulse.drive %a, %w, %at : {DRIVE}
+    %a2, %at2, %b2, %bt2 = pulse.call @g(%a0, %at0, %b, %bt)
+        : ({D}, {T}, {D}, {T}) -> ({D}, {T}, {D}, {T})
+    return
+  }}
+}}
+"""
+
+
+@pytest.mark.parametrize("policy", ("asap", "alap"))
+@pytest.mark.parametrize(("step", "start"), [(1, 12), (2, 12), (4, 12), (8, 16)])
+def test_a_copy_for_a_coarser_grid_keeps_a_first_pulse_offset(step, start, policy):
+    """@g's first pulse on its second line starts 4 cycles in, with no wait
+    before it; the call starts at 8. On a grid of 8 the definition is
+    scheduled again, and the copy keeps that offset rounded up to the grid:
+    the pulse starts at 16, not at the call's start."""
+    system = pulse.quantum_system("transmon_surface17")
+    machine = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=[controller.DriveLine(0)], readout_lines=[controller.ReadoutLine(0)]
+            ),
+            pulse.Controller(
+                drive_lines=[controller.DriveLine(1)],
+                readout_lines=[controller.ReadoutLine(1)],
+                cycles_per_timestep=step,
+            ),
+        ]
+    )
+    program = pulse.load(
+        OFFSET_GATE,
+        entry="shot",
+        qudits=system.qudits[:2],
+        control_system=machine,
+        schedule=policy,
+    )
+    drives = sorted((e.qudit, e.start_cycles) for e in program.schedule if e.kind == "drive")
+    assert drives == [(0, 0), (0, 8), (1, start)]

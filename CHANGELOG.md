@@ -3162,6 +3162,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A definition scheduled again for a coarser timestep keeps the offset of
+  a line's first pulse.** A timed definition whose first pulse on a line
+  starts some cycles in, with no wait or sync before it, lost that offset in
+  the copy made for a line whose controller starts operations on a coarser
+  grid: called at cycle 8, a gate whose second line pulses at offset 4
+  played that pulse at 8 on a timestep of 8, not at 16. The copy now holds
+  each line back to its first use, rounded up to the line's grid.
+
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the

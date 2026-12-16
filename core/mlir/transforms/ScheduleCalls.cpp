@@ -1529,6 +1529,20 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
     }
   }
 
+  // Where a timed definition first uses each line: its first pulse (or
+  // wait) may start past cycle 0 with nothing before it to say so. A line
+  // first used by a sync or another op is placed by that op, as before.
+  llvm::SmallVector<int64_t, 8> firstUse(count, -1);
+  for (mlir::Operation &op : body.without_terminator())
+    for (mlir::Value operand : op.getOperands()) {
+      if (!isLine(operand.getType()))
+        continue;
+      int line = rootArgument(callee, operand);
+      if (line >= 0 && firstUse[line] < 0)
+        firstUse[line] =
+            isTimedOnLine(op) ? calls::startCycles(&op).value_or(0) : 0;
+    }
+
   // A program of its own: the definition's operations on lines it
   // acquires, each line on a controller of its own with its grid.
   mlir::OwningOpRef<mlir::ModuleOp> scratch(mlir::ModuleOp::create(loc));
@@ -1552,6 +1566,22 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
     acquired.addOperands({builder.create(qudit)->getResult(0)});
     acquired.addTypes({line, ToneType::get(context)});
     return builder.create(acquired);
+  };
+  // The line `line` of argument `index` held back to the offset at which
+  // the definition first uses it, rounded up to its grid `grid`.
+  auto heldBack = [&](mlir::Value line, size_t index,
+                      int64_t grid) -> mlir::Value {
+    int64_t offset = firstUse[index];
+    if (offset <= 0)
+      return line;
+    if (grid > 1)
+      offset = (offset + grid - 1) / grid * grid;
+    mlir::Value cycles =
+        mlir::arith::ConstantIntOp::create(builder, loc, offset, 64);
+    mlir::Value length = DurationFromIntOp::create(
+        builder, loc, DurationType::get(context), cycles);
+    return WaitOp::create(builder, loc, line.getType(), line, length)
+        .getResult();
   };
   ControlSystemAttr system = controlSystemOf(module);
   bool persistent = persistentFrames(module);
@@ -1611,10 +1641,12 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
         fetch.addAttribute("controller", mlir::IntegerAttr::get(i64, owner));
       if (grid > 1)
         fetch.addAttribute("grid_cycles", mlir::IntegerAttr::get(i64, grid));
-      mapping.map(parameter, builder.create(fetch)->getResult(0));
+      mapping.map(parameter,
+                  heldBack(builder.create(fetch)->getResult(0), index, grid));
       coupledLines = true;
       continue;
     }
+    int64_t grid = lineIndex < grids.size() ? grids[lineIndex] : 0;
     ++lineIndex;
     bool drive = mlir::isa<DriveLineType>(type);
     const int64_t reached[] = {qudits};
@@ -1642,7 +1674,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
           persistent, /*blocks_on_calls=*/false, /*max_duration_cycles=*/0));
     }
     mlir::Operation *acquired = acquire(drive, type);
-    mapping.map(parameter, acquired->getResult(0));
+    mapping.map(parameter, heldBack(acquired->getResult(0), index, grid));
     if (toneOf[index] >= 0)
       mapping.map(body.getArgument(toneOf[index]), acquired->getResult(1));
   }
