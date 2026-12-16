@@ -1472,7 +1472,7 @@ class _CpuBackend(_Backend):
             return state
         h = (t1 - t0) / steps
         stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
-        if self.adaptive:
+        if getattr(self, "adaptive", False):
             stepper.t0 = t0
             stepper.cycle = self.cycle_ns
         if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):

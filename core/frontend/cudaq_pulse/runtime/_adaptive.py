@@ -37,8 +37,8 @@ from .._native._cudaq_pulse_native import evaluate_callback
 from . import _propagate
 
 # Defaults: an accepted step's error is at most ATOL + RTOL * max|rho|.
-RTOL = 1e-8
-ATOL = 1e-10
+RTOL = 1e-10
+ATOL = 1e-12
 
 # Dormand-Prince 5(4): nodes, stages, the fifth-order weights (= the last
 # stage's row, first same as last) and the error weights (fifth less fourth).
