@@ -407,6 +407,7 @@ def _at(terms, times):
     return total
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("operators", ["fused", "banded", "dense"])
 @pytest.mark.parametrize("levels", [2, 3, 5])
 @pytest.mark.parametrize("pulses", [1, 2])

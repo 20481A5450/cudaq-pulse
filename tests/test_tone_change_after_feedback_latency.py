@@ -475,6 +475,7 @@ COUPLING_LINES = {
 }
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", [pump_retuned_in_the_arm, pump_retuned_before_the_next_pump])
 @pytest.mark.parametrize("case", list(COUPLING_LINES))
@@ -589,6 +590,7 @@ FREE_CASES = [
 ]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("unroll_threshold", [0, 10**6], ids=["kept", "written_out"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
@@ -616,6 +618,7 @@ def test_a_pump_tone_change_is_made_where_its_coupling_line_is_free(
     assert math.remainder(phase, 2 * math.pi) == pytest.approx(0.0, abs=1e-12)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("unroll_threshold", [0, 10**6], ids=["kept", "written_out"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("case", list(UNMEASURED_PUMPS))

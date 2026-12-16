@@ -425,6 +425,7 @@ def _two_readouts(form: str, grids: tuple[int, int], uncertainty: tuple[int, int
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ("rcp", "alap_rcp"))
 @pytest.mark.parametrize("grids", ((1, 1), (1, 2)))
 @pytest.mark.parametrize("uncertainty", ((0, 1), (3, 0), (5, 5)))

@@ -158,6 +158,7 @@ def _outcome(make: Any) -> Any:
 _CALL_LIMITS = [*LIMITS, Controller(supports_timeouts=False, feedback_latency_cycles=500)]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_calls(1)))
@@ -495,6 +496,7 @@ def test_a_rolled_loop_branching_on_answers_has_every_iteration_s_events(name, s
     assert got == json.dumps(_every(lowered), sort_keys=True)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
@@ -676,6 +678,7 @@ def _on_system(kernel: Any, schedule: str, qpu: Any) -> Any:
         return list(error.violations)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("name", list(_calls(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 @pytest.mark.parametrize("system", list(_systems()))

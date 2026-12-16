@@ -111,6 +111,7 @@ def _report(monkeypatch, lowered, listed):
     return entries
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [1, 2, 7, 64])
 @pytest.mark.parametrize("name", ["before", "after", "nested", "unsynced", "waits"])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])

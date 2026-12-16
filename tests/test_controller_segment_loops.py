@@ -153,6 +153,7 @@ def test_a_summarizing_walk_of_segment_loops_has_every_iteration_s_events(name, 
     assert got == json.dumps(_every(lowered), sort_keys=True)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("name", list(_rounds(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])

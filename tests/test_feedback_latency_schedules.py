@@ -396,6 +396,7 @@ def _blocks_on_two(callee):
     return [bit_into_a_branch, bit_into_a_phase, phase_out_of_a_block]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
 @pytest.mark.parametrize("shape", [0, 1, 2])
@@ -674,6 +675,7 @@ def _events(lowered):
     return sorted((e.kind, e.line, e.start_cycles, e.duration_cycles) for e in lowered.schedule)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
 @pytest.mark.parametrize("system", ["one", "two"])
 @pytest.mark.parametrize(("outer", "inner"), [(20, 8), (40, 30), (12, 15)])
@@ -723,6 +725,7 @@ def _rounds_in_an_arm(trips):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("system", ["apart", "two"])
 @pytest.mark.parametrize("trips", [3, 50])
@@ -832,6 +835,7 @@ def _rounds_with_a_sync(kind, trips):
     }[kind]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kind", ["another", "second", "before", "own"])
 @pytest.mark.parametrize("trips", [3, 4, 50])
@@ -1482,6 +1486,7 @@ def test_a_shared_line_after_a_branch_waits_for_its_controller(policy):
     assert _system_check(lowered) == []
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
 @pytest.mark.parametrize("across", [False, True])

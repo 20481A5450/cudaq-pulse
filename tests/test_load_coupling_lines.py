@@ -205,6 +205,7 @@ def assert_same(loaded, compiled) -> None:
     assert np.abs(simulated(loaded) - simulated(compiled)).max() <= 1e-12
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", KERNELS)
@@ -225,6 +226,7 @@ def test_a_function_scheduled_on_load_is_the_compiled_program(kernel, policy, ma
     assert_same(loaded, compiled)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", KERNELS)

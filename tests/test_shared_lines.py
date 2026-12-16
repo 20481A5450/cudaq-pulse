@@ -532,6 +532,7 @@ def _rounds(trips, together=True, beside=False):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("beside", [False, True])
 @pytest.mark.parametrize("tones", [1, 2, 3])
@@ -621,6 +622,7 @@ def _rounds_and_one(trips, before, length, together):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("tones", [1, 2])
 @pytest.mark.parametrize(

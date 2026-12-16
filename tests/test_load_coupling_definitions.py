@@ -832,6 +832,7 @@ def _stepped_coupler(limit=None, two=False):
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("two", [False, True], ids=["one_controller", "two_controllers"])
 @pytest.mark.parametrize("limit", [None, 1])
 @pytest.mark.parametrize("policy", POLICIES)

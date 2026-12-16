@@ -1327,6 +1327,7 @@ def synced_after_a_measured_pump(s, b, x: float, y: float):
         drive(ds, square(20, 0.05))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("threshold", [0, None])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize(

@@ -460,6 +460,7 @@ def _inner_on_lines(period, two, inner):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("inner", [100, 4097])
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize(
@@ -522,6 +523,7 @@ def _three_lines(period):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("lanes", [1, 2, 3])
 @pytest.mark.parametrize("controllers", [1, 2])
