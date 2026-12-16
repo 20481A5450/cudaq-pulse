@@ -6972,12 +6972,56 @@ private:
     return keepPlan(block, maker);
   }
 
+  /// What the step of `op` does (blockOutcomesOf), found as the op comes,
+  /// in a block a pass goes through once: the measurements it reads, then
+  /// the entries of the operands that may have one (outcomeMayReach), in
+  /// order, joined into the entries of its results of no time of their own.
+  void stepOutcome(mlir::Operation *op) {
+    if (op->getNumOperands() == 0)
+      return;
+    Outcome joined;
+    for (mlir::Value operand : op->getOperands())
+      if (mlir::isa<pulse::MeasurementType>(operand.getType())) {
+        std::pair<int64_t, int64_t> own{readerKey(operand), ready(operand)};
+        joinOutcome(joined, own, true);
+      }
+    if (outcomesAt != 0)
+      for (mlir::Value operand : op->getOperands()) {
+        mlir::Type type = operand.getType();
+        if (mlir::isa<pulse::MeasurementType>(type) || isTimedType(type))
+          continue;
+        const OutcomeSlot *slot = findSlot(operand);
+        if (slot && !slot->at.empty() && outcomeMayReach(operand))
+          joinOutcome(joined, slot->at, true);
+      }
+    // With nothing joined, a step clears its results' entries; an op
+    // without one, of no operand that may have an entry, leaves them.
+    if (joined.empty()) {
+      if (outcomesAt == 0)
+        return;
+      bool step = llvm::any_of(op->getOperands(), [&](mlir::Value operand) {
+        mlir::Type type = operand.getType();
+        return !mlir::isa<pulse::MeasurementType>(type) && !isTimedType(type) &&
+               outcomeMayReach(operand);
+      });
+      if (!step)
+        return;
+    }
+    for (mlir::Value result : op->getResults())
+      if (!isTimedType(result.getType()))
+        setOutcome(result, joined);
+  }
+
   /// Forward: the results of no time of its own of `op`, which has no
   /// region, come from what its operands come from. In a block that
   /// forwardBlock goes through, its step says which (blockOutcomesOf).
   void forwardOutcome(mlir::Operation *op) {
     if (!readsOutcomes)
       return;
+    if (stepOp == op && unplanned) {
+      stepOutcome(op);
+      return;
+    }
     if (stepOp == op) [[likely]] {
       if (!stepNow)
         return;
@@ -7133,6 +7177,17 @@ private:
     llvm::SmallVector<uint32_t> initSlots, argSlots, yieldSlots, resultSlots;
     llvm::SmallVector<uint32_t> untimedResults;
   };
+
+  /// Whether a pass goes through `block` once: no loop of the region,
+  /// its own included, holds it.
+  bool passedOnce(mlir::Block &block) const {
+    mlir::Operation *top = region->getParentOp();
+    for (mlir::Operation *parent = block.getParentOp(); parent && parent != top;
+         parent = parent->getParentOp())
+      if (mlir::isa<mlir::scf::ForOp>(parent))
+        return false;
+    return true;
+  }
 
   /// Whether a pass reaches `loop` once: no loop of the region holds it.
   bool enteredOnce(mlir::Operation *loop) const {
@@ -7736,6 +7791,23 @@ private:
           return mlir::failure();
       return mlir::success();
     }
+    // A block in no loop of the region, which the pass goes through once,
+    // has no plan: making one costs more than the steps it saves.
+    if (passedOnce(block)) {
+      bool wasUnplanned = std::exchange(unplanned, true);
+      for (mlir::Operation &op : block.without_terminator()) {
+        stepOp = &op;
+        stepNow = nullptr;
+        if (mlir::failed(forwardOp(&op))) {
+          unplanned = wasUnplanned;
+          return mlir::failure();
+        }
+      }
+      unplanned = wasUnplanned;
+      return mlir::success();
+    }
+    bool wasUnplanned = std::exchange(unplanned, false);
+    auto restore = llvm::make_scope_exit([&] { unplanned = wasUnplanned; });
     const BlockOutcomes *plan = blockOutcomesOf(block);
     if (!plan) {
       for (mlir::Operation &op : block.without_terminator()) {
@@ -7995,7 +8067,7 @@ private:
     if (mlir::isa<pulse::AcquireOp>(op)) [[unlikely]]
       return mlir::success();
     // An op of a block without a step has nothing to carry (forwardBlock).
-    if (readsOutcomes && (stepOp != op || stepNow))
+    if (readsOutcomes && (stepOp != op || stepNow || unplanned))
       forwardOutcome(op);
     if (classical) {
       int64_t time = operandsReady(op);
@@ -10530,6 +10602,9 @@ private:
   /// The op forwardBlock goes through now and its step (forwardOutcome).
   mlir::Operation *stepOp = nullptr;
   const OutcomeStep *stepNow = nullptr;
+  /// Whether the block forwardBlock goes through now has no plan, the pass
+  /// going through it once (stepOutcome).
+  bool unplanned = false;
   /// What the outcome store and the questions about outcomes keep for one
   /// pass: made only once a region that reads a readout asks (om), so a
   /// pass without one allocates and frees none of it.
