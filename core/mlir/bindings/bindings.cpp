@@ -83,6 +83,7 @@
 #include <pthread.h>
 
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
+#include "cudaq-pulse/Dialect/Pulse/OneLineSyncs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
@@ -2710,6 +2711,7 @@ mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
     cudaq_pulse::requireSimulationDialect(text, ctx);
     diagnostics.fail(what);
   }
+  pulse::eraseOneLineSyncs(module.get(), text);
   return module;
 }
 
