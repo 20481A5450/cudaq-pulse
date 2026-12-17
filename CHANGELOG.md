@@ -64,7 +64,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   same detector, naming both, and checks a window the kernel's arguments
   place at its place once they are bound; a window on a qudit with a
   detector whose offset or length only a measurement's outcome gives is
-  refused. On a control system of several controllers,
+  refused. A window the values place before the program's first cycle is
+  refused too, naming its probe's start and the offset (the scheduler and
+  `pulse-verify` see offsets that are constants only). A probe plays its
+  qudit's tone on a shared readout line as a readout does, so it counts
+  against the line's `max_concurrent_tones`. On a control system of several controllers,
   a probe is its readout line's controller's, as a readout is: only that
   controller's program and detector check hold it.
 - **An Example for `classical.random_index`.** Its docstring shows a kernel
