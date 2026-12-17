@@ -13,7 +13,9 @@ the step it kept.
 from __future__ import annotations
 
 import math
+import os
 import runpy
+import shutil
 from pathlib import Path
 
 import cudaq_pulse as pulse
@@ -56,6 +58,9 @@ _SKIP_EXAMPLES = {
     "transmon_surface17_evolve_gpu.py",
     "27_realtime_decoding.py",
 }
+# A build tree stages the package in build/<dir>/python and cudaq-pulse-opt in
+# build/<dir>/bin; an installation puts the tool on PATH itself.
+_BUILD_BIN = Path(pulse.__file__).parent.parent.parent / "bin"
 
 
 def _issue_program(levels: int):
@@ -299,10 +304,17 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
     monkeypatch.setattr(pulse, "simulate", wrapped)
     monkeypatch.setenv("MPLBACKEND", "Agg")
     monkeypatch.delenv("CUDAQ_PULSE_QUANTUM_SYSTEM", raising=False)
+    if (_BUILD_BIN / "cudaq-pulse-opt").exists():
+        monkeypatch.setenv("PATH", f"{_BUILD_BIN}{os.pathsep}{os.environ.get('PATH', '')}")
+    tool = shutil.which("cudaq-pulse-opt") is not None
     scripts = sorted(
         p
         for p in _EXAMPLES.rglob("*.py")
-        if p.name not in _SKIP_EXAMPLES and "simulate" in p.read_text()
+        if p.name not in _SKIP_EXAMPLES
+        and "simulate" in p.read_text()
+        # An example that runs cudaq-pulse-opt exits when the tool is not
+        # there; the example runner covers it where it is.
+        and (tool or "cudaq-pulse-opt" not in p.read_text())
     )
     assert scripts
     for path in scripts:

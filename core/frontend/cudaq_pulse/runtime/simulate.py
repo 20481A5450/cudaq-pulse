@@ -845,8 +845,15 @@ def _simulate_lowered(
     # _step is what used to set it, and a hit does not call _step.
     # fastest_hz is filled by _fastest during that step, and the CPU's
     # coarser bound reads it instead of calling the coupling operator again.
-    _FOUND.dt_given = as_nanoseconds(dt_ns) is not None
-    _FOUND.fastest_hz = None
+    # as_nanoseconds returns None only for None: whether a step was passed.
+    if dt_ns is None:
+        _FOUND.dt_given = False
+        # fastest_hz is filled by _fastest during the default step, and the
+        # CPU's coarser bound reads it. A step kept in _STEPS does not call
+        # _fastest, so an earlier call's value must not stand.
+        _FOUND.fastest_hz = None
+    else:
+        _FOUND.dt_given = True
     try:
         step = _STEPS.get(
             (
@@ -1292,7 +1299,7 @@ def _arm_default_step(
     Both backends receive *dt_ns* from ``_step``. The GPU backend never calls
     this: it integrates at that step with its own schemes. A backend that fixed
     its step (a coupling line mapped per interval) keeps the step it chose."""
-    if getattr(engine, "fixed_step", False) or getattr(_FOUND, "dt_given", True):
+    if engine.fixed_step or getattr(_FOUND, "dt_given", True):
         return
     engine.adapt = True
     engine.cycle_ns = 1.0 / clock_ghz
@@ -1439,6 +1446,12 @@ class _Backend:
     # Whether evolve_together runs states as one batch; if not, a walk
     # gains nothing by gathering siblings first.
     batches = False
+    # adapt is set by _arm_default_step when dt_ns is the schedule step.
+    # fixed_step: a subclass chose the step itself and it must stand. Class
+    # attributes, so a backend that was not armed (a GPU stand-in, which
+    # calls _CpuBackend.evolve on itself) reads these.
+    adapt = False
+    fixed_step = False
 
     def __init__(
         self, module: Any, dims: tuple[int, ...], dt_ns: float, base: str, lock: Any
@@ -1494,6 +1507,12 @@ class _CpuBackend(_Backend):
     with new values lowers no differently from the last one.
     """
 
+    # adapt, h_max and cycle_ns are set by _arm_default_step when dt_ns is
+    # the schedule step. fixed_step: a subclass chose the step itself and it
+    # must stand.
+    h_max = 0.0
+    cycle_ns = 0.0
+
     def __init__(
         self,
         module: Any,
@@ -1505,12 +1524,6 @@ class _CpuBackend(_Backend):
     ) -> None:
         super().__init__(module, dims, dt_ns, base, lock)
         self.arguments = arguments
-        # Lengthened by _arm_default_step when dt_ns is the schedule step.
-        # fixed_step: a subclass chose the step itself and it must stand.
-        self.adapt = False
-        self.fixed_step = False
-        self.h_max = dt_ns
-        self.cycle_ns = dt_ns
 
     def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
         return self.density(state)
@@ -1539,17 +1552,20 @@ class _CpuBackend(_Backend):
         h = (t1 - t0) / steps
         # A GPU stand-in calls this on a backend that was not armed: it keeps
         # the schedule step, as the GPU path does.
-        stepper = _Stepper(
-            self.dims,
-            static,
-            driven,
-            jumps,
-            decay,
-            h,
-            adapt=getattr(self, "adapt", False),
-            h_max=getattr(self, "h_max", h),
-            cycle_ns=getattr(self, "cycle_ns", h),
-        )
+        if self.adapt:
+            stepper = _Stepper(
+                self.dims,
+                static,
+                driven,
+                jumps,
+                decay,
+                h,
+            )
+            stepper.adapt = True
+            stepper.h_max = self.h_max
+            stepper.cycle_ns = self.cycle_ns
+        else:
+            stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
         if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
             # Couplings of detuned qudits play throughout: idle stretches
             # are propagated in the frame that turns with them.
@@ -1742,7 +1758,9 @@ def _simulate_compiled(
         engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
         # Same dt_ns the GPU branch below is given. Only this backend may
         # lengthen a shaped stretch; the GPU integrators keep the schedule step.
-        _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns)
+        # A step passed as dt_ns is kept as it is, so nothing is armed.
+        if not _FOUND.dt_given:
+            _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns)
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -2383,6 +2401,13 @@ class _Stepper:
     exactly where the Lindbladian is constant, else with RK4, reusing kept
     maps on small registers."""
 
+    # adapt: the schedule step is the default, so a shaped stretch may take a
+    # longer one. h_max is the frequency bound; cycle_ns the clock.
+    # _CpuBackend.evolve sets them on a stepper it arms.
+    adapt = False
+    h_max = 0.0
+    cycle_ns = 0.0
+
     def __init__(
         self,
         dims: tuple[int, ...],
@@ -2391,10 +2416,6 @@ class _Stepper:
         jumps: list[npt.NDArray[np.complex128]],
         decay: npt.NDArray[np.complex128],
         h: float,
-        *,
-        adapt: bool = False,
-        h_max: float | None = None,
-        cycle_ns: float | None = None,
     ) -> None:
         self.dim = static.shape[0]
         self.static = static
@@ -2420,11 +2441,6 @@ class _Stepper:
         self.decay = decay
         self.h = h
         self.done = 0
-        # adapt: the schedule step is the default, so a shaped stretch may
-        # take a longer one. h_max is the frequency bound; cycle_ns the clock.
-        self.adapt = adapt and h_max is not None and cycle_ns is not None
-        self.h_max = h if h_max is None else h_max
-        self.cycle_ns = h if cycle_ns is None else cycle_ns
         self.key = (
             dims,
             h,
