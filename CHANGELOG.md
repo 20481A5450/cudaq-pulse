@@ -5539,6 +5539,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **Systems built with NumPy scalar values survive a JSON round trip.**
+  Real-valued fields now give the same fingerprint as their Python float
+  equivalents. System files can also store float32 and int64 calibration
+  values (#1073).
 - **A quantum system checks each qudit's index against its key.**
   `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
   so was a negative index, a bool or a float. Each is now reported at
