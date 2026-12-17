@@ -2171,32 +2171,50 @@ def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_ou
 _TURNS = (0.5, -0.7, math.pi, 2 * math.pi, 1e-3, math.pi / 3, 2 * math.pi / 7)
 
 
-def _tone_steps(tones):
+def _tone_steps(tones, tunes=(5.0e9, 5.0e9 + 2.5e6, 4.7e9)):
     which = st.sampled_from(tones)
-    return st.one_of(
+    kinds = [
         st.tuples(st.just("drive"), st.sampled_from(range(len(_TURN_STEPS))), which),
         st.tuples(st.just("wait"), st.sampled_from((2, 4, 8)), which),
         st.tuples(st.just("set"), st.sampled_from((0.0, 0.3, -1.2, math.pi, 2 * math.pi)), which),
         st.tuples(st.just("turn"), st.sampled_from(_TURNS), which),
         st.tuples(st.just("loose"), st.sampled_from(_TURNS), which),
-        st.tuples(st.just("tune"), st.sampled_from((5.0e9, 5.0e9 + 2.5e6, 4.7e9)), which),
         st.tuples(st.just("param"), st.just(0.0), which),
+    ]
+    if tunes:
+        kinds.append(st.tuples(st.just("tune"), st.sampled_from(tunes), which))
+    return st.one_of(*kinds)
+
+
+def _apart_rounds(tones):
+    """Rounds whose only change is a turn folded into the next drive, of one
+    tone, with a drive of each tone after it (the round's own last drive,
+    of the line's own tone, touching them): two tones that turn apart."""
+    if len(tones) < 2:
+        return st.nothing()
+    drive_of = st.sampled_from(range(len(_TURN_STEPS)))
+    return st.tuples(st.sampled_from(_TURNS), st.sampled_from(tones), drive_of, drive_of).map(
+        lambda r: [("turn", r[0], r[1]), ("drive", r[2], 0), ("drive", r[3], 1)]
     )
 
 
-def _tone_plan(tones, param):
-    step = _tone_steps(tones)
+def _tone_plan(tones, param, offsets=(0.0, 2.5e6, -37.7e6, -3.0e8), tunes=None):
+    step = _tone_steps(tones) if tunes is None else _tone_steps(tones, tunes)
+    changing = st.lists(step, min_size=1, max_size=5).filter(
+        lambda steps: any(kind in ("set", "loose", "tune", "param") for kind, *_ in steps)
+    )
     return st.tuples(
         # Before the loop, its rounds, a kept loop in it (or none), after it.
         st.lists(step, max_size=3),
-        st.lists(step, min_size=1, max_size=5).filter(
-            lambda steps: any(kind in ("set", "loose", "tune", "param") for kind, *_ in steps)
-        ),
+        st.one_of(changing, _apart_rounds(tones)),
         st.one_of(st.none(), st.tuples(st.lists(step, max_size=3), st.sampled_from((3, 65)))),
         st.lists(step, max_size=3),
         # The line's own tone off its frequency before the loop, or not; -300
-        # MHz puts it at the frequency of the 1-2 transition's tone.
-        st.sampled_from((0.0, 2.5e6, -37.7e6, -3.0e8)),
+        # MHz puts it at the frequency of the 1-2 transition's tone, so half
+        # the plans of two tones take it.
+        st.one_of(st.just(-3.0e8), st.sampled_from(offsets))
+        if -3.0e8 in offsets
+        else st.sampled_from(offsets),
         # Whether a call gives the phase "param" sets, or it is 0.7.
         st.booleans() if param else st.just(False),
     )
@@ -2205,6 +2223,9 @@ def _tone_plan(tones, param):
 _TONE_PLAN = _tone_plan((0, 1), True)
 # One tone, each phase known: the five-round reading holds for every plan.
 _ONE_TONE_PLAN = _tone_plan((0,), False)
+# Two tones never at one frequency (no -300 MHz offset, no set frequency),
+# each phase known: the five-round reading holds for every plan too.
+_TWO_TONE_PLAN = _tone_plan((0, 1), False, offsets=(0.0, 2.5e6, -37.7e6), tunes=())
 
 
 def _tone_loop_kernel(plan, rounds):
@@ -2277,9 +2298,9 @@ def _tone_lowered(plan, rounds):
 _TONE_BOX = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.08)], readout_lines=[0])
 
 
-def _counted_check(lowered):
-    """The violations of *lowered* on ``_TONE_BOX``, and how many drives the
-    check built (``_line_limits._Played``)."""
+def _counted_check(lowered, box=None):
+    """The violations of *lowered* on *box* (``_TONE_BOX``), and how many
+    drives the check built (``_line_limits._Played``)."""
     from cudaq_pulse import _line_limits
 
     made = [0]
@@ -2294,19 +2315,20 @@ def _counted_check(lowered):
 
     _line_limits._Played = Counted
     try:
-        found = _line_limits.violations(lowered, _TONE_BOX)
+        found = _line_limits.violations(lowered, box or _TONE_BOX)
     finally:
         _line_limits._Played = real
     return found, made[0]
 
 
-def _walked(lowered):
-    """The violations of *lowered* on ``_TONE_BOX``, every round walked."""
+def _walked(lowered, box=None):
+    """The violations of *lowered* on *box* (``_TONE_BOX``), every round
+    walked."""
     from cudaq_pulse import _line_limits
 
     _line_limits._SUMMARIZE = False
     try:
-        return _line_limits.violations(lowered, _TONE_BOX)
+        return _line_limits.violations(lowered, box or _TONE_BOX)
     finally:
         _line_limits._SUMMARIZE = True
 
@@ -2328,13 +2350,14 @@ def test_a_kept_loop_that_changes_its_tone_is_checked_as_walking_every_round(pla
 
 
 @settings(max_examples=examples(15), deadline=None)
-@given(plan=_ONE_TONE_PLAN)
+@given(plan=st.one_of(_ONE_TONE_PLAN, _TWO_TONE_PLAN))
 def test_the_slew_check_of_a_kept_loop_that_changes_its_tone_builds_as_many_drives_at_any_count(
     plan,
 ):
     """The drives the slew check builds for a kept loop that changes its
-    tone by ops of its own do not grow with its rounds, from 1e3 to 1e8;
-    at 1e3 it finds what a walk of every round finds."""
+    tone, or either of two tones at different frequencies, by ops of its
+    own do not grow with its rounds, from 1e3 to 1e8; at 1e3 it finds what
+    a walk of every round finds."""
     counts = []
     for rounds in (10**3, 10**4, 10**5, 10**8):
         lowered = _tone_lowered(plan, rounds)
@@ -2426,5 +2449,76 @@ def test_two_tones_of_a_line_that_turn_apart_each_round_are_checked_in_every_rou
         _line_limits._SUMMARIZE = True
     assert list(every[0]), "some rounds pass the limit"
     assert len(list(every[0])) < rounds, "and some do not"
+    assert found[1] == every[1]
+    assert list(found[0]) == list(every[0])
+
+
+@pytest.mark.parametrize("turn", [math.pi / 3, 2 * math.pi])
+def test_two_tones_at_one_frequency_that_turn_apart_but_never_touch_are_not_walked(turn):
+    """Two tones of one line at one frequency, one turning by *turn* a round
+    (2 pi: its exact turns fall just short of a whole one, so the turn a
+    round is not 0) and one not, whose drives never touch: each steps only
+    from and into idle, where its phase does not matter. The check builds
+    as many drives at 1e3 to 1e8 rounds, and at 70 finds the violations
+    (each drive of the first tone passes the limit into and out of idle) a
+    walk of every round finds."""
+
+    def kernel(rounds):
+        def body(q):
+            d = get_drive_line(q)
+            shift_frequency(d.tone, -3.0e8)
+            for _ in range(rounds):
+                shift_phase(d.tone, turn)
+                drive(d, square(8, 0.1))
+                wait(d, 100)
+                drive(d, square(8, 0.05), tone=d.tones[(1, 2)])
+                # Apart from the next round's first drive too.
+                wait(d, 4)
+
+        return pulse.kernel(body, unroll_threshold=0)
+
+    from cudaq_pulse import _line_limits
+
+    box = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.09)], readout_lines=[0])
+    counts = [
+        _counted_check(pulse.compile(kernel(n)).lower(Q[0]), box)[1] for n in (10**3, 10**5, 10**8)
+    ]
+    lowered = pulse.compile(kernel(70)).lower(Q[0])
+    found = _line_limits.violations(lowered, box)
+    every = _walked(lowered, box)
+    assert len(set(counts)) == 1, counts
+    assert counts[0] < 100
+    assert list(every[0]), "the first tone's drives pass the limit"
+    assert found[1] == every[1]
+    assert list(found[0]) == list(every[0])
+
+
+@pytest.mark.parametrize("rounds", [2, 3, 5])
+def test_two_tones_that_turn_apart_in_a_loop_of_five_rounds_or_fewer_are_read_round_by_round(
+    rounds,
+):
+    """The touching drives of two tones that turn apart, in a kept loop of
+    at most five rounds, which the check reads round by round: what a walk
+    of every round finds."""
+
+    def body(q):
+        d = get_drive_line(q)
+        shift_frequency(d.tone, -3.0e8)
+        for _ in range(rounds):
+            shift_phase(d.tone, math.pi / 3)
+            drive(d, square(8, 0.05))
+            drive(d, square(8, 0.05), tone=d.tones[(1, 2)])
+            wait(d, 4)
+
+    from cudaq_pulse import _line_limits
+
+    box = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.09)], readout_lines=[0])
+    lowered = pulse.compile(pulse.kernel(body, unroll_threshold=0)).lower(Q[0])
+    found = _line_limits.violations(lowered, box)
+    _line_limits._SUMMARIZE = False
+    try:
+        every = _line_limits.violations(lowered, box)
+    finally:
+        _line_limits._SUMMARIZE = True
     assert found[1] == every[1]
     assert list(found[0]) == list(every[0])

@@ -3213,9 +3213,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   memory blow-up at 1e8. It now takes each round's phase from the walk's
   exact turns, as for a loop without them: as many drives at 1e8 rounds as
   at 1e3, and the violations a walk of every round finds. Where two drives
-  of one line at one frequency turn by different amounts each round (two of
-  its tones, one turned and one not), the step where they touch differs
-  from round to round, and the loop is walked round by round: five rounds
+  of one line at one frequency, of more than five rounds, touch and turn by
+  different amounts each round (two of its tones, one turned and one not),
+  the step where they touch differs from round to round, and the loop is
+  walked round by round (drives that touch nothing step only from and into
+  idle, and are not): five rounds
   missed such a violation in the fourth round, also on a loop whose turn is
   folded into its drive. So is a loop whose phase the walk knows without
   its exact turns.
