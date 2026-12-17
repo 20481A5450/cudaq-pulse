@@ -558,10 +558,10 @@ case with
   `first_compile` and `first_idle_replacement`, which count a first time,
   runs at least 60 times first; every case starts from settled allocator
   state (glibc's heap and CPython's small-object allocator), so that a
-  change elsewhere in the package does not move a case it does not touch. A case fails at more than 0.4% above its baseline. It
-  also fails at more than 1% below, so that a speedup is recorded in the
-  baseline instead of hiding a later regression. A failure says whether it
-  is a regression, a gain or layout only (below). A failing row that is
+  change elsewhere in the package does not move a case it does not touch. A case fails at more than 0.4% above its baseline. More
+  than 1% below is a gain: the job reports it (a notice, and "Gains" in its
+  summary) and passes. A failure says whether it is a regression or layout
+  only (below). A failing row that is
   layout only against its base is judged against the base instead, at its own
   tolerance (below).
 - **Program sizes**: op count, packed program bytes and export bytes. Any
@@ -572,6 +572,17 @@ case with
 PYTHONPATH=build/dev/python python tools/perf-gate.py      # compare
 PYTHONPATH=build/dev/python python tools/perf-gate.py --update
 ```
+
+**The baseline in CI is main's own.** Every run but the one that takes a
+baseline compares with the `perf-gate-baseline` artifact of the newest push
+to `main` whose perf gate passed (`tools/perf-gate-main-baseline.py`; the
+log says which run). It reads that artifact through the API with the run's
+read-only token, as data, and never from a pull request's, a fork's or
+another branch's run. So a gain is kept from the next run on `main`, and
+nothing commits to `main`. The committed `benchmarks/baselines/perf_gate.json`
+is the fallback (no such run, an artifact from another environment, or no
+access to the API) and is taken instead when it is newer than that run or
+when the change itself changes it: a baseline taken on purpose (below).
 
 Without Valgrind (macOS, or Linux on another architecture), the tool
 compares and updates only the program sizes, and where `setarch -R` is
