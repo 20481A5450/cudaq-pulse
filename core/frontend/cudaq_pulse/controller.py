@@ -1366,6 +1366,8 @@ def export(
     ``pulse.probe`` and ``pulse.acquire`` is an ``UnsupportedError``: a
     backend reads it through the walk.
     """
+    if lowered.__class__ not in _SCHEDULED:
+        _check_scheduled(lowered)
     if sample_rate_ghz is not None:
         _check_sample_rate(sample_rate_ghz)
     if lowered._module.holds_probes():
@@ -1379,6 +1381,25 @@ def export(
     if lowered._role is None or lowered._role.slots == 0:
         _native_frequencies(program, lowered.quantum_system)
     return program
+
+
+# The classes export() has seen to be scheduled kernels: an export of one
+# needs no import and no isinstance call.
+_SCHEDULED: list[type] = []
+
+
+def _check_scheduled(lowered: Any) -> None:
+    """Refuse *lowered*, given to ``export``, that is not a scheduled
+    kernel; else note its class in ``_SCHEDULED``."""
+    from .compiler import ScheduledKernel
+
+    if not isinstance(lowered, ScheduledKernel):
+        already = " (already an exported program)" if isinstance(lowered, Mapping) else ""
+        raise InvalidTypeError(
+            "export() takes a scheduled kernel, as kernel.lower(...) returns; "
+            f"got {type(lowered).__name__}{already}"
+        )
+    _SCHEDULED.append(lowered.__class__)
 
 
 def _check_sample_rate(rate: Any) -> None:
@@ -1426,6 +1447,11 @@ def _export(
     limits = machine.controller
     system = machine._system
     role = lowered._role
+    # An int needs no call; a bool or another type is refused.
+    if version.__class__ is not int and (isinstance(version, bool) or not isinstance(version, int)):
+        raise InvalidTypeError(
+            f"version= is 1 or 2 (an int), got {type(version).__name__} {version!r}"
+        )
     if version != 1:
         if version != 2:
             raise InvalidValueError(f"version must be 1 or 2, got {version!r}")

@@ -3345,6 +3345,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`export_to_controller()` refuses a `version=` that is not 1 or 2 of type
+  `int`, and `controller.export()` refuses a program that is not a scheduled
+  kernel.** A bool or float `version=` was taken as the number it equals, a
+  string gave `InvalidValueError`, and an exported program or `None` passed to
+  `controller.export()` failed with an `AttributeError`. The two calls now
+  raise `InvalidTypeError` (#950).
 - **Lattice names explain invalid counts and topologies.** `transmon_lattice`
   requires a positive count in ASCII digits without leading zeroes, explains
   an empty topology, and rejects rings with fewer than three qudits before
