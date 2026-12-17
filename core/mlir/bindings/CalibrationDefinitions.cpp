@@ -63,6 +63,7 @@
 // clang-format on
 
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
+#include "cudaq-pulse/Dialect/Pulse/OneLineSyncs.h"
 #include "cudaq-pulse/Dialect/Simulation/Simulation.h"
 #include "cudaq-pulse/Transforms/Definitions.h"
 
@@ -217,6 +218,7 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
       module =
           mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
     }
+    pulse::eraseOneLineSyncs(module.get(), text);
     if (!module) {
       why = "is not a module of the Pulse dialect:" + scratch.taken();
       continue;
@@ -265,6 +267,7 @@ std::string definitionOfKernel(const std::string &text, const std::string &name,
   if (!module)
     throw std::invalid_argument("the kernel's module does not parse:" +
                                 scratch.taken());
+  pulse::eraseOneLineSyncs(module.get(), text);
   std::string why;
   mlir::func::FuncOp definition = definitionOf(*module, why);
   if (!definition)
@@ -732,6 +735,7 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
       // register it: the module is read again in one that does.
       if (!source) [[unlikely]]
         requireRegisteredApart(found->second, context);
+      pulse::eraseOneLineSyncs(source.get(), found->second);
     }
     std::string why;
     mlir::func::FuncOp definition =
@@ -843,6 +847,7 @@ static std::string resolveDefinitionsWith(
     throw std::invalid_argument("load: cannot read the module" +
                                 scratch.taken());
   }
+  pulse::eraseOneLineSyncs(module.get(), text);
   if (!resolveIn(*module, given, entry, lines, scratch))
     return {};
   // Printed with the locations of the module's text and of each
@@ -1020,6 +1025,7 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
     auto &source = parsed[name];
     source =
         mlir::parseSourceString<mlir::ModuleOp>(text, config, sourceOf(name));
+    pulse::eraseOneLineSyncs(source.get(), text);
     std::string why;
     if (!source)
       why = "is not a module of the Pulse dialect:" + errors.taken();
