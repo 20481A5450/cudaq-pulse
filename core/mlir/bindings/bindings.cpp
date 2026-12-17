@@ -4021,7 +4021,7 @@ struct ControllerEventWalk : ControllerExpressions {
                   same(other.frameFrequencyHz, ours.frameFrequencyHz)
                       ? ours.frameFrequencyHz
                       : kUnknown,
-                  pulse::Turns::unknown(), ours.cycles};
+                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
       } else {
         ours.cycles = std::max(ours.cycles, other.cycles);
       }

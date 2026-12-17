@@ -1000,6 +1000,58 @@ def retunes_in_an_arm_in_a_loop(q):
         sync(d, r)
 
 
+@pulse.kernel
+def turns_a_detuned_tone_in_an_arm(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    shift_frequency(d.tone, 1.0e6)
+    drive(d, square(20, 0.1))
+    sync(d, r)
+    m = readout(r, square(100, 0.05))
+    sync(r, d)
+    if m:
+        shift_phase(d.tone, 0.5)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def sets_one_frequency_and_two_phases(q, f: float):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        set_frequency(d.tone, f)
+        set_phase(d.tone, 0.5)
+    else:
+        set_frequency(d.tone, f)
+        set_phase(d.tone, 0.25)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def retunes_in_an_arm_then_sets_the_phase(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_frequency(d.tone, 1.0e6)
+    set_phase(d.tone, 0.25)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel(unroll_threshold=0)
+def turns_by_the_loop_index_in_an_arm(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for i in range(4):
+        m = readout(r, square(100, 0.05))
+        sync(r, d)
+        if m:
+            shift_phase(d.tone, 0.1 * i)
+        drive(d, square(20, 0.1))
+        sync(d, r)
+
+
 _RUNTIME_FREQUENCY, _RUNTIME_PHASE = (
     pulse.Capability.RUNTIME_FREQUENCY,
     pulse.Capability.RUNTIME_PHASE,
@@ -1041,6 +1093,26 @@ _OUTCOME_TONES = {
         {_RUNTIME_FREQUENCY, _RUNTIME_PHASE},
     ),
     "phase in an arm in a kept loop": (turns_in_an_arm_in_a_loop, (), {_RUNTIME_PHASE}),
+    "phase by the loop index in an arm in a kept loop": (
+        turns_by_the_loop_index_in_an_arm,
+        (),
+        {_RUNTIME_PHASE},
+    ),
+    "phase in an arm, on a tone detuned before": (
+        turns_a_detuned_tone_in_an_arm,
+        (),
+        {_RUNTIME_PHASE},
+    ),
+    "one frequency and two phases set in the arms": (
+        sets_one_frequency_and_two_phases,
+        (5.0e9,),
+        {_RUNTIME_PHASE},
+    ),
+    "frequency in an arm, then the phase set": (
+        retunes_in_an_arm_then_sets_the_phase,
+        (),
+        {_RUNTIME_FREQUENCY, _RUNTIME_PHASE},
+    ),
     "frequency in an arm in a kept loop": (
         retunes_in_an_arm_in_a_loop,
         (),

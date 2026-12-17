@@ -711,7 +711,7 @@ struct ControllerWalk : ControllerExpressions {
                   same(other.frameFrequencyHz, ours.frameFrequencyHz)
                       ? ours.frameFrequencyHz
                       : kUnknown,
-                  ours.reach, kUnknownHeld};
+                  std::max(ours.reach, other.reach), kUnknownHeld};
       } else {
         ours.reach = std::max(ours.reach, other.reach);
       }

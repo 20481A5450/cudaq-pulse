@@ -2114,7 +2114,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   not change: a controller that supports both lists them as the one word
   `"runtime_frame_update"`, in the place of the first, and one that supports
   only one of them is refused for export with an `UnsupportedError`, as the
-  frozen formats cannot say so.
+  frozen formats cannot say so. Their keys do not change, but one value
+  does: after a branch whose arms differ only in a tone's phase, a later
+  drive's `frequency_hz` is the frequency it plays at, where it was `null`.
+  For the same reason, `max_frequency_offset_hz` no longer refuses such a
+  drive as playing a tone whose frequency is not known before it runs.
 
 - **`QuantumSystemMismatchError` between two quantum systems of one name says
   what differs.** A kernel compiled for `transmon_surface17` with a control

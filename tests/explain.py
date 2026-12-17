@@ -364,7 +364,8 @@ class _Walk:
             else:
                 # A change of the phase one arm left pending is not known.
                 a.pending = retunes
-                self.advance(a, max(a.at, b.at))
-                a.reach = max(a.reach, b.reach)
+            # Either way the tone is at the later of the two times.
+            self.advance(a, max(a.at, b.at))
+            a.reach = max(a.reach, b.reach)
             a.known = False
         return a
