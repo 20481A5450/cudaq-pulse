@@ -9,10 +9,10 @@
 // itself that knows the ops of a coupling line. That variant is the same
 // source compiled a second time with PULSE_COUPLED defined to 1. What only
 // the second variant has is under `#if PULSE_COUPLED`, so the first variant
-// is, past the test that hands such a module over, the text it was before
-// coupling lines existed and compiles to the code it was; inside such a block a
-// test for a coupling line may also be written `kCoupled && ...`, which is true
-// there.
+// holds, past the test that hands such a module over, almost none of the code
+// for a coupling line: a few predicates both variants share name its type
+// (isLinearPulseType counts it as a line). Inside such a block a test for a
+// coupling line may also be written `kCoupled && ...`, which is true there.
 //
 // The analysis headers put their contents between PULSE_VARIANT_OPEN and
 // PULSE_VARIANT_CLOSE, which are empty in the first variant and the

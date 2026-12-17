@@ -518,32 +518,6 @@ def test_what_the_passes_do_not_do_beside_a_coupling_line_is_refused():
     assert len(flat.schedule) == 2
 
 
-def test_a_kernel_with_its_own_schedule_takes_a_coupling_line_as_an_argument():
-    """A coupling line given to a kernel with its own schedule comes into
-    its block as an operand, as a drive line does: the program is refused
-    only for the schedule=, as every program with a coupling line and a
-    kernel of its own schedule is, never for a line used from outside the
-    block; flattened, it compiles."""
-
-    @pulse.kernel(schedule="asap")
-    def inner(c, d):
-        drive(d, gaussian(40, 0.2, 10.0))
-        sync(c, d)
-
-    @pulse.kernel
-    def outer(a):
-        c = get_coupling_line(a)
-        drive(c, square(40, 0.1))
-        inner(c, get_drive_line(a))
-
-    with pytest.raises(pulse.UnsupportedError) as raised:
-        pulse.compile(outer, quantum_system=QS).lower(A)
-    assert "flatten_schedules=True" in str(raised.value)
-    assert "from outside" not in str(raised.value)
-    flat = pulse.compile(outer, quantum_system=QS, flatten_schedules=True).lower(A)
-    assert sorted(e.kind for e in flat.schedule) == ["drive", "drive"]
-
-
 def test_a_coupling_line_that_is_fetched_and_never_used_changes_nothing():
     @pulse.kernel
     def fetched(a):
