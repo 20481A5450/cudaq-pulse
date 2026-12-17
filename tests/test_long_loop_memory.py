@@ -96,6 +96,62 @@ def k(qs):
 """,
 }
 
+# Measured ifs in an inner loop whose lines move apart, for the scheduler:
+# an arm that also holds the readout line, an else arm, nested ifs on two
+# readouts, the last measurement read after the loop, and a stated period.
+_HEAD = """
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(3)]
+    r = get_readout_line(qs[0])
+    r2 = get_readout_line(qs[1])
+    for _ in range(ROUNDS):
+"""
+_TAIL = """
+    sync(*d, r, r2)
+    drive(d[0], square(4, 0.1))
+"""
+_SHAPES = {
+    "both_groups": """
+        for _ in range(2):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            if m:
+                drive(d[2], square(9, 0.1))
+                wait(r, 3)""",
+    "else_arm": """
+        for _ in range(2):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            if m:
+                drive(d[2], square(9, 0.1))
+            else:
+                wait(d[2], 4)""",
+    "nested_ifs": """
+        for _ in range(2):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            m2 = readout(r2, square(12, 0.05))
+            if m:
+                if m2:
+                    drive(d[2], square(9, 0.1))""",
+    "read_after": """
+        for _ in range(2):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            if m:
+                drive(d[2], square(9, 0.1))
+    if m:
+        drive(d[1], square(5, 0.1))""",
+    "stated": """
+        pulse.round_period(64)
+        for _ in range(2):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            if m:
+                drive(d[2], square(9, 0.1))""",
+}
+_PROGRAMS.update({name: _HEAD + body.lstrip("\n") + _TAIL for name, body in _SHAPES.items()})
+
 _CHILD = """
 import json
 import cudaq_pulse as pulse
@@ -104,7 +160,7 @@ from tests._handles import ladder_target
 
 source = {source!r}
 scope = {{}}
-exec("from cudaq_pulse.ops import *\\n"
+exec("import cudaq_pulse as pulse\\nfrom cudaq_pulse.ops import *\\n"
      "from cudaq_pulse.ops import set_phase, set_frequency, shift_frequency\\n" + source, scope)
 n = source.count("get_drive_line") and int(source.split("range(")[1].split(")")[0])
 target = ladder_target(n, clock_ghz=1.0)
@@ -119,8 +175,8 @@ lowered = pulse.compile(
 out = {{"mlir": lowered.mlir()}}
 try:
     out["events"] = lowered.export_to_controller(version=2)["events"]
-except ValueError as refused:
-    out["refused"] = str(refused)
+except Exception as refused:
+    out["refused"] = f"{{type(refused).__name__}}: {{refused}}"
 print(json.dumps(out))
 """
 
@@ -220,16 +276,18 @@ def _events_same_but_rounds(runs: list[dict[str, Any]]) -> None:
 
 @pytest.mark.parametrize("name", sorted(_PROGRAMS))
 def test_a_loop_whose_lines_move_apart_schedules_1e8_rounds_as_1e3(name):
+    # The child finishing within its limits is the bound on memory and time,
+    # whether the export writes the loop out, keeps it, or refuses it.
     big = _same_but_rounds(name, synced=False)[2]
-    # Format /2 has no loop of several periods: it refuses to write 1e8
-    # rounds out one by one, at once.
-    assert "refused" in big, big.get("events", [])[:3]
-    assert "iterations do not repeat one period apart" in big["refused"]
-    # Its first round peeled off or not.
-    assert re.search(r"this one's (100000000|99999999) iterations", big["refused"])
+    if name == "measured_if":
+        # Format /2 writes this loop out once per round, and refuses to write
+        # 1e8 rounds out, at once; its first round is peeled off or not.
+        assert "refused" in big, big.get("events", [])[:3]
+        assert "iterations do not repeat one period apart" in big["refused"]
+        assert re.search(r"this one's (100000000|99999999) iterations", big["refused"])
 
 
-@pytest.mark.parametrize("name", sorted(_PROGRAMS))
+@pytest.mark.parametrize("name", ["measured_if", "self_held", "self_held_sp"])
 def test_a_loop_synced_every_round_exports_1e8_rounds_as_1e3(name):
     runs = _same_but_rounds(name, synced=True)
     assert all("events" in run for run in runs), [run.get("refused") for run in runs]
@@ -244,26 +302,24 @@ def test_the_export_writes_out_a_loop_of_a_few_rounds_whose_lines_move_apart():
     assert sum(e["kind"] == "play" for e in few["events"]) == 1001
 
 
-def _flat(
-    name: str, rounds: int, synced: bool, unroll: int, schedule: str = "asap"
-) -> list[tuple[Any, ...]]:
-    """The format /1 events of program *name*, its loops kept (*unroll* 0)
-    or unrolled, as (kind, line, start, duration, frequency, phase)."""
+def _lowered(name: str, rounds: int, unroll: int, schedule: str) -> Any:
+    """Program *name* of *rounds* rounds, its lines not synced, lowered with
+    its loops kept (*unroll* 0) or unrolled."""
     import cudaq_pulse as pulse
     from cudaq_pulse.compiler import DEFAULT_PASSES
 
     from tests._handles import ladder_target
 
-    source = _source(name, rounds, synced)
+    source = _source(name, rounds, False)
     scope: dict[str, Any] = {}
     exec(
-        "from cudaq_pulse.ops import *\n"
+        "import cudaq_pulse as pulse\nfrom cudaq_pulse.ops import *\n"
         "from cudaq_pulse.ops import set_phase, set_frequency, shift_frequency\n" + source,
         scope,
     )
     n = int(source.split("range(")[1].split(")")[0])
     target = ladder_target(n, clock_ghz=1.0)
-    lowered = pulse.compile(
+    return pulse.compile(
         pulse.kernel(scope["k"], unroll_threshold=unroll),
         control_system=pulse.ControlSystem(
             controllers=[pulse.Controller(drive_lines=list(range(n)), readout_lines=list(range(n)))]
@@ -272,6 +328,11 @@ def _flat(
         passes=[p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES],
         schedule=schedule,
     ).lower(target.qudits[:n])
+
+
+def _flat(name: str, unroll: int, schedule: str) -> list[tuple[Any, ...]]:
+    """The format /1 events of program *name* of 200 rounds, as (kind,
+    line, start, duration, frequency, phase)."""
     return [
         (
             e["kind"],
@@ -281,20 +342,106 @@ def _flat(
             e.get("frequency_hz"),
             None if e.get("phase_rad") is None else round(e["phase_rad"], 9),
         )
-        for e in lowered.export_to_controller(version=1)["events"]
+        for e in _lowered(name, 200, unroll, schedule).export_to_controller(version=1)["events"]
     ]
 
 
-@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
-@pytest.mark.parametrize("name", sorted(_PROGRAMS))
+_SCHEDULES = ["asap", "alap", "rcp", "alap_rcp"]
+
+
+@pytest.mark.parametrize("schedule", _SCHEDULES)
+@pytest.mark.parametrize("name", ["measured_if", "self_held", "self_held_sp"])
 def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule):
     # The rounds the scheduler does not simulate land where simulating them
     # puts them: the kept loop plays what the same loop unrolled plays, each
     # phase too up to the sync after the loop. (After it a tone the loop set
     # a phase on while a drive held it plays another phase kept than
     # unrolled, on main as here: the tone timing work's.)
-    kept = _flat(name, 200, False, 0, schedule)
-    unrolled = _flat(name, 200, False, 10**6, schedule)
+    kept = _flat(name, 0, schedule)
+    unrolled = _flat(name, 10**6, schedule)
     after = max(i for i, event in enumerate(kept) if event[0] == "sync")
     assert kept[:after] == unrolled[:after]
     assert [e[:5] for e in kept[after:]] == [e[:5] for e in unrolled[after:]]
+
+
+@pytest.mark.parametrize("schedule", _SCHEDULES)
+@pytest.mark.parametrize("name", sorted(set(_SHAPES) - {"stated"}))
+def test_a_measured_if_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule):
+    # Each op of the kept loop starts where it does in the loop unrolled.
+    def starts(unroll: int) -> list[tuple[Any, ...]]:
+        lowered = _lowered(name, 200, unroll, schedule)
+        return sorted((e.kind, e.line, e.start_cycles, e.duration_cycles) for e in lowered.schedule)
+
+    assert starts(0) == starts(10**6)
+
+
+# The export bounds a loop it writes out by the loop's own records, as the
+# controller check bounds the rounds it plays. These export millions of
+# events, gigabytes of dictionaries: level 3.
+_WRITTEN_OUT = {
+    # 750,000 inner rounds written out, three events each (2.25e6, under the
+    # bound), in an outer loop that repeats, its first round peeled off: the
+    # inner loops of the outer rounds walked to be compared and then dropped
+    # do not count.
+    "nested": """
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(2)]
+    shift_frequency(d[0].tone, 1e5)
+    for _ in range(1000):
+        for _ in range(750_000):
+            set_frequency(d[0].tone, 5.1e9)
+            wait(d[1], 5)
+            drive(d[0], square(30, 0.1))
+            wait(d[1], 20)
+        sync(*d)
+    drive(d[0], square(4, 0.1))
+""",
+    # A phase changed in a branch: the program computes at run time, and
+    # the export writes out every round, as the check plays every round.
+    "run_time": """
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(2)]
+    r = get_readout_line(qs[0])
+    for _ in range(1_000_000):
+        m = readout(r, square(10, 0.05))
+        if m:
+            shift_phase(d[0].tone, 0.1)
+        drive(d[0], square(8, 0.1))
+        wait(d[0], 2)
+        wait(d[1], 3)
+        drive(d[1], square(4, 0.1))
+""",
+}
+
+
+@pytest.mark.level3
+@pytest.mark.parametrize("name", sorted(_WRITTEN_OUT))
+def test_the_export_writes_out_what_main_writes_out(name):
+    import cudaq_pulse as pulse
+
+    from tests._handles import ladder_target
+
+    scope: dict[str, Any] = {}
+    exec(
+        "from cudaq_pulse.ops import *\n"
+        "from cudaq_pulse.ops import set_frequency, shift_frequency, shift_phase\n"
+        + _WRITTEN_OUT[name],
+        scope,
+    )
+    target = ladder_target(2, clock_ghz=1.0)
+    lowered = pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0),
+        control_system=pulse.ControlSystem(
+            controllers=[pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1])]
+        ),
+        quantum_system=target,
+        schedule="asap",
+    ).lower(target.qudits[:2])
+    events = lowered.export_to_controller(version=2)["events"]
+
+    def count(items: list[dict[str, Any]]) -> int:
+        return sum(1 + (count(e["body"]) if e["kind"] == "loop" else 0) for e in items)
+
+    # 5 events a round at run time, past the bound; the inner loop written
+    # out twice nested, before the outer loop and in its body.
+    assert count(events) > (5_000_000 if name == "run_time" else 4_500_000)
