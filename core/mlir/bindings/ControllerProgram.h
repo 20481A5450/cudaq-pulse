@@ -2138,7 +2138,7 @@ struct ControllerWalk : ControllerExpressions {
     size_t boundaries = 0;
     SegmentWalk::Mark segments;
     llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *, 1>>
-        looseBy;
+        looseBy{};
     size_t readLoose = 0;
   };
 
