@@ -93,8 +93,6 @@ def test_the_composed_map_is_the_map_of_both_pulses(section):
 
 
 def test_the_map_of_one_transmon_at_three_levels_takes_nine_simulations(section, monkeypatch):
-    """Nine states, simulated together in one run of the stepper: the
-    program measures nothing, so its states run as one batch."""
     import cudaq_pulse.runtime.simulate as simulation
 
     calls = []
@@ -107,5 +105,4 @@ def test_the_map_of_one_transmon_at_three_levels_takes_nine_simulations(section,
     monkeypatch.setattr(simulation, "simulate", counted)
     x_map = section["pulse"].simulate_map(section["x_gate"], section["qubit"])
     assert x_map.levels == (3,)
-    states = [len(state.states) if isinstance(state, simulation._Batch) else 1 for state in calls]
-    assert states == [9] and 9 == x_map.levels[0] ** 2
+    assert len(calls) == 9 == x_map.levels[0] ** 2
