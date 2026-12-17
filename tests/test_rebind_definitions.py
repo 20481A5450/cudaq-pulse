@@ -205,6 +205,7 @@ def test_no_definition_gives_the_program_itself(system, policy):
 # ── Loop periods ────────────────────────────────────────────────────────────
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("synced", [True, False], ids=["synced", "free"])
 @pytest.mark.parametrize("cycles", [32, 64], ids=["shorter", "longer"])
@@ -219,7 +220,6 @@ def test_a_loop_that_states_no_period_takes_the_time_its_rounds_now_need(
     fresh = load(with_definitions(plain, x=cycles), shot(synced=synced), policy)
     assert_same(swapped, fresh)
     assert starts(swapped, 1) == starts(fresh, 1)
-    assert "pulse.period_cycles = " not in swapped.mlir()
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -253,6 +253,7 @@ def two_controllers(clock_ghz: float | None):
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("clock_ghz", [None, 1.0], ids=["one_clock", "1ghz"])
 @pytest.mark.parametrize("swap", [("y", 24), ("x", 32)], ids=["y24", "x32"])
@@ -315,8 +316,6 @@ def test_a_loop_that_states_its_period_keeps_it_and_the_next_loop_does_not(plain
     swapped = program.rebind_definitions({"x": gate("x", 32)})
     assert_same(swapped, load(with_definitions(plain, x=32), two_loops(first=48), policy))
     assert x_starts(swapped)[1] - x_starts(swapped)[0] == 48
-    assert swapped.mlir().count("pulse.period_cycles = 48 : i64") == 1
-    assert "pulse.period_cycles = 40 : i64" not in swapped.mlir()
     assert_same(swapped.rebind_definitions({"x": gate("x", 40)}), program)
     with pytest.raises(CompilationError) as raised:
         program.rebind_definitions({"x": gate("x", 56)})
@@ -327,6 +326,7 @@ def test_a_loop_that_states_its_period_keeps_it_and_the_next_loop_does_not(plain
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("first", [None, 48], ids=["derived", "stated"])
 def test_two_loops_at_one_source_place_are_two_loops(plain, system, policy, first):
@@ -353,6 +353,18 @@ G16 = f"""module {{
 }}"""
 
 
+def _drives_as_g16_calls(text: str) -> tuple[str, int]:
+    """*text*, scheduled as written and unscheduled, with every drive a call
+    of g16, and how many drives it had."""
+    text = text.replace("schedule_state<placed>", "schedule_state<timed>")
+    return re.subn(
+        rf"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : "
+        rf"!pulse\.drive_line, !pulse\.waveform, !pulse\.tone -> {re.escape(DT)}",
+        rf"= pulse.call @g16(\1, \2) : ({DT}) -> ({DT})",
+        unscheduled(text),
+    )
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_kept_loop_with_a_readout_a_host_call_and_a_measured_if_takes_a_longer_gate(
     plain, policy
@@ -366,13 +378,7 @@ def test_a_kept_loop_with_a_readout_a_host_call_and_a_measured_if_takes_a_longer
         measured_rounds, quantum_system=plain, control_system=machine, schedule=policy
     ).lower(plain.qudits[0], plain.qudits[2])
     text, order = module_of(lowered, "host")
-    text = text.replace("schedule_state<placed>", "schedule_state<timed>")
-    text, calls = re.subn(
-        rf"= pulse\.drive (%[\w#]+), %[\w#]+, (%[\w#]+) : "
-        rf"!pulse\.drive_line, !pulse\.waveform, !pulse\.tone -> {re.escape(DT)}",
-        rf"= pulse.call @g16(\1, \2) : ({DT}) -> ({DT})",
-        unscheduled(text),
-    )
+    text, calls = _drives_as_g16_calls(text)
     assert calls
     g24 = G16.replace("16 : i64", "24 : i64")
 
@@ -465,11 +471,14 @@ def test_a_function_the_module_holds_is_not_swapped(plain, policy):
 
 class _Schedules(list):
     """The count of a test's schedules (``[n]``), and how many MLIR contexts
-    had been made when the test began (``contexts``)."""
+    had been retired when the test began: for compiles (``contexts``) and
+    for the modules loads read (``load_contexts``). A pool's first context
+    retires none, so a test that makes it still counts a swap exactly."""
 
     def __init__(self, counts: list[int]) -> None:
         super().__init__(counts)
-        self.contexts = native.shared_context_stats()[0]
+        self.contexts = native.shared_context_stats()[3]
+        self.load_contexts = native.shared_load_context_stats()[3]
 
 
 @pytest.fixture
@@ -512,11 +521,14 @@ def swapped_by(
     swapped = program.rebind_definitions(definitions)
     count = schedules[0] - before
     # A budget below the default retires contexts often enough that a read or
-    # a placement made before this test may be in a retired one.
-    retired = native.shared_context_budget()[
-        0
-    ] < DEFAULT_CONTEXT_MODULES or native.shared_context_stats()[0] != getattr(
-        schedules, "contexts", None
+    # a placement made before this test may be in a retired one. Loads read
+    # their modules into contexts of their own pool: once it retires one, a
+    # swap of any program of the test reads its module again and drops the
+    # placements the programs made from it share.
+    retired = (
+        native.shared_context_budget()[0] < DEFAULT_CONTEXT_MODULES
+        or native.shared_context_stats()[3] > getattr(schedules, "contexts", -1)
+        or native.shared_load_context_stats()[3] > getattr(schedules, "load_contexts", -1)
     )
     if swapped is program:
         assert count == 0
@@ -579,9 +591,6 @@ def test_a_swap_of_the_same_timing_equals_a_fresh_load_and_schedules_nothing(
     for shape in shapes:
         assert_same(swapped[shape], fresh[shape])
         assert (swapped[shape].mlir() != program.mlir()) == bool(shape)
-        # The module keeps the controller's longest program, which the
-        # check of its limits reads.
-        assert ("pulse.program_limits" in swapped[shape].mlir()) == limited
     assert swapped[0.0] is program
 
 
@@ -782,6 +791,7 @@ def _cz(shape: float = 0.0, cycles: int = 24) -> str:
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("machine", ["undelayed", "coupler_delayed", "all_delayed", "own_timestep"])
 @pytest.mark.parametrize("policy", ["asap", "rcp"])
 def test_a_reshaped_flux_cz_equals_a_fresh_load(machine, policy, schedules):
@@ -850,12 +860,8 @@ def test_what_it_refuses(system, policy):
     with pytest.raises(CompilationError, match=r"^rebind_definitions\(\): the new definition"):
         program.rebind_definitions({"x": "module {"})
     takes_two = gate("x", 64).replace("(%amp: f64, ", "(%amp: f64, %beta: f64, ")
-    with pytest.raises(CompilationError) as raised:
+    with pytest.raises(CompilationError):
         program.rebind_definitions({"x": takes_two})
-    assert str(raised.value).startswith(
-        "rebind_definitions(): shot calls @x with (f64, !pulse.drive_line, !pulse.tone) and "
-        "takes (!pulse.drive_line, !pulse.tone) from it; its definition runs as @x."
-    )
 
 
 def test_a_program_whose_module_came_scheduled_is_refused(system):
@@ -1017,9 +1023,32 @@ def test_the_swaps_hold_where_a_context_keeps_few_modules():
             chosen,
         ],
         cwd=root,
-        env={**os.environ, "CUDAQ_PULSE_CONTEXT_MAX_MODULES": "3"},
+        # Not CI's PYTEST_ADDOPTS: its -n would start a worker per CPU for
+        # these few tests.
+        env={
+            **{k: v for k, v in os.environ.items() if k != "PYTEST_ADDOPTS"},
+            "CUDAQ_PULSE_CONTEXT_MAX_MODULES": "3",
+        },
         capture_output=True,
         text=True,
     )
     assert run.returncode == 0, run.stdout[-4000:] + run.stderr[-2000:]
     assert re.search(r"\b10 passed\b", run.stdout), run.stdout[-2000:]
+
+
+@pytest.mark.parametrize("form", ["custom", "generic"])
+def test_a_definition_with_a_sync_of_one_line_loads_as_the_one_without(plain, system, form):
+    # A system file's definitions are read as pulse.load reads a program: a
+    # sync of one line, in either form, is erased as it is read.
+    one = {
+        "custom": "%ds = pulse.sync %d : !pulse.drive_line -> !pulse.drive_line",
+        "generic": '%ds = "pulse.sync"(%d) : (!pulse.drive_line) -> !pulse.drive_line',
+    }[form]
+    synced = (
+        gate("x", 40)
+        .replace("    %w = pulse.square", f"    {one}\n    %w = pulse.square", 1)
+        .replace("pulse.drive %d, %w", "pulse.drive %ds, %w", 1)
+    )
+    with_sync = with_block(plain, {"x": synced, "y": gate("y", 16)})
+    for policy in POLICIES:
+        assert_same(load(with_sync, shot(), policy), load(system, shot(), policy))

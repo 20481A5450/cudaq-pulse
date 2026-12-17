@@ -10,7 +10,7 @@ import linecache
 import types
 from typing import Any
 
-from .._errors import _closest
+from .._errors import _closest, _hide
 from ._emitter import (
     _LINE_TYPES,
     _OPERAND_TYPES,
@@ -27,6 +27,9 @@ from ._emitter import (
     _widest,
 )
 from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # Names of operations in other pulse-programming tools, and the kernel
 # operation each one is written as here. ``unknown`` is only reached when
@@ -216,6 +219,13 @@ def bind_error(fn: Any, kwargs: dict[str, Any], error: TypeError) -> Compilation
             if unknown is not None:
                 return unknown
     return CompilationError(f"{name}: {error}", code="wrong_argument")
+
+
+def kernel_arity_error(fn: Any, expected: int, got: int) -> CompilationError:
+    # A kernel traced with a count of arguments its parameters do not take.
+    return CompilationError(
+        f"{fn.__name__}: expected {expected} args, got {got}", code="wrong_argument"
+    )
 
 
 def waveform_arity_error(fname: str, params: tuple[str, ...], count: int) -> CompilationError:

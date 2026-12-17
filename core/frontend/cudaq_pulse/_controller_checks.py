@@ -34,6 +34,7 @@ from ._system import (
     _lines,
     _longest_program,
     _processor_of,
+    _REPLACED_CAPABILITIES,
     _update_buses,
     _whole,
 )
@@ -222,6 +223,14 @@ def _capability(given: Any) -> Any:
     try:
         return Capability(given)
     except ValueError:
+        replaced = _REPLACED_CAPABILITIES.get(str(given))
+        if replaced is not None:
+            raise InvalidValueError(
+                f"Controller.supports has {given!r}, which is two capabilities "
+                f"now: {replaced[0]!r} (a tone's frequency set from a value "
+                f"computed while the QPU runs) and {replaced[1]!r} (its phase "
+                "likewise); list the ones the controller has"
+            ) from None
         hint = _closest(str(given), [c.value for c in Capability])
         raise InvalidValueError(
             f"Controller.supports has an unknown capability {given!r}"
