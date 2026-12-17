@@ -2291,12 +2291,11 @@ def test_a_walk_again_is_kept_only_where_it_leaves_fewer_tones_unknown(seed, rou
 @pytest.fixture
 def first_limit():
     """Sets the records a first rolled walk holds before it is too long to
-    tell, restored afterwards."""
-    from cudaq_pulse._native._cudaq_pulse_native import PulseModule
-
-    kept = PulseModule.rolled_first_limit()
-    yield PulseModule.rolled_first_limit
-    PulseModule.rolled_first_limit(kept)
+    tell, for every module, restored afterwards."""
+    module = _kept_program(_split_once)._concrete()
+    kept = module.rolled_first_limit()
+    yield module.rolled_first_limit
+    module.rolled_first_limit(kept)
 
 
 def _changed_in_a_measured_if(a, b, f: float):

@@ -8869,7 +8869,7 @@ public:
   /// The first records a rolled walk holds before it is too long to tell
   /// (unknown_tone()), for every module: at first
   /// ControllerEventWalk::kMaxEvents; a non-negative `limit` sets it.
-  static int64_t rolled_first_limit(int64_t limit) {
+  int64_t rolled_first_limit(int64_t limit) {
     if (limit >= 0)
       firstLimit_.store(static_cast<size_t>(limit));
     return static_cast<int64_t>(firstLimit_.load());
@@ -17026,11 +17026,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The (loop, tone) pairs controller_program() rolled, with "
            "`segments`, walked again with, by place among the ops of their "
            "name: (loop, tone op name, tone)")
-      .def_static("rolled_first_limit", &PulseModule::rolled_first_limit,
-                  nb::arg("limit") = -1,
-                  "The records a first rolled walk holds before it is too "
-                  "long to tell, for every module; a non-negative argument "
-                  "sets it")
+      .def("rolled_first_limit", &PulseModule::rolled_first_limit,
+           nb::arg("limit") = -1,
+           "The records a first rolled walk holds before it is too long to "
+           "tell, for every module; a non-negative argument sets it")
       .def("rolled_record_limit", &PulseModule::rolled_record_limit,
            nb::arg("limit") = -1,
            "The most records a rolled walk again makes; a non-negative "
