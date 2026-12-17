@@ -23,6 +23,7 @@ import math
 import numbers
 import operator
 import threading
+import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -210,10 +211,11 @@ class SimulationResult:
     #: where every level is reported as it is.
     true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
-    # Not a field: ``vars(result)["_iq_source"]``, what ``iq`` and
-    # ``iq_trace`` draw from (``runtime._iq``), is set only by a simulation
-    # with ``iq=True``, so a result without it holds nothing for them and
-    # pickles, compares and converts (``dataclasses.asdict``) without it.
+    # Not a field: ``vars(result)["_iq_source"]``, an ``_IQSource`` of what
+    # ``iq`` and ``iq_trace`` draw from (``runtime._iq``), is set only by a
+    # simulation with ``iq=True``, so a result without it holds nothing for
+    # them and pickles, compares and converts (``dataclasses.asdict``) as
+    # one without the points.
 
     def __repr__(self) -> str:
         paths = len(self.branches)
@@ -322,21 +324,8 @@ class SimulationResult:
             with_values(self, out, kept)
         if chosen is not None and "_iq_source" in self.__dict__:
             # The kept shots' points and traces, as this result draws them.
-            out.__dict__["_iq_source"] = (self, chosen)
+            out.__dict__["_iq_source"] = _IQSource(out, (self, chosen))
         return out
-
-    def __getstate__(self) -> dict[str, Any]:
-        state = self.__dict__
-        if "_iq_source" in state:
-            # The program's windows do not pickle: what result.iq reads of
-            # them, worked out now (of a post-selected result's parent, only
-            # what its points are drawn from).
-            from ._iq import pickled
-
-            state = {**state, "_iq_source": pickled(self)}
-        if "_iq_model" in state:
-            state = {k: v for k, v in state.items() if k != "_iq_model"}
-        return state
 
     if TYPE_CHECKING:
         # What a result reads beside its fields; ``runtime._returned`` holds
@@ -1394,6 +1383,31 @@ def _batch_refused(lowered: Any, backend: str) -> bool:
         return False
 
 
+class _IQSource:
+    """What a result's ``iq`` and ``iq_trace`` draw from (``runtime._iq``),
+    kept as ``vars(result)["_iq_source"]`` by a simulation with ``iq=True``:
+    the program's paths and windows (a 7-tuple), the same as plain data
+    once read (a 4-tuple), or a post-selected result's parent and kept rows
+    (a pair); and the readout model, made when first read. It pickles as
+    plain data (``_iq.pickled``), without the model, so that a result
+    without it needs no hook of its own to pickle."""
+
+    __slots__ = ("model", "owner", "source")
+
+    def __init__(self, owner: SimulationResult | None, source: tuple[Any, ...]) -> None:
+        self.owner = None if owner is None else weakref.ref(owner)
+        self.source = source
+        self.model: Any = None
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        owner = None if self.owner is None else self.owner()
+        if owner is None:
+            return (_IQSource, (None, self.source))
+        from ._iq import pickled
+
+        return (_IQSource, (None, pickled(owner)))
+
+
 class _ExpectationsHeldError(Exception):
     """Raised by the walk of a program without expectations when the
     program takes one: ``_simulate_lowered`` then simulates it as
@@ -1868,7 +1882,9 @@ def _simulate_compiled(
         _states=[leaf for leaf, _, _ in leaves],
     )
     if iq:
-        vars(result)["_iq_source"] = (False, target, False, _iq_seed(seed), leaves, column, module)
+        vars(result)["_iq_source"] = _IQSource(
+            result, (False, target, False, _iq_seed(seed), leaves, column, module)
+        )
     return result
 
 
@@ -2219,14 +2235,9 @@ def _simulate_tree(
         _states=[leaf.state for leaf in leaves],
     )
     if iq:
-        vars(result)["_iq_source"] = (
-            True,
-            target,
-            readout == "model_with_decay",
-            seed,
-            leaves,
-            column,
-            module,
+        vars(result)["_iq_source"] = _IQSource(
+            result,
+            (True, target, readout == "model_with_decay", seed, leaves, column, module),
         )
     return result
 

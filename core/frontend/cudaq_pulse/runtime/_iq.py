@@ -26,7 +26,7 @@ import numpy as np
 
 from .._errors import InvalidValueError, UnsupportedError
 from ._calls import IQModel, ReadoutSignal
-from .simulate import Measurement, SimulationResult
+from .simulate import Measurement, SimulationResult, _IQSource
 
 __all__: list[str] = []
 
@@ -73,8 +73,8 @@ def resolved(result: SimulationResult) -> Any:
     target, whether relaxation is drawn, the seed, and per path its rows,
     its true level, signal, fed points and the populations at the window's
     end per measurement column."""
-    source = result.__dict__["_iq_source"]
-    if source.__class__ is not tuple or len(source) != 7:
+    source = result.__dict__["_iq_source"].source
+    if len(source) != 7:
         return source
     tree, target, decay, seed, leaves, column, module = source
     key_of = {c: key for key, c in column.items()}
@@ -171,15 +171,15 @@ def pickled(result: SimulationResult) -> Any:
     as plain data (``resolved``), or for a post-selected result its parent
     cut to what the parent's points are drawn from (its measurements, records
     and source), not the parent's state and branches."""
-    source = result.__dict__["_iq_source"]
-    if source.__class__ is tuple and len(source) == 7:
+    source = result.__dict__["_iq_source"].source
+    if len(source) == 7:
         return resolved(result)
-    if source.__class__ is tuple and len(source) == 2:
+    if len(source) == 2:
         parent, chosen = source
         kept = SimulationResult.__new__(SimulationResult)
         for name in ("measurements", "records", "true_records"):
             kept.__dict__[name] = parent.__dict__[name]
-        kept.__dict__["_iq_source"] = pickled(parent)
+        kept.__dict__["_iq_source"] = _IQSource(None, pickled(parent))
         if "_iq" in parent.__dict__:
             kept.__dict__["_iq"] = parent.__dict__["_iq"]
         return (kept, chosen)
@@ -187,8 +187,8 @@ def pickled(result: SimulationResult) -> Any:
 
 
 def _source(result: SimulationResult) -> Any:
-    source = result.__dict__.get("_iq_source")
-    if source is None:
+    held = result.__dict__.get("_iq_source")
+    if held is None:
         if result.records is None:
             raise InvalidValueError(
                 "IQ points are drawn per shot; simulate with shots_count and iq=True"
@@ -198,19 +198,20 @@ def _source(result: SimulationResult) -> Any:
             "(a result merged from shot chunks, made from expectations, or post-selected "
             "where its records could not be kept holds none either)"
         )
-    if len(source) == 7:
-        source = result.__dict__["_iq_source"] = resolved(result)
-    return source
+    if len(held.source) == 7:
+        held.source = resolved(result)
+    return held.source
 
 
 def _model(result: SimulationResult, source: Any) -> IQModel:
     """The readout model of *result*'s measured qudits, made once (and not
     pickled)."""
-    model = result.__dict__.get("_iq_model")
+    held: _IQSource = result.__dict__["_iq_source"]
+    model: IQModel | None = held.model
     if model is None:
         target, decay = source[:2]
         measured = sorted({m.qudit for m in result.measurements})
-        model = result.__dict__["_iq_model"] = IQModel(target, measured, decay=decay)
+        model = held.model = IQModel(target, measured, decay=decay)
     return model
 
 

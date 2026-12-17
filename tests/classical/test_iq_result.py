@@ -228,6 +228,8 @@ def test_a_simulation_keeps_nothing_for_iq_points_unless_asked():
     assert "_iq_source" not in vars(plain)
     assert set(vars(plain)) == set(vars(pickle.loads(pickle.dumps(plain))))
     assert "records" in dataclasses.asdict(plain)
+    # No pickling hook of the result's own: the points' source pickles itself.
+    assert "__getstate__" not in vars(type(plain))
     with pytest.raises(pulse.UnsupportedError, match="pass iq=True to pulse.simulate"):
         plain.iq  # noqa: B018
     with pytest.raises(pulse.UnsupportedError, match="pass iq=True to pulse.simulate"):
