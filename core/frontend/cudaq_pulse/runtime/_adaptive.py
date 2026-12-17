@@ -65,11 +65,15 @@ _SAFETY, _SHRINK, _GROW = 0.9, 0.2, 5.0
 # The most of a turn a step takes of a term that turns: a quarter.
 _QUARTER = 0.5 * math.pi
 # What a fixed RK4 step costs, in evaluations of the Lindbladian, for the
-# switch back to it: four, counted as two, so that adaptive steps must win
-# clearly (an RK4 step's Hamiltonians are built in blocks, and its
-# coefficients asked for a stretch at once: each costs less than a
-# Dormand-Prince stage, measured on the flux CZ tutorial).
-_RK4_EVALUATIONS = 2
+# switch back to it: four, counted as one, so that adaptive steps must
+# cover six fixed ones each. An RK4 step's Hamiltonians are built in
+# blocks and its coefficients asked for a stretch at once, so each costs
+# much less than a Dormand-Prince stage: on the flux CZ tutorial, adaptive
+# steps of about three fixed ones were 6% slower than them.
+_RK4_EVALUATIONS = 1
+# A quarter turn shorter than this many fixed steps keeps them
+# (``turns_too_fast``).
+_FASTEST_TURN = 3
 
 
 class Stats:
@@ -87,9 +91,9 @@ class Stats:
 
 def turns_too_fast(driven: list[tuple[int, Any, Any]], t0: float, t1: float, grid: float) -> bool:
     """Whether a term of *driven* that plays in (t0, t1) turns so fast that
-    a quarter turn of it is shorter than the steps adaptive ones must cover
-    to cost less than fixed ones (``_RK4_EVALUATIONS``): then they cannot."""
-    least = 6 / _RK4_EVALUATIONS * grid
+    a quarter turn of it, which bounds an adaptive step, is shorter than
+    ``_FASTEST_TURN`` fixed steps: then adaptive ones cannot pay."""
+    least = _FASTEST_TURN * grid
     for _, params, _ in driven:
         if len(params) <= 9 or not params[9]:
             continue
