@@ -133,11 +133,7 @@ class AreaCall:
             raise
         except (ValueError, TypeError, ArithmeticError) as error:
             raise CompilationError(f"{fname}(): {error}", code="wrong_argument") from error
-        lines = em._lines
-        record = lines.area
-        if record is None:
-            record = lines.area = {}
-        record[waveform.vid] = target.qudits
+        _rotations(em.b)[waveform.vid] = target.qudits
         return waveform
 
 
@@ -823,10 +819,63 @@ def _scaled(
 # ── At drive() ────────────────────────────────────────────────────────────
 
 
-def carried(em: PulseIREmitter, operands: Any, result: Any) -> None:
+# The ops that drive a line, and those that make a waveform, by IR name.
+_DRIVES = frozenset(("pulse.drive", "pulse.readout", "pulse.probe"))
+_MADE: frozenset[str] = frozenset()
+
+
+_ROTATING: dict[type, type] = {}
+
+
+def _rotating(cls: type) -> type:
+    """*cls*, a builder's class, as it is once its trace has made a waveform
+    with area=: each op it emits comes here first. A waveform made of one
+    made with area= (arithmetic, a scale) carries its qudits; a drive of one
+    is checked (``check_drive``). A trace without area= keeps its builder's
+    class and pays nothing for this."""
+    made = _ROTATING.get(cls)
+    if made is None:
+        base = cls.emit  # type: ignore[attr-defined]
+
+        def emit(
+            self: Any,
+            kind: str,
+            operands: tuple[IRValue, ...] = (),
+            result_types: tuple[str, ...] = (),
+            attrs: dict[str, Any] | None = None,
+        ) -> tuple[IRValue, ...]:
+            if kind in _DRIVES and len(operands) > 1:
+                check_drive(self, kind[6:], operands[0], operands[1])
+            results: tuple[IRValue, ...] = base(self, kind, operands, result_types, attrs)
+            if kind in _MADE and results:
+                carried(self, operands, results[0])
+            return results
+
+        made = _ROTATING[cls] = type(cls.__name__, (cls,), {"_area_rotating": True, "emit": emit})
+    return made
+
+
+def _rotations(builder: Any) -> dict[int, frozenset[int]]:
+    """The record of *builder*: by waveform id, the qudits of each waveform
+    made with area= or of one; the builder, from the first, of its
+    ``_rotating`` class."""
+    global _MADE
+    record: dict[int, frozenset[int]] | None = builder.__dict__.get("_area_rotations")
+    if record is None:
+        if not _MADE:
+            from ._emitter import _MAKES_WAVEFORM, _OP_NAMES
+
+            _MADE = frozenset(_OP_NAMES[f] for f in _MAKES_WAVEFORM if f in _OP_NAMES)
+        record = builder.__dict__["_area_rotations"] = {}
+        if not getattr(builder, "_area_rotating", False):
+            builder.__class__ = _rotating(builder.__class__)
+    return record
+
+
+def carried(b: Any, operands: Any, result: Any) -> None:
     """Record for *result*, a waveform made of *operands*, the qudits of
     those of them made with area=; forget a reused id's earlier entry."""
-    record: dict[int, frozenset[int]] = em._lines.area
+    record: dict[int, frozenset[int]] = b._area_rotations
     found: frozenset[int] = frozenset()
     for operand in operands:
         targets = record.get(getattr(operand, "vid", None))  # type: ignore[arg-type]
@@ -838,14 +887,13 @@ def carried(em: PulseIREmitter, operands: Any, result: Any) -> None:
         record.pop(result.vid, None)
 
 
-def check_drive(em: PulseIREmitter, fname: str, line: Any, wave: Any) -> None:
+def check_drive(b: Any, fname: str, line: Any, wave: Any) -> None:
     """Refuse *fname* (a drive, readout or probe) of a waveform made with
     area= on a line of another qudit than its target, or on a line that is
     not a drive line."""
-    targets = em._lines.area.get(getattr(wave, "vid", None))
+    targets = b._area_rotations.get(getattr(wave, "vid", None))
     if targets is None:
         return
-    b = em.b
     key = getattr(getattr(getattr(line, "chan", None), "held", None), "key", None)
     index = None if key is None else getattr(b, "_qref_to_qudit", {}).get(key[0])
     reached: tuple[int, ...] = () if index is None else (index,)

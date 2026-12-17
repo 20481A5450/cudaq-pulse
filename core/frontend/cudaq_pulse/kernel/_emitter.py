@@ -1331,7 +1331,6 @@ class _Lines:
         "unwatched",
         "entering",
         "sites",
-        "area",
     )
 
     if TYPE_CHECKING:
@@ -1355,9 +1354,6 @@ class _Lines:
         # Whether any channel was handed out more than once.
         self.shared = False
         self.entering = None
-        # By waveform id, the qudits of each waveform made with area=
-        # (kernel/_area.py); None until the first.
-        self.area: Any = None
         # Line acquisitions, in order: those a rolled loop body makes are
         # hoisted before the loop.
         self.log: list[tuple[str, IRValue]] = []
@@ -4408,10 +4404,6 @@ class PulseIREmitter:
                     from ._line_calibration import play_calibrated
 
                     return play_calibrated(self, fname, call_args)
-                if self._lines.area is not None:
-                    from ._area import check_drive
-
-                    check_drive(self, fname, a, b)
                 ca = a.chan
                 cc = c.chan
                 if (ca is not None and ca.value is not a) or (cc is not None and cc.value is not c):
@@ -4473,10 +4465,6 @@ class PulseIREmitter:
                     self._durations.pop(results[0].vid, None)
                 else:
                     self._durations[results[0].vid] = duration
-                if self._lines.area is not None:
-                    from ._area import carried
-
-                    carried(self, operands, results[0])
         else:
             try:
                 results = self.b.emit(op_name, operands, out_types, attrs)

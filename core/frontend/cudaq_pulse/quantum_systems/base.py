@@ -436,7 +436,7 @@ class DragPulse(_Component):
         phase_rad: float = 0.0,
         area_rad: float | None = None,
     ) -> None:
-        if amplitude is not None and area_rad is not None:
+        if area_rad is not None and amplitude is not None:
             raise InvalidValueError(
                 f"DragPulse(amplitude={amplitude!r}, area_rad={area_rad!r}): the amplitude is "
                 "what get_calibration makes of the area at the qudit's Rabi rate; give one of them"
@@ -907,9 +907,15 @@ def _qudit_calibration(qudit: PhysicalQudit, gate: Any, transition: Any) -> Any:
     if found is not None:
         if found.__class__ is DragPulse and found._values[2] is None:
             area = found._values[5]
+            if area is None:
+                return found.replace(
+                    amplitude=math.pi
+                    / _PI_DIVISORS[name]
+                    / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit)))
+                )
+            # Tuned to its own rotation (DragPulse.area_rad).
             return found.replace(
-                amplitude=(math.pi / _PI_DIVISORS[name] if area is None else area)
-                / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit))),
+                amplitude=area / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit))),
                 area_rad=None,
             )
         return found

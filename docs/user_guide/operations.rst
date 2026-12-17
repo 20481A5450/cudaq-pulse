@@ -611,25 +611,22 @@ gives ``get_calibration`` the amplitude of that rotation, and ``X90``,
    from cudaq_pulse.gates import X
    from cudaq_pulse.quantum_systems import DragPulse, MicrowaveDrive, PhysicalQudit
 
+   microwave = MicrowaveDrive(amplitude_scale_rad_per_ns=1.0)
    stored = pulse.quantum_system(
        name="chip",
-       qudits={
-           0: PhysicalQudit(
-               0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2.0e8,
-               drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
-           )
-       },
+       qudits={0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2.0e8, drive=microwave)},
    )
    measured = 1.03   # rad/ns at amplitude 1, from a Rabi curve
    q = stored.physical_qudits[0]
    tuned = stored.replace(
-       qudits={0: q.replace(drive=q.drive.replace(amplitude_scale_rad_per_ns=measured))}
+       qudits={0: q.replace(drive=microwave.replace(amplitude_scale_rad_per_ns=measured))}
    )
    x = DragPulse(duration_ns=40.0, sigma_ns=10.0, area_rad=math.pi * 1.004)
    tuned = tuned.replace(qudits={0: tuned.physical_qudits[0].replace(calibrations={X: x})})
    amplitude = tuned.qudits[0].get_calibration(X).amplitude
    area_ns = 10.0 * math.sqrt(2 * math.pi) * math.erf(40.0 / (2 * math.sqrt(2) * 10.0))
    print(amplitude)   # 0.1279..., pi * 1.004 / (1.03 * 23.93)
+   assert amplitude is not None
    assert math.isclose(amplitude, math.pi * 1.004 / (measured * area_ns))
 
 A system file writes ``area_rad`` only for a pulse that has one; files
