@@ -312,16 +312,18 @@ def test_nests_of_10_9_rounds_schedule_in_bounded_time_and_memory_under_every_po
     assert not refused, refused
 
 
-# Under rcp and alap_rcp a loop whose lines drift apart and then lock is
-# written with its drifting rounds peeled off, as many as the drift takes,
-# so its program depends on its trips (seed 27: 14 ops at 97 trips, 402 at
-# 250 under alap_rcp). Without lanes the pass splits such a loop where the
-# drift ends; under rcp it does not yet.
-@pytest.mark.xfail(reason="a loop that drifts, then locks is peeled under rcp", strict=True)
+# A loop whose lines drift apart and then lock is two loops, the rounds
+# before the lock and those after: its program is the same at any trip count
+# past the lock (seed 27 drifts 97 rounds under alap_rcp, seed 4627 93 under
+# rcp and alap_rcp). Under rcp the lanes move with the lines, each at a pace
+# of its own. A loop on a grid that rounds its pace (seed 949: 41 and 42
+# cycles a round, on a grid of 2) has its drifting rounds peeled off: as
+# many at any trip count past them.
 @pytest.mark.parametrize(
     ("seed", "branched", "tested", "policy"),
     [
         (27, False, False, "alap_rcp"),
+        (27, False, True, "alap_rcp"),
         (4627, True, False, "rcp"),
         (4627, True, False, "alap_rcp"),
         (949, False, True, "rcp"),
@@ -332,6 +334,8 @@ def test_a_random_loop_lowers_to_the_same_program_at_more_trips_under_rcp(
 ):
     from tests.test_unsynced_lowering import _random_kernel, _size
 
-    assert _size(_random_kernel(seed, 97, branched, tested), policy) == _size(
-        _random_kernel(seed, 250, branched, tested), policy
-    )
+    sizes = {
+        _size(_random_kernel(seed, trips, branched, tested), policy)
+        for trips in (250, 1000, 10**9)
+    }
+    assert len(sizes) == 1
