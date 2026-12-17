@@ -723,13 +723,36 @@ def _merged_calibrations(
     given = _calibrations(
         {key: value for key, value in changes.items() if value is not None}, owner, allowed
     )
-    merged = {key: given.get(key, value) for key, value in current.items() if key not in dropped}
-    merged.update((key, value) for key, value in given.items() if key not in merged)
+    kept = [(key, given.get(key, value)) for key, value in current.items() if key not in dropped]
+    for key, value in given.items():
+        if key not in current:
+            # A gate new to the set goes where gate order puts it, so one
+            # dropped and set again is back in its place.
+            rank = _gate_rank(key)
+            at = next((i for i, (k, _) in enumerate(kept) if _gate_rank(k) > rank), len(kept))
+            kept.insert(at, (key, value))
+    merged = dict(kept)
     if len(merged) == len(current) and all(
         current.get(key, merged) is value for key, value in merged.items()
     ):
         return current
-    return _Calibrations(merged)
+    made = _Calibrations(merged)
+    held = getattr(current, "_content", None)
+    if held is not None and held.__class__ is not tuple and hasattr(held, "label"):
+        # What a calibration made of them (the qudit's circuit, the
+        # coupling's charge coupling) stays with the changed set.
+        from ._from_calibration import _marked_content
+
+        made._content = _marked_content(
+            made._content, tuple(held[2:]), held.calibration, held.label, held.value
+        )
+    return made
+
+
+# Where *key*, a gate or ``(gate, transition)``, comes in gate order.
+def _gate_rank(key: Any) -> tuple[int, tuple[int, int]]:
+    name, transition = key if key.__class__ is tuple else (key, _DEFAULT_TRANSITION)
+    return _GATES.index(name), transition
 
 
 # ``replace``'s *values* of *thing*, a qudit or a coupling, after

@@ -831,7 +831,7 @@ def MoveOp : PulseOp<"move", []> {
 }
 
 def SyncOp : PulseOp<"sync", []> {
-  let summary = "Synchronize multiple lines to the same time";
+  let summary = "Synchronize lines to the same time";
   let description = [{
     Aligns the time of one or more lines: every returned line is at
     max(T1, ..., Tk), the latest of their times, and is of the kind of the

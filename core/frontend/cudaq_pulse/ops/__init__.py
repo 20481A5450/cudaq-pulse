@@ -467,7 +467,8 @@ def sync(*targets: Line) -> None:
     subsequent operations proceed. When their controllers start operations
     only every few program cycles, they meet at the next time that is a
     whole number of every line's timesteps. A sync of one line does
-    nothing, so code written for any number of qudits, such as
+    nothing, not even that alignment to a timestep, so code written for
+    any number of qudits, such as
     ``sync(*[get_drive_line(q) for q in qudits])``, also runs for one.
 
     Example::

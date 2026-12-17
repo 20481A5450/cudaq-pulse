@@ -16,23 +16,27 @@
 namespace pulse {
 
 /// Whether `text` may hold a pulse.sync of one line: one whose operands,
-/// up to its `:`, have no comma between them (or an attribute, which may).
-/// Text of syncs of two lines or more only is not walked.
+/// up to its `:`, have no comma between them (or an attribute or a
+/// comment, which may). Text of syncs of two lines or more only is not
+/// walked; bytecode, which names no op as text does, always is.
 inline bool mayHoldOneLineSync(llvm::StringRef text) {
+  if (text.starts_with("ML\xefR"))
+    return true;
   constexpr llvm::StringLiteral name = "pulse.sync";
   for (size_t at = text.find(name); at != llvm::StringRef::npos;
        at = text.find(name, at + name.size())) {
     llvm::StringRef rest = text.drop_front(at + name.size());
     llvm::StringRef operands = rest.take_front(rest.find(':'));
-    if (!operands.contains(',') || operands.contains('{'))
+    if (!operands.contains(',') || operands.contains('{') ||
+        operands.contains("//"))
       return true;
   }
   return false;
 }
 
 /// Erase every pulse.sync of one line under `root`, its result replaced by
-/// its line. `text` is what `root` was read from: text that holds no sync
-/// of one line is not walked.
+/// its line. `text` is what `root` was read from (assembly or bytecode):
+/// text that holds no sync of one line is not walked.
 inline void eraseOneLineSyncs(mlir::Operation *root, llvm::StringRef text) {
   if (!root || !mayHoldOneLineSync(text))
     return;

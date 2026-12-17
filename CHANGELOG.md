@@ -2133,8 +2133,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and keeps every other calibration exactly as stored (an unpublished
   amplitude stays derived); a gate mapped to `None` is dropped, and
   dropping one that is not published changes nothing. `Coupling.replace`
-  does the same. The constructors' `calibrations=` is still the whole set,
-  and system files hold calibrations as before.
+  does the same. `replace(calibrations={})` therefore now changes nothing;
+  to clear a set, map each of its gates to `None`. A gate dropped and set
+  again goes back to its place, and what a calibration made of a qudit or
+  coupling (its tuning, its charge coupling) stays with the changed set.
+  The constructors' `calibrations=` is still the whole set, and system
+  files hold calibrations as before.
 
 - **`sync()` of one line does nothing.** A line is already in step with
   itself, so `sync(d)`, `sync([d])` and generic code such as
@@ -2142,9 +2146,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   emit no `pulse.sync`; before, they were a `CompilationError`. `sync()`
   with no lines is still an error, and so is a line passed twice
   (`sync(d, d)`). The `pulse.sync` verifier accepts one line too and
-  refuses only a sync of none; MLIR read from text (`pulse.load`,
-  calibration definitions of a system file) has each one-line sync erased
-  as it is read, so it schedules and exports as the kernel does, with no
+  refuses only a sync of none; MLIR read from text or bytecode
+  (`pulse.load`, calibration definitions of a system file) has each
+  one-line sync erased as it is read, so it schedules and exports as the kernel does, with no
   sync record.
 - **`pulse.simulate_map` evolves its states together.** The L**2 states a
   map is built from run through one run of the CPU stepper, stacked along a

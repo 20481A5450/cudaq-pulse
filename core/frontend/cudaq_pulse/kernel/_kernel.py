@@ -407,7 +407,14 @@ def _differences(first: QuantumSystem, second: QuantumSystem, one: str, other: s
         if a is None or b is None:
             where = f"{one} has {described(a)}, {other} {described(b)}"
         else:
-            where = first_difference(a.as_dict(), b.as_dict(), "control_system")
+            from .._errors import UnsupportedError
+
+            try:
+                where = first_difference(a.as_dict(), b.as_dict(), "control_system")
+            except UnsupportedError:
+                # A control system a system file cannot hold (move lines, a
+                # backend without an id): no field to name.
+                where = None
         differences.append("their control systems differ" + (f" ({where})" if where else ""))
     return differences
 
