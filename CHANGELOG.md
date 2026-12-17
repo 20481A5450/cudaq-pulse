@@ -3166,12 +3166,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   few, and format /2 refuses a loop it would write out past 4,194,304
   events.** A loop whose lines move by periods of their own (a drive line
   that waits for each readout falls further behind the readout line every
-  round) and that holds another loop was scheduled round by round: the
-  scheduler's test that such a loop is steady compared an op of the inner
-  loop as if it were one of the body, and never held. At 1e8 rounds the
-  schedule ran out of memory. The test now compares each op of an inner
-  loop at every iteration of that loop the two rounds simulated, and the
-  loop is steady after a few rounds, as one without an inner loop was.
+  round) and that holds another loop was scheduled round by round: in a
+  body with a loop of its own, a branch joined the readout line and the
+  drive line it holds back into one group, which moves by no one period,
+  and the steady test compared an op of the inner loop as if it were one of
+  the body. At 1e8 rounds the schedule ran out of memory. A branch on a
+  measurement now holds back in such a body as in one without (a body that
+  also has a call keeps joining), the steady test compares each op of an
+  inner loop at every iteration of it, and the loop is steady after a few
+  rounds, as one without an inner loop was.
   Format /2 keeps a loop rolled only where every event moves by one period,
   and writes out any other once per iteration: `export_to_controller(version=2)`
   of such a loop of 1e8 rounds ran out of memory (`std::bad_alloc`). It now
