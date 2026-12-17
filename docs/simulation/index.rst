@@ -144,12 +144,16 @@ where ``simulate`` reports each qudit in its own reference:
 What a map costs, and what it refuses:
 
 - ``simulate_map`` builds the map from ``simulate`` of the program from
-  L**2 states, L the levels of its qudits multiplied together: 9
-  simulations for one transmon at three levels, 81 for two. ``levels``,
+  L**2 states, L the levels of its qudits multiplied together: 9 states
+  for one transmon at three levels, 81 for two. On the CPU backend they
+  run together, stacked, in one ``simulate``: the program is lowered once
+  and each step acts on all of them. A program that measures, calls
+  functions or takes expectations, a model simulated by trajectories, and
+  the GPU backend run one ``simulate`` per state. ``levels``,
   ``quantum_system``, ``backend``, ``dt_ns``, ``integrator`` and
   ``dephasing`` mean what they mean for ``simulate``.
 - A measurement inside the program is kept unread: the map is that of the
-  run averaged over its outcomes. Each of the simulations follows every
+  run averaged over its outcomes. Each state's simulation follows every
   path of outcomes, so the cost doubles with each measured round of a loop.
 - Each qudit's output is seen from the tone of the drive line that reaches
   it, as that tone is at the end of the program. A program that changes the
