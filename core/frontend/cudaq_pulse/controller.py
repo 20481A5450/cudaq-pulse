@@ -2370,11 +2370,16 @@ class _Parts:
         "exported",
         "program",
         "lock",
+        "split",
     )
 
     def __init__(self, lowered: ScheduledKernel, system: Any) -> None:
         self.key = _parts_key(lowered)
-        self.lines, self.events, self.frames, _, _ = _walk(lowered, slots=None)
+        # The export of one controller lists a split loop one group of lines
+        # at a time, as format /2 writes it; its check walks it whole.
+        split: list[int] | None = [] if len(system.controllers) == 1 else None
+        self.lines, self.events, self.frames, _, _ = _walk(lowered, slots=None, split=split)
+        self.split = bool(split and split[0])
         self.owners, _ = system._owners(self.lines)
         self.parts: list[list[int]] | None
         self.scanned: _Scanned | None
@@ -2419,6 +2424,11 @@ class _Parts:
 
     def _checked(self, lowered: ScheduledKernel, system: Any, clocks: Any) -> list[str]:
         events = self.events
+        lines, scanned = self.lines, self.scanned
+        if self.split:
+            # A walk of every loop whole, which the checks read in order.
+            lines, events, _, _, _ = _walk(lowered, slots=None)
+            scanned = None
         # The checks count each controller's events in its cycles, in place (a
         # controller on another clock, or timing in steps what is computed at
         # run time): each event's times and its frame updates' and waveform's.
@@ -2437,9 +2447,10 @@ class _Parts:
         # again, where it is given those events and not copies of them. It
         # is not kept past the check: a check made again scans.
         violations: list[str] = system._violations(
-            lowered, self.lines, checked, clocks, (), (), True, None, None, self.scanned
+            lowered, lines, checked, clocks, (), (), True, None, None, scanned
         )
         self.scanned = None
+        events = self.events
         if violations:
             self.calls()
             self.lines, self.events, self.frames, self.owners, self.parts = [], [], {}, [], []

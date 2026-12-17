@@ -7942,22 +7942,24 @@ public:
   }
 
   /// The walk of every execution with what each record depends on (see
-  /// ControllerWalk::track).
-  std::unique_ptr<ControllerWalk> trackedWalk() {
+  /// ControllerWalk::track); with `split`, an export's walk (splitOf).
+  std::unique_ptr<ControllerWalk> trackedWalk(bool split = false) {
     auto walk =
         std::make_unique<ControllerWalk>(*module_, ControllerWalk::Walk::Every);
     walk->track = true;
+    walk->splitLoops = split;
     std::vector<ControllerLine> lines;
     walkController(*walk, lines, nullptr);
     return walk;
   }
 
-  /// For each event of controller_program(), not rolled, in the same order,
+  /// For each event of controller_program(), not rolled, in the same order
+  /// (an export's walk, which splits loops),
   /// the arguments of `main` its tone frequency, frame phase and waveform
   /// are computed from; a qref argument stands for its qudit's native
   /// frequency (see nativeOffset).
   std::vector<ControllerWalk::Dependencies> controller_dependencies() {
-    return std::move(trackedWalk()->dependencies);
+    return std::move(trackedWalk(/*split=*/true)->dependencies);
   }
 
   /// For each event of controller_program(), not rolled, in the same order,
@@ -7988,15 +7990,17 @@ public:
   }
 
   /// For each event of controller_program() rolled, in the same order (a
-  /// loop before its body): its kind, its trips for a loop (else -1), and
-  /// what it depends on, as controller_dependencies() gives it; an event of
-  /// a rolled loop's body depends on what any of its iterations does. On
-  /// the module of a call's values, the events match where loops roll alike.
+  /// loop before its body; an export's walk, which splits loops): its kind, its
+  /// trips for a loop (else -1), and what it depends on, as
+  /// controller_dependencies() gives it; an event of a rolled loop's body
+  /// depends on what any of its iterations does. On the module of a call's
+  /// values, the events match where loops roll alike.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_rolled_dependencies() {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Rolled);
     walk.runTime = runTime_;
     walk.track = true;
+    walk.splitLoops = true;
     std::vector<ControllerLine> lines;
     walkController(walk, lines, nullptr);
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
