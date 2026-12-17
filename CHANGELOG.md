@@ -19,6 +19,28 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integration step, and prints a table per sweep or one JSON object with
   `--json`. A change that makes a simulation slower is now measurable;
   nothing is gated (#870).
+- **`result.iq` and `result.iq_trace(m)`: a simulation's IQ points and the
+  received signal they integrate.** `result.iq` is a `complex128` array
+  shaped as `records`, NaN where a shot did not measure, drawn when first
+  read as a classical call's IQ points are drawn (at the level the shot's
+  window started at, its relaxation in the window counted once), from a
+  stream of its own seeded by the simulation's seed (a seed drawn and kept
+  by the simulation when none is given, so a copy or a pickle reads the
+  same points), so `records` and the state do not depend on reading it; a
+  shot that gave a call its IQ points has those. `result.iq_trace(m)` takes an
+  index into `measurements` (or one of its entries) and gives, per shot,
+  the demodulated signal of that measurement's window with its noise, one
+  `complex64` sample per clock cycle, drawn given the shot's point so that
+  `iq[:, m] == (trace * conj(w)).sum(axis=1) * dt / sqrt(window_ns)`. A
+  300 ns window at 2 GHz is 240 MB for 50,000 shots, read one measurement
+  at a time. `postselect` keeps the kept shots' points and traces, and a
+  pickled result reads the same ones. They need `pulse.simulate(...,
+  shots_count=n, iq=True)`: without `iq=True` a result keeps nothing for
+  them and pickles as before, and `result.iq` raises an error that says
+  to pass it. `iq=True` is refused before anything is simulated where no
+  points are kept: a model that simulates by trajectories (a register past
+  its dense size), a cat model whose buffer is eliminated, a program that
+  takes expectations, and a program that holds a coupling line.
 - **Kernel ops for the derivative, complex factors and acquisitions, and
   operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
   `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,
@@ -2264,6 +2286,70 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ControlSystem` reprs are, so a field added later is covered, and
   `eval(repr(x)) == x` holds where the fields' own reprs allow. Equality,
   hashing and pickling are unchanged (#892).
+- **IQ points come from a time-domain receiver.** A call that takes IQ
+  points gets the resonator's field as the readout's own envelope drives
+  it, sampled per cycle: it rings up while the pulse drives it and down after,
+  and the receiver integrates what it hears over the window. A readout's
+  window starts with its pulse and lasts the `READOUT` calibration's
+  `integration_ns` (else the pulse's length); an `acquire`'s starts at its
+  offset from its probe and integrates against the conjugate of its
+  weights, whose size scales the point and its noise alike. A short readout
+  loses signal to ring-up: a 300 ns square readout of a resonator of
+  linewidth 6.3 MHz keeps 76% of the steady state's separation of `|0>` and
+  `|1>`, and a window longer than the readout now integrates the ring-down
+  in place of a steady field. With `"model_with_decay"`, a qubit that
+  relaxed in the window, counted once as before, holds the field of each
+  level it passed through until it changed, and that field rings towards
+  the next level's. Each point draws the same random numbers as before.
+- **`DispersiveReadout` takes the receiver's `phase_rad` and `delay_ns`.**
+  `phase_rad` turns every IQ point; `delay_ns`, the output line's
+  electrical delay, starts the signal that late in the window (an
+  `acquire` whose window starts that much later hears it all) and turns a
+  tone `f` away from the resonator by a further `+2 pi f delay_ns` (the
+  sense in which the resonator's own phase turns with the tone). Both
+  are 0 by default, checked (finite, and the delay 0 or more), written to
+  system files and reached by `Drift`.
+- **A readout's loss and amplifier chain set its efficiency and IQ scale.**
+  `DispersiveReadout` takes `loss_db`, the loss before the first
+  amplifier, and `amplifiers`, a list of `Amplifier(gain_db=...,
+  noise_temperature_k=...)` stages, first stage first. The chain's added
+  noise follows Friis's formula, so a TWPA of 20 dB at 0.3 K before a HEMT
+  of 40 dB at 3 K behind 1 dB of loss gives an efficiency of 0.262 at
+  6.77 GHz, and the same chain with the TWPA's pump off 0.037. IQ points of
+  a readout with a chain are in the chain's output units: the signal
+  through the loss and the noise, times the chain's voltage gain.
+  `efficiency` is now `None` by default, which is 0.5 without a chain (a
+  `Drift` law on it starts there); stating it beside a chain is an error.
+  Without a chain, `loss_db` lowers the efficiency by its transmission.
+  `Drift` reaches each stage as `"readout": {"amplifiers": {0: {"gain_db":
+  law}}}`, so a TWPA's pump dropping out is a drift of its gain to 0 dB.
+  System files write the chain as a list of objects.
+- **The photons a readout holds are the device's: `ReadoutPulse` loses
+  `photon_number`.** `DispersiveReadout(photons_at_unit_amplitude=...)`
+  states the photons a readout of envelope 1 holds midway between the
+  pulled frequencies; a readout of amplitude `a` holds that times `a**2`.
+  Left out, it is `4 / A**2` of the `READOUT` calibration's amplitude `A`
+  (1.0 when it publishes none), so a readout at the calibrated amplitude
+  holds the 4 photons it held before. A readout at another amplitude on a
+  system that publishes no `READOUT` amplitude now holds fewer or more:
+  on `transmon_surface17`, a readout at 0.05 holds 0.01 photons where it
+  held 4. IQ points and readout crosstalk both follow it, and `Drift`
+  moves it (a law on it left out starts from the derived value), as the
+  line's attenuation drifts. `ReadoutPulse(photon_number=...)` is an
+  `InvalidTypeError` (a `TypeError`) that gives the conversion, a system
+  file whose `READOUT` entry states `photon_number` is refused with the
+  conversion `photons_at_unit_amplitude = photon_number / amplitude**2`,
+  and a `Drift` law under a qudit's `"calibrations"` is refused with a
+  message that says what drifts instead. A `ReadoutPulse` pickled before this release does not load.
+  To convert, move the number from the pulse to the qudit's readout:
+  `ReadoutPulse(amplitude=a, photon_number=n, ...)` becomes
+  `ReadoutPulse(amplitude=a, ...)` with
+  `DispersiveReadout(photons_at_unit_amplitude=n / a**2, ...)` (in a
+  system file, delete `photon_number` from the `READOUT` entry and add
+  `photons_at_unit_amplitude` to the qudit's `readout`). A pulse that
+  stated no `amplitude` held `n` photons at any amplitude; give
+  `n / a**2` for the amplitude `a` its readouts drive at. The default, 4
+  photons at the calibrated amplitude, needs no change.
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any
   number of qudits, in place of Python's default `object at` text.
@@ -3415,6 +3501,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   as they are without fills; a fill that does something refused gets the
   `CompilationError` that names it.
 
+- **A `probe` and its `acquire` feed a call that takes IQ points.** The
+  readout model read the acquisition's offset as its pulse and refused the
+  call; it now takes the probe's pulse and the acquisition's window and
+  weights. A readout of `custom_samples` gives IQ points too.
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
   arguments, use the API's words.** They said "play" for the drive and
