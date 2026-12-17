@@ -339,3 +339,70 @@ def test_a_random_loop_lowers_to_the_same_program_at_more_trips_under_rcp(
         for trips in (250, 1000, 10**9)
     }
     assert len(sizes) == 1
+
+
+# A decoder called on a readout every round, its answer tested, after a
+# measured if run twice: under alap and alap_rcp each request keeps its
+# forward start, and the link's 64 slots fill one a round before the rounds
+# repeat. The rounds past that are jumped over, the slots with them.
+_DECODER = """
+import cudaq_pulse as pulse
+from cudaq_pulse.ops import *
+
+@pulse.classical(max_latency_ns=200)
+def decode(bits: pulse.Bits) -> bool:
+    return bool(sum(bits) % 2)
+
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(3)]
+    r = get_readout_line(qs[0])
+    for _ in range(ROUNDS):
+        for _ in range(2):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            if m:
+                drive(d[2], square(9, 0.1))
+        x = decode.submit([m]).result()
+        if x:
+            drive(d[1], square(5, 0.1))
+    sync(*d, r)
+    drive(d[0], square(4, 0.1))
+"""
+
+
+def decoder_program(rounds: int, policy: str) -> str:
+    """The decoder loop of `rounds` rounds lowered under `policy`, printed."""
+    import cudaq_pulse as pulse
+    from tests._handles import ladder_target
+
+    scope: dict = {}
+    exec(_DECODER.replace("ROUNDS", str(rounds)), scope)
+    target = ladder_target(3, clock_ghz=1.0)
+    system = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0, 1, 2], readout_lines=[0, 1, 2])]
+    )
+    compiled = pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0),
+        control_system=system,
+        quantum_system=target,
+        schedule=policy,
+    )
+    return compiled.lower(target.qudits[:3]).mlir("pulse")
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_of_decoder_calls_lowers_alike_skipped_and_walked(policy):
+    cases = [(rounds, policy) for rounds in (3, 70)]
+    code = "import json\nfrom tests.test_scheduler_1e9 import decoder_program\n"
+    code += f"print(json.dumps([decoder_program(n, p) for n, p in {cases!r}]))\n"
+    walked = json.loads(_run(code, {"CUDAQ_PULSE_TEST_WALK_LOOPS": "1"}))
+    assert [decoder_program(*case) for case in cases] == walked
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_of_decoder_calls_lowers_to_the_same_program_at_10_9_rounds(policy):
+    code = _child.limits(60, 600)
+    code += "from tests.test_scheduler_1e9 import decoder_program\n"
+    code += "print(len({decoder_program(n, %r).count('start_cycles')" % policy
+    code += " for n in (250, 1000, 10**9)}))\n"
+    assert _run(code, timeout=240) == "1"
