@@ -1310,22 +1310,24 @@ def _walk_structured(
     return lines, events, frames, (), []
 
 
-def _tied(lowered: ScheduledKernel) -> tuple[list[list[int]], list[list[int]]]:
+def _tied(lowered: ScheduledKernel) -> tuple[list[list[int]], list[list[int]]] | None:
     """The lines and links of *lowered* that share hardware, which the walk
     of an export keeps in one group of a loop it splits: (sets of line
     indices, sets of link ids). A line of the control system that reaches
     several qudits is one output for all their handles (each handle of a
     qudit it reaches, if the qudit has other lines of the role too); the
     readout lines of one detector share it; the links of one processor
-    share it."""
+    share it. ``None`` for none, as on a control system that has no line of
+    several qudits, no detectors and no processors (found once per system)."""
     machine = lowered.options.machine
-    system = machine._system
-    if system is not None:
-        controllers: Sequence[Any] = system.controllers
-    else:
-        controllers = () if machine.controller is None else (machine.controller,)
+    controllers = machine.__dict__.get("_tie_sources", _NO_TIE_SOURCES)
     if not controllers:
-        return [], []
+        return None
+    if controllers is _NO_TIE_SOURCES:
+        controllers = _tie_sources(machine)
+        object.__setattr__(machine, "_tie_sources", controllers)
+        if not controllers:
+            return None
     module = lowered._concrete()
     with lowered._lock:
         # In the order the walks number lines (coupling lines apart).
@@ -1371,6 +1373,28 @@ def _tied(lowered: ScheduledKernel) -> tuple[list[list[int]], list[list[int]]]:
     for n in range(len(rows)):
         sets.setdefault(root(n), []).append(n)
     return [numbers for numbers in sets.values() if len(numbers) > 1], links
+
+
+# Not yet found (``_tie_sources``).
+_NO_TIE_SOURCES: Any = object()
+
+
+def _tie_sources(machine: Any) -> tuple[Any, ...]:
+    """The controllers of *machine* whose hardware some lines or links may
+    share (``_tied``): with a line of several qudits, detectors or
+    processors."""
+    system = machine._system
+    if system is not None:
+        controllers: Sequence[Any] = system.controllers
+    else:
+        controllers = () if machine.controller is None else (machine.controller,)
+    return tuple(
+        c
+        for c in controllers
+        if c.detectors
+        or c.processors
+        or any(len(getattr(each, "qudits", ())) > 1 for each in (*c.drive_lines, *c.readout_lines))
+    )
 
 
 def _computes_at_run_time(lowered: ScheduledKernel) -> bool:
@@ -2840,7 +2864,7 @@ def _structured_symbols(
     structured = role.structured
     if structured is None:
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies(_tied(lowered))
+            found = lowered._module.controller_rolled_dependencies(_tied(lowered) or ([], []))
         named = _named_dependencies(role, [item for _, _, item in found])
         structured = role.structured = [
             (_KINDS.get(kind, kind), trips, symbols)
@@ -2889,7 +2913,8 @@ def _export_plan(
     symbols = _symbol_plan(role, slots, lines)
     dependencies = role.dependencies
     if dependencies is None:
-        tied = _tied(lowered) if split else None
+        # A walk given ties (none: empty) splits loops.
+        tied = (_tied(lowered) or ([], [])) if split else None
         with lowered._lock:
             found = lowered._module.controller_dependencies(tied)
         named = _named_dependencies(role, [item for _, _, item in found])

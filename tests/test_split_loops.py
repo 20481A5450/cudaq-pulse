@@ -609,12 +609,11 @@ def test_symbols_land_on_the_events_whose_values_they_name():
     # A program with a coupling line is walked whole (its check's view), and
     # so is what its events depend on.
     module = lowered._module
-    assert _PlainView(module, {}).controller_dependencies(
-        controller._tied(lowered)
-    ) == module.controller_dependencies(None)
-    assert module.controller_dependencies(None) != module.controller_dependencies(
-        controller._tied(lowered)
+    ties = controller._tied(lowered) or ([], [])
+    assert _PlainView(module, {}).controller_dependencies(ties) == module.controller_dependencies(
+        None
     )
+    assert module.controller_dependencies(None) != module.controller_dependencies(ties)
 
     two = _two_qudits([pulse.Controller(drive_lines=[0]), pulse.Controller(drive_lines=[1])])
     lowered = _role_kernel().lower(two.qudits[0], two.qudits[1], 5.1e9)

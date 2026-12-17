@@ -8137,10 +8137,10 @@ public:
       refuseMoves();
     ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
                                          : ControllerWalk::Walk::Every);
-    if (!split.is_none())
-      splitWith(walk, tied.is_none()
-                          ? nb::object(nb::make_tuple(nb::list(), nb::list()))
-                          : tied);
+    if (!split.is_none()) {
+      walk.splitLoops = true;
+      splitWith(walk, tied);
+    }
     // detail() names the windows each branch reads (measurements).
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
