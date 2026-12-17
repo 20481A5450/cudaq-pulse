@@ -3336,7 +3336,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `with open(...)` and `with Settings():` used to run the expression while
   tracing, so its side effects ran and its own error (such as
   `FileNotFoundError`) was the one the user saw. They now raise the same
-  `CompilationError` as `try`, and the expression does not run (#432).
+  `CompilationError` as `try`, and the expression does not run (#962).
 
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
