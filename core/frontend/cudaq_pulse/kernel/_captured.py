@@ -158,7 +158,8 @@ def captured(fn: types.FunctionType) -> list[_Found]:
 
 
 def still(paths: tuple[_Path, ...], system: QuantumSystem) -> bool:
-    """Whether each of *paths* still reads handles of *system* alone."""
+    """Whether each of *paths* still reads handles of *system*, or of a
+    quantum system equal to it, alone."""
     for path in paths:
         try:
             value = _read(path)
@@ -166,7 +167,7 @@ def still(paths: tuple[_Path, ...], system: QuantumSystem) -> bool:
             return False
         any_found = False
         for other in systems_of(value):
-            if other is not system:
+            if other is not system and other != system:
                 return False
             any_found = True
         if not any_found:

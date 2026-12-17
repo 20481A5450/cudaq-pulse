@@ -142,6 +142,7 @@ def test_two_equal_systems_read_by_one_kernel_are_one():
         drive(get_drive_line(two.qudits[1]), square(40, 0.1))
 
     assert sorted(e.qudit for e in both.lower().schedule) == [0, 1]
+    assert both.lower() is both.lower()
 
 
 def test_a_handle_read_but_not_used_as_a_qudit_needs_no_match():
