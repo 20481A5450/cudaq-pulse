@@ -99,6 +99,9 @@ _GIVEN_BACKENDS: ContextVar[tuple[Any, ...]] = ContextVar("given_backends", defa
 
 
 _PLAYED = frozenset({"drive", "readout"})
+# What a controller plays on its own lines and another's sees untimed: its
+# drives and readouts, and its probes, whose windows hold its detectors.
+_OWNED = _PLAYED | {"probe"}
 # What states a limit of a line's analog output (``_line_limits``): the line
 # classes of lines that state one, and Controller once a controller states
 # one for its lines. Empty until a limit is stated in the process, so a
@@ -125,7 +128,11 @@ def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
 
 # A dedicated line's max_concurrent_tones (an int 1 is this object).
 _ONE_TONE = 1
-_NEEDS = MappingProxyType({"drive": "play", "readout": "readout", "wait": "wait"})
+# What each line event needs of the controller that plays it; a probe, whose
+# windows its controller records, is a readout's.
+_NEEDS = MappingProxyType(
+    {"drive": "play", "readout": "readout", "probe": "readout", "wait": "wait"}
+)
 # What a pulse whose tone has a frequency or a phase known only while the QPU
 # runs (None in its event) needs of its controller, by the event's field.
 _RUNTIME_TONE = (("frequency_hz", "runtime_frequency"), ("phase_rad", "runtime_phase"))
@@ -1261,15 +1268,24 @@ class Controller:
     a drive or readout whose envelope peaks above this one is a violation
     naming its line. Exports list it among the limits only when it is set.
     ``detectors`` and ``detector_recovery_cycles``: the detector reading
-    each qudit. A readout holds its detector for its duration plus
-    ``detector_recovery_cycles``, and the check refuses a readout that
-    starts while an earlier one on the same detector holds it on a path of
-    the program they share (readouts in the two arms of one measured ``if``
-    share none). In rolled loops the readouts are held against every
-    iteration, from the loops' periods; only when pairing the iterations
-    of two readouts takes more than 32,768 trials (several long loops of
-    different periods around each) are the first two iterations and the
-    last of those loops compared alone. The scheduler does not place readouts
+    each qudit. A readout holds its detector for its duration, then
+    ``detector_recovery_cycles``. The acquisition windows of one probe
+    (``pulse.acquire``) are one acquisition: they hold the detector from
+    the first window's start to the last window's end, gaps between them
+    included, and the recovery follows the last window. A window whose
+    offset or length the kernel's arguments give is checked at its place
+    once they are bound, when the program loads; one placed only when the
+    program runs (by a measurement's outcome) on a qudit with a detector is
+    refused, since its hold is not known, and one the values place before
+    the program's first cycle is refused on any controller. The check refuses
+    a readout or acquisition that starts while an earlier one on the same
+    detector holds it on a path of the program they share (the two arms of
+    one measured ``if`` share none). In rolled loops readouts and
+    acquisitions are held against every iteration, from the loops'
+    periods; only when pairing the iterations of two of them takes more
+    than 32,768 trials (several long loops of different periods around
+    each) are the first two iterations and the last of those loops
+    compared alone. The scheduler does not place readouts
     around a shared detector; ``ControlSystem(max_concurrent_readouts=...)``
     limits the readouts it places at once.
     ``feedback_latency_cycles``: the least time from the end of a readout to
@@ -1857,7 +1873,7 @@ def _known(owners: Iterable[int | None]) -> list[int]:
 
 class _SeenBy(Sequence[dict[str, Any]]):
     """*events* as the controller *index* sees them: another controller's
-    drives and readouts untimed, made as each is read."""
+    drives, readouts and probes untimed, made as each is read."""
 
     __slots__ = ("_events", "_index", "_owners")
 
@@ -1871,6 +1887,12 @@ class _SeenBy(Sequence[dict[str, Any]]):
     def __len__(self) -> int:
         return len(self._events)
 
+    @property
+    def raw(self) -> Sequence[dict[str, Any]]:
+        """The events as every controller has them, to filter before
+        reading them through this view."""
+        return self._events
+
     def __getitem__(self, k: Any) -> Any:
         return self._seen(self._events[k])
 
@@ -1878,7 +1900,7 @@ class _SeenBy(Sequence[dict[str, Any]]):
         return map(self._seen, self._events)
 
     def _seen(self, e: dict[str, Any]) -> dict[str, Any]:
-        if e["kind"] not in _PLAYED or self._owners[e["line"]] == self._index:
+        if e["kind"] not in _OWNED or self._owners[e["line"]] == self._index:
             return e
         return {**e, "end_cycles": None}
 
@@ -3042,7 +3064,7 @@ class ControlSystem:
             user = owners[event["line"]]
             if user is None:
                 continue
-            forwards = several and kind in _PLAYED
+            forwards = several and kind in _OWNED
             if run_time:
                 readouts: list[int] = []
                 answers: list[int] = []
@@ -3122,11 +3144,12 @@ class ControlSystem:
             # One tree of the events for all the controllers, and the pulses
             # each plays: a controller is checked on its own, not on a copy
             # of every event with the others' hidden.
-            # (The walk's pulses are drives and readouts; a "play", which
-            # only an export in format /2 holds, is no controller's here.)
+            # (The walk's pulses are drives, readouts and probes; a "play",
+            # which only an export in format /2 holds, is no controller's
+            # here.)
             def owner(i: int) -> int | None:
                 e = events[i]
-                if e["kind"] not in _PLAYED or e["end_cycles"] is None:
+                if e["kind"] not in _OWNED or e["end_cycles"] is None:
                     return None
                 found: int | None = owners[e["line"]]
                 return found
@@ -3242,9 +3265,7 @@ class ControlSystem:
                 if index is None:
                     continue
                 need(index, _NEEDS[kind], event)
-                if kind in _PLAYED and (
-                    event["frequency_hz"] is None or event["phase_rad"] is None
-                ):
+                if kind in _OWNED and (event["frequency_hz"] is None or event["phase_rad"] is None):
                     # A tone's frequency, its phase or both known only while
                     # the QPU runs. Without a call's values, it may be a
                     # parameter's.
