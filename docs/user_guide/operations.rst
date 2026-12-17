@@ -530,8 +530,10 @@ is linear, ``Omega(A) = A r`` with ``r`` its ``amplitude_scale_rad_per_ns``
 on a ladder transition ``(upper - 1, upper)``: the amplitude is then
 ``area / (r S)``, ``S`` the envelope's area at amplitude 1. A drive line
 that states its own ``amplitude_scale_rad_per_ns`` uses it on its
-transition. A negative area turns the other way. What is solved depends on
-what the call gives:
+transition. A negative area turns the other way. The area is that of a
+resonant drive: a tone moved off its transition (``shift_frequency``)
+turns the qudit less, and ``area=`` does not count that. What is solved
+depends on what the call gives:
 
 .. list-table::
    :header-rows: 1
@@ -569,7 +571,8 @@ every detuning ``w`` from ``2 pi |alpha|`` out: first-order the drive
 reaches the neighbouring transition through that part of the spectrum. A
 shape whose parameters scale with its length ``T`` has
 ``|F(w)| / |F(0)|`` a function of ``w T`` alone, so the rule is a shortest
-length per shape. With ``|alpha| = 184 MHz`` on a 2 GHz clock:
+length per shape (``|alpha|`` in GHz, the length in ns). With
+``|alpha| = 184 MHz`` on a 2 GHz clock:
 
 .. list-table::
    :header-rows: 1
@@ -591,7 +594,13 @@ length per shape. With ``|alpha| = 184 MHz`` on a 2 GHz clock:
      - ``31.6 / |alpha|``
      - 344 cycles (172 ns): a step at its end
 
-A shape with a *sigma* given is checked at each length. On a qudit that
+A ``drag`` is checked as its Gaussian: with ``beta = -1 / alpha`` its
+derivative term cancels the spectrum at the neighbouring transition the
+anharmonicity points to and doubles it on the other side, where a
+``drag`` on a transition above ``(0, 1)`` has a neighbour, which then sees
+up to about 2% of the area. A shape with a *sigma* given is checked at each
+length, and one whose *sigma* is too small to be clear at any length is
+refused at once, naming the least *sigma* that is. On a qudit that
 states no anharmonicity (a carrier per transition, or none given), the
 amplitude limit alone bounds the pulse, and a call without a duration or
 an amplitude needs the controller's ``max_amplitude``.
@@ -656,20 +665,59 @@ known while the kernel compiles, so a sweep compiles once:
        compiled.lower(qs.qudits[0], -math.pi + 2 * math.pi * k / 50)
    print(compiled.cache_info().compiled)   # 1
 
-A runtime area with the length to be solved is refused, naming the fix
-(give the duration): a length a runtime value sets is not rounded to whole
-cycles yet. A drive whose response is not linear takes its area while the
-kernel compiles.
+Without a duration the length is solved while the program runs as well:
+it is the same formula of the area, rounded up to whole cycles in the
+module, so a sweep still compiles once and each length is the one a
+compile for that value gives:
+
+.. code-block:: python
+
+   import math
+
+   import cudaq_pulse as pulse
+
+   qs = pulse.quantum_system("transmon_surface17")
+
+
+   @pulse.kernel
+   def rabi_length(q, area: float):
+       d = get_drive_line(q)
+       drive(d, gaussian(amplitude=0.05, area=area, tone=d.tone))
+
+
+   compiled = pulse.compile(rabi_length, quantum_system=qs)
+   lengths = [
+       compiled.lower(qs.qudits[0], math.pi * k / 4).export_to_controller()["events"][0][
+           "waveform"
+       ]["params"]["duration"]
+       for k in range(1, 5)
+   ]
+   print(lengths, compiled.cache_info().compiled)
+
+A shape with a *sigma* given has no such formula: with a runtime area it
+needs the duration (or leave *sigma* out). A drive whose response is not
+linear takes its area while the kernel compiles.
 
 **What is refused.** ``area=`` needs ``tone=``; a readout line's tone, a
 qudit that is a runtime parameter (annotated ``Qudit``) and a drive that
 states no Rabi response (a ``Drive`` subclass without its own
 ``rabi_rate_rad_per_ns``) are ``CompilationError`` naming what is missing. On
 a broadcast line, ``qudit=`` says whose rotation it is, and is needed when
-the qudits' rates differ. A waveform made with ``area=`` (or arithmetic of
-one) and played on a line of another qudit, or on a readout or coupling
-line, is refused at that ``drive``; another line or tone of the same qudit
-takes it.
+the qudits' rates differ or a response is not linear. A waveform made with
+``area=`` (or arithmetic of one) and driven on a line of another qudit, or
+on a readout or coupling line, is refused at that ``drive``.
+
+**Driven at another tone.** The area stays with the waveform: driven at
+another tone of its qudit, or on a line of the qudit with its own
+``amplitude_scale_rad_per_ns``, it is solved again for that rate, scaled so
+that it makes the same rotation there (``d.tones[(1, 2)]`` is ``sqrt(2)``
+faster than ``d.tone`` on a ladder). Its length stays the one solved for
+``tone=``, and whether that length is clear of the neighbouring transition
+is judged for the transition of ``tone=``. A runtime area is solved again
+the same way. A waveform that holds more than area waveforms of one rate,
+scaled and summed (a sum with another waveform, say), or one of a drive
+whose response is not linear, cannot be solved again and is refused there;
+make it with ``tone=`` of the tone it is driven at.
 
 Waveform Arithmetic
 -------------------

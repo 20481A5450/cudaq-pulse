@@ -97,7 +97,9 @@ class _Component:
         defaults = type(self).__init__.__kwdefaults__ or {}
         given = ", ".join(
             f"{name}={value!r}"
-            for name, value in zip(self._fields, self._values, strict=True)
+            # A DragPulse without area_rad holds one value fewer than its
+            # names, its last one left out.
+            for name, value in zip(self._fields, self._values, strict=False)
             if value != defaults.get(name)
         )
         return f"{type(self).__name__}({given})"
@@ -108,11 +110,11 @@ class _Component:
         values: Iterable[Any] = self._values
         if not {MappingProxyType, _Calibrations}.isdisjoint(map(type, values)):
             values = map(_plain_value, values)
-        return (rebuilt, (type(self), dict(zip(self._fields, values, strict=True))))
+        return (rebuilt, (type(self), dict(zip(self._fields, values, strict=False))))
 
     def replace(self, **changes: Any) -> Self:
         """A copy with the fields *changes* names set to their values."""
-        values = dict(zip(self._fields, self._values, strict=True))
+        values = dict(zip(self._fields, self._values, strict=False))
         values.update(changes)
         return type(self)(**values)
 
@@ -265,6 +267,8 @@ class Drive(_Component):
                 f"a {type(self).__name__} states no Rabi response; give it a "
                 "rabi_rate_rad_per_ns(amplitude, qudit, transition) of its own"
             )
+        if qudit.drive is not self:
+            qudit = qudit.replace(drive=self)
         return float(amplitude) * _rabi_rate(qudit, _transition(transition))
 
     if TYPE_CHECKING:
@@ -424,6 +428,8 @@ class DragPulse(_Component):
     """
 
     __slots__ = ()
+    # A pulse holds the first five values, as before area_rad, unless it is
+    # given one: _Component pairs the names with the values it holds.
     _fields = ("duration_ns", "sigma_ns", "amplitude", "beta_ns", "phase_rad", "area_rad")
 
     def __init__(
@@ -441,9 +447,14 @@ class DragPulse(_Component):
                 f"DragPulse(amplitude={amplitude!r}, area_rad={area_rad!r}): the amplitude is "
                 "what get_calibration makes of the area at the qudit's Rabi rate; give one of them"
             )
-        object.__setattr__(
-            self, "_values", (duration_ns, sigma_ns, amplitude, beta_ns, phase_rad, area_rad)
-        )
+        if area_rad is None:
+            object.__setattr__(
+                self, "_values", (duration_ns, sigma_ns, amplitude, beta_ns, phase_rad)
+            )
+        else:
+            object.__setattr__(
+                self, "_values", (duration_ns, sigma_ns, amplitude, beta_ns, phase_rad, area_rad)
+            )
 
     if TYPE_CHECKING:
 
@@ -478,7 +489,12 @@ class DragPulse(_Component):
             ...
 
     else:
-        duration_ns, sigma_ns, amplitude, beta_ns, phase_rad, area_rad = map(_Field, range(6))
+        duration_ns, sigma_ns, amplitude, beta_ns, phase_rad = map(_Field, range(5))
+
+        @property
+        def area_rad(self) -> float | None:
+            values = self._values
+            return values[5] if len(values) > 5 else None
 
 
 class VirtualZ(_Component):
@@ -678,13 +694,7 @@ def _calibration_key(name: str, transition: tuple[int, int]) -> Any:
     return name if transition == _DEFAULT_TRANSITION else (name, transition)
 
 
-def _component_values(component: Any) -> tuple[Any, ...]:
-    # A DragPulse without area_rad keeps the content (and so the quantum
-    # system's fingerprint) it had before the field.
-    values: tuple[Any, ...] = component._values
-    if values[-1] is None and component.__class__ is DragPulse:
-        return values[:-1]
-    return values
+_COMPONENT_VALUES = attrgetter("_values")
 
 
 class _Calibrations(dict[Any, Any]):
@@ -697,7 +707,7 @@ class _Calibrations(dict[Any, Any]):
     def __init__(self, checked: Mapping[Any, Any]) -> None:
         dict.__init__(self, checked)
         # A gate's calibration has one type, so the values say what it is.
-        self._content = (tuple(self), tuple(map(_component_values, self.values())))
+        self._content = (tuple(self), tuple(map(_COMPONENT_VALUES, self.values())))
 
     def _read_only(self, *args: Any, **kwargs: Any) -> NoReturn:
         raise InvalidTypeError("calibrations are read-only; replace() makes a changed copy")
@@ -906,8 +916,7 @@ def _qudit_calibration(qudit: PhysicalQudit, gate: Any, transition: Any) -> Any:
     found: Any = qudit._calibrations.get(_calibration_key(name, at))
     if found is not None:
         if found.__class__ is DragPulse and found._values[2] is None:
-            area = found._values[5]
-            if area is None:
+            if len(found._values) == 5:
                 return found.replace(
                     amplitude=math.pi
                     / _PI_DIVISORS[name]
@@ -915,7 +924,8 @@ def _qudit_calibration(qudit: PhysicalQudit, gate: Any, transition: Any) -> Any:
                 )
             # Tuned to its own rotation (DragPulse.area_rad).
             return found.replace(
-                amplitude=area / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit))),
+                amplitude=found._values[5]
+                / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit))),
                 area_rad=None,
             )
         return found
@@ -2867,7 +2877,7 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
     frequencies, shifts, linewidths, fractions, confusions = zip(
-        *map(_READOUT_VALUES, map(_component_values, filter(None, readouts))), strict=True
+        *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
     )
     return (
         (
@@ -3331,7 +3341,7 @@ def _plain_entries(entries: Sequence[Any], cls: type, known: Mapping[int, Any]) 
     gates = list(chain.from_iterable(map(_VALUES, filter(None, map(_CALIBRATIONS, entries)))))
     if not gates:
         return True
-    durations, buffers, frequencies = zip(*map(_component_values, gates), strict=True)
+    durations, buffers, frequencies = zip(*map(_COMPONENT_VALUES, gates), strict=True)
     given = [f for f in frequencies if f is not None]
     return (
         _finite_floats(durations)

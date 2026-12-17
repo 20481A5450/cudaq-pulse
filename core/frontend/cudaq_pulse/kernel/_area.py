@@ -29,10 +29,18 @@ What is solved, by what the call gives:
 - both: an error naming the conflict.
 
 Shape parameters not given scale with the length (a Gaussian's sigma is a
-quarter of it); ``gaussian_square`` solves its flat top instead.
+quarter of it); ``gaussian_square`` solves its flat top instead. For a
+linear drive and such a shape the length is a closed form of the area
+(``_closed``), the same for a float and for a runtime area, which the module
+rounds up (``ir_builder.rounded_up`` and ``larger``): one compile for every
+area.
 
-The waveform's target qudit is recorded (``_Lines.area``): a drive of it on
-a line of another qudit is refused.
+The rotation a waveform is for (its qudits and the rate it was solved at)
+stays with it on the builder (``_rotations``), through arithmetic, the arms
+of an if and the rounds of a loop: a drive of it at another tone or on a
+line of another rate of the qudit scales it to make the same rotation
+there, and one on a line of another qudit, a readout or a coupling line is
+refused (``_driven``). A trace without area= pays nothing for this.
 """
 
 from __future__ import annotations
@@ -42,7 +50,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._errors import CompilationError, PulseError, _hide
 from .._units import Time
-from .ir_builder import IRValue, is_symbolic
+from .ir_builder import IRValue, is_symbolic, larger, rounded_up
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -67,8 +75,10 @@ REQUIRED = {
 # The bound on the spectrum at the neighbouring transition and beyond, as a
 # fraction of its value at 0 (the area).
 LEAKAGE = 0.01
-# The longest pulse a search tries, in cycles.
+# The longest pulse a search tries, in cycles; one whose spectrum it checks
+# at each length.
 _LONGEST = 1 << 22
+_CHECKED = 1 << 14
 
 
 def keyword_only(fn: Any, bound: Any) -> list[Any]:
@@ -78,8 +88,18 @@ def keyword_only(fn: Any, bound: Any) -> list[Any]:
     arity check emits (``_emit_errors.arity_error``); for any other op, an
     error."""
     fname = getattr(fn, "__name__", fn)
-    if fname not in REQUIRED:
+    required = REQUIRED.get(fname)
+    if required is None:
         raise CompilationError(f"{fname}: keyword-only parameters", code="wrong_argument")
+    kw = bound.kwargs
+    if kw["area"] is None and kw["tone"] is None and kw["qudit"] is None:
+        # The plain call, as before area=: its arguments in order.
+        args = bound.args
+        for value in args[:required]:
+            if value is None:
+                break
+        else:
+            return list(args)
     given = dict(bound.arguments)
     area = given.pop("area")
     tone = given.pop("tone")
@@ -126,18 +146,83 @@ class AreaCall:
 
     def emit(self, em: PulseIREmitter) -> IRValue:
         fname = self.fname
-        target = _Target(em, fname, self.tone, self.qudit)
+        target = _Target(em.b, fname, self.tone, self.qudit)
         try:
             waveform = _solved(em, fname, self.given, self.area, target)
         except PulseError:
             raise
         except (ValueError, TypeError, ArithmeticError) as error:
             raise CompilationError(f"{fname}(): {error}", code="wrong_argument") from error
-        _rotations(em.b)[waveform.vid] = target.qudits
+        # The rotation it is for, which a drive at another tone or line
+        # makes again (_driven).
+        rate = target.rate if target.rate is not None else (None, target.transition)
+        _rotations(em.b)[waveform.vid] = (target.qudits, frozenset((rate,)), True)
         return waveform
 
 
 # ── The target: line, qudit, transition, response ────────────────────────
+
+
+def _aimed(b: Any, said: str, tone: Any) -> tuple[Any, int, tuple[int, ...], tuple[int, int], Any]:
+    """What the drive line's tone *tone* names: the quantum system, the
+    line's qudit, the qudits the line reaches, the transition and the named
+    line's spec (or None)."""
+    held = getattr(getattr(tone, "chan", None), "held", None)
+    if tone.__class__ is not IRValue or tone.vtype != "tone" or held is None:
+        raise CompilationError(
+            f"{said}: tone= is a drive line's tone, as d.tone or d.tones[(1, 2)]; got "
+            f"{_shown(tone)}",
+            code="wrong_argument",
+        )
+    return _keyed(b, said, held.key)
+
+
+def _keyed(
+    b: Any, said: str, key: tuple[Any, ...]
+) -> tuple[Any, int, tuple[int, ...], tuple[int, int], Any]:
+    """``_aimed`` of the channel key of a line or tone."""
+    transition = key[2] if len(key) == 3 else None
+    line_key = key[:2]
+    made_by = str(line_key[1])
+    if made_by != "get_drive_line":
+        kind = "a readout line" if made_by == "get_readout_line" else "a coupling line"
+        raise CompilationError(
+            f"{said}: tone= is the tone of {kind}, which states no Rabi rate of a qudit, so it "
+            "rotates nothing: area= is for a drive line's tone",
+            code="wrong_argument",
+        )
+    system = getattr(getattr(b, "line_tones", None), "__self__", None)
+    index = getattr(b, "_qref_to_qudit", {}).get(line_key[0])
+    if system is None or index is None:
+        raise CompilationError(
+            f"{said} needs the quantum system's Rabi rates; this trace has no quantum system",
+            code="calibration",
+        )
+    if index < 0:
+        raise CompilationError(
+            f"{said} needs the qudit's Rabi rate, and this qudit is a runtime parameter "
+            "(annotated Qudit), which each call binds; leave the parameter unannotated, or "
+            "give the waveform's amplitude",
+            code="calibration",
+        )
+    spec = None
+    named = getattr(b, "named_lines", None)
+    if named is not None:
+        spec = named.held.get(line_key)
+    reached: tuple[int, ...] = (index,)
+    broadcast = getattr(b, "broadcast_lines", None)
+    if spec is not None and spec.broadcast:
+        reached = tuple(spec.qudits)
+    elif broadcast:
+        entry = broadcast.get(index)
+        if entry is not None and entry.values[0].vid == line_key[0]:
+            reached = tuple(entry.qudits)
+    if transition is None:
+        if spec is not None and spec.transition is not None:
+            transition = spec.transition
+        else:
+            transition = b.line_tones(index, False)[0]
+    return system, index, reached, transition, spec
 
 
 class _Target:
@@ -156,8 +241,7 @@ class _Target:
         "where",
     )
 
-    def __init__(self, em: PulseIREmitter, fname: str, tone: Any, qudit: Any) -> None:
-        b = em.b
+    def __init__(self, b: Any, fname: str, tone: Any, qudit: Any) -> None:
         said = f"{fname}(area=...)"
         if tone is None:
             raise CompilationError(
@@ -165,53 +249,7 @@ class _Target:
                 "tone=d.tones[(1, 2)] for d = get_drive_line(q)",
                 code="wrong_argument",
             )
-        held = getattr(getattr(tone, "chan", None), "held", None)
-        if tone.__class__ is not IRValue or tone.vtype != "tone" or held is None:
-            raise CompilationError(
-                f"{said}: tone= is a drive line's tone, as d.tone or d.tones[(1, 2)]; got "
-                f"{_shown(tone)}",
-                code="wrong_argument",
-            )
-        key = held.key
-        transition = key[2] if len(key) == 3 else None
-        line_key = key[:2]
-        if str(line_key[1]) != "get_drive_line":
-            raise CompilationError(
-                f"{said}: tone= is a readout line's tone; a readout line states no Rabi rate, "
-                "so it rotates nothing: area= is for a drive line's tone",
-                code="wrong_argument",
-            )
-        system = getattr(getattr(b, "line_tones", None), "__self__", None)
-        index = getattr(b, "_qref_to_qudit", {}).get(line_key[0])
-        if system is None or index is None:
-            raise CompilationError(
-                f"{said} needs the quantum system's Rabi rates; this trace has no quantum system",
-                code="calibration",
-            )
-        if index < 0:
-            raise CompilationError(
-                f"{said} needs the qudit's Rabi rate, and this qudit is a runtime parameter "
-                "(annotated Qudit), which each call binds; leave the parameter unannotated, or "
-                "give the waveform's amplitude",
-                code="calibration",
-            )
-        spec = None
-        named = getattr(b, "named_lines", None)
-        if named is not None:
-            spec = named.held.get(line_key)
-        reached: tuple[int, ...] = (index,)
-        broadcast = getattr(b, "broadcast_lines", None)
-        if spec is not None and spec.broadcast:
-            reached = tuple(spec.qudits)
-        elif broadcast:
-            entry = broadcast.get(index)
-            if entry is not None and entry.values[0].vid == line_key[0]:
-                reached = tuple(entry.qudits)
-        if transition is None:
-            if spec is not None and spec.transition is not None:
-                transition = spec.transition
-            else:
-                transition = b.line_tones(index, False)[0]
+        system, _, reached, transition, spec = _aimed(b, said, tone)
         chosen = reached
         if qudit is not None:
             picked = (
@@ -235,14 +273,17 @@ class _Target:
         physical = [description.qudits[q] for q in chosen]
         responses = [_response(spec, q, transition, said) for q in physical]
         rates = {r for r, _ in responses}
-        if len(chosen) > 1 and len(rates) > 1:
+        # A drive whose response is not linear is not compared by a rate:
+        # one qudit's at a time.
+        if len(chosen) > 1 and (len(rates) > 1 or None in rates):
             shown = ", ".join(
                 f"qudit {q}: {'its drive model' if r is None else f'{r:.6g} rad/ns'}"
                 for q, (r, _) in zip(chosen, responses, strict=True)
             )
+            differ = "differ" if len(rates) > 1 else "are not linear"
             raise CompilationError(
                 f"{said}: the line of tone= is a broadcast line, and its qudits' Rabi rates on "
-                f"{transition} differ ({shown}); say whose rotation it is with qudit=",
+                f"{transition} {differ} ({shown}); say whose rotation it is with qudit=",
                 code="wrong_argument",
             )
         self.where = said
@@ -356,11 +397,17 @@ def _gaussian_area(length_ns: float, sigma_ns: float) -> float:
 
 
 def _family(
-    fname: str, given: dict[str, Any], clock: float, alpha: float | None, said: str
+    fname: str,
+    given: dict[str, Any],
+    clock: float,
+    alpha: float | None,
+    said: str,
+    alone: bool = False,
 ) -> Callable[[int], _Shape]:
     """*fname*'s shape at a length in cycles, its parameters the user gave
     kept and the others scaled with the length (``gaussian_square``: its
-    flat top solved by the length)."""
+    flat top solved by the length). *alone*: the length is to be clear of
+    the neighbouring transition, which a Gaussian's sigma may forbid."""
     import numpy as np
 
     if fname == "square":
@@ -386,6 +433,18 @@ def _family(
         return cosine
     if fname in ("gaussian", "drag", "tanh_ramp"):
         fixed = _cycles(given.get("sigma"), "sigma", clock, said)
+        if alone and fixed is not None and fname != "tanh_ramp" and alpha:
+            # However long, a Gaussian's spectrum at w is exp(-(w sigma)**2 / 2)
+            # of its area at the least: one of a smaller sigma is never clear.
+            least = math.sqrt(2.0 * math.log(1.0 / LEAKAGE)) / abs(alpha) * clock
+            if fixed < least:
+                raise CompilationError(
+                    f"{said}: a Gaussian of sigma {fixed / clock:g} ns is never clear of the "
+                    f"neighbouring transition, {abs(alpha) / (2.0 * math.pi) * 1e3:.4g} MHz away, "
+                    f"however long: its spectrum there stays above {LEAKAGE:g} of its area; "
+                    f"give sigma of at least {least / clock:.4g} ns, a duration or an amplitude",
+                    code="wrong_argument",
+                )
         beta = _cycles(given.get("beta"), "beta", clock, said) if fname == "drag" else None
         if fname == "drag" and beta is None:
             # -1 / alpha, alpha the anharmonicity in rad/ns, in cycles: the
@@ -429,6 +488,7 @@ def _family(
         return _flat_top(n, sigma, max(n - edges, 0), clock)
 
     flat_top.shortest = edges  # type: ignore[attr-defined]
+    flat_top.sigma = sigma  # type: ignore[attr-defined]
     return flat_top
 
 
@@ -468,17 +528,26 @@ def _clear_sigma(clock: float, detuning: float | None, said: str) -> float:
     return _crossing("gaussian") / detuning * clock / 4.0
 
 
-_CROSSINGS: dict[str, float] = {}
+# For each shape whose parameters scale with its length T, the least
+# ``x = w T`` from which its spectrum stays within ``LEAKAGE`` of its area
+# (``_crossing_of`` computes them; a test computes them again).
+_CROSSINGS = {
+    "square": 198.1899747167481,
+    "cosine": 17.565939520136453,
+    "gaussian": 41.94477260351414,
+    "tanh_ramp": 198.8076825872995,
+}
 
 
 def _crossing(fname: str) -> float:
-    """For a shape whose parameters scale with its length T: the least
-    ``x = w T`` from which its spectrum stays within ``LEAKAGE`` of its
-    area, so that it is clear of a transition ``w`` away once
-    ``T >= x / w``. Computed once per shape."""
-    found = _CROSSINGS.get(fname)
-    if found is not None:
-        return found
+    """``_CROSSINGS[fname]``: clear of a transition ``w`` away once
+    ``T >= x / w``."""
+    return _CROSSINGS[fname]
+
+
+def _crossing_of(fname: str) -> float:
+    """The least ``x = w T`` from which *fname*'s spectrum, its parameters
+    scaled with its length T, stays within ``LEAKAGE`` of its area."""
     import numpy as np
 
     samples = 8192
@@ -501,7 +570,6 @@ def _crossing(fname: str) -> float:
     for _ in range(40):
         middle = (lo + hi) / 2.0
         lo, hi = (lo, middle) if clear(middle) else (middle, hi)
-    _CROSSINGS[fname] = hi
     return hi
 
 
@@ -512,7 +580,13 @@ def _peak(shape: Any, u: Any, x: float) -> float:
     import numpy as np
 
     frequencies = np.linspace(x, x + 6.0 * np.pi, 193)
-    return float(np.abs(np.exp(-1j * np.outer(frequencies, u)) @ shape).max() / len(u))
+    # A few frequencies at a time: at most about 16 MB of phases.
+    step = max(1, (1 << 20) // len(u))
+    peak = 0.0
+    for at in range(0, len(frequencies), step):
+        phases = np.exp(-1j * np.outer(frequencies[at : at + step], u))
+        peak = max(peak, float(np.abs(phases @ shape).max()))
+    return peak / len(u)
 
 
 def _clear(shape: _Shape, clock: float, detuning: float) -> bool:
@@ -603,31 +677,40 @@ def _solved(
                 "leave out width=, or give the duration",
                 code="wrong_argument",
             )
-    if runtime and duration is None:
-        raise CompilationError(
-            f"{said}: the area is a runtime value, so the length is solved for each value; a "
-            "length known only when the program runs is not rounded to whole cycles yet, so "
-            "give the duration (the amplitude then follows the area without compiling again)",
-            code="runtime_value",
-        )
     if duration is not None:
         n = _whole(duration, clock, said)
         shape = _at_length(fname, given, n, clock, target, said)
     else:
-        family = _family(fname, given, clock, target.alpha, said)
+        family = _family(fname, given, clock, target.alpha, said, alone=amplitude is None)
+        if amplitude is None and target.detuning is None and target.most is None:
+            raise CompilationError(
+                f"{said} needs a duration or an amplitude here: the qudit states no "
+                "anharmonicity and its controller no max_amplitude, so nothing bounds "
+                "the pulse",
+                code="wrong_argument",
+            )
+        if target.rate is not None and (
+            getattr(family, "scaling", None) is not None or fname == "gaussian_square"
+        ):
+            params = _closed(fname, family, target, area, amplitude, clock, said)
+            (waveform,) = em._emit_pulse_call(fname, params)
+            return waveform  # type: ignore[no-any-return]
+        if runtime:
+            raise CompilationError(
+                f"{said}: the area is a runtime value, and with sigma given the length that "
+                "makes it is found by a search the program cannot run; give the duration, or "
+                "leave sigma out so that it scales with the length",
+                code="runtime_value",
+            )
         need = abs(float(area))
         if amplitude is not None:
             ceiling = float(amplitude)
             shape = _shortest(family, lambda s: _rotation(target, ceiling, s) >= need, said)
         else:
-            if target.detuning is None and target.most is None:
-                raise CompilationError(
-                    f"{said} needs a duration or an amplitude here: the qudit states no "
-                    "anharmonicity and its controller no max_amplitude, so nothing bounds "
-                    "the pulse",
-                    code="wrong_argument",
-                )
-            shape = _shortest(family, _fits(fname, family, target, need, clock), said)
+            if fname == "gaussian_square":
+                _edges_clear(family, target, clock, said)
+            # A spectrum checked at each length: within _CHECKED cycles.
+            shape = _shortest(family, _fits(fname, family, target, need, clock), said, _CHECKED)
     amplitude = _amplitude(target, area, shape, said)
     params = list(shape.params)
     params[1] = amplitude
@@ -641,6 +724,12 @@ def _whole(duration: Any, clock: float, said: str) -> int:
             f"{said}: with area=, the duration must be known while the kernel compiles (the "
             "area may be a runtime value)",
             code="runtime_value",
+        )
+    if duration.__class__ is float:
+        raise CompilationError(
+            f"{said}: duration is a float ({duration!r}). Durations are an int number of "
+            "cycles, or a time with units, as 80 or 40 * pulse.ns",
+            code="invalid_duration",
         )
     cycles = _cycles(duration, "duration", clock, said)
     assert cycles is not None
@@ -722,6 +811,104 @@ def _amplitude(target: _Target, area: Any, shape: _Shape, said: str) -> Any:
     return math.copysign((lo + hi) / 2.0, float(area))
 
 
+def _closed(
+    fname: str,
+    family: Callable[[int], _Shape],
+    target: _Target,
+    area: Any,
+    ceiling: Any,
+    clock: float,
+    said: str,
+) -> list[Any]:
+    """The parameters of the shortest *fname* that makes *area* under
+    *ceiling* (else the controller's limit and the neighbouring
+    transition), on a linear drive and for a shape whose area grows with its
+    length by a fixed amount a cycle: a closed form, the same for an area
+    known while compiling and for one each call gives (``rounded_up`` and
+    ``larger`` of it), so a sweep compiles once and makes the lengths a
+    compile for each value makes."""
+    rate = target.rate
+    assert rate is not None
+    most = target.most if ceiling is None else float(ceiling)
+    need = larger(area, -area)
+    runtime = is_symbolic(area)
+    if fname == "gaussian_square":
+        if ceiling is None:
+            _edges_clear(family, target, clock, said)
+        sigma: float = family.sigma  # type: ignore[attr-defined]
+        edges: int = family.shortest  # type: ignore[attr-defined]
+        rise = _flat_top(edges, sigma, 0, clock).area_ns
+        top: Any = 0.0
+        if most is not None:
+            top = larger(rounded_up(need * (clock / (abs(rate) * most)) - rise * clock), 0.0)
+        if runtime and is_symbolic(top):
+            amplitude = area * (1.0 / rate) / (top * (1.0 / clock) + rise)
+            return [top + float(edges), amplitude, sigma, top]
+        if top > _LONGEST:
+            raise CompilationError(
+                f"{said}: no pulse of up to {_LONGEST} cycles makes this rotation; give a "
+                "larger amplitude, or a duration",
+                code="limit_exceeded",
+            )
+        shape = _flat_top(int(top) + edges, sigma, int(top), clock)
+    else:
+        per = family(1).area_ns
+        least = 1.0
+        if ceiling is None and target.detuning is not None:
+            scaling: str = family.scaling  # type: ignore[attr-defined]
+            least = float(max(1, math.ceil(_crossing(scaling) / target.detuning * clock - 1e-9)))
+        n: Any = least
+        if most is not None:
+            n = larger(rounded_up(need * (1.0 / (abs(rate) * most * per))), least)
+        if runtime and is_symbolic(n):
+            amplitude = area * (1.0 / (rate * per)) / n
+            sigma_beta = family(1).params[2:]
+            params = [n, amplitude]
+            if sigma_beta:
+                # sigma a quarter of the length; drag's beta as it is.
+                params.append(n * 0.25)
+                params.extend(sigma_beta[1:])
+            return params
+        if n > _LONGEST:
+            raise CompilationError(
+                f"{said}: no pulse of up to {_LONGEST} cycles makes this rotation; give a "
+                "larger amplitude, or a duration",
+                code="limit_exceeded",
+            )
+        shape = family(int(n))
+    params = list(shape.params)
+    params[1] = _amplitude(target, area, shape, said)
+    return params
+
+
+_EDGES_CLEAR: dict[tuple[float, float, float], bool] = {}
+
+
+def _edges_clear(family: Any, target: _Target, clock: float, said: str) -> None:
+    """Refuse a gaussian_square whose edges leave it unclear of the
+    neighbouring transition at a flat top it may have: checked at flat tops
+    of 0 to 64 cycles (a longer top only adds area), once per sigma."""
+    detuning = target.detuning
+    if detuning is None:
+        return
+    sigma, edges = family.sigma, family.shortest
+    key = (sigma, detuning, clock)
+    clear = _EDGES_CLEAR.get(key)
+    if clear is None:
+        clear = _EDGES_CLEAR[key] = all(
+            _clear(_flat_top(edges + top, sigma, top, clock), clock, detuning)
+            for top in (0, 1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)
+        )
+    if not clear:
+        least = _crossing("gaussian") / detuning / 4.0
+        raise CompilationError(
+            f"{said}: a gaussian_square with edges of sigma {sigma / clock:g} ns is not clear of "
+            "the neighbouring transition at every flat top; give sigma of at least "
+            f"{least:.4g} ns (or leave it out), a duration or an amplitude",
+            code="wrong_argument",
+        )
+
+
 def _fits(
     fname: str, family: Callable[[int], _Shape], target: _Target, need: float, clock: float
 ) -> Callable[[_Shape], bool]:
@@ -749,18 +936,27 @@ def _fits(
     return fits
 
 
-def _shortest(family: Callable[[int], _Shape], fits: Callable[[_Shape], bool], said: str) -> _Shape:
-    """The shape of the fewest cycles that *fits*, which holds for every
-    length past the first that it holds for."""
+def _shortest(
+    family: Callable[[int], _Shape],
+    fits: Callable[[_Shape], bool],
+    said: str,
+    longest: int = _LONGEST,
+) -> _Shape:
+    """The shape of the fewest cycles up to *longest* that *fits*, which
+    holds for every length past the first that it holds for."""
     lo = getattr(family, "shortest", 1) - 1
     hi = max(lo + 1, 1)
     while not fits(family(hi)):
         lo = hi
         hi *= 2
-        if hi > _LONGEST:
+        if hi > longest:
+            if lo < longest and fits(family(longest)):
+                hi = longest
+                break
             raise CompilationError(
-                f"{said}: no pulse of up to {_LONGEST} cycles makes this rotation; give a "
-                "larger amplitude, or a duration",
+                f"{said}: no pulse of up to {longest} cycles makes this rotation"
+                + (" clear of the neighbouring transition" if longest < _LONGEST else "")
+                + "; give a larger amplitude, or a duration",
                 code="limit_exceeded",
             )
     while hi - lo > 1:
@@ -794,8 +990,12 @@ def _scaled(
                 f"{said}: envelope_fn is a function f(t) of the time in cycles",
                 code="wrong_argument",
             )
-        values = [float(function(k + 0.5)) for k in range(n)]
-        area_ns = math.fsum(values) / clock
+        from ._emitter import _sample_envelope
+
+        # As custom() samples it, at the lines' rate when they state one.
+        rate = getattr(em.b, "sample_rate", None)
+        values = [complex(v).real for v in _sample_envelope(n, function, rate)]
+        area_ns = math.fsum(values) / clock * (1.0 if rate is None else rate[1] / rate[0])
         (wave,) = em._emit_pulse_call("custom", [duration, function])
     else:
         samples, rate = given["samples"], given["sample_rate_ghz"]
@@ -817,25 +1017,42 @@ def _scaled(
 
 
 # ── At drive() ────────────────────────────────────────────────────────────
+#
+# A waveform made with area= keeps the rotation it is for: the builder of
+# its trace records, by waveform id, the qudits, the Rabi rates (rad/ns at
+# amplitude 1) it was solved at, and whether it is that waveform scaled
+# (scales, negation, a derivative, sums of such of one rate) or holds more.
+# A drive of it at another tone or on another line with another rate makes
+# the rotation again: the waveform scaled by the ratio of the rates (its
+# length stays, chosen for tone=). The builder records through every op
+# that makes a waveform of one, the arms of an if and the values a loop
+# carries, and checks every drive it writes, whoever calls it.
 
 
-# The ops that drive a line, and those that make a waveform, by IR name.
-_DRIVES = frozenset(("pulse.drive", "pulse.readout", "pulse.probe"))
-_MADE: frozenset[str] = frozenset()
+# A recorded rotation: (qudits, rates, scaled only).
+_Intent = tuple[frozenset[int], frozenset[Any], bool]
 
+_DRIVES = frozenset(("pulse.drive", "pulse.readout", "pulse.probe", "pulse.drive_baseband"))
+# Ops whose waveform is a multiple of their first operand's.
+_SCALES = frozenset(("pulse.wf_scale", "pulse.wf_neg", "pulse.derivative"))
+_SUMS = frozenset(("pulse.wf_add", "pulse.wf_sub"))
+# Coupling-line drives the packed builder writes without emit (_coupling).
+_COUPLING_DRIVES = (45, 51)
 
 _ROTATING: dict[type, type] = {}
 
 
 def _rotating(cls: type) -> type:
     """*cls*, a builder's class, as it is once its trace has made a waveform
-    with area=: each op it emits comes here first. A waveform made of one
-    made with area= (arithmetic, a scale) carries its qudits; a drive of one
-    is checked (``check_drive``). A trace without area= keeps its builder's
-    class and pays nothing for this."""
+    with area=: each op it emits comes here first. A trace without area=
+    keeps its builder's class and pays nothing for this."""
     made = _ROTATING.get(cls)
     if made is None:
-        base = cls.emit  # type: ignore[attr-defined]
+        base_emit = cls.emit  # type: ignore[attr-defined]
+        base_insert = getattr(cls, "insert", None)
+        base_rollback = getattr(cls, "rollback", None)
+        base_put = getattr(cls, "_put", None)
+        base_select = getattr(cls, "select", None)
 
         def emit(
             self: Any,
@@ -844,79 +1061,232 @@ def _rotating(cls: type) -> type:
             result_types: tuple[str, ...] = (),
             attrs: dict[str, Any] | None = None,
         ) -> tuple[IRValue, ...]:
-            if kind in _DRIVES and len(operands) > 1:
-                check_drive(self, kind[6:], operands[0], operands[1])
-            results: tuple[IRValue, ...] = base(self, kind, operands, result_types, attrs)
-            if kind in _MADE and results:
-                carried(self, operands, results[0])
+            record = self._area_rotations
+            if (
+                kind in _DRIVES
+                and len(operands) > 1
+                and getattr(operands[1], "vid", None) in record
+            ):
+                operands = _driven(self, base_emit, kind, operands)
+            results: tuple[IRValue, ...] = base_emit(self, kind, operands, result_types, attrs)
+            if kind == "scf.yield":
+                self._area_yields = (self._area_then, operands)
+                self._area_then = None
+            elif kind == "scf.if_end":
+                then, other = self._area_yields
+                _merged(record, results, then or (), other)
+            elif kind == "scf.for_end":
+                _merged(record, results, self._area_yields[1], operands)
+            elif results and results[0].vtype == "waveform":
+                _carried(record, kind, operands, results[0])
             return results
 
-        made = _ROTATING[cls] = type(cls.__name__, (cls,), {"_area_rotating": True, "emit": emit})
+        def insert(self: Any, index: int, kind: str, operands: tuple[IRValue, ...]) -> None:
+            base_insert(self, index, kind, operands)  # type: ignore[misc]
+            if kind == "scf.yield":
+                self._area_then = operands
+
+        def rollback(self: Any, checkpoint: tuple[Any, ...]) -> None:
+            base_rollback(self, checkpoint)  # type: ignore[misc]
+            # Ids from the checkpoint's next one on are made again.
+            first = checkpoint[1]
+            record = self._area_rotations
+            for vid in [v for v in record if v >= first]:
+                del record[vid]
+
+        def put(self: Any, words: Any) -> None:
+            if words and words[0] & 0xFF in _COUPLING_DRIVES and words[2] in self._area_rotations:
+                raise _wrong_line(self._area_rotations[words[2]][0], "drive", "a coupling line")
+            base_put(self, words)  # type: ignore[misc]
+
+        def select(self: Any, value: Any, dtype: str, specializes: bool = True) -> int:
+            vid: int = base_select(self, value, dtype, specializes)  # type: ignore[misc]
+            if dtype == "waveform":
+                _merged(
+                    self._area_rotations,
+                    (IRValue(vid, "waveform"),),
+                    (value.then,),
+                    (value.other,),
+                )
+            return vid
+
+        body: dict[str, Any] = {"_area_rotating": True, "emit": emit}
+        if base_insert is not None:
+            body["insert"] = insert
+        if base_rollback is not None and getattr(cls, "checkpoint", None) is not None:
+            body["rollback"] = rollback
+        if base_put is not None:
+            body["_put"] = put
+        if base_select is not None:
+            body["select"] = select
+        made = _ROTATING[cls] = type(cls.__name__, (cls,), body)
     return made
 
 
-def _rotations(builder: Any) -> dict[int, frozenset[int]]:
-    """The record of *builder*: by waveform id, the qudits of each waveform
+def _rotations(builder: Any) -> dict[int, _Intent]:
+    """The record of *builder*: by waveform id, the rotation of each waveform
     made with area= or of one; the builder, from the first, of its
-    ``_rotating`` class."""
-    global _MADE
-    record: dict[int, frozenset[int]] | None = builder.__dict__.get("_area_rotations")
+    ``_rotating`` class, and the emit wrappers made before (which hold its
+    emit as it was) calling it."""
+    record: dict[int, _Intent] | None = builder.__dict__.get("_area_rotations")
     if record is None:
-        if not _MADE:
-            from ._emitter import _MAKES_WAVEFORM, _OP_NAMES
-
-            _MADE = frozenset(_OP_NAMES[f] for f in _MAKES_WAVEFORM if f in _OP_NAMES)
         record = builder.__dict__["_area_rotations"] = {}
+        builder.__dict__["_area_then"] = None
+        builder.__dict__["_area_yields"] = (None, ())
         if not getattr(builder, "_area_rotating", False):
+            old = builder.__class__.emit
             builder.__class__ = _rotating(builder.__class__)
+            _rewired(builder, old, builder.__class__.emit.__get__(builder))
     return record
 
 
-def carried(b: Any, operands: Any, result: Any) -> None:
-    """Record for *result*, a waveform made of *operands*, the qudits of
-    those of them made with area=; forget a reused id's earlier entry."""
-    record: dict[int, frozenset[int]] = b._area_rotations
-    found: frozenset[int] = frozenset()
-    for operand in operands:
-        targets = record.get(getattr(operand, "vid", None))  # type: ignore[arg-type]
-        if targets is not None:
-            found |= targets
-    if found:
-        record[result.vid] = found
-    else:
+def _rewired(builder: Any, old: Any, new: Any) -> None:
+    """Point the emit wrappers on *builder* (an instance ``emit``, and the
+    choices' ``_unwatched_emit``), and the wrappers each holds, at *new*
+    where they hold the builder's emit *old* as it was."""
+
+    def stale(value: Any) -> bool:
+        return (
+            getattr(value, "__self__", None) is builder and getattr(value, "__func__", None) is old
+        )
+
+    for name in ("emit", "_unwatched_emit"):
+        if stale(builder.__dict__.get(name)):
+            builder.__dict__[name] = new
+    todo = [builder.__dict__.get("emit"), builder.__dict__.get("_unwatched_emit")]
+    seen: set[int] = set()
+    while todo:
+        fn = todo.pop()
+        if fn is None or id(fn) in seen:
+            continue
+        seen.add(id(fn))
+        for cell in getattr(fn, "__closure__", None) or ():
+            try:
+                held = cell.cell_contents
+            except ValueError:
+                continue
+            if stale(held):
+                cell.cell_contents = new
+            elif callable(held) and getattr(held, "__closure__", None):
+                todo.append(held)
+
+
+def _carried(record: dict[int, _Intent], kind: str, operands: Any, result: Any) -> None:
+    """Record for *result*, a waveform the op *kind* made of *operands*, the
+    rotation of those of them made with area=; forget a reused id's entry."""
+    found = [record.get(getattr(o, "vid", None)) for o in operands]  # type: ignore[arg-type]
+    held = [f for f in found if f is not None]
+    if not held:
         record.pop(result.vid, None)
-
-
-def check_drive(b: Any, fname: str, line: Any, wave: Any) -> None:
-    """Refuse *fname* (a drive, readout or probe) of a waveform made with
-    area= on a line of another qudit than its target, or on a line that is
-    not a drive line."""
-    targets = b._area_rotations.get(getattr(wave, "vid", None))
-    if targets is None:
         return
+    qudits = frozenset().union(*(f[0] for f in held))
+    rates = frozenset().union(*(f[1] for f in held))
+    if kind in _SCALES:
+        scaled = held[0][2]
+    elif kind in _SUMS:
+        waves = [o for o in operands if getattr(o, "vtype", None) == "waveform"]
+        scaled = len(held) == len(waves) and all(f[2] for f in held) and len(rates) == 1
+    else:
+        scaled = False
+    record[result.vid] = (qudits, rates, scaled)
+
+
+def _merged(record: dict[int, _Intent], results: Any, then: Any, other: Any) -> None:
+    """Record for each waveform of *results*, which the arms of an if or the
+    rounds of a loop give from *then* or *other* (by position), the rotation
+    either gives."""
+    for at, result in enumerate(results):
+        if getattr(result, "vtype", None) != "waveform":
+            continue
+        both = [
+            record.get(getattr(side[at], "vid", None))  # type: ignore[arg-type]
+            for side in (then, other)
+            if at < len(side)
+        ]
+        held = [f for f in both if f is not None]
+        if not held:
+            record.pop(result.vid, None)
+            continue
+        rates = frozenset().union(*(f[1] for f in held))
+        record[result.vid] = (
+            frozenset().union(*(f[0] for f in held)),
+            rates,
+            len(held) == len(both) and all(f[2] for f in held) and len(rates) == 1,
+        )
+
+
+def _wrong_line(qudits: frozenset[int], fname: str, on: str) -> CompilationError:
+    return CompilationError(
+        f"{fname}(): the waveform's area= is a rotation of {_qudits(tuple(sorted(qudits)))}, at "
+        f"its Rabi rate, and it is driven on {on}; make it with tone= of a drive line of that "
+        "qudit",
+        code="wrong_argument",
+    )
+
+
+def _driven(
+    b: Any, base_emit: Any, kind: str, operands: tuple[IRValue, ...]
+) -> tuple[IRValue, ...]:
+    """*operands* of the drive *kind* of a waveform made with area=: refused
+    on a line that does not reach its qudits; at a tone or on a line of
+    another Rabi rate, the waveform scaled to make the same rotation there."""
+    fname = kind[6:]
+    line, wave = operands[0], operands[1]
+    qudits, rates, scaled = b._area_rotations[wave.vid]
+    if line.vtype != "drive_line" or kind == "pulse.drive_baseband":
+        on = "a coupling line" if kind == "pulse.drive_baseband" else _shown(line)
+        raise _wrong_line(qudits, fname, on)
     key = getattr(getattr(getattr(line, "chan", None), "held", None), "key", None)
     index = None if key is None else getattr(b, "_qref_to_qudit", {}).get(key[0])
-    reached: tuple[int, ...] = () if index is None else (index,)
-    broadcast = getattr(b, "broadcast_lines", None)
-    named = getattr(b, "named_lines", None)
-    spec = None if named is None or key is None else named.held.get(key[:2])
-    if spec is not None and spec.broadcast:
-        reached = tuple(spec.qudits)
-    elif broadcast and index is not None:
-        entry = broadcast.get(index)
-        if entry is not None and key is not None and entry.values[0].vid == key[0]:
-            reached = tuple(entry.qudits)
-    if line.vtype != "drive_line" or index is None or index < 0 or targets.isdisjoint(reached):
-        whose = _qudits(tuple(sorted(targets)))
-        on = (
-            f"a {line.vtype.replace('_', ' ')}"
-            if line.vtype != "drive_line"
-            else "a line of a qudit a call binds"
-            if index is None or index < 0
-            else f"the drive line of {_qudits(reached)}"
-        )
+    if key is None or index is None or index < 0:
+        raise _wrong_line(qudits, fname, "a line of a qudit a call binds")
+    said = f"{fname}()"
+    system, _, reached, _, spec = _keyed(b, said, key[:2])
+    if not qudits.issubset(reached):
+        raise _wrong_line(qudits, fname, f"the drive line of {_qudits(reached)}")
+    tone = operands[2] if len(operands) > 2 else None
+    tone_key = getattr(getattr(getattr(tone, "chan", None), "held", None), "key", None)
+    transition = (
+        _keyed(b, said, tone_key)[3] if tone_key is not None else _keyed(b, said, key[:2])[3]
+    )
+    if tone_key is not None and tone_key[:2] != key[:2]:
+        # The tone of another line: its spec says the rate.
+        spec = _keyed(b, said, tone_key)[4]
+    description = system._description
+    # A response that is not linear is kept with its transition: the same
+    # transition is the same rotation, another one cannot be scaled to.
+    here: frozenset[Any] = frozenset(
+        (None, transition) if r is None else r
+        for r in (_response(spec, description.qudits[q], transition, said)[0] for q in qudits)
+    )
+    if here == rates:
+        return operands
+    (was,) = rates if len(rates) == 1 else (None,)
+    (now,) = here if len(here) == 1 else (None,)
+    if was.__class__ is tuple:
+        was = None
+    if now.__class__ is tuple:
+        now = None
+    if not scaled or was is None or now is None:
         raise CompilationError(
-            f"{fname}(): the waveform's area= is a rotation of {whose}, at its Rabi rate, and "
-            f"it is played on {on}; make it with tone= of the line it is driven on",
+            f"{fname}(): the waveform made with area= is driven at a tone or on a line of "
+            f"another Rabi rate ({_rates(here)} on {transition}, and it was solved at "
+            f"{_rates(rates)}), and it cannot be made again there: "
+            + (
+                "the drive's response is not linear"
+                if was is None or now is None
+                else "it holds more than that waveform scaled"
+            )
+            + "; make it with tone= of the tone it is driven at",
             code="wrong_argument",
         )
+    (again,) = base_emit(b, "pulse.wf_scale", (wave,), ("waveform",), {"scale": was / now})
+    b._area_rotations[again.vid] = (qudits, here, True)
+    return (line, again, *operands[2:])
+
+
+def _rates(rates: frozenset[Any]) -> str:
+    return " and ".join(
+        "a response that is not linear" if r.__class__ is tuple else f"{r:.6g} rad/ns"
+        for r in sorted(rates, key=str)
+    )

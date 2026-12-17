@@ -24,10 +24,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `max_amplitude`. `gaussian(40 * pulse.ns, area=math.pi, tone=d.tone)` on
   `transmon_surface17` qudit 0 is its shipped X. The waveform holds the
   solved numbers, so prints, exports (unchanged formats), arithmetic and
-  measured `if`s see an ordinary waveform; a float argument as the area at a
-  fixed length is a runtime value, and a sweep compiles once. A waveform
-  driven on another qudit's line is refused, and `qudit=` picks the qudit on
-  a broadcast line whose qudits' rates differ. `Drive.rabi_rate_rad_per_ns`
+  measured `if`s see an ordinary waveform; a float argument as the area is a
+  runtime value, and a sweep compiles once, its length too when solved
+  (rounded up to whole cycles in the module). Driven at another tone or on a
+  line of another rate of its qudit, the waveform is scaled to make the same
+  rotation there; driven on another qudit's line it is refused, and `qudit=`
+  picks the qudit on a broadcast line whose qudits' rates differ. `Drive.rabi_rate_rad_per_ns`
   gives the rate a drive's amplitude makes, which the solver integrates
   along the envelope, and `DragPulse(area_rad=...)` tunes a calibration to
   its own rotation, a per-gate residual on top of the qudit's rate, which

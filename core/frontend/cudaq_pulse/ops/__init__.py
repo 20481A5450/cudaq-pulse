@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, NoReturn
+from typing import TYPE_CHECKING, Any, NoReturn, overload
 
 from .._errors import CompilationError, InvalidTypeError, _hide
 from ..kernel.ir_builder import Parameter
@@ -586,6 +586,26 @@ def set_frequency(tone: Tone, frequency: Numeric) -> Tone:
 # ── Waveform constructors ───────────────────────────────────────────────
 
 
+@overload
+def gaussian(
+    duration: Numeric,
+    amplitude: Numeric,
+    sigma: Numeric,
+    *,
+    area: None = None,
+    tone: None = None,
+    qudit: Any = None,
+) -> Waveform: ...
+@overload
+def gaussian(
+    duration: Numeric | None = None,
+    amplitude: Numeric | None = None,
+    sigma: Numeric | None = None,
+    *,
+    area: Numeric,
+    tone: Tone,
+    qudit: Any = None,
+) -> Waveform: ...
 def gaussian(
     duration: Numeric | None = None,
     amplitude: Numeric | None = None,
@@ -659,6 +679,24 @@ def gaussian(
     return _require_context("gaussian")
 
 
+@overload
+def square(
+    duration: Numeric,
+    amplitude: Numeric | complex | Sequence[float],
+    *,
+    area: None = None,
+    tone: None = None,
+    qudit: Any = None,
+) -> Waveform: ...
+@overload
+def square(
+    duration: Numeric | None = None,
+    amplitude: Numeric | complex | Sequence[float] | None = None,
+    *,
+    area: Numeric,
+    tone: Tone,
+    qudit: Any = None,
+) -> Waveform: ...
 def square(
     duration: Numeric | None = None,
     amplitude: Numeric | complex | Sequence[float] | None = None,
@@ -712,6 +750,28 @@ def square(
     return _require_context("square")
 
 
+@overload
+def drag(
+    duration: Numeric,
+    amplitude: Numeric,
+    sigma: Numeric,
+    beta: Numeric,
+    *,
+    area: None = None,
+    tone: None = None,
+    qudit: Any = None,
+) -> Waveform: ...
+@overload
+def drag(
+    duration: Numeric | None = None,
+    amplitude: Numeric | None = None,
+    sigma: Numeric | None = None,
+    beta: Numeric | None = None,
+    *,
+    area: Numeric,
+    tone: Tone,
+    qudit: Any = None,
+) -> Waveform: ...
 def drag(
     duration: Numeric | None = None,
     amplitude: Numeric | None = None,
@@ -771,6 +831,24 @@ def drag(
     return _require_context("drag")
 
 
+@overload
+def cosine(
+    duration: Numeric,
+    amplitude: Numeric,
+    *,
+    area: None = None,
+    tone: None = None,
+    qudit: Any = None,
+) -> Waveform: ...
+@overload
+def cosine(
+    duration: Numeric | None = None,
+    amplitude: Numeric | None = None,
+    *,
+    area: Numeric,
+    tone: Tone,
+    qudit: Any = None,
+) -> Waveform: ...
 def cosine(
     duration: Numeric | None = None,
     amplitude: Numeric | None = None,
@@ -826,6 +904,26 @@ def cosine(
     return _require_context("cosine")
 
 
+@overload
+def tanh_ramp(
+    duration: Numeric,
+    amplitude: Numeric,
+    sigma: Numeric,
+    *,
+    area: None = None,
+    tone: None = None,
+    qudit: Any = None,
+) -> Waveform: ...
+@overload
+def tanh_ramp(
+    duration: Numeric | None = None,
+    amplitude: Numeric | None = None,
+    sigma: Numeric | None = None,
+    *,
+    area: Numeric,
+    tone: Tone,
+    qudit: Any = None,
+) -> Waveform: ...
 def tanh_ramp(
     duration: Numeric | None = None,
     amplitude: Numeric | None = None,
@@ -884,6 +982,28 @@ def tanh_ramp(
     return _require_context("tanh_ramp")
 
 
+@overload
+def gaussian_square(
+    duration: Numeric,
+    amplitude: Numeric,
+    sigma: Numeric,
+    width: Numeric,
+    *,
+    area: None = None,
+    tone: None = None,
+    qudit: Any = None,
+) -> Waveform: ...
+@overload
+def gaussian_square(
+    duration: Numeric | None = None,
+    amplitude: Numeric | None = None,
+    sigma: Numeric | None = None,
+    width: Numeric | None = None,
+    *,
+    area: Numeric,
+    tone: Tone,
+    qudit: Any = None,
+) -> Waveform: ...
 def gaussian_square(
     duration: Numeric | None = None,
     amplitude: Numeric | None = None,

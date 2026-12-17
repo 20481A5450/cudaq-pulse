@@ -200,7 +200,7 @@ def arity_error(
     the attributes *params*, given *call_args*; or, for a waveform asked for
     by its area (``_area.keyword_only``), emit it and return its results."""
     count = len(call_args)
-    if count and call_args[0].__class__.__name__ == "AreaCall":
+    if count and call_args[0].__class__ is _area_call():
         return (call_args[0].emit(em),)
     if fname in _WAVEFORM_CONSTRUCTORS:
         raise waveform_arity_error(fname, params, count)
@@ -592,3 +592,10 @@ def add_source_note(e: BaseException, heading: str | None = None) -> None:
         e._traced_at = (filename, lineno, text, prog.code.co_name)  # type: ignore[attr-defined]
     except AttributeError:
         pass
+
+
+def _area_call() -> Any:
+    # kernel/_area.py's AreaCall, which only a keyword call loads.
+    from ._area import AreaCall
+
+    return AreaCall

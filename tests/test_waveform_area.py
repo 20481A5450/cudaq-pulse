@@ -82,7 +82,7 @@ def test_the_tone_names_the_transition_and_its_rate():
     @pulse.kernel
     def k(q):
         d = get_drive_line(q)
-        drive(d, gaussian(40 * pulse.ns, area=math.pi, tone=d.tones[(1, 2)]))
+        drive(d, gaussian(40 * pulse.ns, area=math.pi, tone=d.tones[(1, 2)]), tone=d.tones[(1, 2)])
         drive(d, gaussian(40 * pulse.ns, area=-math.pi / 2, tone=d.tone))
 
     first, second = _waveforms(k.lower(SURFACE17.qudits[0]))
@@ -256,7 +256,7 @@ def test_a_keyword_call_without_area_is_the_call_it_was():
     [
         ("gaussian(40, 0.1, 10.0, area=1.0, tone=d.tone)", "a duration, an amplitude and an area"),
         ("gaussian(40, area=1.0)", "needs tone="),
-        ("gaussian(40, area=1.0, tone=r.tone)", "a readout line states no Rabi rate"),
+        ("gaussian(40, area=1.0, tone=r.tone)", "tone of a readout line"),
         ("gaussian(40, sigma=10.0)", "amplitude is missing"),
         ("gaussian(40, 0.1, 10.0, tone=d.tone)", "tone= say what area= rotates"),
         ("gaussian_square(width=10, area=1.0, tone=d.tone)", "leave out width="),
@@ -299,7 +299,7 @@ def test_a_waveform_driven_on_another_qudits_line_is_refused():
         w = gaussian(40, area=1.0, tone=get_drive_line(a).tone)
         readout(get_readout_line(a), w)
 
-    with pytest.raises(pulse.CompilationError, match="played on a readout line"):
+    with pytest.raises(pulse.CompilationError, match="driven on a readout line"):
         read.lower(SURFACE17.qudits[0])
 
 
@@ -490,11 +490,369 @@ def test_an_area_sweep_compiles_once():
     assert amplitudes == pytest.approx(list(np.linspace(-math.pi, math.pi, 51) / _AREA_NS))
 
 
-def test_a_runtime_area_needs_a_length():
+def test_an_area_sweep_without_a_length_compiles_once_and_solves_each_length():
+    # A length solved for each call's area: rounded up in the module, as a
+    # compile for each value rounds it.
+    box = pulse.Controller(clock_ghz=2.0, drive_lines=[0], readout_lines=[0], max_amplitude=0.05)
+    qs = _chip()
+
+    @pulse.kernel
+    def sweep(q, area: float):
+        d = get_drive_line(q)
+        drive(d, gaussian(area=area, tone=d.tone))
+        drive(d, square(amplitude=0.02, area=area, tone=d.tone))
+        drive(d, drag(amplitude=0.04, area=area, tone=d.tone))
+        drive(d, gaussian_square(area=area, tone=d.tone))
+
+    def each(area):
+        @pulse.kernel
+        def k(q):
+            d = get_drive_line(q)
+            drive(d, gaussian(area=area, tone=d.tone))
+            drive(d, square(amplitude=0.02, area=area, tone=d.tone))
+            drive(d, drag(amplitude=0.04, area=area, tone=d.tone))
+            drive(d, gaussian_square(area=area, tone=d.tone))
+
+        return pulse.compile(k, quantum_system=qs, control_system=box).lower(qs.qudits[0])
+
+    compiled = pulse.compile(sweep, quantum_system=qs, control_system=box)
+    areas = [float(a) for a in np.linspace(-2 * math.pi, 2 * math.pi, 51)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        swept = [_waveforms(compiled.lower(qs.qudits[0], area)) for area in areas]
+    assert compiled.cache_info().compiled == 1
+    lengths = set()
+    for area, waveforms in zip(areas, swept, strict=True):
+        expected = _waveforms(each(area))
+        for got, want in zip(waveforms, expected, strict=True):
+            assert got["shape"] == want["shape"]
+            params, wanted = got["params"], want["params"]
+            assert params["duration"] == wanted["duration"], (area, got, want)
+            assert params == pytest.approx(wanted, rel=1e-12, abs=1e-15), (area, got, want)
+            assert abs(params["amplitude"]) <= 0.05 * (1 + 1e-12)
+        lengths.add(tuple(w["params"]["duration"] for w in waveforms))
+    # The bandwidth floor sets the Gaussian's shortest length, the amplitude
+    # limit the longer ones.
+    assert len(lengths) > 10
+    gaussians = sorted({n[0] for n in lengths})
+    assert len(gaussians) > 5 and [n[0] for n in lengths].count(gaussians[0]) > 1
+
+
+def test_a_runtime_area_with_a_fixed_sigma_needs_a_length():
     @pulse.kernel
     def k(q, area: float):
         d = get_drive_line(q)
-        drive(d, gaussian(area=area, tone=d.tone))
+        drive(d, gaussian(amplitude=0.05, sigma=10 * pulse.ns, area=area, tone=d.tone))
 
-    with pytest.raises(pulse.CompilationError, match="give the duration"):
+    with pytest.raises(pulse.CompilationError, match="leave sigma out"):
         pulse.compile(k, quantum_system=SURFACE17).lower(SURFACE17.qudits[0], 1.0)
+
+
+def test_a_call_whose_area_is_not_finite_is_refused():
+    @pulse.kernel
+    def k(q, area: float):
+        d = get_drive_line(q)
+        drive(d, square(amplitude=0.05, area=area, tone=d.tone))
+
+    compiled = pulse.compile(k, quantum_system=SURFACE17)
+    assert _waveforms(compiled.lower(SURFACE17.qudits[0], 2.5))[0]["params"]["duration"] == 100
+    for bad in (math.nan, math.inf):
+        with pytest.raises(pulse.InvalidValueError, match="argument .area. is"):
+            compiled.lower(SURFACE17.qudits[0], bad).export_to_controller()
+
+
+# ── Driven elsewhere ────────────────────────────────────────────────────────
+
+
+def _scaled(waveform):
+    """The factor of a waveform driven at a tone or on a line of another
+    Rabi rate than its tone='s, and the waveform it scales."""
+    assert waveform["shape"] == "scale"
+    (inner,) = waveform["of"]
+    return waveform["params"]["factor"], inner
+
+
+def test_a_waveform_driven_at_another_tone_is_solved_again_for_it():
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        w = gaussian(40 * pulse.ns, area=math.pi, tone=d.tones[(1, 2)])
+        drive(d, w)
+        drive(d, w, tone=d.tones[(1, 2)])
+
+    there, here = _waveforms(k.lower(SURFACE17.qudits[0]))
+    # The ladder's (1, 2) is sqrt(2) faster: on (0, 1) the same pi takes
+    # sqrt(2) the amplitude; the length stays the one solved for tone=.
+    factor, inner = _scaled(there)
+    assert factor == pytest.approx(math.sqrt(2))
+    assert inner == here
+    assert here["params"]["duration"] == 80.0
+    assert here["params"]["amplitude"] == pytest.approx(math.pi / _AREA_NS / math.sqrt(2))
+
+
+def test_a_runtime_area_is_solved_again_at_another_tone():
+    @pulse.kernel
+    def k(q, area: float):
+        d = get_drive_line(q)
+        drive(d, gaussian(40 * pulse.ns, area=area, tone=d.tones[(1, 2)]))
+
+    compiled = pulse.compile(k, quantum_system=SURFACE17)
+    for area in (-1.0, 0.5, math.pi):
+        (waveform,) = _waveforms(compiled.lower(SURFACE17.qudits[0], area))
+        factor, inner = _scaled(waveform)
+        assert factor * inner["params"]["amplitude"] == pytest.approx(area / _AREA_NS)
+    assert compiled.cache_info().compiled == 1
+
+
+def test_a_named_line_of_its_own_rate_solves_the_waveform_again():
+    ef = DriveLine(0, name="ef", transition=(1, 2), amplitude_scale_rad_per_ns=0.08)
+    control = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[DriveLine(0, name="ge"), ef], readout_lines=[0])]
+    )
+    qs = pulse.quantum_system("transmon_surface17", layout=[0], control_system=control)
+
+    @pulse.kernel
+    def k(q):
+        ge = get_drive_line(q, line="ge")
+        line = get_drive_line(q, line="ef")
+        made = gaussian(40 * pulse.ns, area=math.pi, tone=ge.tones[(1, 2)])
+        drive(line, made)
+        drive(line, gaussian(40 * pulse.ns, area=math.pi, tone=line.tone))
+
+    moved, solved = _waveforms(k.lower(qs.qudits[0]))
+    factor, inner = _scaled(moved)
+    assert factor * inner["params"]["amplitude"] == pytest.approx(solved["params"]["amplitude"])
+    assert solved["params"]["amplitude"] == pytest.approx(math.pi / (0.08 * _AREA_NS))
+
+
+def test_a_waveform_of_a_nonlinear_drive_is_not_solved_again():
+    class Saturating(Drive):
+        __slots__ = ()
+
+        def rabi_rate_rad_per_ns(self, amplitude, qudit, transition=(0, 1)):
+            return math.tanh(amplitude) * (2.0 if transition == (1, 2) else 1.0)
+
+    qs = pulse.quantum_system(
+        name="odd",
+        qudits={0: PhysicalQudit(0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2e8, drive=Saturating())},
+    )
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        drive(d, gaussian(40 * pulse.ns, area=1.0, tone=d.tones[(1, 2)]))
+
+    with pytest.raises(pulse.CompilationError, match="cannot be made again there"):
+        k.lower(qs.qudits[0])
+
+
+def test_a_broadcast_line_of_a_nonlinear_drive_takes_qudit():
+    class Saturating(Drive):
+        __slots__ = ()
+
+        def rabi_rate_rad_per_ns(self, amplitude, qudit, transition=(0, 1)):
+            return math.tanh(amplitude)
+
+    qs = pulse.quantum_system(
+        name="odd",
+        qudits={
+            i: PhysicalQudit(
+                i, 5.0e9 + 1e8 * i, 0.0, 0.0, anharmonicity_hz=-2e8, drive=Saturating()
+            )
+            for i in range(2)
+        },
+    )
+    box = pulse.Controller(
+        clock_ghz=2.0,
+        drive_lines=[DriveLine([0, 1], broadcast=True, frequency_hz=5.05e9)],
+        readout_lines=[0, 1],
+    )
+
+    @pulse.kernel
+    def any_qudit(a):
+        d = get_drive_line(a)
+        drive(d, gaussian(40, area=1.0, tone=d.tone))
+
+    @pulse.kernel
+    def of_b(a, b):
+        d = get_drive_line(a)
+        drive(d, gaussian(40, area=1.0, tone=d.tone, qudit=b))
+
+    with pytest.raises(pulse.CompilationError, match="are not linear.*qudit="):
+        pulse.compile(any_qudit, quantum_system=qs, control_system=box).lower(qs.qudits[0])
+    pulse.compile(of_b, quantum_system=qs, control_system=box).lower(qs.qudits[0], qs.qudits[1])
+
+
+# ── Kept with the waveform ──────────────────────────────────────────────────
+
+
+def test_a_coupling_line_drive_of_an_area_waveform_is_refused():
+    from cudaq_pulse.ops import get_coupling_line
+    from cudaq_pulse.quantum_systems import Coupling
+
+    from tests import test_load_coupling_lines as pumped_pair
+
+    driven = MicrowaveDrive(amplitude_scale_rad_per_ns=1.0)
+    system = pulse.quantum_system(
+        name="pumped_pair",
+        qudits={
+            i: PhysicalQudit(i, f, 50.0, 30.0, anharmonicity_hz=None, drive=driven)
+            for i, f in enumerate((5.0e9, 8.0e9))
+        },
+        couplings=[
+            Coupling((0, 1), 0.0, operator=pumped_pair._two_photon, control=pumped_pair._pump)
+        ],
+        model=pumped_pair.OscillatorModel(levels={0: 4, 1: 3}),
+        control_system=pumped_pair.machines("undelayed")[0],
+    )
+
+    @pulse.kernel
+    def pumped(a, b):
+        drive(get_coupling_line(a, b), gaussian(40, area=1.0, tone=get_drive_line(a).tone))
+
+    with pytest.raises(pulse.CompilationError, match="driven on a coupling line"):
+        pumped.lower(system.qudits[0], system.qudits[1])
+
+
+def test_on_own_carriers_another_qudits_line_is_refused():
+    qs = pulse.quantum_system(
+        name="chip",
+        qudits={
+            i: PhysicalQudit(
+                i,
+                None,
+                50.0,
+                30.0,
+                anharmonicity_hz=-2e8,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+            )
+            for i in range(2)
+        },
+        clock_ghz=1.0,
+    )
+    assert qs.frequency_frame == "own_carrier"
+
+    @pulse.kernel
+    def other(a, b):
+        w = gaussian(40, area=1.0, tone=get_drive_line(a).tone)
+        drive(get_drive_line(b), w)
+
+    with pytest.raises(pulse.CompilationError, match="rotation of qudit 0.*drive line of qudit 1"):
+        other.lower(qs.qudits[0], qs.qudits[1])
+
+
+def test_a_measured_branch_keeps_the_waveforms_rotation():
+    @pulse.kernel
+    def chosen(a, b):
+        plain = gaussian(40, 0.1, 10)
+        w = gaussian(40, area=1.0, tone=get_drive_line(a).tone)
+        m = readout(get_readout_line(a), square(16, 0.05))
+        if m:
+            plain = w
+        drive(get_drive_line(b), plain)
+
+    with pytest.raises(pulse.CompilationError, match="rotation of qudit 0.*drive line of qudit 1"):
+        chosen.lower(SURFACE17.qudits[0], SURFACE17.qudits[1])
+
+
+def test_a_loop_keeps_the_waveforms_rotation():
+    @pulse.kernel
+    def carried(a, b, rounds: int):
+        w = gaussian(40, area=1.0, tone=get_drive_line(a).tone)
+        for _ in range(rounds):
+            w = -w
+            drive(get_drive_line(b), w)
+
+    with pytest.raises(pulse.CompilationError, match="rotation of qudit 0.*drive line of qudit 1"):
+        pulse.compile(carried, quantum_system=SURFACE17).lower(
+            SURFACE17.qudits[0], SURFACE17.qudits[1], 3
+        )
+
+
+def test_a_loop_left_early_keeps_the_waveforms_rotation():
+    @pulse.kernel
+    def left(a, b, rounds: int):
+        r = get_readout_line(a)
+        for _ in range(rounds):
+            m = readout(r, square(16, 0.05))
+            if not m:
+                break
+            # Made after the loop's exit watches the builder.
+            w = gaussian(40, area=1.0, tone=get_drive_line(a).tone)
+            drive(get_drive_line(b), w)
+
+    with pytest.raises(pulse.CompilationError, match="rotation of qudit 0.*drive line of qudit 1"):
+        pulse.compile(left, quantum_system=SURFACE17).lower(
+            SURFACE17.qudits[0], SURFACE17.qudits[1], 3
+        )
+
+
+def test_a_combined_condition_keeps_the_waveforms_rotation():
+    @pulse.kernel
+    def combined(a, b):
+        m = readout(get_readout_line(a), square(16, 0.05))
+        n = readout(get_readout_line(b), square(16, 0.05))
+        if m and n:
+            # Made after the condition watches the builder.
+            drive(get_drive_line(b), gaussian(40, area=1.0, tone=get_drive_line(a).tone))
+
+    with pytest.raises(pulse.CompilationError, match="rotation of qudit 0.*drive line of qudit 1"):
+        combined.lower(SURFACE17.qudits[0], SURFACE17.qudits[1])
+
+
+def test_a_sum_of_area_waveforms_is_solved_again_and_a_mixed_one_is_refused():
+    @pulse.kernel
+    def both(q):
+        d = get_drive_line(q)
+        w = gaussian(40, area=1.0, tone=d.tone) + gaussian(40, area=0.5, tone=d.tone)
+        drive(d, w, tone=d.tones[(1, 2)])
+
+    @pulse.kernel
+    def mixed(q):
+        d = get_drive_line(q)
+        w = gaussian(40, area=1.0, tone=d.tone) + gaussian(40, 0.1, 10)
+        drive(d, w, tone=d.tones[(1, 2)])
+
+    (waveform,) = _waveforms(both.lower(SURFACE17.qudits[0]))
+    assert _scaled(waveform)[0] == pytest.approx(1 / math.sqrt(2))
+    with pytest.raises(pulse.CompilationError, match="holds more than that waveform scaled"):
+        mixed.lower(SURFACE17.qudits[0])
+
+
+# ── Bounded work ────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("shape", ["gaussian", "drag"])
+def test_a_sigma_never_clear_of_the_neighbour_is_refused_at_once(shape):
+    namespace = {"pulse": pulse, "math": math}
+    exec(
+        "def body(q):\n"
+        "    d = get_drive_line(q)\n"
+        f"    drive(d, {shape}(sigma=2 * pulse.ns, area=math.pi, tone=d.tone))\n",
+        namespace,
+    )
+    with pytest.raises(pulse.CompilationError, match="never clear.*sigma of at least"):
+        pulse.kernel(namespace["body"]).lower(SURFACE17.qudits[0])
+
+
+def test_a_gaussian_square_of_a_given_sigma_is_checked_for_its_edges():
+    @pulse.kernel
+    def narrow(q):
+        d = get_drive_line(q)
+        drive(d, gaussian_square(sigma=1 * pulse.ns, area=math.pi, tone=d.tone))
+
+    @pulse.kernel
+    def wide(q):
+        d = get_drive_line(q)
+        drive(d, gaussian_square(sigma=10 * pulse.ns, area=math.pi, tone=d.tone))
+
+    with pytest.raises(pulse.CompilationError, match="edges of sigma 1 ns is not clear"):
+        narrow.lower(SURFACE17.qudits[0])
+    wide.lower(SURFACE17.qudits[0])
+
+
+@pytest.mark.parametrize("shape", ["square", "cosine", "gaussian", "tanh_ramp"])
+def test_the_stored_crossings_are_the_computed_ones(shape):
+    from cudaq_pulse.kernel import _area
+
+    assert _area._crossing_of(shape) == pytest.approx(_area._CROSSINGS[shape], rel=1e-9)
