@@ -568,7 +568,7 @@ def test_a_coupling_on_all_the_time_needs_both_its_qudits_in_the_program():
         pulse.simulate(_displace, system.qudit("C0"), 0.5)
 
 
-@pytest.mark.parametrize("dt_ns", [None, 0.5])
+@pytest.mark.parametrize("dt_ns", [None, 0.025])
 def test_the_buffer_left_out_keeps_what_the_simulation_found_of_its_step(dt_ns, monkeypatch):
     """The elimination asks for the default step to compare a given one
     with: whether a step was given stays that of the call, not of that
