@@ -2303,7 +2303,6 @@ def _pinned_before_the_if(a, b, f: float):
         shift_phase(da.tone, 0.1)
         wait(db, 13)
     drive(db, square(8, 0.1))
-    set_phase(da.tone, 0.4)
     m = readout(ra, square(20, 0.05))
     if m:
         drive(da, square(400, 0.1), tone=db.tone)
@@ -2320,6 +2319,44 @@ def test_a_tone_known_again_after_a_loose_loop_does_not_walk_it_again():
     module = lowered._concrete()
     assert _walks_to_choose(module) == 1
     assert len(_loops(lowered.export_to_controller(version=2)["events"])) == 1
+
+
+def _two_loose_loops(read):
+    # Two loops as _split_once's, db's tone pinned by a drive between them;
+    # with *read*, db's frequency shift after the second reads the tone it
+    # left.
+    def k(a, b, f: float):
+        da = get_drive_line(a)
+        db = get_drive_line(b)
+        shift_frequency(da.tone, f)
+        drive(da, square(4, 0.1), tone=db.tone)
+        drive(da, square(24, 0.1))
+        for _ in range(65):
+            shift_phase(db.tone, 0.3)
+            shift_phase(da.tone, 0.1)
+            wait(db, 13)
+        drive(db, square(8, 0.1))
+        drive(da, square(4, 0.1), tone=db.tone)
+        drive(da, square(24, 0.1))
+        for _ in range(65):
+            shift_phase(db.tone, 0.3)
+            shift_phase(da.tone, 0.1)
+            wait(db, 13)
+        if read:
+            shift_frequency(db.tone, f)
+        drive(da, square(16, 0.1))
+        drive(db, square(16, 0.1))
+        drive(da, square(4, 0.1), tone=db.tone)
+
+    return k
+
+
+def test_a_walk_again_splits_only_the_loop_that_left_the_tone_loose():
+    # The drive on db between the loops leaves db's tone known after the
+    # first: the walk again leaves the first as it was.
+    read = _kept_program(_two_loose_loops(True)).export_to_controller(version=2)["events"]
+    unread = _kept_program(_two_loose_loops(False)).export_to_controller(version=2)["events"]
+    assert _loops(read)[0] == _loops(unread)[0]
 
 
 def test_format_2_names_the_symbols_of_a_loop_split_by_a_walk_again():

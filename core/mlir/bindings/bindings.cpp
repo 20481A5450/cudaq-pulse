@@ -8603,8 +8603,8 @@ public:
   /// phase it does not know (a loop's body once), as format /2 writes them
   /// null; with `first`, the first of them in the order of the events.
   static llvm::SmallPtrSet<mlir::Operation *, 8>
-  unknownPlays(const ControllerWalk &walk,
-               std::optional<RolledWalk::Unknown> *first = nullptr) {
+  unknownPulses(const ControllerWalk &walk,
+                std::optional<RolledWalk::Unknown> *first = nullptr) {
     llvm::SmallPtrSet<mlir::Operation *, 8> ops;
     for (const ControllerRecord &r : walk.result)
       if (r.played() && (std::isnan(r.frequency) || std::isnan(r.phase)) &&
@@ -8653,16 +8653,23 @@ public:
       if (*again && !walked->readLoose.empty()) {
         std::unique_ptr<ControllerWalk> second =
             madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+        // Only for controller_rolled_dependencies(): no waveforms or slots.
+        assert(!waveforms && !slots);
         second->promoted.insert(walked->readLoose.begin(),
                                 walked->readLoose.end());
-        lines.clear();
+        second->recordLimit = recordLimit_;
+        std::vector<ControllerLine> linesAgain;
         ++rolledWalks_;
-        walkController(*second, lines, waveforms, slots);
-        walked = std::move(second);
+        try {
+          walkController(*second, linesAgain, nullptr, nullptr);
+          walked = std::move(second);
+          lines = std::move(linesAgain);
+        } catch (const ControllerWalk::TooLong &) {
+        }
       }
       return walked;
     }
-    auto unknown = unknownPlays(*walked, &first);
+    auto unknown = unknownPulses(*walked, &first);
     if (!walked->readLoose.empty() && !unknown.empty()) [[unlikely]] {
       std::unique_ptr<ControllerWalk> second =
           madeWalk(ControllerWalk::Walk::Rolled, segments, track);
@@ -8678,7 +8685,7 @@ public:
                        waveforms ? &waveformsAgain : nullptr,
                        slots ? &slotsAgain : nullptr);
         std::optional<RolledWalk::Unknown> firstAgain;
-        auto unknownAgain = unknownPlays(*second, &firstAgain);
+        auto unknownAgain = unknownPulses(*second, &firstAgain);
         if (unknownAgain.size() < unknown.size() &&
             llvm::all_of(unknownAgain, [&](mlir::Operation *op) {
               return unknown.contains(op);

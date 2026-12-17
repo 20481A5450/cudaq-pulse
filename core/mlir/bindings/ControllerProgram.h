@@ -908,8 +908,10 @@ struct ControllerWalk : ControllerExpressions {
   /// (markTimedTones).
   llvm::DenseSet<LoopTone> promoted;
   /// The most records a walk with `promoted` tones makes: past it, it stops
-  /// (TooLong) and the walk without them stands. In records, as the export
-  /// writes them: a rolled loop counts its body once.
+  /// (TooLong) and the walk without them stands. In records the walk holds
+  /// at once, the rounds a rolled loop walks to compare included: as many
+  /// as the check walk plays at most (ControllerEventWalk::kMaxEvents), so
+  /// that the walk again costs no more than the check.
   size_t recordLimit = SIZE_MAX;
   struct TooLong {};
 
@@ -2464,9 +2466,13 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   /// `loop` left `tone` (of `root`) at a reach only known within bounds.
+  /// Loops that left it so before its reach was known again no longer
+  /// count (outside the arms of a branch, where the other arm's stay).
   void leftLoose(mlir::Operation *loop, mlir::Operation *root, Frame &tone) {
-    tone.loose = true;
     auto &loops = looseBy[root];
+    if (!tone.loose && ifDepth == 0)
+      loops.clear();
+    tone.loose = true;
     if (!llvm::is_contained(loops, loop))
       loops.push_back(loop);
   }
@@ -2481,7 +2487,8 @@ struct ControllerWalk : ControllerExpressions {
     for (mlir::Operation *loop : found->second)
       for (mlir::Operation *at = loop; at;
            at = at->getParentOfType<mlir::scf::ForOp>())
-        readLoose.emplace_back(at, root);
+        if (!llvm::is_contained(readLoose, LoopTone(at, root)))
+          readLoose.emplace_back(at, root);
   }
 
   /// The tones of loose changes noted since `mark` in a rolled loop (those
