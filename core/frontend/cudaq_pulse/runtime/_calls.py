@@ -308,12 +308,12 @@ class IQModel:
         Delta_k = 2 pi (f - f_r - chi_k),
 
     from empty, solved exactly over each cycle: it rings up while the pulse
-    plays and down after. ``epsilon`` scales with the envelope: an envelope
+    drives it and down after. ``epsilon`` scales with the envelope: an envelope
     of 1 driving midway holds the readout's ``photons_at_unit_amplitude``
     (else ``4 / A**2`` of the ``READOUT`` amplitude ``A``, 1.0 when not
     published), ``|epsilon / (kappa / 2 - i 2 pi chi)|^2``.
     The receiver hears ``sqrt(kappa) alpha_k`` ``delay_ns`` late, turned by
-    ``phase_rad - 2 pi (f - f_r) delay_ns``, and integrates it over the
+    ``phase_rad + 2 pi (f - f_r) delay_ns``, and integrates it over the
     window against the conjugate of its weights ``w``: a readout's window
     starts with its pulse and lasts ``integration_ns`` (else the readout's
     length), with weights 1; an acquisition's starts at its offset from its
@@ -354,7 +354,7 @@ class IQModel:
     changes, so two acquisitions of one probe are drawn as two readouts.
 
     A readout whose tone frequency (with a ``frequency_hz``) or pulse
-    amplitude is not a number where it plays is ``UnsupportedError``.
+    amplitude is not a number where the readout drives it is ``UnsupportedError``.
     """
 
     def __init__(self, target: Any, qudits: Sequence[int], decay: bool) -> None:
@@ -567,7 +567,8 @@ class IQModel:
             which = "probe's envelope" if signal.envelope is None else "weights"
             raise UnsupportedError(
                 f"the IQ points of an acquisition of qudit {qudit} depend on its {which}, "
-                "which is not a number where it plays: the readout model samples built-in "
+                "which is not a number where the readout drives it: the readout model samples "
+                "built-in "
                 "and custom_samples waveforms of constant parameters"
             )
         if signal is not None and signal.envelope is not None:
@@ -579,7 +580,7 @@ class IQModel:
 
                 raise UnsupportedError(
                     f"the IQ points of a readout of qudit {qudit} depend on its pulse's "
-                    "peak amplitude, which is not a number where the readout plays (or the "
+                    "peak amplitude, which is not a number where the readout drives it (or the "
                     "readout model found no pulse for it): the readout model computes it "
                     "from constants, float arguments and the answers of earlier calls, for "
                     "a built-in waveform"
@@ -597,7 +598,10 @@ class IQModel:
                 window = max(int(round(tau * clock)), 1)
             weights = np.ones(window, dtype=np.complex128)
         dt = 1.0 / clock
-        theta = p["phase"] - 2 * math.pi * (f - f_r) * p["delay"] * 1e-9
+        # A field e^{-i omega t} heard delay late, demodulated at f: turned by
+        # +2 pi (f - f_r) delay against the resonator, as the resonator's own
+        # phase rises with f (both delay the signal).
+        theta = p["phase"] + 2 * math.pi * (f - f_r) * p["delay"] * 1e-9
         eta, gain = self._receiver(qudit, f_r)
         mean_square = float(np.mean(np.abs(weights) ** 2)) if window else 0.0
         if gain is None:

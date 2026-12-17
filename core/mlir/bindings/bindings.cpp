@@ -9352,7 +9352,7 @@ public:
     pulse::ExecutionWalker walker(clockGHz, chosen);
     walker.readoutTones = true;
     // Each waveform's samples over a length, sampled once per walk: a
-    // readout in a loop plays the same envelope every round.
+    // readout in a loop drives the same envelope every round.
     std::map<std::pair<const void *, int64_t>,
              std::optional<std::vector<std::complex<double>>>>
         sampled;

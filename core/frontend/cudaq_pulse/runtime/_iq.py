@@ -166,6 +166,26 @@ def resolved(result: SimulationResult) -> Any:
     return (target, decay, seed, [(r, *leaf) for r, leaf in zip(rows, per_leaf, strict=True)])
 
 
+def pickled(result: SimulationResult) -> Any:
+    """What a pickle of *result* keeps for ``iq`` and ``iq_trace``: its source
+    as plain data (``resolved``), or for a post-selected result its parent
+    cut to what the parent's points are drawn from (its measurements, records
+    and source), not the parent's state and branches."""
+    source = result.__dict__["_iq_source"]
+    if source.__class__ is tuple and len(source) == 7:
+        return resolved(result)
+    if source.__class__ is tuple and len(source) == 2:
+        parent, chosen = source
+        kept = SimulationResult.__new__(SimulationResult)
+        for name in ("measurements", "records", "true_records"):
+            kept.__dict__[name] = parent.__dict__[name]
+        kept.__dict__["_iq_source"] = pickled(parent)
+        if "_iq" in parent.__dict__:
+            kept.__dict__["_iq"] = parent.__dict__["_iq"]
+        return (kept, chosen)
+    return source
+
+
 def _source(result: SimulationResult) -> Any:
     source = result.__dict__.get("_iq_source")
     if source is None:

@@ -2202,7 +2202,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   hashing and pickling are unchanged (#892).
 - **IQ points come from a time-domain receiver.** A call that takes IQ
   points gets the resonator's field as the readout's own envelope drives
-  it, sampled per cycle: it rings up while the pulse plays and down after,
+  it, sampled per cycle: it rings up while the pulse drives it and down after,
   and the receiver integrates what it hears over the window. A readout's
   window starts with its pulse and lasts the `READOUT` calibration's
   `integration_ns` (else the pulse's length); an `acquire`'s starts at its
@@ -2219,7 +2219,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `phase_rad` turns every IQ point; `delay_ns`, the output line's
   electrical delay, starts the signal that late in the window (an
   `acquire` whose window starts that much later hears it all) and turns a
-  tone `f` away from the resonator by a further `-2 pi f delay_ns`. Both
+  tone `f` away from the resonator by a further `+2 pi f delay_ns` (the
+  sense in which the resonator's own phase turns with the tone). Both
   are 0 by default, checked (finite, and the delay 0 or more), written to
   system files and reached by `Drift`.
 - **A readout's loss and amplifier chain set its efficiency and IQ scale.**
@@ -2248,8 +2249,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   on `transmon_surface17`, a readout at 0.05 holds 0.01 photons where it
   held 4. IQ points and readout crosstalk both follow it, and `Drift`
   moves it (a law on it left out starts from the derived value), as the
-  line's attenuation drifts. `ReadoutPulse(photon_number=...)` is a
-  `TypeError`, a system file whose `READOUT` entry states `photon_number`
+  line's attenuation drifts. `ReadoutPulse(photon_number=...)` is an
+  `InvalidTypeError` (a `TypeError`) that gives the conversion, a system file whose `READOUT` entry states `photon_number`
   is refused with the conversion `photons_at_unit_amplitude =
   photon_number / amplitude**2`, and a `Drift` law under a qudit's
   `"calibrations"` is refused with a message that says what drifts
@@ -2261,7 +2262,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system file, delete `photon_number` from the `READOUT` entry and add
   `photons_at_unit_amplitude` to the qudit's `readout`). A pulse that
   stated no `amplitude` held `n` photons at any amplitude; give
-  `n / a**2` for the amplitude `a` its readouts play. The default, 4
+  `n / a**2` for the amplitude `a` its readouts drive at. The default, 4
   photons at the calibrated amplitude, needs no change.
 - **`qs.qudits` prints a readable repr.** It reads `<17 qudits of
   transmon_surface17>` (`<0 qudits>` for a system with none), one line for any

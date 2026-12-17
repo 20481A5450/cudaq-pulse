@@ -210,10 +210,10 @@ class SimulationResult:
     #: where every level is reported as it is.
     true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
-    #: What ``iq`` and ``iq_trace`` draw from (``runtime._iq``), set where
-    #: shots were taken; not made by ``__init__``, so that a result without
-    #: shots holds nothing for them.
-    _iq_source: Any = field(init=False, repr=False, compare=False)
+    # Not a field: ``vars(result)["_iq_source"]``, what ``iq`` and
+    # ``iq_trace`` draw from (``runtime._iq``), is set only by a simulation
+    # with ``iq=True``, so a result without it holds nothing for them and
+    # pickles, compares and converts (``dataclasses.asdict``) without it.
 
     def __repr__(self) -> str:
         paths = len(self.branches)
@@ -329,10 +329,11 @@ class SimulationResult:
         state = self.__dict__
         if "_iq_source" in state:
             # The program's windows do not pickle: what result.iq reads of
-            # them, worked out now.
-            from ._iq import resolved
+            # them, worked out now (of a post-selected result's parent, only
+            # what its points are drawn from).
+            from ._iq import pickled
 
-            state = {**state, "_iq_source": resolved(self)}
+            state = {**state, "_iq_source": pickled(self)}
         if "_iq_model" in state:
             state = {k: v for k, v in state.items() if k != "_iq_model"}
         return state
@@ -553,6 +554,15 @@ def _checked_options(
     if latency_branching.__class__ is not bool and not isinstance(latency_branching, np.bool_):
         raise InvalidTypeError(f"latency_branching must be a bool, got {latency_branching!r}")
     return shots_count
+
+
+def _iq_seed(seed: Any) -> int:
+    """The seed IQ points are drawn from: the simulation's, else one drawn
+    now, so that a result gives the same points and traces however often,
+    and after however many copies, they are read."""
+    if seed is not None:
+        return int(seed)
+    return int(np.random.SeedSequence().entropy)  # type: ignore[arg-type]
 
 
 def _check_iq(iq: Any, shots_count: int | None) -> None:
@@ -928,6 +938,12 @@ def _simulate_lowered(
             clock_ghz=compiled_for.clock_ghz,
         )
     model: Callable[..., SimulationResult] = simulates._simulate
+    if iq and not simulates._keeps_iq(lowered, target, levels):
+        raise UnsupportedError(
+            f"simulate(iq=True): {type(simulates).__name__} simulates this program without "
+            "the dense stepper, and keeps no IQ points for result.iq; simulate without "
+            "iq=True, or with a model and levels the dense stepper takes"
+        )
     try:
         result = model(
             lowered,
@@ -947,16 +963,20 @@ def _simulate_lowered(
             readout=readout,
             latency_branching=latency_branching,
             sampled=branches == "sampled",
+            # Given only when asked for: a model that keeps IQ points takes it.
+            **({"iq": True} if iq else {}),
         )
-        if not iq:
-            # What result.iq draws from is kept only when asked for.
-            result.__dict__.pop("_iq_source", None)
         return result
     except _DivergedError as e:
         raise _diverged_error(lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns) from None
     except _ExpectationsHeldError:
         # A program that takes expectations: the walk of a program without
         # them refused it before anything was evolved.
+        if iq:
+            raise UnsupportedError(
+                "simulate(iq=True): a program that takes expectations keeps no IQ points "
+                "for result.iq; simulate it without iq=True"
+            ) from None
         from ._expectations import simulated
 
         held: SimulationResult = simulated(
@@ -988,6 +1008,11 @@ def _simulate_lowered(
         # its pulses with the quantum system (runtime/_coupled.py).
         if not str(refused).startswith("this program holds a coupling line"):
             raise
+        if iq:
+            raise UnsupportedError(
+                "simulate(iq=True): a program that holds a coupling line keeps no IQ points "
+                "for result.iq; simulate it without iq=True"
+            ) from None
         from ._coupled import simulate_coupled
 
         coupled: SimulationResult = simulate_coupled(
@@ -1012,8 +1037,6 @@ def _simulate_lowered(
             latency_branching=latency_branching,
             sampled=branches == "sampled",
         )
-        if not iq:
-            coupled.__dict__.pop("_iq_source", None)
         return coupled
 
 
@@ -1582,6 +1605,7 @@ def _simulate_compiled(
     sampled: bool = False,
     cpu_backend: Callable[..., _Backend] = _CpuBackend,
     values_put_in: bool = False,
+    iq: bool = False,
 ) -> SimulationResult:
     # *cpu_backend* makes the CPU backend: the coupled simulation passes one
     # that maps pulses on coupling lines (runtime/_coupled.py), which reads
@@ -1713,7 +1737,8 @@ def _simulate_compiled(
             clock_ghz,
             mode,
             sampled,
-            seed,
+            _iq_seed(seed) if iq else None,
+            iq,
         )
     # Only shots draw: numpy.random, and the hashing it imports, load for them.
     rng: np.random.Generator = None if shots_count is None else np.random.default_rng(seed)  # type: ignore[assignment]
@@ -1779,7 +1804,8 @@ def _simulate_compiled(
         true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
     )
-    result._iq_source = (False, target, False, seed, leaves, column, module)
+    if iq:
+        vars(result)["_iq_source"] = (False, target, False, _iq_seed(seed), leaves, column, module)
     return result
 
 
@@ -1984,6 +2010,7 @@ def _simulate_tree(
     mode: Mapping[int, int],
     sampled: bool = False,
     seed: Any = None,
+    iq: bool = False,
 ) -> SimulationResult:
     """Simulate a program with classical calls or a readout model.
 
@@ -2026,6 +2053,7 @@ def _simulate_tree(
             else None
         ),
         sampled,
+        iq,
     )
     seen = {key: Measurement(*value) for key, value in seen_raw.items()}
     if t_end is None:
@@ -2092,7 +2120,16 @@ def _simulate_tree(
         true_records=true_records,
         _states=[leaf.state for leaf in leaves],
     )
-    result._iq_source = (True, target, readout == "model_with_decay", seed, leaves, column, module)
+    if iq:
+        vars(result)["_iq_source"] = (
+            True,
+            target,
+            readout == "model_with_decay",
+            seed,
+            leaves,
+            column,
+            module,
+        )
     return result
 
 

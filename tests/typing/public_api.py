@@ -374,7 +374,7 @@ DispersiveReadout(7.0e9)  # type: ignore[call-arg]
 DispersiveReadout(photon_number=4.0)  # type: ignore[call-arg]
 assert_type(readout.photons_at_unit_amplitude, float | None)
 DispersiveReadout(photons_at_unit_amplitude=1600.0)
-ReadoutPulse(amplitude=0.05, photon_number=4.0)  # type: ignore[call-arg]
+ReadoutPulse(amplitude=0.05, photon_number=4.0)  # type: ignore[arg-type]
 readout.linewidth_hz = 2.0e6  # type: ignore[misc]
 imaged = FluorescenceReadout(error_1to0=0.01, error_0to1=0.002)
 assert_type(imaged.error_1to0, float)

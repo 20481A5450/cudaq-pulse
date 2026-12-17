@@ -115,8 +115,32 @@ def test_the_delay_winds_the_phase_against_the_detuning():
         delayed = b.center(0, 0, f, 0.05, 300.0)
         # The delayed point is the point of a window delay shorter, turned.
         shorter = a.center(0, 0, f, 0.05, 300.0 - delay) * math.sqrt((300.0 - delay) / 300.0)
-        assert delayed == pytest.approx(shorter * cmath.exp(-2j * math.pi * df * delay * 1e-9))
+        assert delayed == pytest.approx(shorter * cmath.exp(2j * math.pi * df * delay * 1e-9))
         assert abs(on_time) > abs(delayed)
+
+
+def test_the_delay_turns_the_phase_with_the_tone_as_the_resonator_does():
+    # Both the resonator and the output line delay the signal, so the phase
+    # of each rises with the tone's frequency: d arg / d omega is the
+    # resonator's group delay, and the line adds its delay_ns to it.
+    delay, duration = 20.0, 3000.0
+    base = _device(readout={"frequency_hz": 5e9}, integration_ns=None)
+    late = _device(readout={"frequency_hz": 5e9, "delay_ns": delay}, integration_ns=None)
+    a = IQModel(base._description, (0,), decay=False)
+    b = IQModel(late._description, (0,), decay=False)
+    df = 1e5
+
+    def turn(model, window):
+        up = model.center(0, 0, 5e9 + df, 0.05, window)
+        down = model.center(0, 0, 5e9 - df, 0.05, window)
+        return cmath.phase(up / down) / (2 * math.pi * 2 * df * 1e-9)  # ns
+
+    resonator = turn(a, duration)
+    # The delayed window hears delay_ns less of the field; the rest of its
+    # turn is the line's.
+    line = turn(b, duration) - turn(a, duration - delay)
+    assert resonator > 0
+    assert line == pytest.approx(delay, rel=1e-6)
 
 
 def test_relaxation_in_the_window_rings_toward_zero_as_the_analytic_solution():

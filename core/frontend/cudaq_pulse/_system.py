@@ -3964,6 +3964,16 @@ def _component_kinds(load: bool = False) -> dict[str, Mapping[str, Any]]:
     }
 
 
+_RECEIVER_DEFAULTS: dict[str, Any] = {
+    "efficiency": None,
+    "phase_rad": 0.0,
+    "delay_ns": 0.0,
+    "loss_db": 0.0,
+    "amplifiers": (),
+    "photons_at_unit_amplitude": None,
+}
+
+
 def _component_data(member: str, component: Any) -> dict[str, Any] | None:
     if component is None:
         return None
@@ -3979,6 +3989,12 @@ def _component_data(member: str, component: Any) -> dict[str, Any] | None:
     data = {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
     if data.get("confusion") is not None:
         data["confusion"] = [list(row) for row in data["confusion"]]
+    if kind == "dispersive":
+        # The receiver's fields are written only when stated, so that a
+        # system that states none writes the file it wrote before them.
+        for key, default in _RECEIVER_DEFAULTS.items():
+            if data[key] == default:
+                del data[key]
     if "amplifiers" in data:
         data["amplifiers"] = [
             dict(zip(stage._fields, stage._values, strict=True)) for stage in data["amplifiers"]
@@ -4535,7 +4551,7 @@ class _Reader:
                 if amplitude is None:
                     fix = (
                         "state readout.photons_at_unit_amplitude = photon_number / a**2, with "
-                        "a the amplitude the readouts play (this file's photons were held at "
+                        "a the amplitude the readouts drive at (this file's photons were held at "
                         "any amplitude)"
                     )
                 else:

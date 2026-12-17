@@ -531,7 +531,7 @@ result. The qubit needs a resonator to read out through:
 without it a result keeps nothing for them, pickles as before, and
 ``result.iq`` raises an error that says to pass it. ``result.iq`` is drawn
 from the qudit's ``DispersiveReadout`` and the
-envelope its readout played, as a classical call's IQ points are
+envelope its readout drove, as a classical call's IQ points are
 (:doc:`../user_guide/classical_calls`): at the level the shot's window
 started at, so a relaxation in the window counts once. A shot that gave a
 call its points has those. ``result.iq_trace(m)`` is the

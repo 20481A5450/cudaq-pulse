@@ -64,7 +64,7 @@ def test_a_point_grows_as_the_square_root_of_the_photons():
     assert abs(_center(four, 0.05)) == pytest.approx(2 * abs(_center(one, 0.05)), rel=1e-12)
     # Against the steady state: the ring-up of a 2 us window costs ~1 / (kappa/2 tau).
     assert abs(_center(four, 0.05)) == pytest.approx(_steady(1600.0, 0.05), rel=0.03)
-    # And as the amplitude played, which no published amplitude rescales.
+    # And as the amplitude driven, which no published amplitude rescales.
     assert abs(_center(four, 0.1)) == pytest.approx(2 * abs(_center(four, 0.05)), rel=1e-12)
 
 
@@ -90,9 +90,9 @@ def test_calibrations_do_not_drift():
     with pytest.raises(pulse.InvalidValueError) as caught:
         Drift({0: {"calibrations": {"readout": {"amplitude": lambda c, s, w: c}}}}, seed=1)
     assert str(caught.value).startswith(
-        "Drift names qudit 0's calibrations: calibrations are what the controller plays and "
-        "do not drift; drift qudit 0's readout.photons_at_unit_amplitude (the line's "
-        "attenuation)"
+        "Drift names qudit 0's calibrations: calibrations are what the controller drives the "
+        "lines with and do not drift; drift qudit 0's readout.photons_at_unit_amplitude "
+        "(the line's attenuation)"
     )
     with pytest.raises(pulse.InvalidValueError, match=r"coupling \(0, 1\)'s calibrations"):
         Drift({(0, 1): {"calibrations": {"cz": {"duration_ns": lambda c, s, w: c}}}}, seed=1)
@@ -117,7 +117,7 @@ def test_a_file_that_gives_a_readout_pulse_photons_is_refused():
     entry["amplitude"] = None
     with pytest.raises(pulse.QuantumSystemDefinitionError) as caught:
         pulse.QuantumSystem.from_dict(data)
-    assert "photon_number / a**2, with a the amplitude the readouts play" in str(caught.value)
+    assert "photon_number / a**2, with a the amplitude the readouts drive at" in str(caught.value)
 
 
 def test_a_readout_calibration_keeps_its_share_of_the_fingerprint():

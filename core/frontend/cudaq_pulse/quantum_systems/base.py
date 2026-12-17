@@ -19,7 +19,7 @@ from dataclasses import FrozenInstanceError
 from itertools import chain
 from operator import attrgetter, eq, is_, itemgetter, methodcaller
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Never
 
 from .._errors import (
     InvalidTypeError,
@@ -294,7 +294,8 @@ class DispersiveReadout(Readout):
     electrical delay of the output line): a window that starts with the
     readout misses the first ``delay_ns`` of the signal, and a tone
     ``f`` away from the resonator turns its points by a further
-    ``-2 pi f delay_ns``. Both are 0 by default.
+    ``+2 pi f delay_ns``, the same sense in which the resonator's own
+    phase turns with the tone. Both are 0 by default.
 
     A readout of envelope ``u`` driving the resonator midway between its
     pulled frequencies holds ``photons_at_unit_amplitude |u|^2`` photons in
@@ -606,7 +607,10 @@ class ReadoutPulse(_Component):
         amplitude: float | None = None,
         sigma_ns: float | None = None,
         integration_ns: float | None = None,
+        **removed: Never,
     ) -> None:
+        if removed:
+            _removed_readout_field(removed)
         object.__setattr__(self, "_values", (duration_ns, amplitude, sigma_ns, integration_ns))
 
     @property
@@ -639,6 +643,21 @@ class ReadoutPulse(_Component):
         duration_ns, amplitude, sigma_ns, integration_ns = map(_Field, range(4))
 
 
+def _removed_readout_field(given: Mapping[str, Any]) -> None:
+    """The refusal of a ``ReadoutPulse`` given *given*, keywords it does not
+    take: ``photon_number``, which became the device's, with its conversion;
+    any other, as Python refuses an unexpected keyword."""
+    if "photon_number" in given:
+        raise InvalidTypeError(
+            "ReadoutPulse has no photon_number: the photons a readout holds belong to the "
+            "device; state DispersiveReadout(photons_at_unit_amplitude=n / a**2) on the "
+            "qudit's readout, with n the photon_number and a the pulse's amplitude (or the "
+            "amplitude its readouts drive at, for a pulse that states none)"
+        )
+    name = next(iter(given))
+    raise TypeError(f"ReadoutPulse.__init__() got an unexpected keyword argument {name!r}")
+
+
 def _unit_photons(qudit: Any) -> float:
     """The photons a readout of envelope 1 holds in the resonator of
     *qudit*, whose readout is a ``DispersiveReadout``: its
@@ -649,7 +668,7 @@ def _unit_photons(qudit: Any) -> float:
         return float(stated)
     pulse = qudit._calibrations.get("readout")
     amplitude = None if pulse is None else pulse._values[1]
-    if amplitude.__class__ in (int, float) and math.isfinite(amplitude) and amplitude:
+    if _finite(amplitude) and amplitude:
         return 4.0 / float(amplitude) ** 2
     return 4.0
 
@@ -767,7 +786,11 @@ _COMPONENT_VALUES = attrgetter("_values")
 # What a fingerprint holds of a calibration: its values (``_fingerprint``,
 # the slot ``_values`` itself, read in C), and for a ReadoutPulse the photon
 # number of 4 it held before the photons became the device's, so that a
-# quantum system keeps the fingerprint it had.
+# quantum system keeps the fingerprint it had. The fingerprint is a cache
+# key, not a statement that the physics is unchanged: a system whose
+# READOUT states no amplitude now holds 4 a**2 photons in a readout of
+# amplitude a (4 at any amplitude before), and its IQ points and readout
+# crosstalk changed with them.
 _calibration_content = attrgetter("_fingerprint")
 
 

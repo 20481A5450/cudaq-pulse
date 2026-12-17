@@ -655,7 +655,7 @@ class Drift:
                 )
                 raise InvalidValueError(
                     f"Drift names {owner}'s calibrations: calibrations are what the "
-                    f"controller plays and do not drift; {instead}"
+                    f"controller drives the lines with and do not drift; {instead}"
                 )
         self._given = laws
         self._laws = checked

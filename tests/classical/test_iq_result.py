@@ -7,6 +7,7 @@ points; a trace integrates to its point."""
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import pickle
 
@@ -226,6 +227,7 @@ def test_a_simulation_keeps_nothing_for_iq_points_unless_asked():
     # Nothing beside the fields main keeps: no program, paths or populations.
     assert "_iq_source" not in vars(plain)
     assert set(vars(plain)) == set(vars(pickle.loads(pickle.dumps(plain))))
+    assert "records" in dataclasses.asdict(plain)
     with pytest.raises(pulse.UnsupportedError, match="pass iq=True to pulse.simulate"):
         plain.iq  # noqa: B018
     with pytest.raises(pulse.UnsupportedError, match="pass iq=True to pulse.simulate"):
@@ -235,3 +237,65 @@ def test_a_simulation_keeps_nothing_for_iq_points_unless_asked():
     np.testing.assert_array_equal(asked.records, plain.records)
     np.testing.assert_array_equal(asked.density_matrix, plain.density_matrix)
     assert asked.iq.shape == plain.records.shape
+
+
+def test_without_iq_no_call_keeps_the_programs_window():
+    dev = _device()
+
+    @pulse.classical(max_latency_ns=0, name="record")
+    def record(point: complex) -> bool:
+        return point.real > 0
+
+    @pulse.kernel
+    def fed(q):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        drive(d, square(20, PI_AMP))
+        sync(d, r)
+        m = readout(r, square(600, 0.05))
+        record.submit(m).result()
+
+    plain = _simulate(dev, fed, iq=False)
+    calls = [call for branch in plain.branches for call in branch.calls]
+    assert calls and all(call._window is None for call in calls)
+    asked = _simulate(dev, fed)
+    assert all(call._window is not None for branch in asked.branches for call in branch.calls)
+
+
+def test_iq_is_refused_up_front_where_no_points_are_kept():
+    from cudaq_pulse.quantum_systems.cat import CatModel
+    from cudaq_pulse.runtime._trajectories import _TrajectoryOscillatorModel
+
+    assert not CatModel(cats={0: 1}, photons=4.0, buffer="eliminated")._keeps_iq(None, None, {})
+    dev = _device()
+    sampled = pulse.quantum_system(
+        name="sampled",
+        qudits={0: dev.physical_qudits[0]},
+        model=_TrajectoryOscillatorModel(levels={0: 3}, dense_up_to=1),
+    )
+    lowered = pulse.compile(plus_then_conditional, quantum_system=sampled).lower(sampled.qudits[0])
+    with pytest.raises(pulse.UnsupportedError, match="without the dense stepper"):
+        pulse.simulate(lowered, shots_count=10, iq=True)
+
+    from cudaq_pulse.ops import expectation
+
+    def z(a):
+        return np.eye(len(a)) - 2 * a.conj().T @ a
+
+    @pulse.kernel
+    def taken(q):
+        drive(get_drive_line(q), square(20, PI_AMP))
+        return expectation(q, z)
+
+    lowered = pulse.compile(taken, quantum_system=dev).lower(dev.qudits[0])
+    with pytest.raises(pulse.UnsupportedError, match="takes expectations keeps no IQ points"):
+        pulse.simulate(lowered, shots_count=10, levels=2, iq=True)
+
+
+def test_points_drawn_without_a_seed_are_fixed_at_the_simulation():
+    import copy
+
+    result = _simulate(_device(), seed=None, readout="model")
+    first = result.iq.copy()
+    np.testing.assert_array_equal(pickle.loads(pickle.dumps(result)).iq, first)
+    np.testing.assert_array_equal(copy.deepcopy(result).iq_trace(0), result.iq_trace(0))

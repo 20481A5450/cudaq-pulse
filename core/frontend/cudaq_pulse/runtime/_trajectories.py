@@ -181,6 +181,11 @@ class _TrajectoryOscillatorModel(OscillatorModel):
         own = f"levels={dict(self._levels)!r}, " if self._levels else ""
         return f"{type(self).__name__}({own}dense_up_to={self._dense_up_to})"
 
+    def _keeps_iq(self, compiled: Any, target: Any, levels: Any) -> bool:
+        # Trajectories keep no paths' ends for IQ points; the dense stepper does.
+        dims, _ = _level_attributes(target, compiled.qudits, levels)
+        return math.prod(dims) <= self._dense_up_to
+
     def _simulate(self, compiled: Any, target: Any, **options: Any) -> SimulationResult:
         dims, _ = _level_attributes(target, compiled.qudits, options["levels"])
         if math.prod(dims) <= self._dense_up_to:

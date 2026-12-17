@@ -101,8 +101,10 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
         with pytest.raises(TypeError):
             DispersiveReadout(**{tuned: 1.0})
     # The photons a readout holds are the device's, not the calibration's.
-    with pytest.raises(TypeError):
-        ReadoutPulse(photon_number=4.0)  # type: ignore[call-arg]
+    with pytest.raises(pulse.InvalidTypeError, match=r"photons_at_unit_amplitude=n / a\*\*2"):
+        ReadoutPulse(photon_number=4.0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="unexpected keyword argument 'photons'"):
+        ReadoutPulse(photons=4.0)  # type: ignore[arg-type]
 
 
 def test_the_anharmonicity_is_a_keyword_a_qudit_may_leave_out():

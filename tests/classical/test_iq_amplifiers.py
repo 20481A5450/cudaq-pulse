@@ -180,3 +180,34 @@ def test_efficiency_left_out_is_0_5_to_the_fingerprint():
         assert _readout_content(left_out) != _readout_content(
             DispersiveReadout(efficiency=0.4, **stated)
         )
+
+
+def test_a_system_file_writes_the_receivers_fields_only_when_stated():
+    plain = _device(efficiency=0.5).as_dict()
+    readout = plain["qudits"][0]["readout"]
+    assert readout["efficiency"] == 0.5
+    for key in ("phase_rad", "delay_ns", "loss_db", "amplifiers", "photons_at_unit_amplitude"):
+        assert key not in readout
+    text = json.dumps(plain, sort_keys=True)
+    again = pulse.QuantumSystem.from_dict(json.loads(text)).as_dict()
+    assert json.dumps(again, sort_keys=True) == text
+    assert "efficiency" not in _device().as_dict()["qudits"][0]["readout"]
+    stated = _device(phase_rad=0.3, photons_at_unit_amplitude=900.0).as_dict()
+    assert stated["qudits"][0]["readout"]["phase_rad"] == 0.3
+    assert stated["qudits"][0]["readout"]["photons_at_unit_amplitude"] == 900.0
+
+
+def test_a_numpy_readout_amplitude_sets_the_photons():
+    from cudaq_pulse.quantum_systems.base import _unit_photons
+
+    for amplitude in (0.05, np.float64(0.05), np.float32(0.05)):
+        qudit = PhysicalQudit(
+            index=0,
+            frequency_hz=5e9,
+            anharmonicity_hz=-2e8,
+            t1_us=0.0,
+            t2_star_us=0.0,
+            readout=DispersiveReadout(dispersive_shift_hz=-2e6, linewidth_hz=6.3e6),
+            calibrations={pulse.gates.READOUT: ReadoutPulse(amplitude=amplitude)},
+        )
+        assert _unit_photons(qudit) == pytest.approx(4.0 / 0.05**2, rel=1e-6)

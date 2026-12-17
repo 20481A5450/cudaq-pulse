@@ -172,11 +172,15 @@ def simulate_tree(
     modes: Mapping[int, int],
     iq_model: IQModel | None = None,
     sampled: bool = False,
+    keep_iq: bool = False,
 ) -> tuple[list[_Leaf], dict[tuple[int, tuple[int, ...]], Any]]:
     """Walk every path; returns the leaves and the measurements seen.
 
     *modes* gives the state's mode of each quantum system qudit. With *sampled*,
-    only the paths some shot takes are walked."""
+    only the paths some shot takes are walked. With *keep_iq* (``simulate(...,
+    iq=True)``) each call and leaf keeps the window of the program it ended
+    in and a call its shots' IQ points, which ``result.iq`` reads; without it
+    they keep none."""
     by_name = {f.name: f for f in functions}
     with_lists = {f.name for f in functions if not all(s.is_scalar for s in f.results)}
     seen: dict[tuple[int, tuple[int, ...]], Any] = {}
@@ -236,7 +240,7 @@ def simulate_tree(
         index, start, callee, arguments, answered, timeout = call
         function = by_name[callee]
         name = function.base_name
-        window = (current, entries, points)
+        window = (current, entries, points) if keep_iq else None
         if not answered:
             if callee in with_lists:
                 _answer_values(function, answer)
@@ -418,7 +422,7 @@ def simulate_tree(
                         inputs,
                         None,
                         False,
-                        (current, entries, None),
+                        (current, entries, None) if keep_iq else None,
                     )
                     later(
                         run,
@@ -508,7 +512,8 @@ def simulate_tree(
                 same = tuple(_answer_values(function, answer)) if answered else ()
                 group = groups.setdefault(same, [inputs, answer, 0, []])
                 group[2] += 1
-                group[3].append(taken)
+                if keep_iq:
+                    group[3].append(taken)
             for inputs, answer, k, points in groups.values():
                 later(
                     answer_call,
@@ -524,7 +529,7 @@ def simulate_tree(
                     call,
                     inputs,
                     answer,
-                    points if count else None,
+                    points if count and keep_iq else None,
                 )
             return
         if found is None or found[4] > end_here:
@@ -537,7 +542,7 @@ def simulate_tree(
                     calls,
                     max(t, end_here),
                     truth,
-                    (current, entries, readouts),
+                    (current, entries, readouts) if keep_iq else None,
                 )
             )
             return

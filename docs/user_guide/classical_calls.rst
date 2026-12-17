@@ -417,7 +417,7 @@ it.
   Left out, those are ``4 / A**2`` of the calibration's ``amplitude`` A
   (1.0 when it publishes none), so the calibrated readout holds 4 photons
   and one at a tenth of its amplitude a hundredth of them. The resonator rings up while the
-  pulse plays and down after, and the receiver integrates what it hears
+  pulse drives it and down after, and the receiver integrates what it hears
   over the window: a readout's starts with its pulse and lasts the
   calibration's ``integration_ns`` (else the pulse's length); an
   ``acquire``'s starts at its offset from its probe and is weighted by its
