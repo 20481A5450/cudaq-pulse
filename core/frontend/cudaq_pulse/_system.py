@@ -3921,6 +3921,16 @@ def _component_kinds(load: bool = False) -> dict[str, Mapping[str, Any]]:
     }
 
 
+_RECEIVER_DEFAULTS: dict[str, Any] = {
+    "efficiency": None,
+    "phase_rad": 0.0,
+    "delay_ns": 0.0,
+    "loss_db": 0.0,
+    "amplifiers": (),
+    "photons_at_unit_amplitude": None,
+}
+
+
 def _component_data(member: str, component: Any) -> dict[str, Any] | None:
     if component is None:
         return None
@@ -3936,6 +3946,16 @@ def _component_data(member: str, component: Any) -> dict[str, Any] | None:
     data = {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
     if data.get("confusion") is not None:
         data["confusion"] = [list(row) for row in data["confusion"]]
+    if kind == "dispersive":
+        # The receiver's fields are written only when stated, so that a
+        # system that states none writes the file it wrote before them.
+        for key, default in _RECEIVER_DEFAULTS.items():
+            if data[key] == default:
+                del data[key]
+    if "amplifiers" in data:
+        data["amplifiers"] = [
+            dict(zip(stage._fields, stage._values, strict=True)) for stage in data["amplifiers"]
+        ]
     return data
 
 
@@ -4286,7 +4306,36 @@ class _Reader:
             if data is None:
                 return None
         self.mapping(data, path, ("kind", *known))
-        return self.build(path, made, **{k: data[k] for k in known if k in data})
+        kwargs = {k: data[k] for k in known if k in data}
+        if kind == "dispersive" and "amplifiers" in kwargs:
+            stages = self.amplifiers(kwargs["amplifiers"], f"{path}.amplifiers")
+            if stages is None:
+                return None
+            kwargs["amplifiers"] = stages
+        return self.build(path, made, **kwargs)
+
+    def amplifiers(self, data: Any, path: str) -> list[Any] | None:
+        """A dispersive readout's amplifier chain: a list of stages, each a
+        mapping of an ``Amplifier``'s fields."""
+        from .quantum_systems.base import Amplifier
+
+        if not isinstance(data, list):
+            self.problem(path, f"must be a list of stages, got {type(data).__name__}", data)
+            return None
+        stages = []
+        for i, item in enumerate(data):
+            where = f"{path}[{i}]"
+            if not isinstance(item, Mapping):
+                self.problem(where, f"must be a mapping, got {type(item).__name__}", item)
+                return None
+            self.mapping(item, where, Amplifier._fields)
+            stage = self.build(
+                where, Amplifier, **{k: item[k] for k in Amplifier._fields if k in item}
+            )
+            if stage is None:
+                return None
+            stages.append(stage)
+        return stages
 
     def build[T](self, path: str, make: Callable[..., T], **kwargs: Any) -> T | None:
         try:
@@ -4457,6 +4506,35 @@ class _Reader:
                 )
                 continue
             made = _CALIBRATION_TYPES[gate]
+            if "photon_number" in item and made.__name__ == "ReadoutPulse":
+                # Files written before the photons became the device's.
+                photons, amplitude = item["photon_number"], item.get("amplitude")
+                numbers = all(
+                    v.__class__ in (int, float) and math.isfinite(v) for v in (photons, amplitude)
+                )
+                if amplitude is None:
+                    fix = (
+                        "state readout.photons_at_unit_amplitude = photon_number / a**2, with "
+                        "a the amplitude the readouts drive at (this file's photons were held at "
+                        "any amplitude)"
+                    )
+                else:
+                    example = (
+                        f" (here {photons:g} / {amplitude:g}**2 = {photons / amplitude**2:g})"
+                        if numbers and amplitude
+                        else ""
+                    )
+                    fix = (
+                        "state readout.photons_at_unit_amplitude = photon_number / "
+                        f"amplitude**2{example}"
+                    )
+                self.problem(
+                    where,
+                    "ReadoutPulse has no photon_number: the photons a readout holds belong "
+                    "to the device",
+                    fix=fix,
+                )
+                item = {k: v for k, v in item.items() if k != "photon_number"}
             self.mapping(item, where, ("gate", "transition", *made._fields))
             pulse = self.build(where, made, **{k: item[k] for k in made._fields if k in item})
             if pulse is None:

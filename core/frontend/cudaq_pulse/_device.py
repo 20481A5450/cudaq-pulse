@@ -144,6 +144,16 @@ def _read_only(array: Any) -> Any:
     return array
 
 
+# What a readout adds to a fingerprint: its ``_content`` if it says what to
+# hold (a DispersiveReadout leaves out fields it took later while they keep
+# their defaults, so that a quantum system that does not state them keeps
+# the fingerprint it had), else its values.
+def _readout_content(readout: Any) -> tuple[Any, ...]:
+    content = getattr(readout, "_content", None)
+    values: tuple[Any, ...] = readout._values if content is None else content()
+    return values
+
+
 # Content hash of everything a compiled kernel depends on, and of the
 # calibration the quantum system holds: quantum systems of one fingerprint are one quantum
 # system.
@@ -158,7 +168,9 @@ def _fingerprint(target: _Description, layout: tuple[int, ...], calibration: Any
             q.t2_echo_us,
             q.thermal_population,
             None if (drive := q.drive) is None else (type(drive).__name__, drive._values),
-            None if (readout := q.readout) is None else (type(readout).__name__, readout._values),
+            None
+            if (readout := q.readout) is None
+            else (type(readout).__name__, _readout_content(readout)),
             q._calibrations._content,  # type: ignore[attr-defined]
         )
         for q in sorted(target.qudits.values(), key=lambda q: q.index)
