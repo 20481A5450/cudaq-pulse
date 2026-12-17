@@ -34,6 +34,7 @@ from __future__ import annotations
 import hashlib
 import math
 import sys
+import threading
 from contextvars import ContextVar
 from typing import Any
 
@@ -44,6 +45,7 @@ from .ir_builder import (
     IRValue,
     Parameter,
     Selection,
+    contains_answer,
     is_symbolic,
     parameter_names,
 )
@@ -52,6 +54,9 @@ from .ir_builder import (
 # latest few, so that a long session's recalibrations do not pile up.
 _SIGNATURES: dict[tuple[str, str, tuple[tuple[bool, bool], ...]], tuple[Any, ...]] = {}
 _SIGNATURES_KEPT = 64
+# Held while _SIGNATURES or _CALLED changes: kernels compile from many
+# threads, without a GIL on a free-threaded Python.
+_LOCK = threading.Lock()
 
 # The numbers a compile again for a rebind gives lengths a call names
 # (Recompile.again), by name.
@@ -65,7 +70,8 @@ def _signature(name: str, text: str, lines: tuple[tuple[bool, bool], ...]) -> tu
     readout) per qudit, the places of the qudits each coupling line reaches,
     readouts, the readout of each measurement returned) of *name*."""
     key = (name, text, lines)
-    found = _SIGNATURES.pop(key, None)
+    with _LOCK:
+        found = _SIGNATURES.pop(key, None)
     if found is None:
         from .._native import _cudaq_pulse_native as native
 
@@ -83,9 +89,11 @@ def _signature(name: str, text: str, lines: tuple[tuple[bool, bool], ...]) -> tu
                     code="wrong_argument",
                 )
             seen.add(value_name)
+    with _LOCK:
+        _SIGNATURES.pop(key, None)
         while len(_SIGNATURES) >= _SIGNATURES_KEPT:
             del _SIGNATURES[next(iter(_SIGNATURES))]
-    _SIGNATURES[key] = found
+        _SIGNATURES[key] = found
     return found
 
 
@@ -142,10 +150,10 @@ def _line_of_call() -> str:
 
 
 def _argument_named(value: Any) -> str | None:
-    """The name of the kernel's own argument *value* is: the float the
+    """The name of the kernel's own argument that *value* is: a float the
     kernel was called with and compiled for (``_durations.Cycles``), the
-    very object. None for any other value, a number made from an argument
-    or a name rebound to one too."""
+    very object the kernel's trace was given. None for any other value,
+    also for a number made from an argument or a name rebound to one."""
     from ._durations import Cycles
     from .bytecode_bridge import _trace
 
@@ -167,12 +175,36 @@ def _argument_named(value: Any) -> str | None:
     return None
 
 
-def _number(value: Any, value_name: str, definition: str, kind: str, length: bool) -> int | float:
+def _number(
+    value: Any, value_name: str, definition: str, kind: str, length: bool, clock_ghz: float
+) -> int | float:
     """The literal *value* of a call as an ``int`` or a finite ``float``;
-    a length is a whole number of cycles from 1 to ``MAX_CYCLES``."""
+    a length is a whole number of cycles from 1 to ``MAX_CYCLES``. A time
+    (``40 * pulse.ns``) is taken for a length only, in cycles of the
+    *clock_ghz* program clock; an ``i64`` takes a whole float, as a rebind
+    gives it."""
     import operator
 
+    from .._units import Time, in_cycles
+
     cls = value.__class__
+    if cls is Time:
+        if not length:
+            raise CompilationError(
+                f"{_WHERE}: {value_name} of {definition} is a plain number (it sets no "
+                f"length), got the time {value}; pass it without a unit",
+                code="wrong_argument",
+            )
+        numerator, denominator = in_cycles(value, clock_ghz)
+        if denominator != 1:
+            raise CompilationError(
+                f"{_WHERE}: {value_name} of {definition} sets a length, a whole number of "
+                f"cycles, and the time {value} is {numerator / denominator:g} cycles of the "
+                f"{clock_ghz:g} GHz program clock; round it with pulse.round_duration",
+                code="wrong_argument",
+            )
+        value = numerator if kind == "i64" else float(numerator)
+        cls = value.__class__
     if cls is bool or type(value).__name__ == "bool_" or isinstance(value, (str, bytes, complex)):
         raise CompilationError(
             f"{_WHERE}: {value_name} of {definition} is a number, got "
@@ -181,7 +213,9 @@ def _number(value: Any, value_name: str, definition: str, kind: str, length: boo
         )
     number: int | float
     if kind == "i64":
-        if cls is float or not hasattr(value, "__index__"):
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        elif not hasattr(value, "__index__"):
             raise CompilationError(
                 f"{_WHERE}: {value_name} of {definition} is an i64, a whole number, got "
                 f"{type(value).__name__} {value!r}",
@@ -393,16 +427,39 @@ def _value(
     """The id of the value *value_name* a call of the definition at *site*
     (its name and its qudits) passes."""
     definition = site[0]
-    if (
-        is_symbolic(value)
-        or isinstance(value, (Selection, AnswerValue))
-        or value.__class__ is IRValue
+    if isinstance(value, (Selection, AnswerValue)) or (
+        is_symbolic(value) and contains_answer(value)
     ):
+        # Known only while the program runs: a call's values are numbers the
+        # kernel compiles for, or its float arguments.
+        what = (
+            "sets a length, which the schedule fixes before the program runs"
+            if length
+            else "is a number of the program, known before it runs"
+        )
+        raise CompilationError(
+            f"{_WHERE}: {value_name} of {definition} {what}, and got a value the program "
+            "computes while it runs (an answer of a classical call or a value a measurement "
+            "chose); branch on it and give each arm's call its own number",
+            code="runtime_value",
+        )
+    if is_symbolic(value) or value.__class__ is IRValue:
         if value.__class__ is IRValue:
             raise CompilationError(
                 f"{_WHERE}: {value_name} of {definition} is a number, got a {value.vtype}",
                 code="wrong_argument",
             )
+        from ._durations import _has_time, cycles
+
+        if _has_time(value):
+            if not length:
+                raise CompilationError(
+                    f"{_WHERE}: {value_name} of {definition} is a plain number (it sets no "
+                    "length), got a time; pass it without a unit",
+                    code="wrong_argument",
+                )
+            # In cycles of the program clock, as a duration takes it.
+            value = cycles("call", value_name, value, False, "", b.clock_ghz)
         if length and is_symbolic(value):
             # A length is known while the kernel compiles: the kernel is
             # compiled for the argument, which keeps its name
@@ -412,7 +469,7 @@ def _value(
             b.__dict__.setdefault("call_lengths", set()).update(names)
         return b._get_numeric_vid(value, kind)  # type: ignore[no-any-return]
     argument = _argument_named(value) if length else None
-    number = _number(value, value_name, definition, kind, length)
+    number = _number(value, value_name, definition, kind, length, b.clock_ghz)
     owner: Any
     if argument is not None:
         # A float argument of the kernel the definition takes as a length:
@@ -429,19 +486,23 @@ def _value(
         # number, held to what a call takes.
         given = _LENGTHS.get()
         if given is not None and named in given:
-            again = given[named]
-            if kind == "i64" and again.__class__ is float and again.is_integer():
-                again = int(again)
-            number = _number(again, value_name, definition, kind, length)
+            number = _number(given[named], value_name, definition, kind, length, b.clock_ghz)
     kept: dict[str, tuple[int | float, str, Any, Any]] = b.__dict__.setdefault("call_values", {})
     where = _line_of_call()
     held = kept.get(named)
     if held is not None:
         if held[3] != owner:
+            why = ""
+            if held[3][0] != "argument" and owner[0] != "argument" and held[3][0][1] != owner[0][1]:
+                # Other qudits whose labels, joined by "__", read alike.
+                why = (
+                    f" (the labels of qudits {', '.join(map(str, held[3][0][1]))} and of "
+                    f"qudits {', '.join(map(str, owner[0][1]))} join to the same {locus!r})"
+                )
             raise CompilationError(
                 f"{_WHERE}: {named} names a value of {_owner(held[3])} in {held[1]} and of "
-                f"{_owner(owner)} in {where}; one name stands for one value: pass one of "
-                "them as an argument of the kernel",
+                f"{_owner(owner)} in {where}{why}; one name stands for one value: pass one "
+                "of them as an argument of the kernel",
                 code="wrong_argument",
             )
         if (held[0] != number or type(held[0]) is not type(number)) and held[1] == where:
@@ -636,7 +697,12 @@ def _called_class(base: Any) -> Any:
     calls name: a class of this module, named after *base*, that pickles as
     a ``_ClassOf`` it."""
     cls = _CALLED.get(base)
-    if cls is None:
+    if cls is not None:
+        return cls
+    with _LOCK:
+        cls = _CALLED.get(base)
+        if cls is not None:
+            return cls
         qualname = _called_name(base)
         cls = type(
             qualname,
@@ -728,7 +794,10 @@ class Recompile:
 
         arguments = list(self.trace_args)
         code = self.fn.__code__
-        for place, argument in enumerate(code.co_varnames[: code.co_argcount]):
+        # Its parameters as the kernel lists them: positional, then
+        # keyword-only (``*qudits`` among them, _kernel.py).
+        listed = code.co_varnames[: code.co_argcount + code.co_kwonlyargcount]
+        for place, argument in enumerate(listed):
             # A float argument the kernel was compiled for, a length a call
             # takes: the new number.
             if argument in numbers and arguments[place].__class__ is Cycles:

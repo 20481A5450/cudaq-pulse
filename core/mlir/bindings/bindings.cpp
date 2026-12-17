@@ -6191,6 +6191,7 @@ public:
   /// pulse-fold-phases, pulse-fuse-pulses) run as one rewrite with all their
   /// patterns: one walk of the module, to where none of them applies.
   void run_passes(const std::vector<std::string> &pipeline) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (kernelCalls_) [[unlikely]] {
       // pulse-verify refuses a call that is not placed: schedule() verifies
       // the module once it has placed the kernel's calls and written them
@@ -6205,7 +6206,6 @@ public:
         return;
       }
     }
-    std::lock_guard<std::recursive_mutex> guard(*lock_);
     changed();
     std::unique_ptr<mlir::PassManager> passes =
         ContextStore::takePipeline(ctx_.get(), pipeline);
@@ -8213,9 +8213,11 @@ public:
   /// if each copy plays the natives of the first: (natives, repeats, line
   /// periods).
   nb::object controller_native_tones(bool summarize, bool unsynced) {
+    // Held for both walks: withCallsInlined swaps module_ for a copy while
+    // it holds the lock.
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (!summarize)
       return nb::cast(std::move(trackedWalk()->natives));
-    std::lock_guard<std::recursive_mutex> guard(*lock_);
     ControllerEventWalk walk(ctx_.get(), *module_, /*track=*/true);
     walk.summarize = true;
     walk.unsynced = unsynced;
@@ -8997,7 +8999,7 @@ public:
   }
 
   /// with_holds() of a kernel's module whose calls were written out: from
-  /// source(), its calls not written out. Each drive, readout and frame
+  /// source(), its calls not written out. Each drive, readout and tone
   /// change of main is numbered in walk order, and each call takes the
   /// numbers of the ones its function holds, in their order there
   /// (pulse.op_local), which the operations it writes out carry (call
@@ -12249,8 +12251,12 @@ private:
 
   /// The module with its calls written out (what source() was before
   /// sourceCalls_): read for what its operations take (readLengths,
-  /// parameter_roles), never scheduled again.
-  mlir::ModuleOp writtenSource() { return source_ ? *source_ : *module_; }
+  /// parameter_roles), never scheduled again. A kernel's module whose
+  /// schedule blocks kept a source_ before its calls were written out reads
+  /// the scheduled module, where they are: its source_ holds the calls.
+  mlir::ModuleOp writtenSource() {
+    return source_ && !sourceCalls_ ? *source_ : *module_;
+  }
 
   /// Schedule `result`, made from source(), again: a kernel's calls not
   /// written out (sourceCalls_) are placed and written out as schedule()

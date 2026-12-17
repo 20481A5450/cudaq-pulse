@@ -8967,9 +8967,10 @@ static mlir::Value indexConstant(mlir::OpBuilder &builder, mlir::Location loc,
 // readouts (`pulse.readout_numbers`) and carries their iteration map until
 // it is written out (PulseExpandCalls.cpp), so it is copied as one.
 static bool isReadoutOp(mlir::Operation *op) {
+  // A call is told by its op, not by a second compare of the name.
   return mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op) ||
          op->getName().getStringRef() == "pulse.iq_acquire" ||
-         (op->getName().getStringRef() == "pulse.call" &&
+         (mlir::isa<pulse::CallOp>(op) &&
           op->getDiscardableAttr("pulse.readout_numbers"));
 }
 

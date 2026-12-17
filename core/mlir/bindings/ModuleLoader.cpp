@@ -1341,14 +1341,20 @@ private:
         kept.push_back(builder.getStringAttr(name));
         continue;
       }
-      // A length is a whole number of cycles, as a kernel's call of a
-      // definition takes it.
-      if (!whole && std::trunc(value.number) != value.number) {
+      // A length is a whole number of cycles, at least 1, as a kernel's
+      // call of a definition takes it.
+      const double number =
+          whole ? static_cast<double>(value.whole) : value.number;
+      if ((!whole && std::trunc(number) != number) ||
+          (number < 1 && (!whole || setsLength(argument, module)))) {
         llvm::SmallString<24> text;
-        llvm::APFloat(value.number).toString(text);
+        if (whole)
+          text = std::to_string(value.whole);
+        else
+          llvm::APFloat(number).toString(text);
         throw std::invalid_argument("load: the value " + name +
                                     " sets a length, a whole number of "
-                                    "cycles, got " +
+                                    "cycles from 1, got " +
                                     std::string(text.str()));
       }
       mlir::Value constant =
