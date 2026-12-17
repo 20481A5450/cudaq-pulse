@@ -458,6 +458,7 @@ def _inner_on_lines(period, two, inner):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("inner", [100, 4097])
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize(
@@ -520,6 +521,7 @@ def _three_lines(period):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("lanes", [1, 2, 3])
 @pytest.mark.parametrize("controllers", [1, 2])
@@ -607,6 +609,7 @@ def _held_open(period, rounds):
     return k
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("rounds", [6, 1000])
 def test_a_period_longer_than_the_loop_needs_holds_in_every_round(policy, rounds):
@@ -637,6 +640,7 @@ def _closed_by_a_sync(period, pre):
     return k
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("pre", [8, 40])
 def test_the_period_of_the_loop_without_one_is_taken_after_a_drive_before_it(policy, pre):

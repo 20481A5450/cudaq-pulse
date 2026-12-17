@@ -85,6 +85,7 @@ def two_readouts(qs):
     readout(r, square(400, 0.05))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("latency", [0, 400])
 def test_a_pulse_on_a_tone_a_branch_changed_waits_for_the_latency(latency, policy):
@@ -299,6 +300,7 @@ def _blocks_on_two(callee):
     return [bit_into_a_branch, bit_into_a_phase, phase_out_of_a_block]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
 @pytest.mark.parametrize("shape", [0, 1, 2])
@@ -468,6 +470,7 @@ ANSWER_THEN_SYNC = {
 }
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize("system", ["one", "two"])
 def test_an_answer_ends_by_the_last_end_as_a_pulse_does(system, policy):
@@ -497,6 +500,7 @@ def _answer_then_sync_loop(threshold):
     return answer_then_sync_loop
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("threshold", [0, 10**6])
 @pytest.mark.parametrize(
     ("system", "policy", "before", "now"),
@@ -546,6 +550,8 @@ def _events(lowered):
     return sorted((e.kind, e.line, e.start_cycles, e.duration_cycles) for e in lowered.schedule)
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["40-30-one-alap"])
 @pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
 @pytest.mark.parametrize("system", ["one", "two"])
 @pytest.mark.parametrize(("outer", "inner"), [(20, 8), (40, 30), (12, 15)])
@@ -595,6 +601,7 @@ def _rounds_in_an_arm(trips):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("system", ["apart", "two"])
 @pytest.mark.parametrize("trips", [3, 50])
@@ -704,6 +711,7 @@ def _rounds_with_a_sync(kind, trips):
     }[kind]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kind", ["another", "second", "before", "own"])
 @pytest.mark.parametrize("trips", [3, 4, 50])
@@ -1054,6 +1062,7 @@ def _events(lowered, kinds=("drive", "readout")):
     return sorted((e.start_cycles, e.kind, e.line) for e in lowered.schedule if e.kind in kinds)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
 @pytest.mark.parametrize("across", [False, True])

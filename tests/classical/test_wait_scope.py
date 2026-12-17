@@ -185,6 +185,7 @@ def test_a_called_kernel_with_its_own_schedule_feeds_only_its_lines(policy, inne
     assert _own(low) == _own(pair(8))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("unroll", [0, 10**6])
 @pytest.mark.parametrize("take", TAKES)
@@ -415,6 +416,8 @@ def _both(kernel, trips, **options):
     )
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["asap-read-1000"])
 @pytest.mark.parametrize("trips", (1, 2, 3, 5, 1000))
 @pytest.mark.parametrize("shape", APART)
 @pytest.mark.parametrize("policy", CARRIED_POLICIES)
@@ -431,6 +434,7 @@ def test_a_carried_measurement_keeps_the_timelines_of_its_lines(policy, shape, t
     assert rolled.duration == written.duration
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("shape", APART)
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_carried_measurement_keeps_its_timelines_scheduled_once(policy, shape):
@@ -578,6 +582,7 @@ def _given(shape, trips, policy, unroll):
     return sorted(given), sorted(expected)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", (1, 2, 4))
 @pytest.mark.parametrize("shape", APART)
 @pytest.mark.parametrize("policy", POLICIES)

@@ -159,6 +159,7 @@ def _outcome(make: Any) -> Any:
 _CALL_LIMITS = [*LIMITS, Controller(supports_timeouts=False, feedback_latency_cycles=500)]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_calls(1)))
@@ -355,6 +356,7 @@ class _Expansion:
         return value
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", [*_calls(1), *_frames(1)])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 def test_a_summarizing_walk_has_every_iteration_s_events_copy_by_copy(name, schedule):
@@ -484,6 +486,8 @@ def _branches(n: int) -> dict[str, Any]:
     }
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["asap-overlapped"])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 def test_a_rolled_loop_branching_on_answers_has_every_iteration_s_events(name, schedule):
@@ -494,6 +498,10 @@ def test_a_rolled_loop_branching_on_answers_has_every_iteration_s_events(name, s
     assert got == json.dumps(_every(lowered), sort_keys=True)
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["alap-timed_apart-None", "alap_rcp-nested_timed-1", "asap-nested_timed-2"]
+)
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
@@ -678,6 +686,7 @@ def _on_system(kernel: Any, schedule: str, qpu: Any) -> Any:
         return list(error.violations)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("name", list(_calls(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 @pytest.mark.parametrize("system", list(_systems()))
