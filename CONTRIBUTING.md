@@ -127,7 +127,10 @@ fails instead of skipping), `physics` (everything in `tests/physics`),
 that spend seconds in native code or child processes, which the sanitizers'
 Python sweep leaves out). `tests/conftest.py`
 sets `CUDAQ_PULSE_QUANTUM_SYSTEM=ladder:8192` for the whole session, and
-`CUDAQ_PULSE_VERIFY=1` unless it is set already. Tests run with
+`CUDAQ_PULSE_VERIFY=1` unless it is set already, and
+`CUDAQ_PULSE_TRACEBACK=full` unless it is set already, so that a failing
+test shows cudaq-pulse's own lines; the tests of the short tracebacks
+unset it. Tests run with
 the default unroll threshold; a test of a rolled loop of a few iterations
 passes `unroll_threshold=` to `pulse.compile` or `@pulse.kernel`.
 
@@ -237,6 +240,27 @@ change that touches what a level 1 or 2 test checks, without touching the
 test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
+The push to `main` and a manual run build each leg once and split its
+levels 0 to 2 into 16 jobs (8 on macOS; `SHARDS` in `ci.yml`), each in one
+worker process per CPU, an idle worker taking tests from a busy one
+(pytest-xdist, `-n auto --dist worksteal`); a pull request builds and tests
+each Linux leg in one job and one process, and runs no macOS job (macOS
+runs on `main`, on a manual run and every night).
+`--shard I/N` keeps part I of N of the selected tests, balanced by the times
+in `tests/durations.json` (`tests/_shard.py`); the same locally:
+`pytest tests --level 2 -n auto --dist worksteal -m "not gpu" --shard 1/16`.
+Each CI job uploads its tests' times (`--durations-log`), and
+`python tools/ci/test-durations.py <logs>` writes `tests/durations.json`
+from them. A test that starts pytest in a child process drops
+`PYTEST_ADDOPTS` from the child's environment, so the child runs with the
+options the test writes.
+
+A sweep over random seeds runs a fixed list of about 20 seeds as its own
+cases and every seed in one level 3 case beside it, `<test>_at_every_seed`
+(`tests/_seeds.py`). That case names each seed that fails and the command
+that replays it, `CUDAQ_PULSE_SEEDS=<seed> pytest <its id>`; to run a seed in
+CI from then on, add it to the list of fixed seeds the report names.
+
 The levels are for the pytest suite only. The lit suite in `test/`, the C++
 runtime host tests and the perf gate have no level and are not selected by
 `--level`: a job that runs `pytest --level 0` keeps running them beside it.
@@ -310,6 +334,19 @@ Without `--level` every level runs. Select with `--level`, not with
 `-m level2`: `-m` sees only markers, not the table, and matches a marker on
 a file even for a test in it that is marked otherwise.
 
+### A test that fails once
+
+Every pytest run of CI goes through `python tests/_run.py`: when tests fail,
+it runs only those once more in a fresh process, and the second run decides.
+A test that failed from timing or order noise passes there; a test that
+fails twice fails the job. A collection error is not run again.
+
+A test that keeps failing for reasons other than a bug in the package
+(timing, a shared runner, an order it should not depend on) is fixed,
+deleted if it is not worth keeping, or marked `@pytest.mark.quarantine`
+until then: a quarantined test still runs, and its failure is listed in the
+run's output and the job summary, but never fails the job.
+
 ### Tests of an installed wheel
 
 `wheels.yml` runs the suite against each built wheel and again against the
@@ -337,8 +374,11 @@ request that runs the suite, in the `version` job of `wheels.yml` before any
 wheel is built, and
 first in each wheel's test command and in `install-test.sh`, on the copy
 itself, before the long run. A path built by hand instead
-(`_ROOT / "benchmarks" / ...`) is not seen by the check and fails only in
-`wheels.yml`, which does not run on pull requests.
+(`_ROOT / "benchmarks" / ...`) is not seen by the check. The `test (...)`
+jobs therefore also copy the test sources the same way and collect them
+(`A wheel's tests collect from their copy`), so such a test fails on the
+pull request instead of only in `wheels.yml`, which does not run on pull
+requests.
 
 Only the examples a test loads by name are listed. `tests/test_examples.py`
 runs every example it finds, so all of them in a checkout and the listed
@@ -848,9 +888,11 @@ component tables. `tools/check-wheel-contents.py` checks the built wheels
 for the license files, the notices (and any library a wheel repair grafted),
 and for CUDA or GPL/LGPL libraries.
 
-The abi3 wheels build the extension against the limited Python API
-(`Py_LIMITED_API`), which a development build never sets, so a macro such
-as `PyList_SET_ITEM` builds everywhere but in the wheels. Check a change to
+The wheels build the extension against the full C API, one per CPython
+version, so that its in-place reads compile in. Its sources keep a form for
+the limited Python API (`Py_LIMITED_API`) as well, so that a stable-ABI
+build stays possible; nothing builds that form, so a macro such as
+`PyList_SET_ITEM` outside it would break it unseen. Check a change to
 `core/mlir/bindings` against it with
 `python tools/check-limited-api.py build/dev`, which CI's test job runs.
 
@@ -892,8 +934,8 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 
 - `ci.yml`: ruff and pre-commit; build, lit, pytest, mypy, and the benchmark
   baseline on Linux x86_64 (Python 3.12 to 3.15), Linux aarch64 (3.12 and
-  3.15), and macOS (3.12 to 3.14 on a push to `main` and a manual run;
-  3.12 alone on a pull request, which has few macOS runners), and the lit
+  3.15), and macOS (3.12; macOS runners are few, and the nightly run
+  tests 3.13 to 3.15 there), and the lit
   and pytest suites on
   free-threaded CPython 3.14t with the GIL off (level 0 holds three tests
   of `tests/test_threads.py`, so every pull request runs threads there;
@@ -904,8 +946,9 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
   builds with GPU support and runs the GPU tests (see [GPU CI](#gpu-ci)).
   The pytest suite runs at the [test levels](#test-levels) of the event.
 - `wheels.yml`: cibuildwheel for the `cudaq-pulse-tools` wheel (`py3-none`)
-  first, then the `cudaq-pulse` wheels for `cp312-abi3` (3.12 and newer) and
-  `cp314-cp314t` (free-threaded 3.14, which has no stable ABI), on
+  in one job per platform, then the `cudaq-pulse` wheels for `cp312` to
+  `cp315` (one per GIL CPython) and `cp314-cp314t` (free-threaded 3.14),
+  each in a job of its own (`CIBW_BUILD`), on
   manylinux_2_28 (x86_64, aarch64, with the CUDA 12 and CUDA 13 runtimes) and
   macOS arm64 (compiler-only), plus an sdist. Each wheel is size-gated and
   `tools/check-wheel-contents.py` checks both layouts. It then installs
@@ -930,7 +973,7 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 - `property-nightly.yml`: the property tests (every test file that imports
   hypothesis) with random examples, the slow physics checks (`nightly`),
   the perf guard, and check-pulse at every test level on the platforms and
-  Python versions of `ci.yml` and on macOS with Python 3.15, every night and
+  Python versions of `ci.yml` and on macOS with Python 3.13 to 3.15, every night and
   on manual dispatch, with the seed in the job summary and the example
   database kept in the Actions cache. Two jobs run the suite once more each
   under a hash seed drawn for the run, which the job's name, the run's
@@ -965,7 +1008,7 @@ for the native and python classes, which is every change that can move it.
 `tests/test_ci_changes.py` holds the classes, the condition on each job, the
 tests that `test-docs` runs and the summary.
 
-One gap: the editor-types steps of `test (linux-x86_64, py3.12)` type-check
+One gap: the editor-types steps of the Linux x86-64, Python 3.12 leg type-check
 the Python code blocks of the pages and do not run for a change to the pages
 alone; they run on `main` after the merge.
 
@@ -996,7 +1039,7 @@ following what the GPU code varies on:
   doctor and `pytest -m gpu`. On every push to `main` it runs `[cu12]`
   and `[cu13]` on x86_64 with the newest driver. Release tags and manual
   runs with `gpu` also run both extras on aarch64 and on x86_64 with the
-  oldest driver, plus `[cu13]` on the newest Python (the abi3 wheel). On
+  oldest driver, plus `[cu13]` on the newest Python. On
   the oldest driver, an extra whose minimum driver (CUDA 12.0 for `[cu12]`,
   CUDA 13.0 for `[cu13]`) is newer than the installed one must be refused
   by the doctor with that reason; on any other row an old driver fails the
@@ -1061,7 +1104,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
 
 - **What is covered.** The public API is the names in the `__all__` of
   `cudaq_pulse` and of its documented submodules (`cudaq_pulse.ops`,
-  `cudaq_pulse.compiler`, `cudaq_pulse.quantum_systems`,
+  `cudaq_pulse.compiler`, `cudaq_pulse.systems`, `cudaq_pulse.quantum_systems`,
   `cudaq_pulse.quantum_systems.transmon_model`, `cudaq_pulse.runtime`,
   `cudaq_pulse.runtime.simulate`, `cudaq_pulse.viz`, `cudaq_pulse.controller`,
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,
@@ -1129,10 +1172,10 @@ push that is no longer the newest commit of `main` when its run would end has
 none, since the next push cancels that run):
 
 ```text
-dist/          the cudaq-pulse wheels (cp312-abi3 and cp314-cp314t) and the
+dist/          the cudaq-pulse wheels (cp312 to cp315, cp314t) and the
                cudaq-pulse-tools wheel (py3-none) for each of
                manylinux_2_28 x86_64, manylinux_2_28 aarch64 and macOS arm64,
-               and the cudaq-pulse sdist: ten files of one version
+               and the cudaq-pulse sdist: 19 files of one version
 SHA256SUMS     their SHA-256 digests (`sha256sum --check SHA256SUMS`)
 MANIFEST.json  each file's distribution, version, tags, size and digest
 ```

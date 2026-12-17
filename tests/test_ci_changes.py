@@ -202,8 +202,13 @@ def _jobs(workflow):
 
 # The class a job waits for; lint and the summary wait for none.
 _CI = {
+    "build": "python == 'true'",
+    "build-macos": "python == 'true'",
     "test": "python == 'true'",
+    "test-macos": "python == 'true'",
+    "build-free-threaded": "python == 'true'",
     "perf-gate": "python == 'true'",
+    "perf-gate-base": "python == 'true'",
     "test-free-threaded": "python == 'true'",
     "old-compilers": "native == 'true'",
     "test-docs": "docs == 'true'",
@@ -225,17 +230,103 @@ def test_each_ci_job_runs_for_the_class_that_can_break_it():
     assert "needs.changes" not in jobs["lint"][1] and "changes" not in jobs["lint"][0]
 
 
+def test_a_failed_build_leg_leaves_the_other_legs_tests_running():
+    # The test job waits for every leg of the build job; a failed leg would
+    # skip all of them unless the condition holds without success().
+    condition = _jobs("ci.yml")["test"][1]
+    assert condition.startswith("${{ !cancelled() && "), condition
+
+
+def _job_text(workflow, job):
+    text = (_WORKFLOWS / workflow).read_text(encoding="utf-8")
+    start = text.index(f"\n  {job}:\n") + 1
+    end = re.search(r"(?m)^  [A-Za-z][\w-]*:\n", text[start + 1 :])
+    return text[start : start + 1 + end.start()] if end else text[start:]
+
+
+# Each test job's matrix of parts, (first, SHARDS): 0 is the leg's checks,
+# 1 to SHARDS its pytest suite (tests/_shard.py). macOS runners are few and
+# queue, so its leg has fewer parts.
+_SHARDED = {"test": (0, 16), "test-macos": (0, 8), "test-free-threaded": (1, 16)}
+
+
+@pytest.mark.parametrize("job", sorted(_SHARDED))
+def test_each_test_job_runs_every_part_of_its_leg_once(job):
+    text = _job_text("ci.yml", job)
+    first, count = _SHARDED[job]
+    assert re.search(r"(?m)^      SHARDS: (\d+)$", text).group(1) == str(count)
+    shards = re.search(r"(?m)^        shard: \[([\d, ]+)\]$", text).group(1)
+    assert [int(part) for part in shards.split(",")] == list(range(first, count + 1))
+    if first == 0:
+        assert "PART: ${{ matrix.shard == 0 && 'checks' || 'tests' }}" in text
+    # The parts' pytest runs take --shard I/SHARDS, and each part's times
+    # go to an artifact of its own.
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    assert ci.count("format('{0}/{1}', matrix.shard, env.SHARDS)") == 2
+    assert ci.count('--shard="$SHARD"') == 2
+    assert ci.count("-${{ matrix.shard || 1 }}\n") == 2
+
+
+def test_a_pull_request_runs_no_macos_job():
+    """macOS runners are few and queue: a pull request runs the Linux legs
+    alone; a push to main, a manual run and the nightly run test macOS."""
+    jobs = _jobs("ci.yml")
+    macos = [job for job in jobs if "macos" in job]
+    assert macos == ["build-macos", "test-macos"]
+    plan = _ok().plan
+    for job in macos:
+        assert "github.event_name != 'pull_request'" in jobs[job][1], job
+        assert not plan(native=True, python=True, docs=True, pull_request=True)[job]
+        assert plan(native=True, python=True, docs=True, pull_request=False)[job]
+    nightly = (_WORKFLOWS / "property-nightly.yml").read_text(encoding="utf-8")
+    assert "  schedule:\n" in nightly
+    assert '{ platform: macos-aarch64, runner: macos-15, python: "3.12" }' in nightly
+
+
+def test_only_a_push_to_main_saves_the_compiler_cache():
+    """Every build restores main's last compiler cache; a pull request or a
+    manual run on a branch writes none (.github/actions/ccache)."""
+    action = (_ROOT / ".github" / "actions" / "ccache" / "action.yml").read_text(encoding="utf-8")
+    saves = action.split("- name: Save the compiler cache\n", 1)[1]
+    condition = " ".join(saves.split("uses:", 1)[0].split())
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/main'" in condition
+    assert action.count("actions/cache/save@") == 1
+    assert "actions/cache@" not in action
+    # Each build that compiles the package sets the cache up before it
+    # configures.
+    ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    for job in ("build", "build-free-threaded", "old-compilers", "perf-gate", "test-docs"):
+        text = _job_text("ci.yml", job) if job != "build" else ci[ci.index("\n  build:\n") :]
+        setup = text.index("uses: ./.github/actions/ccache\n")
+        assert "step: setup" in text[setup : setup + 120], job
+        build = min(text.index(word) for word in ("cmake", "perf-gate.py --build") if word in text)
+        assert setup < build, job
+    # The jobs that read another job's cache only print its hit rate.
+    for job in ("perf-gate-base", "test-docs"):
+        steps = _job_text("ci.yml", job).split("uses: ./.github/actions/ccache\n")[1:]
+        assert [step.split("\n")[1].strip() for step in steps] == ["step: setup", "step: save"], job
+        assert 'save: "false"' not in steps[0] and 'save: "false"\n' in steps[1], job
+    for job in ("build", "build-free-threaded", "old-compilers", "perf-gate"):
+        text = _job_text("ci.yml", job)
+        assert "step: save\n" in text and 'save: "false"' not in text, job
+
+
 def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
-    """It is steps of the test job, so the summary waits for it with the
-    job: on the Linux x86-64, Python 3.12 leg, last, with the installed
-    component in an environment outside the checkout."""
+    """It is steps of the legs' jobs (the build job's, which the test job
+    runs too), so the summary waits for it with them: on the Linux x86-64,
+    Python 3.12 leg, with the checks, last, with the installed component in
+    an environment outside the checkout."""
     ci = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     assert "editor-types" not in _jobs("ci.yml")
-    test = re.split(r"\n\n  (?=[#A-Za-z])", ci[ci.index("\n  test:\n") + 1 :])[0]
+    test = re.split(r"\n\n  (?=[#A-Za-z])", ci[ci.index("\n  build:\n") + 1 :])[0]
+    assert "    steps: &leg-steps\n" in test
     steps = test.split("\n      - ")[1:]
     editor = [step for step in steps if step.startswith("name: Editor types, ")]
     assert len(editor) == 3 and editor == steps[-3:]
-    leg = "if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12'\n"
+    leg = (
+        "if: matrix.platform == 'linux-x86_64' && matrix.python == '3.12'"
+        " && (env.PART == 'checks' || env.PART == 'all')\n"
+    )
     assert all(leg in step and "continue-on-error" not in step for step in editor)
     install, environment, check = editor
     assert "cmake --install build/dev --component CudaqPulse --prefix installed" in install
@@ -246,7 +337,9 @@ def test_the_editor_types_check_runs_in_one_test_leg_from_a_fresh_environment():
     assert '--python "$RUNNER_TEMP/user/bin/python"' in check
     assert '--pyright "$RUNNER_TEMP/user/bin/pyright"' in check
     # The leg is in the matrix, and pyright is the version the tests use.
-    assert '- { platform: linux-x86_64, runner: ubuntu-24.04, python: "3.12" }' in test
+    assert "platform: [linux-x86_64, linux-aarch64]\n" in test
+    assert 'python: ["3.12", ' in test
+    assert "- { platform: linux-x86_64, runner: ubuntu-24.04 }" in test
     version = re.search(r'"pyright==([\d.]+)"', (_ROOT / "pyproject.toml").read_text()).group(1)
     assert f"pyright=={version} " in environment
 
@@ -310,7 +403,20 @@ def _answers(widest):
     }
 
 
-_ALL = ("changes", "lint", "test", "test-docs", "perf-gate", "test-free-threaded", "old-compilers")
+_ALL = (
+    "changes",
+    "lint",
+    "build",
+    "build-macos",
+    "test",
+    "test-macos",
+    "test-docs",
+    "perf-gate",
+    "perf-gate-base",
+    "build-free-threaded",
+    "test-free-threaded",
+    "old-compilers",
+)
 
 
 def _results(ran, **other):
@@ -318,7 +424,18 @@ def _results(ran, **other):
     return {**{job: "success" if job in ran else "skipped" for job in _ALL}, **other}
 
 
-_PYTHON_JOBS = ("changes", "lint", "test", "perf-gate", "test-free-threaded")
+_PYTHON_JOBS = (
+    "changes",
+    "lint",
+    "build",
+    "build-macos",
+    "test",
+    "test-macos",
+    "perf-gate",
+    "perf-gate-base",
+    "build-free-threaded",
+    "test-free-threaded",
+)
 _NATIVE_JOBS = (*_PYTHON_JOBS, "old-compilers")
 _DOCS_JOBS = ("changes", "lint", "test-docs")
 
@@ -421,15 +538,29 @@ def test_a_gpu_only_run_and_a_baseline_run_are_held_to_their_own_plans():
     assert _summary(_results(_NATIVE_JOBS), native, PERF_BASELINE="true").returncode == 1
 
 
+def test_a_pull_request_is_held_to_one_job_per_leg():
+    # Its build jobs test the Linux legs; the test jobs and macOS are skipped.
+    python = _answers("python")
+    tests = ("test", "test-macos", "test-free-threaded", "build-macos")
+    legs = _results(tuple(job for job in _PYTHON_JOBS if job not in tests))
+    assert _summary(legs, python, PULL_REQUEST="true").returncode == 0
+    assert _summary(legs, python, PULL_REQUEST="false").returncode == 1
+    assert _summary(_results(_PYTHON_JOBS), python, PULL_REQUEST="true").returncode == 1
+    assert _summary(_results(_PYTHON_JOBS), python, PULL_REQUEST="false").returncode == 0
+
+
 def _condition(text):
     """A job's ``if:`` as a Python expression of the run's context and the
     classifier's answers; only the forms the workflow uses are read."""
     text = text.removeprefix(">- ")
     assert text.startswith("${{ ") and text.endswith(" }}"), text
     text = text[4:-3]
+    # Run though a job it needs failed: the plan is the same.
+    text = text.removeprefix("!cancelled() && ")
     for old, new in (
         ("!startsWith(github.ref, 'refs/heads/pull-request/')", "(not gpu_only)"),
         ("!inputs.perf_baseline", "(not perf_baseline)"),
+        ("github.event_name != 'pull_request'", "(not pull_request)"),
         ("&&", "and"),
     ):
         text = text.replace(old, new)
@@ -446,11 +577,15 @@ def test_the_plan_is_the_condition_of_each_job():
     conditions = {job: _condition(condition) for job, (_, condition) in jobs.items() if job in _ALL}
     assert set(conditions) == set(_ALL)
     plan = _ok().plan
-    for gpu_only, perf_baseline, widest in itertools.product(
-        (False, True), (False, True), ("none", "docs", "python", "native")
+    for gpu_only, perf_baseline, pull_request, widest in itertools.product(
+        (False, True), (False, True), (False, True), ("none", "docs", "python", "native")
     ):
         answers = {name: value == "true" for name, value in _answers(widest).items()}
-        context = {"gpu_only": gpu_only, "perf_baseline": perf_baseline}
+        context = {
+            "gpu_only": gpu_only,
+            "perf_baseline": perf_baseline,
+            "pull_request": pull_request,
+        }
         planned = plan(**answers, **context)
         assert set(planned) == set(_ALL)
         for job, condition in conditions.items():

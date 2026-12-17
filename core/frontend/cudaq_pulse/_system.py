@@ -29,7 +29,7 @@ import numbers
 import os
 import re
 import warnings
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, field, fields
 from functools import partial
@@ -47,10 +47,14 @@ from ._errors import (
     UpgradeNotice,
     _closest,
     _count,
+    _hide,
     _ranges,
 )
 from ._units import Time, as_nanoseconds
 from .classical import Link
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from dataclasses import dataclass as _dataclass_when_used
@@ -122,6 +126,47 @@ def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
 # A dedicated line's max_concurrent_tones (an int 1 is this object).
 _ONE_TONE = 1
 _NEEDS = MappingProxyType({"drive": "play", "readout": "readout", "wait": "wait"})
+# What a pulse whose tone has a frequency or a phase known only while the QPU
+# runs (None in its event) needs of its controller, by the event's field.
+_RUNTIME_TONE = (("frequency_hz", "runtime_frequency"), ("phase_rad", "runtime_phase"))
+# Capabilities a controller held before, by the ones that replace them.
+_REPLACED_CAPABILITIES = MappingProxyType(
+    {"runtime_frame_update": ("runtime_frequency", "runtime_phase")}
+)
+# The controller exports (/1 and /2) are frozen: they list the two run-time
+# tone capabilities as the one word they had.
+_EXPORT_WORD = "runtime_frame_update"
+_EXPORT_HALVES = ("runtime_frequency", "runtime_phase")
+
+
+def _export_limits(controller: Any) -> dict[str, Any]:
+    """``controller._as_limits()`` as a controller export lists it: its
+    ``supports`` in the export's words, the two run-time tone capabilities
+    as the one they were when the format was frozen. A controller that
+    supports one of the two and not the other is refused, as the export
+    cannot say so."""
+    data: dict[str, Any] = controller._as_limits()
+    supports = data.get("supports")
+    if supports is None:
+        return data
+    frequency, phase = _EXPORT_HALVES
+    has_frequency = frequency in supports
+    if has_frequency is (phase in supports):
+        if has_frequency:
+            first = min(supports.index(frequency), supports.index(phase))
+            words = [c for c in supports if c != frequency and c != phase]
+            words.insert(first, _EXPORT_WORD)
+            data["supports"] = words
+        return data
+    from ._errors import UnsupportedError
+
+    have, lacks = (frequency, phase) if has_frequency else (phase, frequency)
+    named = f"the controller {controller.model!r}" if controller.model else "the controller"
+    raise UnsupportedError(
+        f"{named} supports {have!r} but not {lacks!r}, which a controller export cannot "
+        f"say: it lists the two as one capability, {_EXPORT_WORD!r}; support both or neither "
+        "to export the program"
+    )
 
 
 class _Line(tuple[Any, ...]):
@@ -232,12 +277,6 @@ class _Line(tuple[Any, ...]):
         def amplitude_scale_rad_per_ns(self) -> float | None:
             """The Rabi rate in rad/ns of its transition for a pulse of
             amplitude 1; ``None``: each qudit's ``Drive`` gives it."""
-            ...
-
-        @property
-        def calibrations(self) -> Mapping[Any, Any]:
-            """The calibrated pulses it holds, by gate (or by ``(gate,
-            transition)``): read-only, empty on a line given none."""
             ...
 
         def __new__(
@@ -354,12 +393,6 @@ class _Line(tuple[Any, ...]):
             """The Rabi rate in rad/ns of its transition for a pulse of
             amplitude 1; ``None``: each qudit's ``Drive`` gives it."""
             return None
-
-        @property
-        def calibrations(self):
-            """The calibrated pulses it holds, by gate (or by ``(gate,
-            transition)``): read-only, empty on a line given none."""
-            return MappingProxyType({})
 
         def __new__(
             cls,
@@ -974,6 +1007,11 @@ class Processor:
     fixed_cost_only: bool = False
     dispatch_keys: Mapping[str, int] = field(default_factory=dict)
 
+    def __repr__(self) -> str:
+        # The fields that are not at their defaults, and ``links``, which says
+        # what the processor serves and is always named.
+        return _non_default_repr(self, always=("links",))
+
     def __post_init__(self) -> None:
         if isinstance(self.links, (str, bytes)) or not isinstance(self.links, Iterable):
             raise InvalidTypeError(
@@ -1081,9 +1119,10 @@ class Processor:
         return data
 
 
-def _non_default_repr(obj: Any, cls: type | None = None) -> str:
+def _non_default_repr(obj: Any, cls: type | None = None, *, always: Collection[str] = ()) -> str:
     """Repr naming only fields whose values differ from their defaults, in field order:
-    the fields of *cls*, by default the class of *obj*."""
+    the fields of *cls*, by default the class of *obj*. A field named in *always*
+    is named at its default too."""
     cls = type(obj) if cls is None else cls
     parts: list[str] = []
     for f in fields(cls):
@@ -1100,6 +1139,7 @@ def _non_default_repr(obj: Any, cls: type | None = None) -> str:
             has_default = False
         if (
             has_default
+            and f.name not in always
             and isinstance(value, bool) == isinstance(default, bool)
             and value == default
         ):
@@ -1681,6 +1721,14 @@ class Controller:
                 try:
                     supported.append(Capability(given))
                 except ValueError:
+                    replaced = _REPLACED_CAPABILITIES.get(str(given))
+                    if replaced is not None:
+                        raise InvalidValueError(
+                            f"Controller.supports has {given!r}, which is two capabilities "
+                            f"now: {replaced[0]!r} (a tone's frequency set from a value "
+                            f"computed while the QPU runs) and {replaced[1]!r} (its phase "
+                            "likewise); list the ones the controller has"
+                        ) from None
                     hint = _closest(str(given), [c.value for c in Capability])
                     raise InvalidValueError(
                         f"Controller.supports has an unknown capability {given!r}"
@@ -3357,11 +3405,16 @@ class ControlSystem:
                 if kind in _PLAYED and (
                     event["frequency_hz"] is None or event["phase_rad"] is None
                 ):
-                    # Without a call's values, the tone may be a parameter's.
-                    if unresolved is None:
-                        need(index, "runtime_frame_update", event)
-                    elif "runtime_frame_update" not in (self.controllers[index].supports or ()):
-                        unresolved.append(f"line {event['line']}: frame")
+                    # A tone's frequency, its phase or both known only while
+                    # the QPU runs. Without a call's values, it may be a
+                    # parameter's.
+                    for field, capability in _RUNTIME_TONE:
+                        if event[field] is not None:
+                            continue
+                        if unresolved is None:
+                            need(index, capability, event)
+                        elif capability not in (self.controllers[index].supports or ()):
+                            unresolved.append(f"line {event['line']}: {capability}")
                 if event["conditions"]:
                     need(index, "branch", event)
                 for condition in event["conditions"]:
@@ -4004,7 +4057,7 @@ def _model_kinds(load: bool = False) -> dict[str, Any]:
     """The simulation models a system file holds, by the kind it writes;
     with *load*, the neutral-atom one is loaded (else ``None`` until a
     program loads it), and the cat one once a program loads it."""
-    from .quantum_systems.models import SimulationModel, TransmonModel
+    from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
     atoms = _atoms(load)
     cats = _cats_module()
@@ -4013,6 +4066,7 @@ def _model_kinds(load: bool = False) -> dict[str, Any]:
         "generic": SimulationModel,
         "neutral_atom": None if atoms is None else atoms.NeutralAtomModel,
         "cat": None if cats is None else cats.CatModel,
+        "oscillator": OscillatorModel,
     }
 
 
@@ -4024,6 +4078,7 @@ _MODEL_KEYS: Mapping[str, tuple[str, ...]] = MappingProxyType(
         "generic": ("levels",),
         "neutral_atom": ("c6_hz_um6",),
         "cat": ("cats", "photons", "levels", "dense_up_to", "buffer"),
+        "oscillator": ("levels",),
     }
 )
 
@@ -4033,12 +4088,17 @@ def _model_data(model: Any) -> dict[str, Any] | None:
     or the keywords it is made with."""
     if model is None:
         return None
-    from .quantum_systems.models import SimulationModel, TransmonModel
+    from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
-    made = type(model)
-    if made is TransmonModel or made is SimulationModel:
+    # By the exact type: a subclass is no plain kind, and is refused below.
+    plain_kind = {
+        TransmonModel: "transmon",
+        SimulationModel: "generic",
+        OscillatorModel: "oscillator",
+    }.get(type(model))
+    if plain_kind is not None:
         # The models every installation has: no other kind is looked up.
-        plain: dict[str, Any] = {"kind": "transmon" if made is TransmonModel else "generic"}
+        plain: dict[str, Any] = {"kind": plain_kind}
         if model._levels:
             plain["levels"] = {str(q): n for q, n in model._levels.items()}
         return plain
@@ -4205,7 +4265,14 @@ def _config_systems(
         control = None
     problems.extend(reader.problems)
     if control is not None and target is not None:
-        problems.extend(_wiring_problems(control, target))
+        # A line or detector of a qudit the reader left out for a problem of
+        # its own is not a second problem.
+        rejected = reader.rejected_qudit_indices
+        problems.extend(
+            p
+            for p in _wiring_problems(control, target)
+            if not (p.value.__class__ is int and p.value in rejected)
+        )
     return target, control, reader.rejected_qudit_indices
 
 
@@ -4416,6 +4483,21 @@ class _Reader:
                     return entry_path
                 return f"{kind}[{entries[kind][int(index)][0]}]{tail}"
 
+            # An entry that names a qudit left out for a problem of its own
+            # is not a second problem: that qudit's is the one.
+            rejected = self.rejected_qudit_indices
+
+            def left_out(problem: Problem) -> bool:
+                kind, _, rest = problem.path.partition("[")
+                value = problem.value
+                return (
+                    kind in entries
+                    and rest.partition("].")[2].startswith("qudits[")
+                    and value.__class__ is int
+                    and value in rejected
+                    and value not in qudits
+                )
+
             self.problems.extend(
                 Problem(
                     p.message,
@@ -4424,6 +4506,7 @@ class _Reader:
                     fix=p.fix,
                 )
                 for p in error.problems
+                if not left_out(p)
             )
         except (TypeError, ValueError) as error:
             self.problem("name", str(error))
@@ -4488,11 +4571,11 @@ class _Reader:
             return None
         kind = data.get("kind")
         cls: Any
-        if kind == "transmon" or kind == "generic":
+        if kind == "transmon" or kind == "generic" or kind == "oscillator":
             # The models every installation has: no other kind is looked up.
-            from .quantum_systems.models import SimulationModel, TransmonModel
+            from .quantum_systems.models import OscillatorModel, SimulationModel, TransmonModel
 
-            cls = TransmonModel if kind == "transmon" else SimulationModel
+            cls = {"transmon": TransmonModel, "generic": SimulationModel}.get(kind, OscillatorModel)
         else:
             kinds = _model_kinds(load=kind == "neutral_atom")
             cls = kinds.get(kind) if isinstance(kind, str) else None

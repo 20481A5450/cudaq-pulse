@@ -60,8 +60,8 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 import numpy as np
-from cudaq_pulse.quantum_systems import transmon_surface17
 from cudaq_pulse.runtime import _propagate
+from cudaq_pulse.systems import transmon_surface17
 
 _EXAMPLE = Path(__file__).resolve().parents[2] / "examples" / "21_calibration_protocol.py"
 P = runpy.run_path(str(_EXAMPLE), run_name="calibration_protocol")
@@ -343,11 +343,27 @@ def steps(seed):
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--att", type=int, default=400)
-    parser.add_argument("--search", type=int, default=200)
-    parser.add_argument("--chain", type=int, default=6)
-    parser.add_argument("--seed", type=int, default=1)
+    parser = argparse.ArgumentParser(
+        description=__doc__.splitlines()[0], formatter_class=argparse.ArgumentDefaultsHelpFormatter
+    )
+    parser.add_argument(
+        "--att",
+        type=int,
+        default=400,
+        help="Number of shots to simulate for the adaptive T1 estimation.",
+    )
+    parser.add_argument(
+        "--search",
+        type=int,
+        default=200,
+        help="Number of frequency binary searches to run, each from a random frequency offset.",
+    )
+    parser.add_argument(
+        "--chain", type=int, default=6, help="Number of runs of the calibration chain."
+    )
+    parser.add_argument(
+        "--seed", type=int, default=1, help="Random seed for all four parts of the protocol."
+    )
     args = parser.parse_args()
     report = {
         "adaptive_t1": adaptive_t1(args.att, args.seed),

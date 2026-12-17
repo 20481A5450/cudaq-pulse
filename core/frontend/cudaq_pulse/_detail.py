@@ -18,6 +18,11 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
     from .compiler import ScheduledKernel
 
@@ -107,8 +112,10 @@ class Acquisition:
 @dataclass(frozen=True)
 class Detail:
     """A scheduled program as records: its ``lines`` (as the export lists
-    them), its clock, every pulse and wait in program order (``events``),
-    and every acquisition (``acquisitions``)."""
+    them, each with the ``native_frequency_hz`` its tone starts every shot
+    at, also in a program whose qudits are bound per call), its clock, every
+    pulse and wait in program order (``events``), and every acquisition
+    (``acquisitions``)."""
 
     clock_ghz: float
     lines: tuple[Mapping[str, Any], ...]
@@ -121,8 +128,10 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     from .controller import _export, _native_frequencies
 
     program = _export(lowered, None, controller, 1)
-    if lowered._role is None or lowered._role.slots == 0:
-        _native_frequencies(program, lowered.quantum_system)
+    # A Detail reads one lowering, so each line has the frequency of its tone
+    # even in a program whose qudits are bound per call: the export names it
+    # as a symbol instead, and is not changed.
+    _native_frequencies(program, lowered.quantum_system)
     events: list[Pulse | Wait | ToneChange] = []
     acquisitions: list[Acquisition] = []
     for event in program["events"]:

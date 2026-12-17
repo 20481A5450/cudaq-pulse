@@ -11,8 +11,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
 from .._units import Time
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._system import Controller
@@ -52,6 +55,12 @@ class Link:
     slot_bytes: int = 1024
     controllers: Sequence[Controller] | None = None
     per_controller: bool = False
+
+    def __repr__(self) -> str:
+        # Only the fields that are not at their defaults, as ``Link(fixed_ns=4)``.
+        from .._system import _non_default_repr
+
+        return _non_default_repr(self)
 
     def __post_init__(self) -> None:
         # A program that uses a link it does not list makes a Link() as it

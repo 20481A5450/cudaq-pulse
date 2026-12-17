@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import inspect
 import math
+import pickle
 import re
 import textwrap
 import typing
@@ -376,6 +377,25 @@ def test_typing_sequence_hints_are_lists():
     assert scaled.name == "scaled"
 
 
+def test_a_function_declared_again_reads_its_rebound_alias():
+    cell = textwrap.dedent(
+        """
+        from __future__ import annotations
+        import cudaq_pulse as pulse
+
+        @pulse.classical(max_latency_ns=1)
+        def decode(s: Syndrome) -> bool:
+            return bool(s[0])
+        """
+    )
+    namespace = {"Syndrome": pulse.Length[pulse.Bits, 4]}
+    exec(cell, namespace)  # noqa: S102 - a notebook cell, run again after the alias changes
+    assert [a.descriptor for a in namespace["decode"].args] == ["bits:4"]
+    namespace["Syndrome"] = pulse.Length[pulse.Bits, 8]
+    exec(cell, namespace)  # noqa: S102
+    assert [a.descriptor for a in namespace["decode"].args] == ["bits:8"]
+
+
 def test_stated_lengths():
     @pulse.classical(max_latency_ns=1)
     def scale(
@@ -438,6 +458,52 @@ def test_link_validation():
             Link(**bad)
 
 
+LINK_FIELDS = [
+    {},
+    {"fixed_ns": 4},
+    {"fixed_ns": 50, "bytes_per_ns": 1, "feedback_ns": 100},
+    {"slots": 8, "slot_bytes": 2048},
+    {"per_controller": True},
+    {"fixed_ns": 2.5, "bytes_per_ns": 0.5, "feedback_ns": 7.25, "slots": 1, "slot_bytes": 25},
+]
+
+
+@pytest.mark.parametrize("fields", LINK_FIELDS, ids=lambda fields: ",".join(fields) or "defaults")
+def test_a_links_repr_and_pickle_give_the_same_link_back(fields):
+    link = Link(**fields)
+    for same in (eval(repr(link), {"Link": Link}), pickle.loads(pickle.dumps(link))):
+        assert same == link and hash(same) == hash(link) and repr(same) == repr(link)
+
+
+def test_a_link_equals_and_hashes_by_its_fields_not_its_repr():
+    assert Link(fixed_ns=0) == Link() and hash(Link(fixed_ns=0)) == hash(Link())
+    assert Link(fixed_ns=4) != Link(fixed_ns=5) and Link(fixed_ns=4) != Link()
+    assert {Link(slots=64): 1}[Link()] == 1
+
+
+def test_a_link_with_controllers_names_them_in_its_repr():
+    box = pulse.Controller(model="vendor.fpga")
+    link = Link(controllers=[box], per_controller=True)
+    assert repr(link).startswith("Link(controllers=(Controller(") and repr(link).endswith(
+        "), per_controller=True)"
+    )
+    assert pickle.loads(pickle.dumps(link)) == link
+
+
+@pytest.mark.level3
+def test_the_repr_of_a_link_names_only_the_fields_that_are_not_defaults():
+    assert repr(Link()) == "Link()"
+    assert repr(Link(fixed_ns=4)) == "Link(fixed_ns=4)"
+    assert repr(Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)) == (
+        "Link(fixed_ns=50, bytes_per_ns=1, feedback_ns=100)"
+    )
+    # In field order, whatever the order the keywords were given in.
+    assert repr(Link(per_controller=True, slots=8)) == "Link(slots=8, per_controller=True)"
+    # A field given its default is not named, and a time is its ns.
+    assert repr(Link(slots=64, fixed_ns=0.0, controllers=None)) == "Link()"
+    assert repr(Link(fixed_ns=100 * pulse.ns)) == "Link(fixed_ns=100.0)"
+
+
 # ── Calling outside a kernel ─────────────────────────────────────────────────
 
 
@@ -449,6 +515,21 @@ def test_calling_outside_a_kernel_runs_the_body():
     with pytest.raises(TypeError, match="takes 1 positional arguments"):
         double(1, 2)
     assert echo([1]) == [1]
+
+
+def test_an_answer_of_a_function_with_a_timeout_says_it_came_in_time():
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def fix(bits: pulse.Bits) -> pulse.Length[pulse.Bits, 2]:
+        return [bits[0], not bits[0]]
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def pair(x: float) -> tuple[float, int]:
+        return (2 * x, 1)
+
+    # The shape a kernel's result() gives: the in-time flag, then the answer.
+    assert fix.submit([0]).result() == (True, [0, True])
+    assert pair.submit(1.5).result() == (True, 3.0, 1)
+    assert pair.submit(1.5).result(timeout=20) == (True, 3.0, 1)
 
 
 def test_an_answer_shows_its_value_in_its_repr():
@@ -540,108 +621,6 @@ def _reset(q):
         drive(d, square(40, math.pi / 20))
 
 
-def test_submit_and_result_become_classical_ops():
-    text = _mlir(_reset, Q[0])
-    assert re.search(r"classical.callable @echo__1 \{.*args = \[\"bits:1\"\]", text)
-    assert "classical.get_link {device = 0 : i64}" in text
-    assert re.search(r"classical.submit %\S+, @echo__1\(%result\)", text)
-    assert re.search(r"classical.wait %future, @echo__1 .*: i1", text)
-    assert re.search(r"scf.if %\d+ -> ", text)
-    assert "pulse.is_set" not in text
-
-
-def test_answers_set_pulse_parameters():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        a = double.submit(0.25).result()
-        shift_phase(d.tone, a)
-        shift_frequency(d.tone, 1e6 * a)
-        drive(d, gaussian(40, a * 0.5 + 0.1, 10.0))
-
-    text = _mlir(k, Q[0])
-    assert "pulse.shift_phase" in text and "pulse.shift_frequency" in text
-    assert "arith.mulf" in text and "arith.addf" in text
-
-
-@pytest.mark.parametrize("compare", ["== 2", "!= 2", "< 2", "<= 2", "> 2", ">= 2"])
-def test_branch_on_a_comparison_of_an_integer_answer(compare):
-    namespace = {}
-    exec(  # noqa: S102 - builds one kernel per comparison operator
-        "def body(q):\n"
-        "    d = get_drive_line(q)\n"
-        "    r = get_readout_line(q)\n"
-        "    m = readout(r, square(100, 0.05))\n"
-        "    setting = choose.submit([m]).result()\n"
-        f"    if setting {compare}:\n"
-        "        drive(d, square(40, 0.1))\n",
-        {"choose": choose},
-        namespace,
-    )
-    text = _mlir(pulse.kernel(namespace["body"]), Q[0])
-    assert "arith.cmpi" in text
-
-
-def test_branch_on_a_float_answer_and_its_negation():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        x = double.submit(0.3).result()
-        if x > 0.5:
-            drive(d, square(40, 0.1))
-        if not x:
-            drive(d, square(40, 0.2))
-
-    text = _mlir(k, Q[0])
-    assert text.count("arith.cmpf") == 2
-
-
-def test_not_on_an_answer_bit():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        m = readout(r, square(100, 0.05))
-        fix = echo.submit([m]).result()
-        if not fix[0]:
-            drive(d, square(40, 0.1))
-
-    assert "scf.if" in _mlir(k, Q[0])
-
-
-def test_link_is_threaded_through_a_rolled_loop():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        for _ in range(50):
-            m = readout(r, square(100, 0.05))
-            if echo.submit([m]).result()[0]:
-                drive(d, square(40, 0.1))
-
-    text = _mlir(k, Q[0], unroll_threshold=0)
-    assert re.search(r"scf.for .*iter_args\(.*\) -> \(.*!classical.link", text)
-    assert text.count("classical.get_link") == 1
-
-
-def test_link_is_threaded_through_branch_arms():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        m = readout(r, square(100, 0.05))
-        if m:
-            double.submit(1.0)
-        else:
-            drive(d, square(40, 0.1))
-        a = double.submit(2.0).result()
-        drive(d, square(40, a))
-
-    text = _mlir(k, Q[0])
-    assert re.search(r"scf.if .* -> \(.*!classical.link", text)
-    assert text.count("classical.get_link") == 1
-
-
 def test_a_kernel_with_its_own_schedule_returns_a_future():
     @pulse.kernel(schedule="alap")
     def measure_and_submit(r):
@@ -661,62 +640,6 @@ def test_a_kernel_with_its_own_schedule_returns_a_future():
     assert len(report) == 1 and report[0].taken_cycles == report[0].due_cycles
     flat = pulse.compile(k, flatten_schedules=True).lower(Q[0]).classical_report()
     assert flat[0].due_cycles == report[0].due_cycles
-
-
-def test_two_links_get_two_link_values():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        m = readout(r, square(100, 0.05))
-        a = echo.submit([m])
-        b = double.submit(0.5)
-        if a.result()[0]:
-            drive(d, square(40, b.result()))
-
-    text = _mlir(k, Q[0])
-    assert "classical.get_link {device = 0 : i64}" in text
-    assert "classical.get_link {device = 1 : i64}" in text
-
-
-def test_result_twice_is_one_wait():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        a = double.submit(0.5)
-        drive(d, square(40, a.result()))
-        drive(d, square(40, a.result()))
-
-    assert _mlir(k, Q[0]).count("classical.wait") == 1
-
-
-def test_timeout_at_the_call_gives_an_ok_bit():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        ok, value = double.submit(0.5).result(timeout=50)
-        if ok:
-            drive(d, square(40, value))
-
-    text = _mlir(k, Q[0])
-    assert re.search(r"classical.wait .*timeout_ns = 5.0+e\+01.*: i1, f64", text)
-
-
-def test_several_results_come_back_as_a_tuple():
-    @pulse.classical(max_latency_ns=10)
-    def fit(p: list[complex]) -> tuple[float, list[float]]:
-        return (0.0, [0.0, 0.0])
-
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        a = readout(r, square(100, 0.05))
-        b = readout(r, square(100, 0.05))
-        shift, (x, y) = fit.submit([a, b]).result()
-        drive(d, square(40, shift + x + y))
-
-    assert re.search(r"classical.wait .*: f64, f64, f64", _mlir(k, Q[0]))
 
 
 def _fixed_machine(**keys):

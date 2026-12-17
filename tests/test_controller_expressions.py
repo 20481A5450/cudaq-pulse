@@ -16,7 +16,12 @@ import warnings
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import Controller, ControlSystem, _validation
-from cudaq_pulse._errors import ExecutionError, InvalidValueError, UnsupportedError
+from cudaq_pulse._errors import (
+    ExecutionError,
+    InvalidTypeError,
+    InvalidValueError,
+    UnsupportedError,
+)
 from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
 from cudaq_pulse.controller import (
     _AMPLITUDES,
@@ -763,16 +768,23 @@ def _looped(q):
         wait(d, 200)  # noqa: F821
 
 
-def test_a_condition_in_a_rolled_loop_computes_from_the_readout_of_its_iteration():
-    lowered = pulse.compile(_looped).lower(Q[0])
-    text = lowered._concrete().print()
+def _tested_by_its_outcome(text):
+    """*text* with its first test of a readout, ``%a = pulse.is_set %b``,
+    a comparison of the readout's outcome with 1 (the line's form is
+    checked in test/Python/controller_expressions_text.py)."""
     line = next(line for line in text.splitlines() if "pulse.is_set" in line)
     condition, measurement = re.match(r"\s*(%\S+) = pulse.is_set (%\S+) :", line).groups()
     level = (
         f"%k = pulse.outcome {measurement} : !pulse.measurement -> i64\n"
         f"%one = arith.constant 1 : i64\n{condition} = arith.cmpi eq, %k, %one : i64"
     )
-    module = MLIRPipeline().parse_to_module(text.replace(line, level))
+    return text.replace(line, level)
+
+
+def test_a_condition_in_a_rolled_loop_computes_from_the_readout_of_its_iteration():
+    lowered = pulse.compile(_looped).lower(Q[0])
+    text = lowered._concrete().print()
+    module = MLIRPipeline().parse_to_module(_tested_by_its_outcome(text))
     object.__setattr__(lowered, "_module", module)
     structured = lowered.export_to_controller(version=2)
     [loop] = (e for e in structured["events"] if e["kind"] == "loop")
@@ -895,6 +907,7 @@ def _traced_condition(condition: str, version: int) -> dict:
     return found
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("condition", _TRACED)
 def test_a_traced_condition_exports_the_branch_python_takes(condition, version):
@@ -1025,8 +1038,8 @@ def test_the_check_walk_computes_at_run_time_as_the_export(body):
 @pytest.mark.parametrize("version", [1, 2])
 def test_an_operation_outside_the_vocabulary_is_an_export_error(version):
     lowered = pulse.compile(_kernel(["shift_phase(d.tone, x / 3.0)"])).lower(Q[0])
+    # It computes with arith.divf: test/Python/controller_expressions_text.py.
     text = lowered._concrete().print()
-    assert "arith.divf" in text
     object.__setattr__(
         lowered, "_module", MLIRPipeline().parse_to_module(text.replace("arith.divf", "arith.remf"))
     )
@@ -1113,6 +1126,33 @@ def test_an_expression_outside_the_vocabulary_or_its_inputs_is_refused():
         evaluate_expression({"readout": 4})
     with pytest.raises(InvalidValueError, match="result 1 given for answer event 2"):
         evaluate_expression({"answer": 2, "result": 1}, answers={2: [0.5]})
+
+
+@pytest.mark.parametrize(
+    ("expression", "error", "message"),
+    [
+        ({"answer": 3}, InvalidValueError, "{'answer': 3} has no \"result\""),
+        (
+            {"answer": 3, "result": "0"},
+            InvalidValueError,
+            "an answer leaf's event and result indices are ints",
+        ),
+        ({"readout": "0"}, InvalidValueError, "a readout event index is an int"),
+        (
+            {"op": "add", "type": "float", "of": [1.0]},
+            InvalidValueError,
+            "add takes 2 operands, got 1",
+        ),
+        ("readout 0", InvalidTypeError, "not an expression: 'readout 0'"),
+        (None, InvalidTypeError, "not an expression: None"),
+    ],
+    ids=["answer-no-result", "result-not-int", "readout-not-int", "add-of-one", "str", "none"],
+)
+def test_a_malformed_leaf_or_term_is_refused_as_a_pulse_error(expression, error, message):
+    """A leaf or term of the wrong shape, or a value that is no expression,
+    raises the documented PulseError, not whatever fails inside."""
+    with pytest.raises(error, match=re.escape(message)):
+        evaluate_expression(expression, {0: 1}, {3: [1.5]})
 
 
 _TYPES_ARE = "; the types are int, float, bool"

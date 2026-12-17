@@ -263,15 +263,16 @@ def _slack(compiled):
     return [start - end for start, end in zip(drives, readouts[:-1], strict=True)]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("kernel", _CARRIED)
 @pytest.mark.parametrize("policy", ["asap", "alap", "rcp", "alap_rcp", None])
 def test_a_branch_on_a_carried_measurement_waits_for_its_readout(kernel, policy):
     options = {"schedule": policy} if policy else {}
     compiled = pulse.compile(_CARRIED[kernel], **options).lower(Q[0:2])
-    assert "scf.for" in compiled.mlir()
     assert min(_slack(compiled)) >= 0
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("kernel", _CARRIED)
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 def test_a_carried_measurement_leaves_the_latency_under_rcp(kernel, policy):

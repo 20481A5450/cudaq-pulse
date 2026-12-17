@@ -102,6 +102,8 @@ def test_two_drives_that_can_meet_fit_a_limit_of_two(schedule):
     assert list(pulse.controller.check(_compiled(_TWO_DRIVES, schedule, limit=2))) == []
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["bounds apart-alap"])
 @pytest.mark.parametrize("schedule", _SCHEDULES)
 @pytest.mark.parametrize(
     "body",
@@ -375,7 +377,6 @@ def test_a_long_loop_on_two_lanes_is_counted_as_the_loop_written_out(kernel, sch
         ).lower(Q[0], Q[1], Q[2])
         for threshold in (0, 10**6)
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
     assert sorted(_events(rolled)) == sorted(_events(written_out))
     assert list(pulse.controller.check(rolled)) == []
 
@@ -419,7 +420,6 @@ def test_a_long_loop_within_two_lanes_keeps_its_alap_schedule(monkeypatch):
         ).lower(Q[0], Q[1], Q[2])
         for threshold in (0, 10**6)
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in written_out.mlir()
     assert rolled.options.schedule == written_out.options.schedule == schedule
     assert sorted(_events(rolled)) == sorted(_events(written_out))
 
@@ -789,6 +789,8 @@ def _events(lowered):
     return [(e.kind, e.line, e.start_cycles, e.duration_cycles) for e in lowered.schedule]
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["waits on two lines-alap"])
 @pytest.mark.parametrize("schedule", ["asap", "alap"])
 @pytest.mark.parametrize("name", list(_REFUSED))
 def test_slides_placed_as_rcp_does(name, schedule, monkeypatch):

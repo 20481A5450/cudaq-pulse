@@ -10,7 +10,7 @@ import linecache
 import types
 from typing import Any
 
-from .._errors import _closest
+from .._errors import _closest, _hide
 from ._emitter import (
     _LINE_TYPES,
     _OPERAND_TYPES,
@@ -28,6 +28,19 @@ from ._emitter import (
 )
 from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
 
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
+# Names of operations in other pulse-programming tools, and the kernel
+# operation each one is written as here. ``unknown`` is only reached when
+# nothing in the kernel's scope defines the name.
+_OTHER_TOOLS_OPS = {
+    "play": "the kernel operation is drive(line, waveform)",
+    "delay": "the kernel operation is wait(line, duration)",
+    "barrier": "the kernel operation is sync(line, ...)",
+    "measure": "the kernel operation is readout(line, waveform)",
+}
+
 
 def unknown(
     message: str, code: str, name: str, candidates: Any, call: bool = False
@@ -41,6 +54,8 @@ def unknown(
             f"{message}: expectation() is imported, as in from cudaq_pulse.ops import expectation",
             code=code,
         )
+    if call and name in _OTHER_TOOLS_OPS:
+        return CompilationError(message, code=code, fix=_OTHER_TOOLS_OPS[name])
     if call and name == "round_duration":
         return CompilationError(
             message,
@@ -206,6 +221,13 @@ def bind_error(fn: Any, kwargs: dict[str, Any], error: TypeError) -> Compilation
     return CompilationError(f"{name}: {error}", code="wrong_argument")
 
 
+def kernel_arity_error(fn: Any, expected: int, got: int) -> CompilationError:
+    # A kernel traced with a count of arguments its parameters do not take.
+    return CompilationError(
+        f"{fn.__name__}: expected {expected} args, got {got}", code="wrong_argument"
+    )
+
+
 def waveform_arity_error(fname: str, params: tuple[str, ...], count: int) -> CompilationError:
     """The error for waveform *fname* given *count* positional arguments: its
     call form, and the parameters missing or how many are extra."""
@@ -247,6 +269,17 @@ def line_op_arity_error(fname: str, count: int) -> CompilationError:
         f"argument{'' if count == 1 else 's'}"
     )
     return CompilationError(message, code="wrong_argument")
+
+
+def compiled_kernel_call(compiled: Any) -> CompilationError:
+    """The error for calling *compiled*, what ``cudaq_pulse.compile`` returns,
+    in a kernel."""
+    name = compiled.kernel.__name__
+    return CompilationError(
+        f"a compiled kernel, cudaq_pulse.compile({name}), runs from Python and is not "
+        f"called in a kernel; call the kernel itself, {name}(...)",
+        code="unsupported_construct",
+    )
 
 
 def no_broadcast_line(count: int) -> CompilationError:
