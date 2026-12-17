@@ -24,6 +24,7 @@ import numbers
 import operator
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -665,7 +666,8 @@ def simulate(
         costs less than the default step: Dormand-Prince 5(4) steps, each
         held to an error of at most 1e-12 plus 1e-10 times the state's
         largest entry, from the default step up, ending on the edges of
-        pulses and of the clock cycles they play in. A step so
+        pulses and of the clock cycles they play in (``simulate_map``
+        keeps the default step fixed). A step so
         coarse that the integrator diverges raises ``ExecutionError``,
         naming the same and the line that called ``simulate``, rather
         than returning a state that is not finite.
@@ -1075,6 +1077,11 @@ _MAX_STEPS = 256
 # dt_ns was given (dt_given), which a model that shortens the default step
 # reads (NeutralAtomModel, whose steps are never kept in _STEPS).
 _FOUND = threading.local()
+# Set while simulate_map runs its states: a map is linear in the state only
+# if every state takes the same steps, which steps adapted to each state's
+# error do not, so its states take the fixed default step (as a batch of
+# them does).
+_FIXED_STEPS: ContextVar[bool] = ContextVar("_FIXED_STEPS", default=False)
 _STEPS: dict[tuple[Any, ...], float] = {}
 # A weak reference to each target with steps in _STEPS, by id.
 _WATCHED: dict[int, Any] = {}
@@ -1725,7 +1732,11 @@ def _simulate_compiled(
     engine: _Backend
     if backend == "cpu":
         engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
-        if isinstance(engine, _CpuBackend) and not getattr(_FOUND, "dt_given", True):
+        if (
+            isinstance(engine, _CpuBackend)
+            and not getattr(_FOUND, "dt_given", True)
+            and not _FIXED_STEPS.get()
+        ):
             engine.adaptive = True
             engine.cycle_ns = 1.0 / clock_ghz
     else:
