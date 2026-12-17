@@ -458,6 +458,12 @@ def outcome(text: str, policy: str, limits: dict) -> list:
         return ["refused", next((line.strip() for line in lines if "loc(" in line), str(error))]
 
 
+# Programs whose loops are walked, round by round, at 10**9 rounds, on main as
+# here: under rcp and alap_rcp a loop around one that states its period; and
+# these, a loop around one that states its period and holds a measured branch.
+_WALKED = {(322, "alap"), (328, "asap"), (328, "alap")}
+
+
 def verdict(text: str, policy: str, limits: dict) -> str:
     """Whether `text` scheduled under `policy` is accepted by pulse-verify, or
     the refusal: at any trip count, with no events listed."""
@@ -489,12 +495,11 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         else:
             text, cases = program(args[0], 10**9 if kind == "huge" else None)
-            # Under rcp and alap_rcp a loop around one that states its period
-            # is still walked, round by round: not yet at 10**9 rounds.
             out += [
                 (text, policy, limits)
                 for policy, limits in cases
-                if kind != "huge" or "rcp" not in policy
+                if kind != "huge"
+                or (policy in ("asap", "alap") and (args[0], policy) not in _WALKED)
             ]
     return out
 

@@ -5534,9 +5534,15 @@ private:
         int64_t moved, there, distance;
         if (cap == kNever)
           return kNever;
-        if (__builtin_mul_overflow(j - k, slope, &moved) ||
-            __builtin_add_overflow(place, moved, &there) ||
-            __builtin_sub_overflow(backward ? cap : there,
+        if (__builtin_mul_overflow(j - k, slope, &moved)) {
+          known = false;
+          return kNever;
+        }
+        if (__builtin_add_overflow(place, moved, &there)) {
+          known = false;
+          return kNever;
+        }
+        if (__builtin_sub_overflow(backward ? cap : there,
                                    backward ? there : cap, &distance)) {
           known = false;
           return kNever;
@@ -7559,9 +7565,10 @@ private:
         std::optional<unsigned> group =
             value.use_empty() ? conditionGroup(loop, facts, groups)
                               : carriedGroup(loop, value, groups);
+        if (!group)
+          continue;
         int64_t end;
-        if (!group ||
-            __builtin_add_overflow(ready->second, distances[*group], &end))
+        if (__builtin_add_overflow(ready->second, distances[*group], &end))
           continue;
         tailNoted = true;
         tailsEnd = std::max(tailsEnd, end);
