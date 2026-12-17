@@ -1156,9 +1156,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   many levels as the model gives it, where `TransmonModel` refuses it above two
   levels. `OscillatorModel` is immutable, as `SimulationModel` and
   `TransmonModel` are. Systems, programs and results on `TransmonModel` are
-  unchanged. A system file names the models `transmon` and `generic` only, so
-  `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
-  refuses any other model.
+  unchanged. A system file holds the model as
+  `{"kind": "oscillator", "levels": {...}}`, the form of the `transmon` and
+  `generic` models.
 - **A static pair term between named levels: `ResidualZZ(..., levels=(i, j))`.**
   `ResidualZZ((a, b), rate_hz=V, levels=(2, 2))` adds 2 pi V |2><2| (x)
   |2><2| to the simulated Hamiltonian: the pair state |2, 2> rises by h V
