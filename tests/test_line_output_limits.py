@@ -2239,8 +2239,7 @@ def _tone_loop_kernel(plan, rounds):
 
     before, steps, nested, after, offset, param = plan
 
-    def run(d, items, phi):
-        tones = (d.tone, d.tones[(1, 2)])
+    def run(d, tones, items, phi):
         for kind, value, which in items:
             tone = tones[which]
             if kind == "drive":
@@ -2260,19 +2259,22 @@ def _tone_loop_kernel(plan, rounds):
                 set_frequency(tone, value)
 
     def shot(d, phi):
+        # Both tones taken before the loops: a loop that first takes one
+        # changes Python state, and is unrolled.
+        tones = (d.tone, d.tones[(1, 2)])
         if offset:
             shift_frequency(d.tone, offset)
-        run(d, before, phi)
+        run(d, tones, before, phi)
         drive(d, square(4, 0.1))
         for _ in range(rounds):
-            run(d, steps, phi)
+            run(d, tones, steps, phi)
             drive(d, square(8, 0.05))
             if nested is not None:
                 for _ in range(nested[1]):
-                    run(d, nested[0], phi)
+                    run(d, tones, nested[0], phi)
                     drive(d, square(4, 0.05))
         drive(d, square(4, 0.1))
-        run(d, after, phi)
+        run(d, tones, after, phi)
 
     if param:
 
@@ -2428,13 +2430,15 @@ def test_two_tones_of_a_line_that_turn_apart_each_round_are_checked_in_every_rou
 
     def body(q):
         d = get_drive_line(q)
+        # Taken before the loop, which would otherwise be unrolled.
+        other = d.tones[(1, 2)]
         shift_frequency(d.tone, -3.0e8)
         for _ in range(rounds):
             shift_phase(d.tone, math.pi / 3)
             if not folded:
                 wait(d, 4)
             drive(d, square(8, 0.05))
-            drive(d, square(8, 0.05), tone=d.tones[(1, 2)])
+            drive(d, square(8, 0.05), tone=other)
             wait(d, 4)
 
     from cudaq_pulse import _line_limits
@@ -2466,12 +2470,14 @@ def test_two_tones_at_one_frequency_that_turn_apart_but_never_touch_are_not_walk
     def kernel(rounds):
         def body(q):
             d = get_drive_line(q)
+            # Taken before the loop, which would otherwise be unrolled.
+            other = d.tones[(1, 2)]
             shift_frequency(d.tone, -3.0e8)
             for _ in range(rounds):
                 shift_phase(d.tone, turn)
                 drive(d, square(8, 0.1))
                 wait(d, 100)
-                drive(d, square(8, 0.05), tone=d.tones[(1, 2)])
+                drive(d, square(8, 0.05), tone=other)
                 # Apart from the next round's first drive too.
                 wait(d, 4)
 
@@ -2503,11 +2509,13 @@ def test_two_tones_that_turn_apart_in_a_loop_of_five_rounds_or_fewer_are_read_ro
 
     def body(q):
         d = get_drive_line(q)
+        # Taken before the loop, which would otherwise be unrolled.
+        other = d.tones[(1, 2)]
         shift_frequency(d.tone, -3.0e8)
         for _ in range(rounds):
             shift_phase(d.tone, math.pi / 3)
             drive(d, square(8, 0.05))
-            drive(d, square(8, 0.05), tone=d.tones[(1, 2)])
+            drive(d, square(8, 0.05), tone=other)
             wait(d, 4)
 
     from cudaq_pulse import _line_limits
