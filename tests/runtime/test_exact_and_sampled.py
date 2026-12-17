@@ -75,11 +75,13 @@ def _simulated(lowered, monkeypatch, *, maps=True, exact=True, **kwargs):
 @pytest.mark.parametrize("levels", [2, 3])
 def test_kept_rk4_maps_give_what_stepping_gives(levels, monkeypatch):
     lowered = on(_target(), _mixed_pulses, Q[0])
-    stepped = _simulated(lowered, monkeypatch, maps=False, exact=False, levels=levels)
+    # The step pinned: without dt_ns, a register stepped without kept maps
+    # takes adaptive steps.
+    stepped = _simulated(lowered, monkeypatch, maps=False, exact=False, levels=levels, dt_ns=0.05)
     for _ in range(2):  # built, then kept
         with monkeypatch.context() as m:
             m.setattr(simulate_module._Stepper, "_exact_pays", lambda self, n, h: False)
-            rho = pulse.simulate(lowered, levels=levels).density_matrix
+            rho = pulse.simulate(lowered, levels=levels, dt_ns=0.05).density_matrix
         np.testing.assert_allclose(rho, stepped, atol=1e-10)
 
 
@@ -119,8 +121,11 @@ def test_a_long_idle_decays_exactly_and_quickly():
 def test_a_detuned_system_is_propagated_like_stepping(monkeypatch):
     lowered = on(_target(), _mixed_pulses, Q[0])
     detuned = _target(offset_hz=250e3)
-    stepped = _simulated(lowered, monkeypatch, maps=False, exact=False, quantum_system=detuned)
-    rho = _simulated(lowered, monkeypatch, quantum_system=detuned)
+    # The step pinned, as above.
+    stepped = _simulated(
+        lowered, monkeypatch, maps=False, exact=False, quantum_system=detuned, dt_ns=0.05
+    )
+    rho = _simulated(lowered, monkeypatch, quantum_system=detuned, dt_ns=0.05)
     np.testing.assert_allclose(rho, stepped, atol=1e-7)
 
 

@@ -64,6 +64,11 @@ _E = (
 _SAFETY, _SHRINK, _GROW = 0.9, 0.2, 5.0
 # The most of a turn a step takes of a term that turns: a quarter.
 _QUARTER = 0.5 * math.pi
+# What a fixed RK4 step costs, in evaluations of the Lindbladian, for the
+# switch back to it: four, counted as three, so that adaptive steps must
+# win clearly (an RK4 step's Hamiltonians are built in blocks, cheaper
+# than a Dormand-Prince stage's).
+_RK4_EVALUATIONS = 3
 
 
 class Stats:
@@ -103,13 +108,21 @@ def evolve(
     t1: float,
     first: float,
     cycle: float,
+    grid: float,
     rtol: float = RTOL,
     atol: float = ATOL,
-) -> npt.NDArray[np.complex128]:
-    """*rho* from *t0* to *t1* under ``static + sum_k c_k(t) op_k`` (each
-    driven term's callback times its operator) and the jumps, in adaptive
-    Dormand-Prince steps; *first*: the first step's length, *cycle*: the
-    clock cycle (ns)."""
+) -> tuple[npt.NDArray[np.complex128], float]:
+    """*rho* from *t0* toward *t1* under ``static + sum_k c_k(t) op_k``
+    (each driven term's callback times its operator) and the jumps, in
+    adaptive Dormand-Prince steps; *first*: the first step's length,
+    *cycle*: the clock cycle (ns), *grid*: the fixed RK4 step.
+
+    Adaptive steps run only while they cost less than fixed RK4 steps
+    would over the time they cover (``_RK4_EVALUATIONS`` per step of
+    *grid*): once they cost more, they go on only to the next point of the
+    fixed grid (``t0 + k * grid``) and stop there. Returns the state and
+    the time it reached: *t1*, or that grid point, from which the caller
+    takes fixed RK4 steps."""
     stack = np.stack(jumps) if jumps else None
     adjoints = stack.conj().transpose(0, 2, 1) if stack is not None else None
     half_decay = 0.5 * decay if jumps else None
@@ -152,8 +165,13 @@ def evolve(
     t = t0
     h = first
     start = rho
+    stop = t1
+    used = 0
     with np.errstate(over="ignore", invalid="ignore"):
         for edge in edges:
+            edge = min(edge, stop)
+            if t >= stop - 1e-12 * max(1.0, abs(stop)):
+                break
             active = [k for k, (lo, hi) in enumerate(supports) if lo < edge and hi > t]
             k1 = None
             while t < edge - 1e-12 * max(1.0, abs(edge)):
@@ -179,6 +197,7 @@ def evolve(
                         new = y
                     k.append(lindblad(y, stages[i]))
                 Stats.evaluations += 6 if k1 is not None else 7
+                used += 6 if k1 is not None else 7
                 error = sum((h * e) * kj for e, kj in zip(_E, k, strict=True) if e)
                 scale = atol + rtol * max(float(np.abs(rho).max()), float(np.abs(new).max()))
                 err = float(np.abs(error).max()) / scale
@@ -189,6 +208,10 @@ def evolve(
                     t += h
                     rho = new
                     k1 = k[6]
+                    if stop == t1 and used > _RK4_EVALUATIONS * (t - t0) / grid + 7:
+                        # Dearer than fixed steps: on to the next grid point.
+                        stop = min(t1, t0 + math.ceil((t - t0) / grid - 1e-9) * grid)
+                        edge = min(edge, stop)
                 else:
                     Stats.rejected += 1
                 factor = _GROW if err == 0.0 else _SAFETY * err**-0.2
@@ -198,4 +221,4 @@ def evolve(
 
     if not _bounded(rho, start):
         raise _DivergedError(h)
-    return rho
+    return rho, stop

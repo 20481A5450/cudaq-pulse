@@ -22,7 +22,6 @@ from __future__ import annotations
 import math
 import numbers
 import operator
-import os
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -1136,8 +1135,6 @@ def _frames_differ(compiled: Any, simulated: Any) -> InvalidValueError:
 
 
 _DEFAULT_STEP_NS = 0.05
-# Whether the CPU backend adapts the default step (``_adaptive``).
-_ADAPTIVE = os.environ.get("CUDAQ_PULSE_FIXED_STEP") is None
 _STEPS_PER_PERIOD = 20
 
 
@@ -1666,7 +1663,7 @@ def _simulate_compiled(
     if backend == "cpu":
         engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
         if isinstance(engine, _CpuBackend) and not getattr(_FOUND, "dt_given", True):
-            engine.adaptive = _ADAPTIVE
+            engine.adaptive = True
             engine.cycle_ns = 1.0 / clock_ghz
     else:
         # A program with classical calls lowers only with their answers
@@ -2216,6 +2213,9 @@ _APART_RANGES = 3
 # Hamiltonians of its steps (three per step) in parts; a part and the one
 # built after it take at most about this many bytes.
 _STRETCH_BYTES = 1 << 25
+# The fewest fixed steps a stretch takes adaptive steps over: fewer gain
+# nothing on the first adaptive step, which is the fixed step.
+_ADAPTIVE_FROM = 4
 # The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
 # formed at once.
 _RK4_BLOCK = 256
@@ -2283,20 +2283,43 @@ class _Stepper:
     t0 = 0.0
     cycle: float | None = None
 
-    def _adapts(self) -> bool:
-        return self.cycle is not None and self.dim > _propagate.MAX_MAPPED_DIM
+    # Set once a stretch's adaptive steps cost more than fixed ones: the
+    # interval's later stretches take fixed steps.
+    dearer = False
 
-    def _adaptive(self, rho: Any, static: Any, driven: list[Any], n: int) -> Any:
-        """*n* steps from ``done``, in adaptive steps (``_adaptive.evolve``)."""
+    def _adapts(self, n: int) -> bool:
+        return (
+            self.cycle is not None
+            and not self.dearer
+            and n >= _ADAPTIVE_FROM
+            and self.dim > _propagate.MAX_MAPPED_DIM
+        )
+
+    def _adaptive(self, rho: Any, static: Any, driven: list[Any], n: int) -> tuple[Any, int]:
+        """Up to *n* steps from ``done`` in adaptive steps
+        (``_adaptive.evolve``), while they cost less than fixed ones: the
+        state and the fixed steps they cover (``done`` counts them)."""
         from . import _adaptive
 
-        start = self.t0 + self.done * self.h
-        end = start + n * self.h
-        self.done += n
         assert self.cycle is not None
-        return _adaptive.evolve(
-            rho, static, driven, self.jumps, self.decay, start, end, self.h, self.cycle
+        start = self.t0 + self.done * self.h
+        rho, reached = _adaptive.evolve(
+            rho,
+            static,
+            driven,
+            self.jumps,
+            self.decay,
+            start,
+            start + n * self.h,
+            self.h,
+            self.cycle,
+            self.h,
         )
+        covered = min(n, round((reached - start) / self.h))
+        self.done += covered
+        if covered < n:
+            self.dearer = True
+        return rho, covered
 
     def _exact_pays(self, n: int, hamiltonian: npt.NDArray[np.complex128]) -> bool:
         if self.dim <= 8:
@@ -2313,8 +2336,11 @@ class _Stepper:
     def constant(self, rho: Any, n: int, values: npt.NDArray[np.float64]) -> Any:
         """*n* steps with every drive coefficient at *values*."""
         hamiltonian = self.static + np.tensordot(values, self.operators, axes=1)
-        if not self._exact_pays(n, hamiltonian) and self._adapts():
-            return self._adaptive(rho, hamiltonian, [], n)
+        if not self._exact_pays(n, hamiltonian) and self._adapts(n):
+            rho, covered = self._adaptive(rho, hamiltonian, [], n)
+            n -= covered
+            if n == 0:
+                return rho
         self.done += n
         if not self._exact_pays(n, hamiltonian):
             hs = np.broadcast_to(hamiltonian, (n * 3, self.dim, self.dim))
@@ -2418,8 +2444,12 @@ class _Stepper:
     def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
         """RK4 over steps whose coefficients (terms x steps x 3) vary."""
         n = values.shape[1]
-        if self._adapts():
-            return self._adaptive(rho, self.static, self.driven, n)
+        if self._adapts(n):
+            rho, covered = self._adaptive(rho, self.static, self.driven, n)
+            if covered == n:
+                return rho
+            values = values[:, covered:, :]
+            n -= covered
         self.done += n
         if self.dim > _propagate.MAX_MAPPED_DIM:
             flat = values.reshape(len(self.operators), n * 3).T
