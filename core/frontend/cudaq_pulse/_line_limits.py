@@ -453,6 +453,28 @@ def _rounds(copies: int) -> list[tuple[int, str]]:
     return [(0, "first"), (1, "mid"), (2, "aux"), (copies - 2, "aux"), (copies - 1, "last")]
 
 
+def _touching(events: Sequence[Mapping[str, Any]]) -> set[int]:
+    """The drives of *events* that overlap or end where another drive of
+    their line starts (or start where one ends)."""
+    by_line: dict[Any, list[tuple[int, int, int]]] = {}
+    for n, e in enumerate(events):
+        if e["kind"] == "drive" and e["end_cycles"] is not None:
+            by_line.setdefault(e["line"], []).append((e["start_cycles"], e["end_cycles"], n))
+    found: set[int] = set()
+    for spans in by_line.values():
+        spans.sort()
+        reach, holder = None, -1
+        for start, end, n in spans:
+            # Sorted by start: a drive touches an earlier one exactly when
+            # it starts at or before the furthest end so far.
+            if reach is not None and start <= reach:
+                found.add(n)
+                found.add(holder)
+            if reach is None or end > reach:
+                reach, holder = end, n
+    return found
+
+
 def _materialized(
     nodes: list[Any],
     events: Sequence[Mapping[str, Any]],
@@ -462,6 +484,7 @@ def _materialized(
     phases: _Phases,
     loops: tuple[tuple[int, int], ...] = (),
     steps: dict[tuple[int, int, Any], int] | None = None,
+    touching: set[int] | None = None,
 ) -> bool:
     """The drives of *nodes* (``_loops._tree``), each loop read from the
     rounds ``_rounds`` names, in program order, onto *out*; *phases*: the
@@ -474,14 +497,19 @@ def _materialized(
     frequency changes from round to round, a phase known in one round and
     not the other, or one the walk knows with no exact turns of it.
 
-    ``False`` too where two drives of one line at one frequency turn by
-    different amounts each round (*steps*: by loop, line and frequency, the
-    turn of each round): the turn between them then differs from round to
-    round, and so may the step where one touches the other, which the
-    second round does not stand for."""
+    ``False`` too where two drives of one line at one frequency that touch
+    a drive (``_touching``) turn by different amounts each round, in a loop
+    of more rounds than ``_READ_ROUNDS`` (*steps*: by loop, line and
+    frequency, the turn of each round): the turn between them then differs
+    from round to round, and so may the step where they touch, which the
+    second round does not stand for. A drive that touches none steps only
+    from and into idle, where its phase does not matter, and a loop of
+    fewer rounds is read round by round."""
     exact, whole = phases.exact, phases.whole
     if steps is None:
         steps = {}
+    if touching is None:
+        touching = _touching(events)
     for node in nodes:
         if type(node) is int:
             event = events[node]
@@ -500,7 +528,10 @@ def _materialized(
                 if now is None or was is None:
                     if not math.isnan(phases.starts[node]):
                         return False
-                else:
+                elif node in touching and ctx[level][3] > _READ_ROUNDS:
+                    # Only the start's turns (now[0]) are compared: a drive
+                    # ends at its start's turn plus its own, the same in
+                    # every round, so the end's step follows the start's.
                     key = (ctx[level][0], event["line"], event["frequency_hz"])
                     if (
                         steps.setdefault(key, (now[0] - was[0]) % whole)
@@ -520,6 +551,8 @@ def _materialized(
             continue
         size = node.end - node.begin
         if node.begin < size:
+            # A guard: the walk lists a round before the one it summarizes
+            # from, so a loop's events always have one before them.
             return False
         for j, role in _rounds(node.copies):
             inner = (*ctx, (id(node), j, role, node.copies, node.period))
@@ -532,6 +565,7 @@ def _materialized(
                 phases,
                 (*loops, (size, j)),
                 steps,
+                touching,
             ):
                 return False
     return True

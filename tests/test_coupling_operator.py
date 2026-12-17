@@ -418,10 +418,13 @@ def test_a_pumped_cat_takes_the_step_of_its_real_rates():
     np.testing.assert_allclose(coarse, reference, rtol=0, atol=1e-8)
 
 
-def test_a_step_given_to_an_eliminated_buffer_warns_of_the_pumps_rate():
-    """With the buffer eliminated, a given step bounds the steps that follow
-    the pump's 1 GHz against the buffer: 1 ns warns of it, as before, while
-    the default step leaves the eliminated coupling out."""
+def test_a_step_given_to_an_eliminated_buffer_does_not_warn_of_the_pumps_rate():
+    """With the buffer eliminated, the elimination bounds its own steps and
+    takes a given step only as a further bound: neither the default step
+    nor 1 ns counts the pump's 1 GHz against the left-out buffer, and 1 ns
+    gives the default step's result, without a warning."""
+    import warnings
+
     from cudaq_pulse.quantum_systems.cat import CatModel
     from cudaq_pulse.runtime.simulate import _fastest
 
@@ -429,12 +432,14 @@ def test_a_step_given_to_an_eliminated_buffer_warns_of_the_pumps_rate():
     model = CatModel(cats={0: 1}, photons=2.0, levels={0: 10, 1: 3}, buffer="eliminated")
     qs = one.replace(model=model)
     assert _fastest(qs._description, (0, 1), None)[1][0] != "operator"
-    assert _fastest(qs._description, (0, 1), None, given=True)[1] == ("operator", 0, 1)
     lowered = pulse.compile(_pumped_hold, quantum_system=qs).lower(
         qs.qudit("C0"), qs.qudit("B0"), 0.2, -0.2, 20 * pulse.ns
     )
-    with pytest.warns(pulse.PulseWarning, match="coupling of qudits 0 and 1 turns at 1 GHz"):
-        pulse.simulate(lowered, dt_ns=1.0)
+    default = np.asarray(pulse.simulate(lowered).density_matrix)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", pulse.PulseWarning)
+        given = np.asarray(pulse.simulate(lowered, dt_ns=1.0).density_matrix)
+    np.testing.assert_allclose(given, default, atol=1e-8)
 
 
 def test_the_gpu_path_is_refused_by_name():
