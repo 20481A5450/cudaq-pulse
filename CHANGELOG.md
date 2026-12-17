@@ -3746,21 +3746,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tone whose frequency a float parameter shifts (`shift_frequency(d.tone,
   f)`), followed by a measured if whose arm drives that tone (a conditional
   reset), lost its frequency and phase after the if. Each later drive on it
-  then needed `runtime_frame_update`, so `lower` and `generic.bind` refused
-  the program on a controller without that capability. A kept loop of such
+  then needed `runtime_frequency` and `runtime_phase`, so `lower` and
+  `generic.bind` refused the program on a controller without them. A kept loop of such
   rounds was also exported with its first round peeled off and null tones.
   Both arms leave the tone at one frequency on one phase line: a drive plays
   on its tone and changes nothing about it. The phase after the if is now
   known, and a kept loop of conditional resets stays one loop with each
   drive's phase and its step per round. Other kept loops whose phases become
   known but do not step alike from round to round are written out in the
-  `version=2` export, so a controller with `runtime_frame_update` and a
-  `max_pulses` limit counts more pulses for them than before. A tone change
+  `version=2` export, so a controller with `runtime_frequency`,
+  `runtime_phase` and a `max_pulses` limit counts more pulses for them than before. A tone change
   that starts while one arm may still be driving its tone takes effect at a
   cycle that depends on the outcome, so its tone's phase stays unknown
   (except after a phase shift, or a phase set on a tone at its own
-  frequency) while its frequency stays known, as does a tone change inside a
-  measured if: both still need `runtime_frame_update`. Arms that leave a
+  frequency) while its frequency stays known, so it needs `runtime_phase`;
+  a tone change inside a measured if still needs `runtime_frequency` and
+  `runtime_phase`. Arms that leave a
   tone at one frequency but at different phases likewise keep its
   frequency, so a later phase set after both arms makes it known again.
   This also applies to a tone at its own frequency, whose later phase was
@@ -3781,10 +3782,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   null. A kept loop that sets a tone's phase and then retunes
   it lists its first two rounds before the loop, since round 1 reads the
   frequency round 0 started at. On a controller without
-  `runtime_frame_update`, the `version=2` export now refuses a drive or
-  readout whose tone it does not know, as `version=1` does, and `lower`
-  refuses the program where that export would, with the same message; a
-  controller with `runtime_frame_update` accepts it as before.
+  `runtime_frequency` or `runtime_phase`, the `version=2` export now
+  refuses a drive or readout whose tone's frequency or phase it does not
+  know and that needs the capability the controller lacks, as `version=1`
+  does, and `lower` refuses the program where that export would, with the
+  same message; a controller with both accepts it as before. A program that
+  computes at run time and whose `version=2` walk holds too many records to
+  tell its tones needs both.
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets

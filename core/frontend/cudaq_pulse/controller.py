@@ -59,7 +59,7 @@ import os
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -1297,8 +1297,9 @@ def _walk_structured(
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
-    # The first event on a tone not known before the program runs, kept out
-    # of the export.
+    # For a tone's frequency, then its phase, the first event on one not
+    # known before the program runs and the capability it needs
+    # (_UnknownTones), kept out of the export.
     unknown = frames.pop("first_unknown_tone", None)
     return lines, events, frames, unknown, []
 
@@ -1586,67 +1587,99 @@ def _slot_names(events: Sequence[Mapping[str, Any]], role: Any) -> dict[int, str
     }
 
 
+# What format /2 leaves unknown (``_structured_unknown_tone``): for a tone's
+# frequency, then its phase, where some drive or readout is at one not known,
+# the capability that needs and the first such (its kind, line and cycle, a
+# loop body's of its first iteration).
+_UnknownTones = list[tuple[str, str, int, int | None]]
+
+
 def _refuse_unknown_tones(
-    lowered: ScheduledKernel, unknown: tuple[str, int, int | None], limits: Controller, bare: bool
+    lowered: ScheduledKernel, unknown: _UnknownTones, limits: Controller, bare: bool
 ) -> None:
     """Raises ``ControllerLimitError`` when a format /2 program plays a tone
     whose frequency or phase it does not know (``null``: known only while
-    the program runs) and its one controller *limits* lacks
-    ``runtime_frame_update``, as format /1 refuses such a drive. *unknown*:
-    the first such drive or readout (its kind, line and cycle, a loop body's
-    of its first iteration), as the native walk found it. *bare*: the
-    controller is the one compile() was given, not a whole system's."""
-    if limits.supports is None or "runtime_frame_update" in limits.supports:
-        return
-    raise _limit_error(lowered, [_unknown_tone_text(unknown, bare)])
+    the program runs) and its one controller *limits* lacks the capability
+    that needs, ``runtime_frequency`` or ``runtime_phase``, as format /1
+    refuses such a drive. *unknown*: what the native walk found unknown.
+    *bare*: the controller is the one compile() was given, not a whole
+    system's."""
+    texts = _unknown_tone_texts(unknown, limits.supports, bare)
+    if texts:
+        raise _limit_error(lowered, texts)
 
 
-def _unknown_tone_text(unknown: tuple[str, int, int | None], bare: bool) -> str:
-    """What ``_refuse_unknown_tones`` says of the drive or readout
-    *unknown*, which lower() says too; of a program too long to tell
-    (``_structured_unknown_tone``), what lower() says of it."""
+def _unknown_tone_texts(
+    unknown: _UnknownTones,
+    supports: Sequence[str] | None,
+    bare: bool,
+    noted: Collection[str] = (),
+) -> list[str]:
+    """What ``_refuse_unknown_tones`` says of *unknown* on a controller that
+    *supports* those capabilities, which lower() says too: for each
+    capability a tone needs and the controller lacks, the first drive or
+    readout that needs it; of a program too long to tell
+    (``_structured_unknown_tone``), that it needs both. A capability some
+    text of *noted* already names is not said again."""
     from ._system import _DESCRIBE
 
-    kind, line, at = unknown
-    if not kind:
+    if supports is None:
+        return []
+    lacking = [
+        capability
+        for capability, *_ in unknown
+        if capability not in supports and not any(f"'{capability}'" in t for t in noted)
+    ]
+    if not lacking:
+        return []
+    named = " and ".join(repr(capability) for capability in lacking)
+    if not unknown[0][1]:
         needs = (
             "controllers[0]: the program computes at run time, and its version=2 walk "
             "holds too many records to tell which tones it knows before it runs, so it needs "
-            "'runtime_frame_update'"
+            "'runtime_frequency' and 'runtime_phase'"
         )
         if bare:
-            return (
-                f"{needs}, which the one Controller compile() was given does not support; give "
-                f"its loops fewer rounds, or {_DESCRIBE}"
+            return [
+                f"{needs}; the one Controller compile() was given does not support {named}; "
+                f"give its loops fewer rounds, or {_DESCRIBE}"
+            ]
+        return [
+            f"{needs}; the controller does not support {named}; give its loops fewer rounds, "
+            "or run it on a controller that supports both"
+        ]
+    texts: list[str] = []
+    for capability, kind, line, at in unknown:
+        if capability not in lacking:
+            continue
+        where = f"the {kind} on line {line}"
+        if at is not None:
+            where += f" at cycle {at}"
+        needs = f"controllers[0]: {where} needs '{capability}'"
+        if bare:
+            texts.append(
+                f"{needs}, which the one Controller compile() was given does not support; write "
+                f"that part of the program without '{capability}', or {_DESCRIBE}"
             )
-        return (
-            f"{needs}, which the controller does not support; give its loops fewer rounds, or "
-            "run it on a controller that supports it"
-        )
-    where = f"the {kind} on line {line}"
-    if at is not None:
-        where += f" at cycle {at}"
-    needs = f"controllers[0]: {where} needs 'runtime_frame_update'"
-    if bare:
-        return (
-            f"{needs}, which the one Controller compile() was given does not support; write "
-            f"that part of the program without 'runtime_frame_update', or {_DESCRIBE}"
-        )
-    return (
-        f"{needs}, which the controller does not support; run that part of the program on "
-        "a controller that supports it, or write it without 'runtime_frame_update'"
-    )
+        else:
+            texts.append(
+                f"{needs}, which the controller does not support; run that part of the program "
+                f"on a controller that supports it, or write it without '{capability}'"
+            )
+    return texts
 
 
-def _structured_unknown_tone(lowered: ScheduledKernel) -> tuple[str, int, int | None] | None:
-    """The drive or readout that format /2 of *lowered* would write first
-    at a tone it does not know (as ``_walk_structured`` finds it), from the
-    walk the export makes and keeps for the module; None where it knows
-    every tone, or where format /2 is not written for the program, whose
-    export refuses it. A walk that holds more records than the check plays
-    (a loop written out round by round) is too long to tell: None where the
-    check plays the program out against that limit, ``("", -1, None)``
-    where it computes at run time, which the check plays out without it."""
+def _structured_unknown_tone(lowered: ScheduledKernel) -> _UnknownTones | None:
+    """What format /2 of *lowered* would leave unknown (as
+    ``_walk_structured`` finds it): for a tone's frequency, then its phase,
+    the capability it needs and the first drive or readout at one not known,
+    from the walk the export makes and keeps for the module; None where it
+    knows every tone, or where format /2 is not written for the program,
+    whose export refuses it. A walk that holds more records than the check
+    plays (a loop written out round by round) is too long to tell: None
+    where the check plays the program out against that limit, both
+    capabilities, each with ``("", -1, None)``, where it computes at run
+    time, which the check plays out without it."""
     if lowered.parameters or (lowered._role is not None and lowered._unbound()):
         return None
     generic = lowered._generic or lowered
@@ -1662,10 +1695,7 @@ def _structured_unknown_tone(lowered: ScheduledKernel) -> tuple[str, int, int | 
             found = module.unknown_tone(lowered.classical != ())
     except (UnsupportedError, NotImplementedError, OverflowError):
         return None
-    if found is None:
-        return None
-    kind, line, at = found
-    return kind, line, at
+    return list(found) or None
 
 
 def _check_at_export(

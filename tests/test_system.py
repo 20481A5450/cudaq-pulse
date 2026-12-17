@@ -988,7 +988,7 @@ def test_a_drive_in_a_measured_if_changes_no_tone():
 
 
 @pytest.mark.parametrize("threshold", [0, 10**7], ids=["kept", "written_out"])
-def test_a_tone_a_parameter_detunes_needs_no_runtime_frame_update_through_a_measured_if(
+def test_a_tone_a_parameter_detunes_needs_no_runtime_frequency_or_phase_through_a_measured_if(
     threshold,
 ):
     # A drive in a measured if plays on its tone and changes nothing about
@@ -1146,9 +1146,9 @@ def test_a_change_whose_cycle_depends_on_the_arm_leaves_its_tone_unknown():
     kept = pulse.compile(
         _changed_in_a_driving_arm(0), control_system=lacking, quantum_system=target, passes=passes
     )
-    with pytest.raises(ControllerLimitError, match="needs 'runtime_frame_update'"):
+    with pytest.raises(ControllerLimitError, match="needs 'runtime_phase'"):
         kept.lower(*qudits, 1e5)
-    with pytest.raises(ControllerLimitError, match="needs 'runtime_frame_update'"):
+    with pytest.raises(ControllerLimitError, match="needs 'runtime_phase'"):
         kept.lower(*qudits, 0.0).generic.bind([1e5])
     # Written out, the change follows the if, in both arms.
     assert last_on_v(10**7, lacking) == pytest.approx(0.076969, abs=1e-6)
@@ -1323,7 +1323,7 @@ def _held_back_in_round_one(a, b, f: float, g: float):
     drive(da, square(20, 0.059), tone=v)
 
 
-def test_a_tone_held_back_in_round_one_is_known_on_a_controller_without_runtime_frame_update():
+def test_a_tone_held_back_in_round_one_is_known_on_a_controller_without_run_time_tones():
     full = _kept_program(_held_back_in_round_one, values=(1e5, -3.7e4))
     lacking = _kept_program(
         _held_back_in_round_one, supports=_NO_TONE_CHANGES, values=(1e5, -3.7e4)
@@ -1702,12 +1702,19 @@ def test_the_unknown_tone_version_2_refuses_is_the_one_the_native_walk_reports()
     program, unknown = _export_structured(lowered, None, emulation, lowered._role)
     (first, _) = _plays(program["events"], [])
     assert first["tones"][0]["phase_rad"] is None
-    assert unknown == ("drive", 0, first["start_cycles"])
+    # For the frequency, then the phase: the capability and the first drive
+    # or readout that needs it.
+    by = {capability: rest for capability, *rest in unknown}
+    assert by["runtime_phase"] == ["drive", 0, first["start_cycles"]]
+    assert ("runtime_frequency" in by) == (first["tones"][0]["frequency_hz"] is None)
+    assert [capability for capability, *_ in unknown] == [
+        c for c in ("runtime_frequency", "runtime_phase") if c in by
+    ]
     assert lowered._concrete().unknown_tone(False) == unknown
     with pytest.raises(
         ControllerLimitError,
         match=rf"the drive on line 0 at cycle {first['start_cycles']} needs "
-        "'runtime_frame_update', which the controller does not support",
+        "'runtime_phase', which the controller does not support",
     ):
         _refuse_unknown_tones(
             lowered, unknown, Controller(drive_lines=[0, 1], supports=_NO_TONE_CHANGES), False
@@ -1733,7 +1740,8 @@ def _repro_nest(a, b, f: float):
 def test_a_nest_held_back_in_its_first_rounds_keeps_every_phase_known():
     # Version=2 blanks no tone the loops move correctly: each drive on tb
     # plays at the phase version=1 gives it, and a controller without
-    # runtime_frame_update is accepted by lower() and the export alike.
+    # runtime_frequency and runtime_phase is accepted by lower() and the
+    # export alike.
     lowered = _kept_program(_repro_nest, values=(1e5,))
     one = [e["phase_rad"] for e in lowered.export_to_controller()["events"] if e["kind"] == "drive"]
     two = _plays(lowered.export_to_controller(version=2)["events"], [])
@@ -1848,7 +1856,7 @@ def test_a_kept_change_held_back_in_round_zero_keeps_its_tone_known_in_version_2
 def test_a_change_held_back_in_round_zero_of_many_rounds_is_known_to_lower_and_export_alike():
     # Past the 4096 rounds a loop is walked out to, version=2 still knows the
     # tone; lower() and the export accept a controller without
-    # runtime_frame_update alike.
+    # runtime_frequency and runtime_phase alike.
     kernel = _round_zero_held_back(5000)
     one = [
         e for e in _kept_program(kernel).export_to_controller()["events"] if e["kind"] == "drive"
@@ -1909,8 +1917,8 @@ def _phase_shift_held_back_then_retuned(hold):
 
 @pytest.mark.parametrize("hold", [8, 88])
 def test_rounds_held_to_one_reach_their_last_round_starts_at_keep_the_tone_known(hold):
-    # lower() and version=2 accept a controller without runtime_frame_update
-    # alike, the last drive at the phase version=1 gives it.
+    # lower() and version=2 accept a controller without runtime_frequency
+    # and runtime_phase alike, the last drive at the phase version=1 gives it.
     kernel = _phase_shift_held_back_then_retuned(hold)
     one = [
         e
@@ -1929,17 +1937,17 @@ def test_rounds_held_to_one_reach_their_last_round_starts_at_keep_the_tone_known
 
 def _tone_unknown_anywhere(lowered):
     """Whether version=2 of *lowered* has a drive or readout at an unknown
-    phase."""
+    frequency or phase."""
     return any(
-        tone["phase_rad"] is None
+        tone["phase_rad"] is None or tone["frequency_hz"] is None
         for e in _plays(lowered.export_to_controller(version=2)["events"], [])
         for tone in e["tones"]
     )
 
 
 def _accepted_iff_known(kernel, values=(1e5,)):
-    """lower() refuses a controller without runtime_frame_update exactly
-    where version=2 for a full one writes a phase null; where it accepts,
+    """lower() refuses a controller without runtime_frequency and
+    runtime_phase exactly where version=2 for a full one writes a tone null; where it accepts,
     version=2 for it knows every phase too, the last drive on each line at
     the phase version=1 gives it. Returns whether it accepted."""
     full = _kept_program(kernel, values=values)
@@ -1949,7 +1957,7 @@ def _accepted_iff_known(kernel, values=(1e5,)):
     from cudaq_pulse.controller import _export_structured
 
     _, unknown = _export_structured(full, None, emulation, full._role)
-    assert full._concrete().unknown_tone(False) == unknown
+    assert full._concrete().unknown_tone(False) == (unknown or [])
     try:
         lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES, values=values)
     except ControllerLimitError:
@@ -1971,7 +1979,8 @@ def _accepted_iff_known(kernel, values=(1e5,)):
 
 
 def _last_drives_as_version_1(kernel):
-    """lower() accepts a controller without runtime_frame_update, and
+    """lower() accepts a controller without runtime_frequency and
+    runtime_phase, and
     version=2 for it gives the drives after the loop the phases version=1
     gives them."""
     assert _accepted_iff_known(kernel)
@@ -2176,19 +2185,20 @@ def _with_outer_rounds(seed, rounds):
 
 def _export_refusal(lowered):
     """What export_to_controller(version=2) of *lowered* says to a
-    controller without runtime_frame_update: None where it knows every
-    tone."""
+    controller without runtime_frequency and runtime_phase: None where it
+    knows every tone."""
     from cudaq_pulse.classical.wire import _export as emulation
-    from cudaq_pulse.controller import _export_structured, _unknown_tone_text
+    from cudaq_pulse.controller import _export_structured, _unknown_tone_texts
 
     _, unknown = _export_structured(lowered, None, emulation, lowered._role)
-    return None if unknown is None else _unknown_tone_text(unknown, False)
+    return None if unknown is None else _unknown_tone_texts(unknown, (), False)
 
 
 def _lowered_as_version_2_knows(kernel):
-    """A controller with runtime_frame_update lowers *kernel*; lower()
-    refuses one without it exactly where version=2 writes a tone null,
-    with what the export says. Returns whether it accepted."""
+    """A controller with runtime_frequency and runtime_phase lowers
+    *kernel*; lower() refuses one without them exactly where version=2
+    writes a tone null, with what the export says. Returns whether it
+    accepted."""
     full = _kept_program(kernel)
     said = _export_refusal(full)
     assert (said is not None) == _tone_unknown_anywhere(full)
@@ -2199,7 +2209,9 @@ def _lowered_as_version_2_knows(kernel):
         return True
     with pytest.raises(ControllerLimitError) as refused:
         _kept_program(kernel, supports=_NO_TONE_CHANGES)
-    assert said in str(refused.value)
+    assert said
+    for text in said:
+        assert text in str(refused.value)
     return False
 
 
@@ -2229,7 +2241,7 @@ def test_lower_refuses_as_the_export_does_a_nest_held_back_by_a_long_drive():
     _lowered_as_version_2_knows(_held_back_by_a_long_drive)
 
 
-def test_a_controller_with_runtime_frame_update_lowers_1e8_rounds_held_back_otherwise():
+def test_a_controller_with_run_time_tones_lowers_1e8_rounds_held_back_otherwise():
     # Seed 1775 at 10**8 rounds is refused by the check on any controller
     # ("plays more than 4194304 events"): its rounds differ from one to the
     # next.
@@ -2280,10 +2292,10 @@ def test_the_export_walks_again_once_and_keeps_what_it_chose():
         lowered.export_to_controller(version=2)
         assert module.rolled_walks() - before == 1
     before = module.rolled_walks()
-    assert module.unknown_tone(False) is None
+    assert module.unknown_tone(False) == []
     assert module.rolled_walks() == before
-    # lower() for a controller without runtime_frame_update chose as the
-    # export does; the export then walks once.
+    # lower() for a controller without runtime_frequency and runtime_phase
+    # chose as the export does; the export then walks once.
     lacking = _kept_program(_split_once, supports=_NO_TONE_CHANGES)
     module = lacking._concrete()
     before = module.rolled_walks()
@@ -2299,12 +2311,12 @@ def test_a_walk_again_past_the_record_limit_leaves_the_first_walk():
     try:
         module.rolled_record_limit(0)
         assert not module.rolled_again(False)
-        assert module.unknown_tone(False) is not None
+        assert module.unknown_tone(False) != []
         assert _tone_unknown_anywhere(lowered)
     finally:
         module.rolled_record_limit(limit)
     assert module.rolled_again(False)
-    assert module.unknown_tone(False) is None
+    assert module.unknown_tone(False) == []
     assert not _tone_unknown_anywhere(lowered)
 
 
@@ -2369,11 +2381,31 @@ def test_lower_refuses_a_program_computed_at_run_time_too_long_to_tell(first_lim
     _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
     first_limit(0)
     full = _kept_program(_changed_in_a_measured_if)
-    assert full._concrete().unknown_tone(False) == ("", -1, None)
+    # Too long to tell, neither a tone's frequency nor its phase is known.
+    assert full._concrete().unknown_tone(False) == [
+        ("runtime_frequency", "", -1, None),
+        ("runtime_phase", "", -1, None),
+    ]
     # The check plays such a program out without its length limit: too long
-    # for the walk to tell its tones, it needs runtime_frame_update.
-    with pytest.raises(ControllerLimitError, match="too many records to tell which tones"):
+    # for the walk to tell its tones, it needs both.
+    with pytest.raises(ControllerLimitError) as refused:
         _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
+    assert (
+        "too many records to tell which tones it knows before it runs, so it needs "
+        "'runtime_frequency' and 'runtime_phase'; the controller does not support "
+        "'runtime_frequency' and 'runtime_phase'"
+    ) in str(refused.value)
+    # A controller that lacks one of them is told so.
+    for lacking, other in (
+        ("runtime_frequency", "runtime_phase"),
+        ("runtime_phase", "runtime_frequency"),
+    ):
+        with pytest.raises(ControllerLimitError) as refused:
+            _kept_program(_changed_in_a_measured_if, supports=[*_NO_TONE_CHANGES, other])
+        assert (
+            f"so it needs 'runtime_frequency' and 'runtime_phase'; the controller does not "
+            f"support '{lacking}'; give its loops fewer rounds"
+        ) in str(refused.value)
 
 
 def test_lower_leaves_a_program_too_long_to_tell_to_the_check(first_limit):
@@ -2395,7 +2427,7 @@ def test_a_walk_too_long_to_tell_is_so_whichever_walk_comes_first(first_limit, e
             module.unknown_tone(False)
         lowered.export_to_controller(version=2)
     first_limit(10**9)
-    assert module.unknown_tone(False) is None
+    assert module.unknown_tone(False) == []
 
 
 def _pinned_before_the_if(a, b, f: float):
@@ -2539,13 +2571,13 @@ def turned_on_a_one(q, theta: float):
         drive(d, square(20, 0.1))
 
 
-def test_a_tone_change_in_a_measured_if_still_needs_runtime_frame_update():
+def test_a_tone_change_in_a_measured_if_still_needs_runtime_phase():
     # After k rounds the phase is theta times the number of 1s read: known
     # only while the QPU runs.
     qpu = _qpu(
         pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=_NO_TONE_CHANGES)
     )
-    with pytest.raises(ControllerLimitError, match="at cycle 20 needs 'runtime_frame_update'"):
+    with pytest.raises(ControllerLimitError, match="at cycle 20 needs 'runtime_phase'"):
         pulse.compile(turned_on_a_one, quantum_system=qpu).lower(qpu.qudits[0], 0.5)
 
 

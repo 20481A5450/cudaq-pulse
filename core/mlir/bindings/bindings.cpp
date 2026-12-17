@@ -8601,10 +8601,13 @@ public:
   // version: it drops them.
   struct RolledWalk {
     using Unknown = std::tuple<const char *, int64_t, std::optional<int64_t>>;
+    // The first drive or readout at a tone whose frequency ([0]) or phase
+    // ([1]) the walk does not know.
+    using Firsts = std::array<std::optional<Unknown>, 2>;
     uint64_t version = UINT64_MAX;
     bool runTime = false;
     llvm::DenseSet<ControllerWalk::LoopTone> promoted;
-    std::optional<Unknown> unknown;
+    Firsts unknown;
     // Whether the first walk held more records than firstLimit_, at the
     // firstLimit_ it was walked with: too long to tell (unknown_tone()).
     bool tooLong = false;
@@ -8651,17 +8654,22 @@ public:
 
   /// The drives and readouts `walk` leaves at a tone whose frequency or
   /// phase it does not know (a loop's body once), as format /2 writes them
-  /// null; with `first`, the first of them in the order of the events.
+  /// null; with `first`, the first of them in the order of the events whose
+  /// frequency ([0]) and whose phase ([1]) is unknown.
   static llvm::SmallPtrSet<mlir::Operation *, 8>
   unknownPulses(const ControllerWalk &walk,
-                std::optional<RolledWalk::Unknown> *first = nullptr) {
+                RolledWalk::Firsts *first = nullptr) {
     llvm::SmallPtrSet<mlir::Operation *, 8> ops;
     for (const ControllerRecord &r : walk.result)
       if (r.played() && (std::isnan(r.frequency) || std::isnan(r.phase)) &&
           (isKind(r.kind, "drive") || isKind(r.kind, "readout"))) [[unlikely]] {
         ops.insert(r.op);
-        if (first && !*first)
-          first->emplace(r.kind, r.line, r.start);
+        if (!first)
+          continue;
+        if (!(*first)[0] && std::isnan(r.frequency))
+          (*first)[0].emplace(r.kind, r.line, r.start);
+        if (!(*first)[1] && std::isnan(r.phase))
+          (*first)[1].emplace(r.kind, r.line, r.start);
       }
     return ops;
   }
@@ -8717,7 +8725,7 @@ public:
       walked->passedLimit = true;
     }
     bool tooLong = walked->passedLimit;
-    std::optional<RolledWalk::Unknown> first;
+    RolledWalk::Firsts first;
     auto unknown = unknownPulses(*walked, &first);
     if (!walked->readLoose.empty() && !unknown.empty()) [[unlikely]] {
       std::unique_ptr<ControllerWalk> second =
@@ -8735,7 +8743,7 @@ public:
                        slots ? &slotsAgain : nullptr);
         if (second->result.size() > second->recordLimit)
           throw ControllerWalk::TooLong{};
-        std::optional<RolledWalk::Unknown> firstAgain;
+        RolledWalk::Firsts firstAgain;
         auto unknownAgain = unknownPulses(*second, &firstAgain);
         if (unknownAgain.size() < unknown.size() &&
             llvm::all_of(unknownAgain, [&](mlir::Operation *op) {
@@ -8792,18 +8800,24 @@ public:
     return kept.tooLong;
   }
 
-  /// The first drive or readout the rolled walk of controller_program(),
-  /// with `segments`, leaves at a tone whose frequency or phase it does not
-  /// know, which format /2 writes null: (kind, line, start, None where not
-  /// known), or None. Kept from that walk where the module is as it was. A
+  /// What the rolled walk of controller_program(), with `segments`, leaves
+  /// unknown, which format /2 writes null: for the frequency, then the
+  /// phase, of a tone, where some drive or readout is at one not known, the
+  /// capability that it needs and the first such drive or readout,
+  /// (capability, kind, line, start, None where not known); empty where it
+  /// knows every tone. Kept from that walk where the module is as it was. A
   /// first walk that holds more records than the check plays at most
   /// (rolled_first_limit(), at first ControllerEventWalk::kMaxEvents) is too
   /// long to tell, whichever walk was made first: OverflowError, or, for a
   /// program that computes at run time (whose check plays it out without
-  /// that limit), ("", -1, None), which lower() refuses.
-  std::optional<std::tuple<std::string, int64_t, std::optional<int64_t>>>
+  /// that limit), both capabilities, each with ("", -1, None), as neither is
+  /// known, which lower() refuses.
+  std::vector<
+      std::tuple<std::string, std::string, int64_t, std::optional<int64_t>>>
   unknown_tone(bool segments) {
-    std::optional<RolledWalk::Unknown> first;
+    static constexpr const char *capabilities[2] = {"runtime_frequency",
+                                                    "runtime_phase"};
+    RolledWalk::Firsts first;
     bool tooLong = false, runTime = false;
     {
       nb::gil_scoped_release release;
@@ -8813,18 +8827,24 @@ public:
       if (!tooLong)
         first = keptWalk(false, segments).unknown;
     }
+    std::vector<
+        std::tuple<std::string, std::string, int64_t, std::optional<int64_t>>>
+        out;
     if (tooLong) {
-      if (runTime)
-        return std::make_tuple(std::string(), int64_t(-1),
-                               std::optional<int64_t>());
-      throw std::overflow_error("the rolled walk holds more than " +
-                                std::to_string(firstLimit_.load()) +
-                                " records");
+      if (!runTime)
+        throw std::overflow_error("the rolled walk holds more than " +
+                                  std::to_string(firstLimit_.load()) +
+                                  " records");
+      for (const char *capability : capabilities)
+        out.emplace_back(capability, std::string(), int64_t(-1),
+                         std::optional<int64_t>());
+      return out;
     }
-    if (!first)
-      return std::nullopt;
-    return std::make_tuple(std::string(std::get<0>(*first)),
-                           std::get<1>(*first), std::get<2>(*first));
+    for (size_t i = 0; i < 2; ++i)
+      if (first[i])
+        out.emplace_back(capabilities[i], std::string(std::get<0>(*first[i])),
+                         std::get<1>(*first[i]), std::get<2>(*first[i]));
+    return out;
   }
 
   /// Whether the rolled walk of controller_program(), with `segments`, walked
@@ -9000,12 +9020,21 @@ public:
     nb::dict frames;
     if (!finals.empty())
       frames["frame_state"] = program.frameState(finals);
-    // Format /2: the first event that plays a tone not known before the
-    // program runs, which a controller without runtime_frame_update refuses.
-    if (program.firstUnknown) [[unlikely]] {
-      const auto &[kind, line, start] = *program.firstUnknown;
-      frames["first_unknown_tone"] = nb::make_tuple(
-          nb::str(kind), line, start ? nb::cast(*start) : nb::none());
+    // Format /2: the first event that plays a tone whose frequency, and the
+    // first whose phase, is not known before the program runs, with the
+    // capability it needs, which a controller without that one refuses.
+    if (program.firstUnknown[0] || program.firstUnknown[1]) [[unlikely]] {
+      static constexpr const char *capabilities[2] = {"runtime_frequency",
+                                                      "runtime_phase"};
+      nb::list unknown;
+      for (size_t i = 0; i < 2; ++i)
+        if (const auto &found = program.firstUnknown[i]) {
+          const auto &[kind, line, start] = *found;
+          unknown.append(nb::make_tuple(nb::str(capabilities[i]),
+                                        nb::str(kind), line,
+                                        start ? nb::cast(*start) : nb::none()));
+        }
+      frames["first_unknown_tone"] = unknown;
     }
     if (!walk.toneIds.empty()) {
       auto number = [](double x) -> nb::object {
@@ -17069,9 +17098,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "Whether controller_program() rolled, with `segments`, walked "
            "again and kept that walk; kept from that walk")
       .def("unknown_tone", &PulseModule::unknown_tone, nb::arg("segments"),
-           "The first drive or readout controller_program() rolled, with "
-           "`segments`, leaves at a tone whose frequency or phase it does "
-           "not know (kind, line, start), or None; kept from that walk")
+           "For the frequency, then the phase, of a tone that "
+           "controller_program() rolled, with `segments`, leaves unknown at "
+           "some drive or readout: the capability it needs and the first "
+           "such (capability, kind, line, start); kept from that walk")
       .def("rolled_promoted", &PulseModule::rolled_promoted,
            nb::arg("segments"),
            "The (loop, tone) pairs controller_program() rolled, with "

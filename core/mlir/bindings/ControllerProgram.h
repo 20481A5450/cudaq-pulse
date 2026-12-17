@@ -3897,14 +3897,14 @@ public:
   }
 
   /// In format /2: the first drive or readout written, in the order of the
-  /// events (a loop's body in place), on a tone whose frequency or phase is
-  /// not known: its kind, line and start.
+  /// events (a loop's body in place), on a tone whose frequency ([0]) or
+  /// phase ([1]) is not known: its kind, line and start.
   struct Unknown {
     const char *kind;
     int64_t line;
     std::optional<int64_t> start;
   };
-  std::optional<Unknown> firstUnknown;
+  std::array<std::optional<Unknown>, 2> firstUnknown;
 
 private:
   using Expression = ControllerWalk::Expression;
@@ -4416,10 +4416,14 @@ private:
       if (!compact)
         put(event, key.amplitude, shape->second);
       frame(r, event);
-      if (compact && !firstUnknown &&
+      if (compact && (!firstUnknown[0] || !firstUnknown[1]) &&
           (std::isnan(r.frequency) || std::isnan(r.phase)) &&
-          (isKind(r.kind, "drive") || isKind(r.kind, "readout"))) [[unlikely]]
-        firstUnknown = Unknown{r.kind, r.line, r.start};
+          (isKind(r.kind, "drive") || isKind(r.kind, "readout"))) [[unlikely]] {
+        if (!firstUnknown[0] && std::isnan(r.frequency))
+          firstUnknown[0] = Unknown{r.kind, r.line, r.start};
+        if (!firstUnknown[1] && std::isnan(r.phase))
+          firstUnknown[1] = Unknown{r.kind, r.line, r.start};
+      }
       if (r.kind[0] == 'p') [[unlikely]]
         put(event, nb::str("acquisitions").ptr(), acquisitions(r.op));
     } else if (r.kind[0] == 'f') {

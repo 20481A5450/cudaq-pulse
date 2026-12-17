@@ -2087,7 +2087,8 @@ class ControlSystem:
         # programs' exports: the _shared_lines module, or with a broadcast
         # line _broadcast_lines; set only then. Not a field.
         _shares = False
-        # Whether its one controller lacks runtime_frame_update, so a check
+        # Whether its one controller lacks runtime_frequency or
+        # runtime_phase, so a check
         # reads the version=2 export's tones (_unknown_in_export); set only
         # then. Not a field.
         _fixed_tones = False
@@ -2264,7 +2265,7 @@ class ControlSystem:
         links: dict[int | str, Link] = {name: link for name, link in self.links.items()}
         one = controllers[0] if single else None
         if one is not None and one.supports is not None:
-            if "runtime_frame_update" not in one.supports:
+            if any(capability not in one.supports for _, capability in _RUNTIME_TONE):
                 object.__setattr__(self, "_fixed_tones", True)
         # Programs are checked against the system as one controller (or,
         # without controllers, against its lanes only) when that controller
@@ -3294,25 +3295,31 @@ class ControlSystem:
         lacked: set[str],
         found: list[str],
     ) -> None:
-        """A program the one controller plays without
-        ``runtime_frame_update`` needs it all the same where format /2
-        writes a tone it does not know: a loop that holds back the phase
-        changes of a tone otherwise from round to round, of more rounds
-        than the export walks out, leaves it so. Noted in *found* as the
-        export refuses it, from the walk the export makes and keeps."""
-        from .controller import _structured_unknown_tone, _unknown_tone_text
+        """A program the one controller plays without ``runtime_frequency``
+        or ``runtime_phase`` needs it all the same where format /2 writes a
+        tone whose frequency or phase it does not know: a loop that holds
+        back the phase changes of a tone otherwise from round to round, of
+        more rounds than the export walks out, leaves it so. Noted in
+        *found* as the export refuses it, from the walk the export makes and
+        keeps; a capability the check already notes is not noted again."""
+        from .controller import _structured_unknown_tone, _unknown_tone_texts
 
-        if any("'runtime_frame_update'" in text for text in lacked):
+        supports = self.controllers[0].supports or ()
+        if all(
+            capability in supports or any(f"'{capability}'" in text for text in lacked)
+            for _, capability in _RUNTIME_TONE
+        ):
             return
         if not any(event["kind"] in _PLAYED for event in events):
             return
         unknown = _structured_unknown_tone(lowered)
         if unknown is None:
             return
-        text = _unknown_tone_text(unknown, getattr(self._machine, "_bare", False))
-        if text not in lacked:
-            lacked.add(text)
-            found.append(text)
+        bare = getattr(self._machine, "_bare", False)
+        for text in _unknown_tone_texts(unknown, supports, bare, lacked):
+            if text not in lacked:
+                lacked.add(text)
+                found.append(text)
 
     def _parts(
         self, events: Sequence[Mapping[str, Any]], owners: Sequence[int | None]
