@@ -61,6 +61,8 @@ _DIFFERED = {
     "tail_inner_branch_measurement": ("alap", {"readout_latency": 30}),
     "tail_carried_measurement": ("alap", {"readout_latency": 30}),
     "tail_in_inner_loop": ("alap", {"readout_latency": 30}),
+    "inner_branch_drives": ("alap", {"readout_latency": 30}),
+    "inner_branch_nested": ("alap", {"readout_latency": 30}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 

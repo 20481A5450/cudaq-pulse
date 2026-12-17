@@ -7629,28 +7629,31 @@ private:
   /// simulated): the yield tails (noteYieldTails) its branches would have
   /// in the last one, as walking it notes them (`ends`). Each moves with
   /// the carried value it goes on to (carriedGroup), or else with the
-  /// measurements its branch's condition reads (conditionGroup). False,
-  /// so the iterations are walked, where a tail is in neither, is past
-  /// 2**63, or is of a branch in a loop in the body.
+  /// measurements its branch's condition reads (conditionGroup); a branch
+  /// in a loop in the body, only with the carried value (each of its ops
+  /// moved with its group in every iteration of that loop: groupsSteady).
+  /// False, so the iterations are walked, where a tail is in neither, or
+  /// is past 2**63. Each tail's ready time becomes its end, as walking
+  /// leaves it for a loop around.
   [[gnu::cold, gnu::noinline]] bool
   tailsMoved(mlir::scf::ForOp loop, const LoopGroups &groups,
              llvm::ArrayRef<int64_t> distances,
              llvm::SmallVectorImpl<int64_t> &ends) {
     if (mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
       return true;
+    llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> moved;
     auto walked = loop.getBody()->walk([&](mlir::scf::IfOp branch) {
       const BranchFacts &facts = factsOf(branch);
       if (!facts.yieldsAfterCondition || facts.tails.empty())
         return mlir::WalkResult::advance();
-      if (branch->getParentOfType<mlir::scf::ForOp>() != loop)
-        return mlir::WalkResult::interrupt();
+      bool inner = branch->getParentOfType<mlir::scf::ForOp>() != loop;
       for (unsigned index : facts.tails) {
         mlir::Value value = branch->getResult(index);
         auto ready = readyAt.find(value);
         if (ready == readyAt.end())
           return mlir::WalkResult::interrupt();
         std::optional<unsigned> group = carriedGroup(loop, value, groups);
-        if (!group)
+        if (!group && !inner)
           group = conditionGroup(loop, facts, groups);
         if (!group)
           return mlir::WalkResult::interrupt();
@@ -7665,10 +7668,15 @@ private:
         if (__builtin_add_overflow(ready->second, distances[*group], &end))
           return mlir::WalkResult::interrupt();
         ends.push_back(end);
+        moved.emplace_back(value, end);
       }
       return mlir::WalkResult::advance();
     });
-    return !walked.wasInterrupted();
+    if (walked.wasInterrupted())
+      return false;
+    for (auto [value, end] : moved)
+      readyAt[value] = end;
+    return true;
   }
 
   /// The group (of `groups`, forward) of the measurements a branch's
@@ -7700,9 +7708,10 @@ private:
 
   /// The group (of `groups`, forward) of the carried values of `loop` that
   /// `value`, a line or tone in its body, goes on to: through the ops that
-  /// take it and give it on, and the branches that yield it, each of its
-  /// uses (one in each arm of a branch after it). None where it goes on to
-  /// none, or to carried values of several groups.
+  /// take it and give it on, and the branches and loops in the body that
+  /// yield it (a loop: as its result), each of its uses (one in each arm of
+  /// a branch after it). None where it goes on to none, or to carried
+  /// values of several groups.
   [[gnu::cold, gnu::noinline]] static std::optional<unsigned>
   carriedGroup(mlir::scf::ForOp loop, mlir::Value value,
                const LoopGroups &groups) {
@@ -7724,10 +7733,11 @@ private:
           placed = !found || *found == group;
           found = group;
         } else if (auto yield = mlir::dyn_cast<mlir::scf::YieldOp>(user)) {
-          auto branch = mlir::dyn_cast<mlir::scf::IfOp>(yield->getParentOp());
-          placed = branch != nullptr;
+          mlir::Operation *parent = yield->getParentOp();
+          placed = mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp>(parent) &&
+                   loop->isProperAncestor(parent);
           if (placed)
-            pending.push_back(branch->getResult(use.getOperandNumber()));
+            pending.push_back(parent->getResult(use.getOperandNumber()));
         } else {
           // The n-th operand of a type an op takes goes on as its n-th
           // result of that type (a drive's line and tone, a sync's lines in
