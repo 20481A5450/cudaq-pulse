@@ -888,15 +888,209 @@ def test_a_controller_lacking_only_one_capability_rejects_what_needs_it(capabili
         pulse.compile(kernel, quantum_system=qpu).lower(*qudits)
 
 
-def test_a_tone_an_outcome_chooses_needs_both_run_time_tone_capabilities():
-    # Two arms that leave a tone apart leave its frequency and phase unknown
-    # in the program's events, so a phase an outcome chooses needs both.
-    for kernel in (turns_by_an_outcome, retunes_by_an_outcome):
-        for lacking in (pulse.Capability.RUNTIME_FREQUENCY, pulse.Capability.RUNTIME_PHASE):
-            others = [c for c in pulse.Capability if c != lacking]
-            qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=others))
+@pulse.kernel
+def turns_in_an_arm(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_phase(d.tone, 0.5)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def retunes_in_an_arm(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_frequency(d.tone, 1.0e6)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def retunes_in_an_arm_then_sets_the_frequency(q, f: float):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_frequency(d.tone, 1.0e6)
+    set_frequency(d.tone, f)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def retunes_in_an_arm_then_sets_both(q, f: float):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_frequency(d.tone, 1.0e6)
+    set_frequency(d.tone, f)
+    set_phase(d.tone, 0.25)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def turns_and_retunes_in_an_arm(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    if m:
+        shift_phase(d.tone, 0.5)
+        shift_frequency(d.tone, 1.0e6)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def turns_in_nested_arms(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    sync(r, d)
+    drive(d, square(20, 0.1))
+    sync(d, r)
+    n = readout(r, square(100, 0.05))
+    if m:
+        if n:
+            shift_phase(d.tone, 0.5)
+        else:
+            shift_phase(d.tone, 0.25)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel
+def retunes_in_nested_arms(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(100, 0.05))
+    sync(r, d)
+    drive(d, square(20, 0.1))
+    sync(d, r)
+    n = readout(r, square(100, 0.05))
+    if m:
+        if n:
+            shift_frequency(d.tone, 1.0e6)
+    drive(d, square(20, 0.1))
+
+
+@pulse.kernel(unroll_threshold=0)
+def turns_in_an_arm_in_a_loop(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for _ in range(4):
+        m = readout(r, square(100, 0.05))
+        sync(r, d)
+        if m:
+            shift_phase(d.tone, 0.5)
+        drive(d, square(20, 0.1))
+        sync(d, r)
+
+
+@pulse.kernel(unroll_threshold=0)
+def retunes_in_an_arm_in_a_loop(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for _ in range(4):
+        m = readout(r, square(100, 0.05))
+        sync(r, d)
+        if m:
+            shift_frequency(d.tone, 1.0e3)
+        drive(d, square(20, 0.1))
+        sync(d, r)
+
+
+_RUNTIME_FREQUENCY, _RUNTIME_PHASE = (
+    pulse.Capability.RUNTIME_FREQUENCY,
+    pulse.Capability.RUNTIME_PHASE,
+)
+# Each program whose tone an outcome chooses, its values after the qudit, and
+# what it needs of the two run-time tone capabilities. Arms that leave only
+# the phase apart need RUNTIME_PHASE. Arms that leave a frequency apart need
+# both at a later drive: the tone's phase turns at that frequency from the
+# branch on, so it is unknown too, and stays unknown when the frequency is
+# set again; setting the phase as well makes the tone known.
+_OUTCOME_TONES = {
+    "phase in an arm": (turns_in_an_arm, (), {_RUNTIME_PHASE}),
+    "phase an outcome computes": (turns_by_an_outcome, (), {_RUNTIME_PHASE}),
+    "frequency in an arm": (retunes_in_an_arm, (), {_RUNTIME_FREQUENCY, _RUNTIME_PHASE}),
+    "frequency an outcome computes": (
+        retunes_by_an_outcome,
+        (),
+        {_RUNTIME_FREQUENCY, _RUNTIME_PHASE},
+    ),
+    "frequency in an arm, then set": (
+        retunes_in_an_arm_then_sets_the_frequency,
+        (5.0e9,),
+        {_RUNTIME_PHASE},
+    ),
+    "frequency in an arm, then frequency and phase set": (
+        retunes_in_an_arm_then_sets_both,
+        (5.0e9,),
+        set(),
+    ),
+    "phase and frequency in an arm": (
+        turns_and_retunes_in_an_arm,
+        (),
+        {_RUNTIME_FREQUENCY, _RUNTIME_PHASE},
+    ),
+    "phase in nested arms": (turns_in_nested_arms, (), {_RUNTIME_PHASE}),
+    "frequency in nested arms": (
+        retunes_in_nested_arms,
+        (),
+        {_RUNTIME_FREQUENCY, _RUNTIME_PHASE},
+    ),
+    "phase in an arm in a kept loop": (turns_in_an_arm_in_a_loop, (), {_RUNTIME_PHASE}),
+    "frequency in an arm in a kept loop": (
+        retunes_in_an_arm_in_a_loop,
+        (),
+        {_RUNTIME_FREQUENCY, _RUNTIME_PHASE},
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_OUTCOME_TONES))
+def test_a_tone_an_outcome_chooses_needs_the_run_time_tone_capabilities_it_changes(name):
+    kernel, values, needed = _OUTCOME_TONES[name]
+    for lacking in (_RUNTIME_FREQUENCY, _RUNTIME_PHASE):
+        others = [c for c in pulse.Capability if c != lacking]
+        qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=others))
+        compiled = pulse.compile(kernel, quantum_system=qpu)
+        if lacking in needed:
             with pytest.raises(ControllerLimitError, match=f"needs '{lacking}'"):
-                pulse.compile(kernel, quantum_system=qpu).lower(qpu.qudits[0])
+                compiled.lower(qpu.qudits[0], *values)
+        else:
+            compiled.lower(qpu.qudits[0], *values)
+
+
+@pytest.mark.parametrize("name", list(_OUTCOME_TONES))
+def test_the_check_walk_and_the_export_walk_agree_on_an_outcome_chosen_tone(name):
+    """The walk the check lists violations from and the walk of the export
+    leave the same of a drive's tone unknown, and the last drive's unknowns
+    are what the program needs."""
+    from cudaq_pulse.controller import _AMPLITUDES, _PARAMETERS
+
+    kernel, values, needed = _OUTCOME_TONES[name]
+    qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1]))
+    lowered = pulse.compile(kernel, quantum_system=qpu).lower(qpu.qudits[0], *values)
+    module = lowered._concrete()
+    _, checked = module.controller_events(_PARAMETERS, _AMPLITUDES, [], None)
+    _, exported, _ = module.controller_program(
+        _PARAMETERS, _AMPLITUDES, lowered.classical != (), slots=[], exportable=False
+    )
+
+    def unknowns(events):
+        return [
+            (e["frequency_hz"] is None, e["phase_rad"] is None)
+            for e in events
+            if e["kind"] == "drive"
+        ]
+
+    assert unknowns(checked) == unknowns(exported)
+    frequency, phase = unknowns(checked)[-1]
+    assert {
+        c for c, unknown in ((_RUNTIME_FREQUENCY, frequency), (_RUNTIME_PHASE, phase)) if unknown
+    } == needed
 
 
 def test_the_old_run_time_tone_capability_is_refused_naming_its_two_replacements():

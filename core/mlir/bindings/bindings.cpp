@@ -3976,9 +3976,10 @@ struct ControllerEventWalk : ControllerExpressions {
     return left;
   }
 
-  /// After both arms of an scf.if: a frame both leave alike stays, and one
-  /// they leave apart is unknown from here on, a frame an arm has none of
-  /// being its initial frame; a line has reached the later of the two
+  /// After both arms of an scf.if: a tone both leave alike stays, and of
+  /// one they leave apart, what they leave apart is unknown from here on (a
+  /// phase alone, or the frequencies and the phase), a tone an arm has none
+  /// of being its initial one; a line has reached the later of the two
   /// times, or none if either arm leaves it none. Only what either arm
   /// changed can differ: `then` is what the then arm left of its changes,
   /// and the else arm's changes are noted from the marks on.
@@ -4005,10 +4006,25 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours))
-        ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
-      else
+      if (!sameTone(other, ours)) {
+        // Arms that leave its frequencies alike leave only its phase
+        // unknown. Arms that leave its frequency apart leave the phase
+        // unknown too, as it turns at that frequency from there on; the
+        // frequency its phase is counted from stays, so that a later
+        // frequency and phase set make the tone known again.
+        if (same(other.frequencyHz, ours.frequencyHz) &&
+            same(other.frameFrequencyHz, ours.frameFrequencyHz))
+          ours = {ours.frequencyHz, ours.frameFrequencyHz,
+                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
+        else
+          ours = {kUnknown,
+                  same(other.frameFrequencyHz, ours.frameFrequencyHz)
+                      ? ours.frameFrequencyHz
+                      : kUnknown,
+                  pulse::Turns::unknown(), ours.cycles};
+      } else {
         ours.cycles = std::max(ours.cycles, other.cycles);
+      }
       if (!has)
         return setFrame(theirs.root, ours);
       if (ifDepth > 0)
