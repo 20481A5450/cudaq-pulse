@@ -13,6 +13,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Ask for a rotation: `area=` on the waveform constructors.**
+  `gaussian`, `square`, `drag`, `cosine`, `tanh_ramp`, `gaussian_square`,
+  `custom` and `custom_samples` take `area=`, a rotation in radians on the
+  transition of `tone=` (`d.tone`, `d.tones[(1, 2)]`), and solve the numbers
+  not given from the qudit's Rabi rate: with a duration, the amplitude; with
+  an amplitude, the shortest whole-cycle length under it, the amplitude then
+  trimmed; with neither, the shortest pulse whose spectrum stays within 1% of
+  its area from the qudit's anharmonicity out, within the controller's
+  `max_amplitude`. `gaussian(40 * pulse.ns, area=math.pi, tone=d.tone)` on
+  `transmon_surface17` qudit 0 is its shipped X. The waveform holds the
+  solved numbers, so prints, exports (unchanged formats), arithmetic and
+  measured `if`s see an ordinary waveform; a float argument as the area at a
+  fixed length is a runtime value, and a sweep compiles once. A waveform
+  driven on another qudit's line is refused, and `qudit=` picks the qudit on
+  a broadcast line whose qudits' rates differ. `Drive.rabi_rate_rad_per_ns`
+  gives the rate a drive's amplitude makes, which the solver integrates
+  along the envelope, and `DragPulse(area_rad=...)` tunes a calibration to
+  its own rotation, a per-gate residual on top of the qudit's rate, which
+  system files write when it is set. See "Ask for a rotation" in the
+  operations guide.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned

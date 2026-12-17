@@ -194,13 +194,17 @@ _WAVEFORM_CONSTRUCTORS = _WAVEFORMS - {"custom"}
 
 
 def arity_error(
-    fname: str, value_count: int, params: tuple[str, ...], count: int
-) -> CompilationError:
-    """The error for op *fname*, which takes *value_count* values and the
-    attributes *params*, given *count* positional arguments."""
+    fname: str, value_count: int, params: tuple[str, ...], call_args: list[Any], em: Any
+) -> tuple[Any, ...]:
+    """Raise the error for op *fname*, which takes *value_count* values and
+    the attributes *params*, given *call_args*; or, for a waveform asked for
+    by its area (``_area.keyword_only``), emit it and return its results."""
+    count = len(call_args)
+    if count and call_args[0].__class__.__name__ == "AreaCall":
+        return (call_args[0].emit(em),)
     if fname in _WAVEFORM_CONSTRUCTORS:
-        return waveform_arity_error(fname, params, count)
-    return CompilationError(
+        raise waveform_arity_error(fname, params, count)
+    raise CompilationError(
         f"{fname}: expected {value_count + len(params)} args, got {count}",
         code="wrong_argument",
     )

@@ -1331,6 +1331,7 @@ class _Lines:
         "unwatched",
         "entering",
         "sites",
+        "area",
     )
 
     if TYPE_CHECKING:
@@ -1354,6 +1355,9 @@ class _Lines:
         # Whether any channel was handed out more than once.
         self.shared = False
         self.entering = None
+        # By waveform id, the qudits of each waveform made with area=
+        # (kernel/_area.py); None until the first.
+        self.area: Any = None
         # Line acquisitions, in order: those a rolled loop body makes are
         # hoisted before the loop.
         self.log: list[tuple[str, IRValue]] = []
@@ -4380,7 +4384,8 @@ class PulseIREmitter:
                             raise no_broadcast_line(len(call_args))
                         from ._emit_errors import arity_error
 
-                        raise arity_error(fname, value_count, attr_names, len(call_args))
+                        # A waveform asked for by its area (kernel/_area.py) comes here.
+                        return arity_error(fname, value_count, attr_names, call_args, self)
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4403,6 +4408,10 @@ class PulseIREmitter:
                     from ._line_calibration import play_calibrated
 
                     return play_calibrated(self, fname, call_args)
+                if self._lines.area is not None:
+                    from ._area import check_drive
+
+                    check_drive(self, fname, a, b)
                 ca = a.chan
                 cc = c.chan
                 if (ca is not None and ca.value is not a) or (cc is not None and cc.value is not c):
@@ -4464,6 +4473,10 @@ class PulseIREmitter:
                     self._durations.pop(results[0].vid, None)
                 else:
                     self._durations[results[0].vid] = duration
+                if self._lines.area is not None:
+                    from ._area import carried
+
+                    carried(self, operands, results[0])
         else:
             try:
                 results = self.b.emit(op_name, operands, out_types, attrs)
@@ -4823,10 +4836,10 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 from .._named_lines import LineKeywordError
 
                 raise LineKeywordError(fn.__name__, list(bound.args), keywords["line"])
-            raise CompilationError(
-                f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
-                code="wrong_argument",
-            )
+            # A waveform constructor's area=, tone= and qudit= (kernel/_area.py).
+            from ._area import keyword_only
+
+            return keyword_only(fn, bound)
         return list(bound.args) if tone is None else [*bound.args, tone]
     return list(bound.args)
 

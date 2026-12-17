@@ -239,6 +239,34 @@ class Drive(_Component):
     def __init__(self, *, amplitude_scale_rad_per_ns: float | None = None) -> None:
         object.__setattr__(self, "_values", (amplitude_scale_rad_per_ns,))
 
+    def rabi_rate_rad_per_ns(
+        self, amplitude: float, qudit: PhysicalQudit, transition: tuple[int, int] = (0, 1)
+    ) -> float:
+        """The Rabi rate in rad/ns a drive of *amplitude* gives on
+        *transition* of *qudit*, the qudit this drive is of: the response a
+        waveform's ``area=`` is solved through, the rotation of a pulse
+        being this rate integrated over its envelope.
+
+        A ``Drive`` and a ``MicrowaveDrive`` respond linearly: *amplitude*
+        times ``amplitude_scale_rad_per_ns`` (without it, the scale that
+        makes the qudit's published ``X`` a pi rotation, else 1.0), times
+        sqrt(upper) on a ladder transition ``(upper - 1, upper)``. A
+        subclass whose response is not linear overrides this; one that does
+        not states no response, and ``area=`` refuses it.
+
+        Example::
+
+            q = pulse.quantum_system("transmon_surface17").physical_qudits[0]
+            q.drive.rabi_rate_rad_per_ns(0.1, q)            # 0.1 rad/ns
+            q.drive.rabi_rate_rad_per_ns(0.1, q, (1, 2))    # 0.1 * sqrt(2)
+        """
+        if type(self) not in _SCALED_DRIVES:
+            raise UnsupportedError(
+                f"a {type(self).__name__} states no Rabi response; give it a "
+                "rabi_rate_rad_per_ns(amplitude, qudit, transition) of its own"
+            )
+        return float(amplitude) * _rabi_rate(qudit, _transition(transition))
+
     if TYPE_CHECKING:
 
         @property
@@ -385,10 +413,18 @@ class DragPulse(_Component):
     when the phase is not 0. An ``amplitude`` of ``None`` is one not
     published: ``get_calibration`` gives the pulse the amplitude that makes
     its rotation, at the qudit's drive scale.
+
+    ``area_rad`` is the rotation in radians the pulse is tuned to make, in
+    place of its gate's (pi for ``X``, pi / 2 for ``X90``): the gate's own
+    small correction on top of the qudit's Rabi rate, which
+    ``get_calibration`` turns into the amplitude, as
+    ``x.replace(area_rad=math.pi * 1.004)``. ``X90``, ``Y`` and ``Y90``
+    derived from such an ``X`` follow it. A pulse gives an ``amplitude`` or
+    an ``area_rad``, not both.
     """
 
     __slots__ = ()
-    _fields = ("duration_ns", "sigma_ns", "amplitude", "beta_ns", "phase_rad")
+    _fields = ("duration_ns", "sigma_ns", "amplitude", "beta_ns", "phase_rad", "area_rad")
 
     def __init__(
         self,
@@ -398,8 +434,16 @@ class DragPulse(_Component):
         amplitude: float | None = None,
         beta_ns: float = 0.0,
         phase_rad: float = 0.0,
+        area_rad: float | None = None,
     ) -> None:
-        object.__setattr__(self, "_values", (duration_ns, sigma_ns, amplitude, beta_ns, phase_rad))
+        if amplitude is not None and area_rad is not None:
+            raise InvalidValueError(
+                f"DragPulse(amplitude={amplitude!r}, area_rad={area_rad!r}): the amplitude is "
+                "what get_calibration makes of the area at the qudit's Rabi rate; give one of them"
+            )
+        object.__setattr__(
+            self, "_values", (duration_ns, sigma_ns, amplitude, beta_ns, phase_rad, area_rad)
+        )
 
     if TYPE_CHECKING:
 
@@ -428,8 +472,13 @@ class DragPulse(_Component):
             """The phase it plays at."""
             ...
 
+        @property
+        def area_rad(self) -> float | None:
+            """The rotation it is tuned to make (``None``: its gate's)."""
+            ...
+
     else:
-        duration_ns, sigma_ns, amplitude, beta_ns, phase_rad = map(_Field, range(5))
+        duration_ns, sigma_ns, amplitude, beta_ns, phase_rad, area_rad = map(_Field, range(6))
 
 
 class VirtualZ(_Component):
@@ -629,7 +678,13 @@ def _calibration_key(name: str, transition: tuple[int, int]) -> Any:
     return name if transition == _DEFAULT_TRANSITION else (name, transition)
 
 
-_COMPONENT_VALUES = attrgetter("_values")
+def _component_values(component: Any) -> tuple[Any, ...]:
+    # A DragPulse without area_rad keeps the content (and so the quantum
+    # system's fingerprint) it had before the field.
+    values: tuple[Any, ...] = component._values
+    if values[-1] is None and component.__class__ is DragPulse:
+        return values[:-1]
+    return values
 
 
 class _Calibrations(dict[Any, Any]):
@@ -642,7 +697,7 @@ class _Calibrations(dict[Any, Any]):
     def __init__(self, checked: Mapping[Any, Any]) -> None:
         dict.__init__(self, checked)
         # A gate's calibration has one type, so the values say what it is.
-        self._content = (tuple(self), tuple(map(_COMPONENT_VALUES, self.values())))
+        self._content = (tuple(self), tuple(map(_component_values, self.values())))
 
     def _read_only(self, *args: Any, **kwargs: Any) -> NoReturn:
         raise InvalidTypeError("calibrations are read-only; replace() makes a changed copy")
@@ -851,10 +906,11 @@ def _qudit_calibration(qudit: PhysicalQudit, gate: Any, transition: Any) -> Any:
     found: Any = qudit._calibrations.get(_calibration_key(name, at))
     if found is not None:
         if found.__class__ is DragPulse and found._values[2] is None:
+            area = found._values[5]
             return found.replace(
-                amplitude=math.pi
-                / _PI_DIVISORS[name]
-                / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit)))
+                amplitude=(math.pi / _PI_DIVISORS[name] if area is None else area)
+                / (_rabi_rate(qudit, at) * _area_ns(found, _qudit_name(qudit))),
+                area_rad=None,
             )
         return found
     if _CALIBRATION_TYPES[name] is VirtualZ:
@@ -2805,7 +2861,7 @@ def _readouts_ok(readouts: Sequence[Any]) -> bool:
     if not kinds <= {_NONE, DispersiveReadout}:
         return False
     frequencies, shifts, linewidths, fractions, confusions = zip(
-        *map(_READOUT_VALUES, map(_COMPONENT_VALUES, filter(None, readouts))), strict=True
+        *map(_READOUT_VALUES, map(_component_values, filter(None, readouts))), strict=True
     )
     return (
         (
@@ -3269,7 +3325,7 @@ def _plain_entries(entries: Sequence[Any], cls: type, known: Mapping[int, Any]) 
     gates = list(chain.from_iterable(map(_VALUES, filter(None, map(_CALIBRATIONS, entries)))))
     if not gates:
         return True
-    durations, buffers, frequencies = zip(*map(_COMPONENT_VALUES, gates), strict=True)
+    durations, buffers, frequencies = zip(*map(_component_values, gates), strict=True)
     given = [f for f in frequencies if f is not None]
     return (
         _finite_floats(durations)

@@ -485,6 +485,195 @@ or use ``custom``:
        # 8 samples last 16 clock cycles.
        drive(d, custom_samples(samples_1ghz, sample_rate_ghz=1.0))
 
+.. _operations-area:
+
+Ask for a rotation: ``area=``
+-----------------------------
+
+Every waveform constructor also takes the rotation it should make, in place
+of an amplitude: ``area=`` in radians on the transition of ``tone=``, which
+names the line, its qudit and the transition (``d.tone`` for the qudit's
+default transition, ``d.tones[(1, 2)]`` for another). The constructor solves
+the numbers it was not given from the qudit's Rabi rate and returns an
+ordinary waveform holding them, so it prints, exports, combines and is
+chosen in a measured ``if`` as any other:
+
+.. code-block:: python
+
+   import math
+
+   import cudaq_pulse as pulse
+
+   qs = pulse.quantum_system("transmon_surface17")
+
+
+   @pulse.kernel
+   def pi_pulses(q):
+       d = get_drive_line(q)
+       drive(d, gaussian(40 * pulse.ns, area=math.pi, tone=d.tone))   # amplitude solved
+       drive(d, gaussian(amplitude=0.2, area=math.pi, tone=d.tone))   # length solved
+       drive(d, gaussian(area=math.pi, tone=d.tone))                  # both solved
+       drive(d, drag(area=math.pi, tone=d.tones[(1, 2)]), tone=d.tones[(1, 2)])
+
+
+   events = pi_pulses.lower(qs.qudits[0]).export_to_controller()["events"]
+   for event in events:
+       print(event["waveform"]["params"])
+   x = qs.qudits[0].get_calibration(pulse.gates.X)
+   assert events[0]["waveform"]["params"]["amplitude"] == x.amplitude   # 0.1313: the X
+
+The rotation of a pulse is the Rabi rate integrated over it, ``integral
+Omega(A s(t)) dt`` for the envelope ``A s(t)``; the qudit's drive gives
+``Omega`` (``Drive.rabi_rate_rad_per_ns``). A ``Drive`` or ``MicrowaveDrive``
+is linear, ``Omega(A) = A r`` with ``r`` its ``amplitude_scale_rad_per_ns``
+(else the scale its published ``X`` makes, else 1.0) times ``sqrt(upper)``
+on a ladder transition ``(upper - 1, upper)``: the amplitude is then
+``area / (r S)``, ``S`` the envelope's area at amplitude 1. A drive line
+that states its own ``amplitude_scale_rad_per_ns`` uses it on its
+transition. A negative area turns the other way. What is solved depends on
+what the call gives:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 70
+
+   * - Given with ``area=``
+     - Solved
+   * - a duration
+     - the amplitude
+   * - an amplitude
+     - the length: the fewest whole cycles that reach the area with the
+       amplitude as a ceiling; the amplitude is then trimmed so the area is
+       exact
+   * - neither
+     - the length and the amplitude: the shortest pulse whose spectrum stays
+       clear of the neighbouring transition and whose amplitude stays within
+       the controller's ``max_amplitude``
+   * - both
+     - nothing: a ``CompilationError`` naming the conflict
+
+Shape parameters not given scale with the length: the *sigma* of
+``gaussian``, ``drag`` and ``tanh_ramp`` is a quarter of it, and a ``drag``
+without *beta* takes ``-1 / alpha``, the anharmonicity in rad/ns (0 on a
+qudit without one). ``gaussian_square`` solves its flat top instead: its
+edges last at least ``2 * sigma`` each (*sigma* an eighth of a given length,
+or that of the shortest clear Gaussian), and the flat top is the whole
+cycles left or needed. ``custom`` and ``custom_samples`` keep their length
+and are scaled (``wf_scale``); their area is the sum of their samples times
+the time each lasts.
+
+**The bandwidth rule.** A pulse is clear of the neighbouring transition, a
+qudit's anharmonicity ``alpha`` away on a ladder, when the magnitude of its
+envelope's spectrum ``|F(w)|`` stays within 1% of ``|F(0)|``, the area, at
+every detuning ``w`` from ``2 pi |alpha|`` out: first-order the drive
+reaches the neighbouring transition through that part of the spectrum. A
+shape whose parameters scale with its length ``T`` has
+``|F(w)| / |F(0)|`` a function of ``w T`` alone, so the rule is a shortest
+length per shape. With ``|alpha| = 184 MHz`` on a 2 GHz clock:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 25 35 40
+
+   * - Shape
+     - Shortest clear length
+     - At 184 MHz
+   * - ``cosine``
+     - ``2.80 / |alpha|``
+     - 31 cycles (15.5 ns): no step at its ends
+   * - ``gaussian``, ``drag``
+     - ``6.68 / |alpha|``
+     - 73 cycles (36.5 ns): the 14% step at its ends sets it
+   * - ``square``
+     - ``31.5 / |alpha|``
+     - 343 cycles (171.5 ns): sidelobes fall as ``1 / w``
+   * - ``tanh_ramp``
+     - ``31.6 / |alpha|``
+     - 344 cycles (172 ns): a step at its end
+
+A shape with a *sigma* given is checked at each length. On a qudit that
+states no anharmonicity (a carrier per transition, or none given), the
+amplitude limit alone bounds the pulse, and a call without a duration or
+an amplitude needs the controller's ``max_amplitude``.
+
+**Fine-tuning.** The common error of every area pulse on a qudit is its
+Rabi rate: measure it and set it on the qudit's drive, and every ``area=``
+pulse on that qudit follows. A per-gate residual on top goes on the
+calibration: a ``DragPulse`` with ``area_rad`` in place of ``amplitude``
+gives ``get_calibration`` the amplitude of that rotation, and ``X90``,
+``Y`` and ``Y90`` derived from such an ``X`` follow it:
+
+.. code-block:: python
+
+   import math
+
+   import cudaq_pulse as pulse
+   from cudaq_pulse.gates import X
+   from cudaq_pulse.quantum_systems import DragPulse, MicrowaveDrive, PhysicalQudit
+
+   stored = pulse.quantum_system(
+       name="chip",
+       qudits={
+           0: PhysicalQudit(
+               0, 5.0e9, 0.0, 0.0, anharmonicity_hz=-2.0e8,
+               drive=MicrowaveDrive(amplitude_scale_rad_per_ns=1.0),
+           )
+       },
+   )
+   measured = 1.03   # rad/ns at amplitude 1, from a Rabi curve
+   q = stored.physical_qudits[0]
+   tuned = stored.replace(
+       qudits={0: q.replace(drive=q.drive.replace(amplitude_scale_rad_per_ns=measured))}
+   )
+   x = DragPulse(duration_ns=40.0, sigma_ns=10.0, area_rad=math.pi * 1.004)
+   tuned = tuned.replace(qudits={0: tuned.physical_qudits[0].replace(calibrations={X: x})})
+   amplitude = tuned.qudits[0].get_calibration(X).amplitude
+   area_ns = 10.0 * math.sqrt(2 * math.pi) * math.erf(40.0 / (2 * math.sqrt(2) * 10.0))
+   print(amplitude)   # 0.1279..., pi * 1.004 / (1.03 * 23.93)
+   assert math.isclose(amplitude, math.pi * 1.004 / (measured * area_ns))
+
+A system file writes ``area_rad`` only for a pulse that has one; files
+without it load as before.
+
+**Sweeping the area.** A float kernel argument given as the area, with the
+length fixed, is a runtime value: the amplitude is the area times a number
+known while the kernel compiles, so a sweep compiles once:
+
+.. code-block:: python
+
+   import math
+
+   import cudaq_pulse as pulse
+
+   qs = pulse.quantum_system("transmon_surface17")
+
+
+   @pulse.kernel
+   def rabi(q, area: float):
+       d = get_drive_line(q)
+       drive(d, gaussian(40 * pulse.ns, area=area, tone=d.tone))
+
+
+   compiled = pulse.compile(rabi, quantum_system=qs)
+   for k in range(51):
+       compiled.lower(qs.qudits[0], -math.pi + 2 * math.pi * k / 50)
+   print(compiled.cache_info().compiled)   # 1
+
+A runtime area with the length to be solved is refused, naming the fix
+(give the duration): a length a runtime value sets is not rounded to whole
+cycles yet. A drive whose response is not linear takes its area while the
+kernel compiles.
+
+**What is refused.** ``area=`` needs ``tone=``; a readout line's tone, a
+qudit that is a runtime parameter (annotated ``Qudit``) and a drive that
+states no Rabi response (a ``Drive`` subclass without its own
+``rabi_rate_rad_per_ns``) are ``CompilationError`` naming what is missing. On
+a broadcast line, ``qudit=`` says whose rotation it is, and is needed when
+the qudits' rates differ. A waveform made with ``area=`` (or arithmetic of
+one) and played on a line of another qudit, or on a readout or coupling
+line, is refused at that ``drive``; another line or tone of the same qudit
+takes it.
+
 Waveform Arithmetic
 -------------------
 

@@ -196,14 +196,7 @@ def _calibrated_pulses(given: Any, beta: Any, pulse: Any, made: dict[Any, Any]) 
         if beta is not None:
             for gate, found in given.items():
                 if found.__class__ is DragPulse and gate in _DRIVE_GATES:
-                    duration, sigma, amplitude, _, phase = found._values
-                    found = DragPulse(
-                        duration_ns=duration,
-                        sigma_ns=sigma,
-                        amplitude=amplitude,
-                        beta_ns=beta * 1e9,
-                        phase_rad=phase,
-                    )
+                    found = found.replace(beta_ns=beta * 1e9)
                     values[gate] = made.setdefault(found._values, found)
         if pulse is not None:
             duration, sigma, amplitude, beta_12 = pulse

@@ -4034,6 +4034,9 @@ def _calibration_data(calibrations: Mapping[Any, Any]) -> list[dict[str, Any]]:
         if transition is not None:
             entry["transition"] = list(transition)
         entry.update(zip(pulse._fields, pulse._values, strict=True))
+        if entry.get("area_rad", 0.0) is None:
+            # A DragPulse tuned to its gate's rotation: written as before the field.
+            del entry["area_rad"]
         data.append(entry)
     return data
 
