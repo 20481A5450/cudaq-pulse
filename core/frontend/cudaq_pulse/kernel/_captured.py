@@ -30,15 +30,15 @@ from .._errors import _hide
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
+    # Where a captured value is read from: (globals or cell, name or None,
+    # attribute chain); and, found, how the error names it and its system.
+    type Path = tuple[Any, str | None, tuple[str, ...]]
+    type Found = tuple[str, Path, QuantumSystem]
+
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
 
 _MAX_DEPTH = 8
-
-# Where a captured value is read from: (globals or cell, name or None,
-# attribute chain); and how the error names it.
-type Path = tuple[Any, str | None, tuple[str, ...]]
-type Found = tuple[str, Path, QuantumSystem]
 
 
 def _of_item(item: Any) -> QuantumSystem | None:
