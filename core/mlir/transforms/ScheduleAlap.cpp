@@ -646,6 +646,8 @@ readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
   // acquisition, a call or its wrapper, a wait) or a function's argument;
   // one a loop carries or a block is handed is read where it is given. A
   // result's type alone tells, with no test of the op's kind.
+  if (!outside && op->getNumResults() == 0)
+    return false;
   for (mlir::Value result : op->getResults())
     if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
         measurementRead(result))
@@ -9898,8 +9900,10 @@ private:
           }
           // A round that moves every value alike is left to the steady
           // test: only values that move apart are jumped over.
+          // The first round's moves start from the values before the loop,
+          // which a round after it does not repeat (paceOf).
           std::optional<RoundPace> pace;
-          if (!shifted && bounded && waitEnds == waitEndsBefore &&
+          if (k > 0 && !shifted && bounded && waitEnds == waitEndsBefore &&
               heldFloors == heldFloorsBefore && heldEnds == heldEndsBefore)
             pace = paceOf(previous, carried, kinds, floors, floorsBefore, 1);
           if (pace && resources.enabled) [[unlikely]]
@@ -11916,7 +11920,7 @@ private:
             }
           }
           std::optional<RoundPace> pace;
-          if (!shifted && offsetsKept && tracks.empty() &&
+          if (k < count - 1 && !shifted && offsetsKept && tracks.empty() &&
               heldCeilings == heldCeilingsBefore)
             pace =
                 paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
