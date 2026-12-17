@@ -738,6 +738,7 @@ def _records(kernel, schedule, threshold, *args):
     return lowered
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize(
     ("kernel", "args"),
@@ -959,6 +960,7 @@ def test_a_z_storage_and_pump_round_follows_under_every_schedule(rwa, schedule):
     )
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize("threshold", [0, 1_000_000])
 def test_a_z_after_a_sync_turns_only_the_pumps_after_the_sync(rwa, schedule, threshold):
@@ -1272,6 +1274,7 @@ def synced_after_a_measured_pump(s, b, x: float, y: float):
         drive(ds, square(20, 0.05))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("threshold", [0, None])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize(

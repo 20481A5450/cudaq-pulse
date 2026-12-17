@@ -333,6 +333,10 @@ def _kernels(trips: int) -> dict[str, Any]:
     }
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["alap-loop_in_the_arm-100-1", "alap_rcp-next_iteration-100-1", "rcp-next_iteration-100-1"]
+)
 @pytest.mark.parametrize("threshold", [1, 1000])
 @pytest.mark.parametrize("trips", [4, 100])
 @pytest.mark.parametrize("name", list(_kernels(1)))
@@ -462,6 +466,7 @@ def _beside(trips: int, gap: int, length: int = 20, first: bool = False) -> Any:
     return before if first else after
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("first", [False, True])
 @pytest.mark.parametrize("gap", [0, 40, 80, 200, 210, 3920, 3960])
 @pytest.mark.parametrize("trips", [4, 5, 100])
@@ -634,6 +639,8 @@ def test_a_readout_beside_a_loop_of_millions_is_checked_without_playing_it(monke
         ]
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["2020-3000000"])
 @pytest.mark.parametrize("trips", [100, 3_000_000])
 @pytest.mark.parametrize("offset", [20, 24, 2020, 2024])
 def test_two_rolled_loops_beside_each_other_are_held_iteration_against_iteration(
@@ -992,6 +999,8 @@ def test_a_readout_that_outlasts_millions_of_nested_iterations_counts_them():
         )
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["False-384-16"])
 @pytest.mark.parametrize("recovery", [15, 16, 17, 100])
 @pytest.mark.parametrize("length", [384, 400, 2000])
 @pytest.mark.parametrize("nested", [False, True])
@@ -1029,6 +1038,7 @@ def test_the_copies_an_earlier_readout_holds_end_where_it_frees_the_detector(
     assert any("(the readout of qudit 2 at" in v for v in found) == (recovery == 100)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("first", [False, True])
 @pytest.mark.parametrize("gap", [196, 200, 204, 212, 216, 220, 228, 232])
 def test_a_readout_that_starts_with_one_of_two_readouts_of_an_iteration_keeps_its_place(
