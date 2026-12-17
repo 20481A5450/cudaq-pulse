@@ -442,6 +442,8 @@ def test_the_export_writes_out_what_main_writes_out(name):
     def count(items: list[dict[str, Any]]) -> int:
         return sum(1 + (count(e["body"]) if e["kind"] == "loop" else 0) for e in items)
 
-    # 5 events a round at run time, past the bound; the inner loop written
-    # out twice nested, before the outer loop and in its body.
-    assert count(events) > (5_000_000 if name == "run_time" else 4_500_000)
+    # At run time 5 events a round, past the bound; nested, the inner loop's
+    # 3 events a round written out twice, in the outer round peeled off and
+    # in the outer loop's body, with a sync after each and the loop and the
+    # drive after it.
+    assert count(events) == (5 * 1_000_000 if name == "run_time" else 6 * 750_000 + 4)
