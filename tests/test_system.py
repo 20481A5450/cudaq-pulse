@@ -2244,7 +2244,7 @@ def test_a_walk_again_past_the_record_limit_leaves_the_first_walk():
     module = lowered._concrete()
     limit = module.rolled_record_limit()
     try:
-        module.rolled_record_limit(10)
+        module.rolled_record_limit(0)
         assert not module.rolled_again(False)
         assert module.unknown_tone(False) is not None
         assert _tone_unknown_anywhere(lowered)
