@@ -1294,6 +1294,8 @@ def _walk_structured(
     if lowered._role is not None and lowered._unbound():
         raise InvalidValueError("the module has runtime qudits; lower it with handles first")
     module = lowered._concrete()
+    # Found before the lock is taken, which finding them takes.
+    tied = _tied(lowered)
     with lowered._lock:
         lines, events, frames = module.controller_program(
             _PARAMETERS,
@@ -1303,7 +1305,7 @@ def _walk_structured(
             table,
             slots=slots,
             split=[],
-            tied=_tied(lowered),
+            tied=tied,
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
@@ -2864,8 +2866,9 @@ def _structured_symbols(
     that rolls only at this call's values is ``UnsupportedError``."""
     structured = role.structured
     if structured is None:
+        tied = _tied(lowered) or ([], [])
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies(_tied(lowered) or ([], []))
+            found = lowered._module.controller_rolled_dependencies(tied)
         named = _named_dependencies(role, [item for _, _, item in found])
         structured = role.structured = [
             (_KINDS.get(kind, kind), trips, symbols)

@@ -187,13 +187,14 @@ def walks_split(lowered) -> bool:
     from cudaq_pulse import controller
 
     split: list[int] = []
+    tied = controller._tied(lowered)
     with lowered._lock:
         lowered._concrete().controller_program(
             controller._PARAMETERS,
             controller._AMPLITUDES,
             lowered.classical != (),
             split=split,
-            tied=controller._tied(lowered),
+            tied=tied,
         )
     return bool(split[0])
 
