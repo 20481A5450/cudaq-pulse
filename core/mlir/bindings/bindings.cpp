@@ -8508,8 +8508,10 @@ public:
       std::vector<ControllerLine> linesAgain;
       try {
         walkController(*again, linesAgain, nullptr);
-        walked = std::move(again);
+        if (again->readLoose.size() < walked->readLoose.size())
+          walked = std::move(again);
       } catch (const ControllerWalk::TooLong &) {
+      } catch (const std::exception &) {
       }
     }
     ControllerWalk &walk = *walked;
@@ -8644,8 +8646,9 @@ public:
       // A tone a loop left at a reach only bounded, which a later timed
       // change read at an unknown phase: walked again, each loop that held
       // back its phase changes otherwise splits or walks its rounds out as
-      // for a timed change, and the tone is known. A walk past as many
-      // records as lower()'s check plays stops, and the first stands.
+      // for a timed change, and the tone is known. The walk again stands
+      // where it leaves fewer such tones; one that makes more records than
+      // lower()'s check walks, or that fails, leaves the first.
       if (rolled && !walked->readLoose.empty()) [[unlikely]] {
         std::unique_ptr<ControllerWalk> again = made();
         again->promoted = walked->readLoose;
@@ -8656,11 +8659,14 @@ public:
         try {
           walkController(*again, linesAgain, &waveformsAgain,
                          slots.is_none() ? nullptr : &foundAgain);
-          walked = std::move(again);
-          lines = std::move(linesAgain);
-          waveforms = std::move(waveformsAgain);
-          found = std::move(foundAgain);
+          if (again->readLoose.size() < walked->readLoose.size()) {
+            walked = std::move(again);
+            lines = std::move(linesAgain);
+            waveforms = std::move(waveformsAgain);
+            found = std::move(foundAgain);
+          }
         } catch (const ControllerWalk::TooLong &) {
+        } catch (const std::exception &) {
         }
       }
       if (own) {

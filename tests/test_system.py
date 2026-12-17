@@ -1888,7 +1888,8 @@ def _tone_unknown_anywhere(lowered):
 def _accepted_iff_known(kernel, values=(1e5,)):
     """lower() accepts a controller without runtime_frame_update exactly
     when version=2 for a full one knows every phase, and then knows them
-    for it too. Returns whether it accepted."""
+    for it too, the last drive on each line at the phase version=1 gives
+    it. Returns whether it accepted."""
     full = _kept_program(kernel, values=values)
     try:
         lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES, values=values)
@@ -1897,6 +1898,18 @@ def _accepted_iff_known(kernel, values=(1e5,)):
         return False
     assert not _tone_unknown_anywhere(full)
     assert not _tone_unknown_anywhere(lacking)
+    one = {
+        e["line"]: e
+        for e in full.export_to_controller()["events"]
+        if e["kind"] == "drive" and e["phase_rad"] is not None
+    }
+    two = {e["line"]: e for e in _plays(lacking.export_to_controller(version=2)["events"], [])}
+    for line, want in one.items():
+        if two[line]["start_cycles"] == want["start_cycles"]:
+            got = two[line]["tones"][0]["phase_rad"]
+            assert math.remainder(got - want["phase_rad"], 2 * math.pi) == pytest.approx(
+                0, abs=1e-6
+            )
     return True
 
 
