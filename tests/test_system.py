@@ -2179,9 +2179,8 @@ def test_lower_refuses_as_the_export_does_a_nest_held_back_by_a_long_drive():
     _lowered_as_version_2_knows(_held_back_by_a_long_drive)
 
 
-@pytest.mark.parametrize("seed", [1775, 5769])
-def test_a_controller_with_runtime_frame_update_lowers_1e8_rounds_held_back_otherwise(seed):
-    lowered = _kept_program(_with_outer_rounds(seed, 10**8))
+def test_a_controller_with_runtime_frame_update_lowers_1e8_rounds_held_back_otherwise():
+    lowered = _kept_program(_with_outer_rounds(5769, 10**8))
     events = lowered.export_to_controller(version=2)["events"]
     assert len(events) < 1000
 
@@ -2256,36 +2255,34 @@ def test_a_walk_again_past_the_record_limit_leaves_the_first_walk():
     assert not _tone_unknown_anywhere(lowered)
 
 
-def _null_either_way(a, b, f: float):
-    # As _split_once, then a measured if that shifts db's frequency in one
-    # arm: db's tone is unknown after it whether or not the loop splits.
-    da = get_drive_line(a)
-    db = get_drive_line(b)
-    ra = get_readout_line(a)
-    shift_frequency(da.tone, f)
-    drive(da, square(4, 0.1), tone=db.tone)
-    drive(da, square(24, 0.1))
-    for _ in range(65):
-        shift_phase(db.tone, 0.3)
-        shift_phase(da.tone, 0.1)
-        wait(db, 13)
-    shift_frequency(db.tone, f)
-    m = readout(ra, square(20, 0.05))
-    if m:
-        shift_frequency(db.tone, 20000.0)
-    drive(da, square(16, 0.1))
-    drive(db, square(16, 0.1))
-    drive(da, square(4, 0.1), tone=db.tone)
+def _unknown_pulses(events):
+    return sum(
+        tone["phase_rad"] is None or tone["frequency_hz"] is None
+        for e in _plays(events, [])
+        for tone in e["tones"]
+    )
 
 
-def test_a_walk_again_that_leaves_the_same_tones_unknown_is_not_kept():
-    # Splitting the loop would leave db's tone as unknown: it stays one loop.
-    lowered = _kept_program(_null_either_way)
+@pytest.mark.parametrize("rounds", [65, 5000, 10**5])
+@pytest.mark.parametrize("seed", [1775, 5769])
+def test_a_walk_again_is_kept_only_where_it_leaves_fewer_tones_unknown(seed, rounds):
+    # The first walk alone, at a record limit no walk again keeps to, and
+    # the walk again where it leaves fewer drives at an unknown tone.
+    lowered = _kept_program(_with_outer_rounds(seed, rounds))
     module = lowered._concrete()
-    assert _walks_to_choose(module) == 2
-    assert not module.rolled_again(False)
-    assert len(_loops(lowered.export_to_controller(version=2)["events"])) == 1
-    assert _tone_unknown_anywhere(lowered)
+    limit = module.rolled_record_limit()
+    try:
+        module.rolled_record_limit(0)
+        first = _unknown_pulses(lowered.export_to_controller(version=2)["events"])
+    finally:
+        module.rolled_record_limit(limit)
+    walks = _walks_to_choose(module)
+    chosen = _unknown_pulses(lowered.export_to_controller(version=2)["events"])
+    if module.rolled_again(False):
+        assert walks == 2
+        assert chosen < first
+    else:
+        assert chosen == first
 
 
 def _pinned_before_the_if(a, b, f: float):

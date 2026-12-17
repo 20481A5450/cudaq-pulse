@@ -8662,6 +8662,8 @@ public:
         ++rolledWalks_;
         try {
           walkController(*second, linesAgain, nullptr, nullptr);
+          if (second->result.size() > recordLimit_)
+            throw ControllerWalk::TooLong{};
           walked = std::move(second);
           lines = std::move(linesAgain);
         } catch (const ControllerWalk::TooLong &) {
@@ -8684,6 +8686,8 @@ public:
         walkController(*second, linesAgain,
                        waveforms ? &waveformsAgain : nullptr,
                        slots ? &slotsAgain : nullptr);
+        if (second->result.size() > recordLimit_)
+          throw ControllerWalk::TooLong{};
         std::optional<RolledWalk::Unknown> firstAgain;
         auto unknownAgain = unknownPulses(*second, &firstAgain);
         if (unknownAgain.size() < unknown.size() &&
