@@ -954,8 +954,8 @@ static bool readsAnswerFromBefore(mlir::scf::ForOp loop) {
 /// the loop read in it (other than through what it carries); a schedule
 /// block or another region op; a timed op that reads no carried value; or a
 /// line value that does not reach the loop's yield through timed ops and
-/// syncs. In a body with a loop of its own, a branch joins the groups it
-/// relates.
+/// syncs. In a body with a loop of its own and a call, a branch joins the
+/// groups it relates.
 static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   unsigned n = loop.getNumRegionIterArgs();
   for (mlir::Value arg : loop.getRegionIterArgs()) {
@@ -1042,8 +1042,20 @@ static std::shared_ptr<const LoopGroups> loopGroups(mlir::scf::ForOp loop) {
   };
   // What the answers of each wait decide.
   llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> waitDecides;
-  bool directed = true;
-  loop.getBody()->walk([&](mlir::scf::ForOp) { directed = false; });
+  // A branch holds back what it decides; in a body with a loop of its own
+  // and a call (or a call's wrapper), it joins the groups it relates. A
+  // branch on a measurement in such a body holds back as in one without:
+  // the steady test compares each op of an inner loop at every iteration
+  // of it (Scheduler::innerMoved).
+  bool nested = false, calls = false;
+  loop.getBody()->walk([&](mlir::Operation *op) {
+    if (mlir::isa<mlir::scf::ForOp>(op))
+      nested = true;
+    else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op) ||
+             op->hasAttr(pulse::kCallProxyAttr))
+      calls = true;
+  });
+  bool directed = !nested || !calls;
   // In a body without loops of its own an answer does not join what it is
   // a value of with its call: it holds it back, as a branch's condition
   // does what it decides. The waits each value is computed from, and what

@@ -243,7 +243,9 @@ def test_the_export_writes_out_a_loop_of_a_few_rounds_whose_lines_move_apart():
     assert sum(e["kind"] == "play" for e in few["events"]) == 1001
 
 
-def _flat(name: str, rounds: int, synced: bool, unroll: int) -> list[tuple[Any, ...]]:
+def _flat(
+    name: str, rounds: int, synced: bool, unroll: int, schedule: str = "asap"
+) -> list[tuple[Any, ...]]:
     """The format /1 events of program *name*, its loops kept (*unroll* 0)
     or unrolled, as (kind, line, start, duration, frequency, phase)."""
     import cudaq_pulse as pulse
@@ -267,7 +269,7 @@ def _flat(name: str, rounds: int, synced: bool, unroll: int) -> list[tuple[Any, 
         ),
         quantum_system=target,
         passes=[p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES],
-        schedule="asap",
+        schedule=schedule,
     ).lower(target.qudits[:n])
     return [
         (
@@ -282,15 +284,16 @@ def _flat(name: str, rounds: int, synced: bool, unroll: int) -> list[tuple[Any, 
     ]
 
 
+@pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 @pytest.mark.parametrize("name", sorted(_PROGRAMS))
-def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name):
+def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule):
     # The rounds the scheduler does not simulate land where simulating them
     # puts them: the kept loop plays what the same loop unrolled plays, each
     # phase too up to the sync after the loop. (After it a tone the loop set
     # a phase on while a drive held it plays another phase kept than
     # unrolled, on main as here: the tone timing work's.)
-    kept = _flat(name, 200, synced=False, unroll=0)
-    unrolled = _flat(name, 200, synced=False, unroll=10**6)
+    kept = _flat(name, 200, False, 0, schedule)
+    unrolled = _flat(name, 200, False, 10**6, schedule)
     after = max(i for i, event in enumerate(kept) if event[0] == "sync")
     assert kept[:after] == unrolled[:after]
     assert [e[:5] for e in kept[after:]] == [e[:5] for e in unrolled[after:]]
