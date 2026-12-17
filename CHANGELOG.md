@@ -1102,6 +1102,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the operations of every call, placed in the module or by the schedule,
   calls of the calibration database among them; a wait whose length an
   answer sets counts at its highest length.
+- **`detail()`'s records on the Compilation API page.** `Detail`, `Pulse`,
+  `Wait`, `ToneChange` and `Acquisition` can be imported from
+  `cudaq_pulse.compiler`, the API page documents them, and
+  `ScheduledKernel.detail()` has an Example (#966).
 - **`max_instructions` counts what the controller holds, and `compile`'s
   count changed.** `compile` counted the operations the kernel traced
   (line fetches and waveform constructors among them) and stopped tracing
@@ -2095,6 +2099,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A controller description reports every problem at once, each at its
+  key and line.** A bad value stopped the reading at the first one, without
+  its key or line, and only once every key was right, so a file with three
+  mistakes took three rounds to fix. `pulse.controller("path.toml", ...)`
+  now lists every unknown key and every bad value together, from the top of
+  the file down, each at its key and line (`min_idle_cycles: cannot be
+  negative, got -4`), and an unknown capability at its own line in
+  `supports` (`supports[3]`). A system file's controllers do the same, at
+  paths such as `control_system.controllers[0].min_idle_cycles`. The checks
+  of a `Controller`'s fields are one table that the constructor runs to its
+  first error and the two readers run to the end, so `Controller(...)`
+  raises the error it raised before, for the same first mistake. A key that
+  follows a blank line is located at its own line, not the blank one (#968).
 - **Two capabilities for tones set while the QPU runs: `RUNTIME_FREQUENCY`
   and `RUNTIME_PHASE`.** `Capability.RUNTIME_FREQUENCY`
   (`"runtime_frequency"`) is a tone's frequency set from a value computed
@@ -3231,6 +3248,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Boolean, float, string, list, mapping and null indices now raise
   `QuantumSystemDefinitionError` with the same diagnostic as `quantum_system()`,
   instead of failing while building or validating the qudit mapping (#955).
+- **`UnitError` derives from `PulseError` and `TypeError`.** Arithmetic that
+  mixes a time with a bare number (such as `20 * pulse.ns + 3`) is now caught
+  by `except pulse.PulseError` as well as `except TypeError` (#781).
 - **A call in a loop in an arm of a branch on another controller's readout
   waits for the outcome on the controllers it plays on.** Under `alap`, a
   loaded function whose calls of a definition on lines of two controllers
