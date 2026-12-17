@@ -2180,6 +2180,9 @@ def test_lower_refuses_as_the_export_does_a_nest_held_back_by_a_long_drive():
 
 
 def test_a_controller_with_runtime_frame_update_lowers_1e8_rounds_held_back_otherwise():
+    # Seed 1775 at 10**8 rounds is refused by the check on any controller
+    # ("plays more than 4194304 events"): its rounds differ from one to the
+    # next.
     lowered = _kept_program(_with_outer_rounds(5769, 10**8))
     events = lowered.export_to_controller(version=2)["events"]
     assert len(events) < 1000
@@ -2351,7 +2354,9 @@ def _two_loose_loops(read):
 def test_a_walk_again_splits_only_the_loop_that_left_the_tone_loose():
     # The drive on db between the loops leaves db's tone known after the
     # first: the walk again leaves the first as it was.
-    read = _kept_program(_two_loose_loops(True)).export_to_controller(version=2)["events"]
+    lowered = _kept_program(_two_loose_loops(True))
+    assert lowered._concrete().rolled_again(False)
+    read = lowered.export_to_controller(version=2)["events"]
     unread = _kept_program(_two_loose_loops(False)).export_to_controller(version=2)["events"]
     assert _loops(read)[0] == _loops(unread)[0]
 

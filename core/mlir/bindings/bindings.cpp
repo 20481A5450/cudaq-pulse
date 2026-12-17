@@ -8578,7 +8578,17 @@ public:
     bool runTime = false;
     llvm::DenseSet<ControllerWalk::LoopTone> promoted;
     std::optional<Unknown> unknown;
+    // unknown_tone()'s walk stopped too long at that version_ and runTime_.
+    uint64_t tooLong = UINT64_MAX;
+    bool tooLongRunTime = false;
   };
+
+  /// The most records a walk again holds after `first`: as many more than
+  /// it as rolled_record_limit() says.
+  size_t grownLimit(const ControllerWalk &first) const {
+    size_t held = first.result.size();
+    return held > SIZE_MAX - recordLimit_ ? SIZE_MAX : held + recordLimit_;
+  }
 
   /// What rolledWalk() chose, by `track` and `segments` (rolled_, made on
   /// first use: a module that is never walked rolled, as most specialized
@@ -8666,12 +8676,12 @@ public:
         assert(!waveforms && !slots);
         second->promoted.insert(walked->readLoose.begin(),
                                 walked->readLoose.end());
-        second->recordLimit = recordLimit_;
+        second->recordLimit = grownLimit(*walked);
         std::vector<ControllerLine> linesAgain;
         ++rolledWalks_;
         try {
           walkController(*second, linesAgain, nullptr, nullptr);
-          if (second->result.size() > recordLimit_)
+          if (second->result.size() > second->recordLimit)
             throw ControllerWalk::TooLong{};
           walked = std::move(second);
           lines = std::move(linesAgain);
@@ -8686,7 +8696,7 @@ public:
           madeWalk(ControllerWalk::Walk::Rolled, segments, track);
       second->promoted.insert(walked->readLoose.begin(),
                               walked->readLoose.end());
-      second->recordLimit = recordLimit_;
+      second->recordLimit = grownLimit(*walked);
       std::vector<ControllerLine> linesAgain;
       ControllerWaveforms waveformsAgain;
       std::vector<int64_t> slotsAgain;
@@ -8695,7 +8705,7 @@ public:
         walkController(*second, linesAgain,
                        waveforms ? &waveformsAgain : nullptr,
                        slots ? &slotsAgain : nullptr);
-        if (second->result.size() > recordLimit_)
+        if (second->result.size() > second->recordLimit)
           throw ControllerWalk::TooLong{};
         std::optional<RolledWalk::Unknown> firstAgain;
         auto unknownAgain = unknownPulses(*second, &firstAgain);
@@ -8725,9 +8735,9 @@ public:
   /// with `segments`, leaves at a tone whose frequency or phase it does not
   /// know, which format /2 writes null: (kind, line, start, None where not
   /// known), or None. Kept from that walk where the module is as it was.
-  /// A walk that would hold more records than the check plays at most
-  /// (ControllerEventWalk::kMaxEvents), as a loop written out round by
-  /// round does, stops: OverflowError, the program too long to tell.
+  /// A walk that writes a loop out round by round past as many records as
+  /// the check plays at most (ControllerEventWalk::kMaxEvents) stops:
+  /// OverflowError, the program too long to tell (kept as the verdict is).
   std::optional<std::tuple<std::string, int64_t, std::optional<int64_t>>>
   unknown_tone(bool segments) {
     std::optional<RolledWalk::Unknown> first;
@@ -8735,15 +8745,23 @@ public:
       nb::gil_scoped_release release;
       std::lock_guard<std::recursive_mutex> guard(*lock_);
       RolledWalk &kept = keptWalk(false, segments);
-      if (kept.version != version_.load() || kept.runTime != runTime_) {
+      uint64_t version = version_.load();
+      if (kept.version != version || kept.runTime != runTime_) {
+        auto tooLong = [] {
+          return std::overflow_error(
+              "the rolled walk holds more than " +
+              std::to_string(ControllerEventWalk::kMaxEvents) + " records");
+        };
+        if (kept.tooLong == version && kept.tooLongRunTime == runTime_)
+          throw tooLong();
         std::vector<ControllerLine> lines;
         try {
           rolledWalk(segments, false, lines, nullptr, nullptr, std::nullopt,
                      ControllerEventWalk::kMaxEvents);
         } catch (const ControllerWalk::TooLong &) {
-          throw std::overflow_error(
-              "the rolled walk holds more than " +
-              std::to_string(ControllerEventWalk::kMaxEvents) + " records");
+          kept.tooLong = version;
+          kept.tooLongRunTime = runTime_;
+          throw tooLong();
         }
       }
       first = kept.unknown;
@@ -8768,9 +8786,9 @@ public:
     return !kept.promoted.empty();
   }
 
-  /// The most records a rolled walk again makes (rolledWalk), at first
-  /// ControllerEventWalk::kMaxEvents; a non-negative `limit` sets it, and
-  /// what the walks kept is dropped.
+  /// The most records a rolled walk again (rolledWalk) holds more than the
+  /// first walk, at first ControllerEventWalk::kMaxEvents; a non-negative
+  /// `limit` sets it, and what the walks kept is dropped.
   int64_t rolled_record_limit(int64_t limit) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (limit >= 0) {
