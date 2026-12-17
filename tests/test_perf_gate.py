@@ -752,7 +752,25 @@ def test_the_anchor_fails_a_case_more_than_1_percent_above_it():
     assert gate.anchor_errors(anchor, None, "a.json") == ([], [])
 
 
-def test_the_gate_fails_a_push_to_main_that_drifted_past_the_anchor(fake_gate, tmp_path):
+def test_a_case_is_held_to_the_lower_of_the_anchor_and_the_baseline():
+    anchor = {"cases": {"c": {"instructions": 1_000_000}, "d": {"instructions": 1_000_000}}}
+    # main's last passing run counted c lower than the anchor: c is held
+    # to that; d, counted higher, to the anchor.
+    baseline = {"cases": {"c": {"instructions": 980_000}, "d": {"instructions": 1_005_000}}}
+    runs = {"c": gate.Measured([990_000.0], [0.0]), "d": gate.Measured([1_009_000.0], [0.0])}
+    drift, errors = gate.anchor_errors(anchor, runs, "a.json", baseline)
+    assert drift == ["c +1.02%", "d +0.90%"]
+    assert errors == [
+        "c: +1.02% instructions above the baseline, below the anchor (limit +1%): main's "
+        "runs have added up to more than the anchor allows; find the cause, or take a new "
+        "anchor with a perf_baseline run (--help, the anchor)"
+    ]
+    # Without the baseline, or one that does not count the case: the anchor.
+    assert gate.anchor_errors(anchor, runs, "a.json")[1] == []
+    assert gate.anchor_errors(anchor, runs, "a.json", {"cases": {}})[1] == []
+
+
+def test_the_gate_fails_a_run_that_drifted_past_the_anchor(fake_gate, tmp_path):
     anchor = tmp_path / "anchor.json"
     # The baseline (main's last run) passes the case at +0.3%; the anchor,
     # 1.5% lower, fails it.
@@ -760,12 +778,13 @@ def test_the_gate_fails_a_push_to_main_that_drifted_past_the_anchor(fake_gate, t
     code, log, summary, _ = fake_gate(1_003_000, _WORK, args=("--anchor", str(anchor)))
     assert code == 1
     assert "c: +1.31% instructions above the anchor anchor.json (limit +1%)" in log
-    assert f"Against the anchor {anchor}: c +1.31%" in log
-    assert "Against the anchor `" in summary and "c +1.31%." in summary
+    assert f"Against the anchor (the lower of {anchor} and the baseline): c +1.31%" in log
+    assert f"Against the anchor, the lower of `{anchor}` and the baseline" in summary
+    assert "c +1.31%." in summary
     # Within it, the run passes and still reports the drift.
     anchor.write_text(json.dumps({"cases": {"c": {"instructions": 1_000_000}}}))
     code, log, _, _ = fake_gate(1_003_000, _WORK, args=("--anchor", str(anchor)))
-    assert code == 0 and f"Against the anchor {anchor}: c +0.30%" in log
+    assert code == 0 and "the baseline): c +0.30%" in log
 
 
 def test_the_gate_fails_unlabelled_against_a_baseline_without_python_work(fake_gate):

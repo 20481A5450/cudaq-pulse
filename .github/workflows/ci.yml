@@ -523,8 +523,9 @@ jobs:
       # fallback, and the baseline when the change changes it or it is newer.
       # So a gain passes and main's next run keeps it; nothing commits to
       # main. The run that takes a baseline compares with the committed one.
-      # A push to main also holds each case to at most 1% above the committed
-      # one, the anchor (--anchor), so that main's runs cannot add up past it.
+      # Every such run also holds each case to at most 1% above the lower of
+      # the committed one, the anchor, and the baseline (--anchor), so that
+      # main's runs cannot add up past it, nor a gain become room to creep.
       - name: Perf gate
         env:
           PERF_BASELINE: ${{ inputs.perf_baseline }}
@@ -539,14 +540,12 @@ jobs:
           fi
           strict=yes
           baseline=benchmarks/baselines/perf_gate.json
+          anchor=
           if [ "$PERF_BASELINE" = true ]; then
             strict=
           else
             python3 tools/perf-gate-main-baseline.py perf-gate/main/perf_gate.json "$base"
             if [ -f perf-gate/main/perf_gate.json ]; then baseline=perf-gate/main/perf_gate.json; fi
-          fi
-          anchor=
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             anchor=benchmarks/baselines/perf_gate.json
           fi
           uv run --no-sync python tools/perf-gate.py --baseline "$baseline" ${anchor:+--anchor "$anchor"} \
@@ -563,7 +562,8 @@ jobs:
         with:
           name: perf-gate-baseline
           path: perf-gate/perf_gate.json
-          retention-days: 14
+          # Main's runs are later runs' baselines (perf-gate-main-baseline.py).
+          retention-days: 90
 
       # Callgrind's raw dumps and Valgrind's log for each run, to inspect
       # the counts (callgrind_annotate reads them).

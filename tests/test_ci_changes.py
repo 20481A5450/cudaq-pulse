@@ -909,7 +909,8 @@ def test_the_main_baseline_reads_only_completed_pushes_to_main_of_this_repositor
     assert tool.artifact_id([{**good, "expired": True}], 1) is None
     assert tool.artifact_id([{**good, "workflow_run": {"id": 2}}], 1) is None
     assert tool.artifact_id([{**good, "name": "perf-gate-base-1"}], 1) is None
-    assert tool.artifact_id([good, {**good, "id": 6}], 1) is None
+    # Two in one run (a re-run's): the newer.
+    assert tool.artifact_id([good, {**good, "id": 6}], 1) == 6
 
 
 def _zip(files):
@@ -1010,7 +1011,7 @@ def test_the_gate_takes_main_s_newest_passing_measurement(tmp_path, monkeypatch,
     runs = [*_NOT_MAIN, _run(newer + 30), _run(newer + 21), _run(newer + 20), _run(newer + 10)]
     api = _api(runs, committed, gates={newer + 30: "failure"}, artifacts={newer + 21})
     out = tmp_path / "main" / "perf_gate.json"
-    assert tool.main([str(out)], api) == 0
+    assert tool.main([str(out)], api, after=lambda commit: True) == 0
     taken = json.loads(out.read_text())
     assert taken["source"]["run"] == newer + 20 and taken["cases"] == committed["cases"]
     assert f"main's CI measurement of run {newer + 20}" in capsys.readouterr().out
@@ -1028,8 +1029,8 @@ def test_the_gate_falls_back_to_the_committed_baseline(tmp_path, monkeypatch, ca
     tool = _main_baseline()
     committed = json.loads((_ROOT / tool.COMMITTED).read_text())
     monkeypatch.setenv("GITHUB_REPOSITORY", _REPO)
-    newer = committed["source"]["run"] + 1
-    run = _run(committed["source"]["run"] - 1 if case == "committed is newer" else newer)
+    # Whatever its run id: the run's commit predates the committed baseline.
+    run = _run(committed["source"]["run"] + 1)
     api = _api(
         [*_NOT_MAIN, run],
         committed,
@@ -1037,9 +1038,103 @@ def test_the_gate_falls_back_to_the_committed_baseline(tmp_path, monkeypatch, ca
         fail=case == "api fails",
     )
     out = tmp_path / "perf_gate.json"
-    assert tool.main([str(out)], api) == 0
+    after = lambda commit: case != "committed is newer"  # noqa: E731
+    assert tool.main([str(out)], api, after=after) == 0
     assert not out.exists()
-    assert "benchmarks/baselines/perf_gate.json" in capsys.readouterr().out
+    log = capsys.readouterr().out
+    assert "benchmarks/baselines/perf_gate.json" in log
+    # A failure to read the API is a warning on the run's page.
+    assert ("::warning title=Perf gate::main's runs could not be read" in log) == (
+        case == "api fails"
+    )
+    if case == "committed is newer":
+        assert "predates the last change of benchmarks/baselines/perf_gate.json" in log
+        # Its artifact was never downloaded.
+        assert not any(path.endswith("/zip") for path in api.asked)
+
+
+def _git(root, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", *args],
+        cwd=root,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+def test_a_stale_main_measurement_never_beats_a_newly_committed_baseline(tmp_path):
+    """R1 takes a baseline on a pull request's branch; R2 measures main
+    before it merges; the merge's own run R3 is cancelled; R4, the next
+    run, must not take R2's measurement over the committed baseline, though
+    R2's run id is higher than R1's."""
+    tool = _main_baseline()
+    root = tmp_path / "repo"
+    (root / "benchmarks" / "baselines").mkdir(parents=True)
+    baseline = root / tool.COMMITTED
+    _git(root, "init", "-q", "-b", "main")
+    baseline.write_text('{"run": 0}\n')
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "an old baseline")
+    _git(root, "checkout", "-qb", "change")
+    (root / "code.py").write_text("x = 1\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "a change that moves a count")
+    baseline.write_text('{"run": 1}\n')  # R1, the branch's perf_baseline run
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "its baseline")
+    _git(root, "checkout", "-q", "main")
+    (root / "other.py").write_text("y = 1\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "another merge")
+    r2 = _git(root, "rev-parse", "HEAD")  # R2 measured this
+    _git(root, "merge", "-q", "--no-ff", "-m", "merge the change", "change")
+    merged = _git(root, "rev-parse", "HEAD")  # R3, cancelled
+    (root / "later.py").write_text("z = 1\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-qm", "a later merge")
+    # R4 runs here: R2 predates the committed baseline; the merge and
+    # later commits do not.
+    assert not tool.measured_after(r2, root)
+    assert tool.measured_after(merged, root)
+    assert tool.measured_after(_git(root, "rev-parse", "HEAD"), root)
+    # A commit git does not have is not taken.
+    assert not tool.measured_after("f" * 40, root)
+    # The change itself changes the committed baseline: its own is taken.
+    assert tool.changes_committed(r2, root)
+    assert not tool.changes_committed(merged, root)
+    assert not tool.changes_committed(None, root) and not tool.changes_committed("", root)
+    # A base git cannot compare with: the committed baseline, to be safe.
+    assert tool.changes_committed("f" * 40, root)
+
+
+def test_a_run_s_newest_artifact_is_taken_and_an_oversized_one_never_read():
+    tool = _main_baseline()
+    art = {"name": "perf-gate-baseline", "expired": False, "workflow_run": {"id": 1}}
+    older = {**art, "id": 5, "created_at": "2026-12-17T01:00:00Z"}
+    newer = {**art, "id": 6, "created_at": "2026-12-17T02:00:00Z"}
+    assert tool.artifact_id([newer, older], 1) == 6
+    assert tool.artifact_id([older, newer], 1) == 6
+    big = {**newer, "size_in_bytes": tool.MAX_BYTES + 1}
+    assert tool.artifact_id([big], 1) is None
+    assert tool.artifact_id([big, older], 1) == 5
+    # A zip whose file says it is larger than the limit is not read.
+    import zipfile
+
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("perf_gate.json", " " * (tool.MAX_BYTES + 1))
+    assert tool.read_baseline(out.getvalue()) is None
+    # A corrupt deflate stream is not read, and raises nothing.
+    good = io.BytesIO()
+    with zipfile.ZipFile(good, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("perf_gate.json", json.dumps({"cases": {}}) * 50)
+    data = bytearray(good.getvalue())
+    start = data.index(b"perf_gate.json") + len(b"perf_gate.json")
+    for i in range(start, start + 40):
+        data[i] ^= 0xFF
+    assert tool.read_baseline(bytes(data)) is None
 
 
 def test_the_perf_gate_step_reads_main_s_baseline_only_as_data():
@@ -1064,19 +1159,17 @@ def test_the_perf_gate_step_reads_main_s_baseline_only_as_data():
     assert 'subprocess.run(["gh", "api", path]' in source
 
 
-def test_only_a_push_to_main_holds_the_cases_to_the_committed_anchor():
+def test_every_gated_run_holds_the_cases_to_the_committed_anchor():
     text = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     job = text[text.index("\n  perf-gate:\n") : text.index("\n  perf-gate-base:\n")]
     step = job[job.index("- name: Perf gate\n") :]
     script = step[step.index("run: |") : step.index("\n\n")]
     lines = [line.strip() for line in script.splitlines()]
-    at = lines.index("anchor=")
-    assert lines[at : at + 4] == [
-        "anchor=",
-        'if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then',
-        "anchor=benchmarks/baselines/perf_gate.json",
-        "fi",
-    ]
+    at = lines.index('if [ "$PERF_BASELINE" = true ]; then')
+    # Pull requests and pushes alike: only a perf_baseline run, which
+    # writes the baseline, goes without it.
+    assert lines[at - 1 : at + 3] == ["anchor=", lines[at], "strict=", "else"]
+    assert lines[at + 5 : at + 7] == ["anchor=benchmarks/baselines/perf_gate.json", "fi"]
     # Set nowhere else, and passed to the gate only when set.
     assert [line for line in lines if line.startswith("anchor=")] == [
         "anchor=",

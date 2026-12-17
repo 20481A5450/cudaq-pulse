@@ -24,10 +24,12 @@ The artifact is data only: its one file, perf_gate.json, is read from the
 zip in memory (never extracted, never run), parsed as JSON and checked: it
 must name the same run, a push to main of this repository, and the run's
 head commit, and record the same environment as the committed baseline.
-The committed baseline is taken instead when it is newer (its run id is
-higher: a baseline committed after that run) or when the change itself
-changes it (BASE, the commit the change was applied to: a baseline taken
-on a pull request's branch, on purpose, is its own).
+The committed baseline is taken instead when the run's commit does not
+descend from the last commit that changed it (a baseline committed after
+that run, which its run predates however its run id compares), or when
+the change itself changes it (BASE, the commit the change was applied
+to: a baseline taken on a pull request's branch, on purpose, is its own).
+A failure to read the API is a warning on the run's page.
 
 Needs GH_TOKEN with actions: read, and gh.
 """
@@ -40,6 +42,7 @@ import os
 import subprocess
 import sys
 import zipfile
+import zlib
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -87,9 +90,10 @@ def gate_passed(jobs: list[dict[str, Any]]) -> bool:
 
 
 def artifact_id(artifacts: list[dict[str, Any]], run: int) -> int | None:
-    """The run's one unexpired perf-gate-baseline artifact, or None."""
+    """The run's newest unexpired perf-gate-baseline artifact (a re-run of
+    the gate uploads another), or None."""
     found = [
-        a["id"]
+        a
         for a in artifacts
         if a.get("name") == ARTIFACT
         and not a.get("expired")
@@ -97,7 +101,10 @@ def artifact_id(artifacts: list[dict[str, Any]], run: int) -> int | None:
         and (a.get("workflow_run") or {}).get("id") == run
         and int(a.get("size_in_bytes") or 0) <= MAX_BYTES
     ]
-    return found[0] if len(found) == 1 else None
+    if not found:
+        return None
+    newest = max(found, key=lambda a: (str(a.get("created_at") or ""), a["id"]))
+    return int(newest["id"])
 
 
 def read_baseline(archive: bytes) -> dict[str, Any] | None:
@@ -111,7 +118,15 @@ def read_baseline(archive: bytes) -> dict[str, Any] | None:
             if members[0].file_size > MAX_BYTES:
                 return None
             data = json.loads(z.read(members[0]).decode())
-    except (zipfile.BadZipFile, UnicodeDecodeError, ValueError):
+    except (
+        zipfile.BadZipFile,
+        zlib.error,
+        NotImplementedError,
+        EOFError,
+        RuntimeError,
+        UnicodeDecodeError,
+        ValueError,
+    ):
         return None
     return data if isinstance(data, dict) else None
 
@@ -144,27 +159,44 @@ def why_not(
     return None
 
 
-def newer_committed(committed: dict[str, Any], baseline: dict[str, Any]) -> bool:
-    """Whether the committed baseline was taken after the artifact's run."""
-    mine = (committed.get("source") or {}).get("run")
-    theirs = (baseline.get("source") or {}).get("run")
-    return isinstance(mine, int) and isinstance(theirs, int) and mine > theirs
+def measured_after(commit: str, root: Path = ROOT) -> bool:
+    """Whether *commit* (a main run's head) descends from the last commit
+    that changed the committed baseline, so that its measurement is newer
+    than that baseline. Not when git cannot tell (no such commit here)."""
+    last = subprocess.run(
+        ["git", "log", "-1", "--format=%H", "--", COMMITTED],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    if not last:
+        return False
+    done = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", last, commit], cwd=root, capture_output=True
+    )
+    return done.returncode == 0
 
 
-def changes_committed(base: str | None) -> bool:
-    """Whether the change (since *base*) changes the committed baseline."""
+def changes_committed(base: str | None, root: Path = ROOT) -> bool:
+    """Whether the change (since *base*) changes the committed baseline;
+    also when git cannot compare them."""
     if not base:
         return False
     done = subprocess.run(
-        ["git", "diff", "--quiet", base, "HEAD", "--", COMMITTED], cwd=ROOT, capture_output=True
+        ["git", "diff", "--quiet", base, "HEAD", "--", COMMITTED], cwd=root, capture_output=True
     )
     return done.returncode != 0
 
 
 def find(
-    api: Api, repository: str, current: int, committed: dict[str, Any]
+    api: Api,
+    repository: str,
+    current: int,
+    committed: dict[str, Any],
+    after: Callable[[str], bool] = measured_after,
 ) -> tuple[dict[str, Any] | None, str]:
-    """Main's newest passing perf gate measurement, and what was taken."""
+    """Main's newest passing perf gate measurement, and what was taken: none
+    when the newest such run predates the committed baseline (*after*)."""
     listing = json.loads(
         api(
             f"repos/{repository}/actions/workflows/ci.yml/runs"
@@ -182,6 +214,11 @@ def find(
         artifact = artifact_id(artifacts.get("artifacts", []), run_id)
         if artifact is None:
             continue
+        head = str(runs[run_id].get("head_sha") or "")
+        if not after(head):
+            return None, (
+                f"run {run_id} (main at {head[:9]}) predates the last change of {COMMITTED}"
+            )
         baseline = read_baseline(api(f"repos/{repository}/actions/artifacts/{artifact}/zip"))
         if baseline is None:
             return None, f"run {run_id}'s {ARTIFACT} artifact is not one perf_gate.json"
@@ -192,7 +229,7 @@ def find(
     return None, f"no push to main among the last {RUNS} has a passing perf gate and its artifact"
 
 
-def main(argv: list[str], api: Api = gh_api) -> int:
+def main(argv: list[str], api: Api = gh_api, after: Callable[[str], bool] = measured_after) -> int:
     if not argv or len(argv) > 2 or argv[0].startswith("-"):
         print(__doc__.split("\n\n")[1])
         return 0 if argv and argv[0] in ("-h", "--help") else 2
@@ -206,14 +243,12 @@ def main(argv: list[str], api: Api = gh_api) -> int:
     repository = os.environ.get("GITHUB_REPOSITORY", "")
     try:
         current = int(os.environ.get("GITHUB_RUN_ID", "0"))
-        baseline, what = find(api, repository, current, committed)
+        baseline, what = find(api, repository, current, committed, after)
     except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, OSError) as e:
         baseline, what = None, f"main's runs could not be read ({type(e).__name__})"
+        print(f"::warning title=Perf gate::{what}; {fallback}")
     if baseline is None:
         print(f"No baseline from main's CI: {what}; {fallback}.")
-        return 0
-    if newer_committed(committed, baseline):
-        print(f"{COMMITTED} is newer than {what}: {fallback}.")
         return 0
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(baseline, indent=2) + "\n")

@@ -581,16 +581,19 @@ read-only token, as data, and never from a pull request's, a fork's or
 another branch's run. So a gain is kept from the next run on `main`, and
 nothing commits to `main`. The committed `benchmarks/baselines/perf_gate.json`
 is the fallback (no such run, an artifact from another environment, or no
-access to the API) and is taken instead when it is newer than that run or
+access to the API, which the run's page shows as a warning) and is taken
+instead when that run measured a commit before the file's last change, or
 when the change itself changes it: a baseline taken on purpose (below).
 
 **The anchor.** Each run on `main` may be up to a case's tolerance above
-the last, so a push to `main` also compares every case with the committed
-`benchmarks/baselines/perf_gate.json`, the anchor, and fails a case more
-than 1% above it; its log and summary list each case's change from the
-anchor. Only a baseline taken with a `perf_baseline` run and committed in a
-pull request (below) moves the anchor. A pull request's run is not
-compared with it.
+the last, so every gated run, a pull request's and a push to `main`'s,
+also compares each case with the lower of its count in the committed
+`benchmarks/baselines/perf_gate.json` and in the baseline the run took,
+and fails a case more than 1% above it; its log and summary list each
+case's change. Only a baseline taken with a `perf_baseline` run and
+committed in a pull request (below) moves the committed anchor, and `main`'s
+measurements are taken only from commits after the last change of that
+file, so an older measurement never replaces a newly committed baseline.
 
 Without Valgrind (macOS, or Linux on another architecture), the tool
 compares and updates only the program sizes, and where `setarch -R` is

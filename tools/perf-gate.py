@@ -211,10 +211,11 @@ STATES = 11
 # instructions per repetition, where a few hundred make a percent).
 SPREAD_WARNING = 0.03
 IMPROVEMENT = 0.01
-# On a push to main, the most a case may be above the anchor (--anchor: the
-# committed baseline, taken by a perf_baseline run): the baseline refreshes
-# from main's own runs, each of which may be up to its tolerance above the
-# last, and the anchor bounds what they add up to.
+# The most a case may be above its anchor (--anchor: the lower of the
+# committed baseline, taken by a perf_baseline run, and the baseline this run
+# compares with): the baseline refreshes from main's own runs, each of which
+# may be up to its tolerance above the last, and the anchor bounds what they
+# add up to; a gain lowers it, so a gain is not room to creep back.
 ANCHOR_DRIFT = 0.01
 
 # The paths a change may touch and keep its base's measured code: the
@@ -2132,23 +2133,32 @@ def failure_counts(rows: list[Row]) -> str:
 
 
 def anchor_errors(
-    anchor: dict[str, Any], instructions: dict[str, Measured] | None, name: str
+    anchor: dict[str, Any],
+    instructions: dict[str, Measured] | None,
+    name: str,
+    baseline: dict[str, Any] | None = None,
 ) -> tuple[list[str], list[str]]:
-    """Each case's change from the *anchor*'s count (one line each, for the
-    log), and a failure for each more than ``ANCHOR_DRIFT`` above it. A case
-    the anchor does not count is not compared."""
+    """Each case's change from its anchor (one line each, for the log): the
+    lower of the *anchor*'s count and the *baseline*'s, and a failure for
+    each more than ``ANCHOR_DRIFT`` above it. A case the anchor does not
+    count is not compared."""
     drift: list[str] = []
     errors: list[str] = []
     for case, m in sorted((instructions or {}).items()):
         fixed = anchor.get("cases", {}).get(case, {}).get("instructions")
         if not fixed:
             continue
+        lower = ((baseline or {}).get("cases", {}).get(case) or {}).get("instructions")
+        if lower and lower < fixed:
+            fixed, name_of = lower, "the baseline, below the anchor"
+        else:
+            name_of = f"the anchor {name}"
         measured = count(m.instructions)
         change = measured / fixed - 1
         drift.append(f"{case} {_pct(change)}")
         if measured - fixed > ANCHOR_DRIFT * fixed:
             errors.append(
-                f"{case}: {_pct(change)} instructions above the anchor {name} "
+                f"{case}: {_pct(change)} instructions above {name_of} "
                 f"(limit +{100 * ANCHOR_DRIFT:g}%): main's runs have added up to more than "
                 "the anchor allows; find the cause, or take a new anchor with a "
                 "perf_baseline run (--help, the anchor)"
@@ -2466,14 +2476,16 @@ the baseline in CI:
   and changes only by a pull request.
 
 the anchor:
-  On a push to main the gate also compares each case with the committed
-  benchmarks/baselines/perf_gate.json (--anchor), and fails a case more
-  than 1% above it: each of main's runs may be up to its tolerance above
-  the last, and the anchor bounds what they add up to. The log and the
-  summary give every case's change from it. Only a new baseline taken
-  as below (a perf_baseline run, its artifact committed in a pull
-  request) moves the anchor; a pull request's run is not compared
-  with it.
+  Every CI run but the one that takes a baseline also compares each case
+  with its anchor (--anchor): the lower of the committed
+  benchmarks/baselines/perf_gate.json and the baseline the run compares
+  with, and fails a case more than 1% above it. Each of main's runs may
+  be up to its tolerance above the last; the anchor bounds what they add
+  up to, and as it follows a gain down, a gain is not room to creep back.
+  A pull request is held to it too, so that its merge cannot turn main
+  red. The log and the summary give every case's change from it. Only a
+  new baseline taken as below (a perf_baseline run, its artifact
+  committed in a pull request) moves the committed anchor up.
 
 taking a baseline:
   The instruction counts are only taken in CI's environment (the perf-gate
@@ -2670,8 +2682,8 @@ def main() -> int:
     parser.add_argument(
         "--anchor",
         type=Path,
-        help="also fail a case more than ANCHOR_DRIFT (1%%) above this baseline's count: "
-        "CI's pushes to main, with the committed baseline (--help, the anchor)",
+        help="also fail a case more than ANCHOR_DRIFT (1%%) above the lower of this "
+        "baseline's count and --baseline's: CI, with the committed baseline (--help, the anchor)",
     )
     parser.add_argument("--update", action="store_true", help="rewrite the baseline")
     parser.add_argument("--out", type=Path, help="write this run in the baseline's format")
@@ -3099,11 +3111,14 @@ def main() -> int:
     anchor_drift: list[str] = []
     if args.anchor and not problems:
         anchor_drift, drifted = anchor_errors(
-            json.loads(args.anchor.read_text()), instructions, args.anchor.name
+            json.loads(args.anchor.read_text()), instructions, args.anchor.name, baseline
         )
         lines += drifted
         if anchor_drift:
-            print(f"\nAgainst the anchor {args.anchor}: " + ", ".join(anchor_drift))
+            print(
+                f"\nAgainst the anchor (the lower of {args.anchor} and the baseline): "
+                + ", ".join(anchor_drift)
+            )
     if os.environ.get("GITHUB_ACTIONS"):
         dumps_hint = "the perf-gate-callgrind-dumps artifact has each run's dumps and Valgrind log"
     elif args.dumps:
@@ -3202,9 +3217,8 @@ def main() -> int:
                 f.write(f"{note}\n\n")
             if anchor_drift:
                 f.write(
-                    f"Against the anchor `{args.anchor}` (limit +{100 * ANCHOR_DRIFT:g}%): "
-                    + ", ".join(anchor_drift)
-                    + ".\n\n"
+                    f"Against the anchor, the lower of `{args.anchor}` and the baseline "
+                    f"(limit +{100 * ANCHOR_DRIFT:g}%): " + ", ".join(anchor_drift) + ".\n\n"
                 )
             if new_note:
                 f.write(f"{new_note[0].upper()}{new_note[1:]}.\n\n")
