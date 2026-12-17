@@ -876,8 +876,26 @@ struct ControllerWalk : ControllerExpressions {
     /// stands for rounds that were not walked too: the last of them starts
     /// it at `lastStart` (`start` where it stands for its own round alone).
     int64_t lastStart = 0;
+    /// Whether a change of its tone noted in the same loop is timed
+    /// (markTimedTones): only those split a loop or walk its rounds out.
+    bool counts = true;
   };
   int32_t rolling = 0;
+  /// Tones whose phase changes alone, held back otherwise from round to
+  /// round, a loop left at a reach only known within bounds
+  /// (heldBackReach, looseReaches).
+  llvm::SmallPtrSet<mlir::Operation *, 4> looseBounded;
+  /// Of those, the tones a later timed change read at an unknown phase:
+  /// walked again with them in `promoted`, the export knows them (see
+  /// controller_program).
+  llvm::SmallPtrSet<mlir::Operation *, 4> readLoose;
+  /// Tones whose phase changes split a loop, or walk its rounds out, where
+  /// held back otherwise, as timed changes do (markTimedTones).
+  llvm::SmallPtrSet<mlir::Operation *, 4> promoted;
+  /// The most records a walk with `promoted` tones makes: past it, it stops
+  /// (TooLong) and the walk without them stands.
+  size_t recordLimit = SIZE_MAX;
+  struct TooLong {};
 
   /// Whether `a` and `b`, the same change noted in two rounds of the loop
   /// at `depth`, were noted in the same round of every loop inside it.
@@ -1892,9 +1910,12 @@ struct ControllerWalk : ControllerExpressions {
       heldBackTones.push_back(
           {toneRoots(op->getOperand(0)), timed, false,
            std::vector<int64_t>(iteration.begin(), iteration.end()), op, start,
-           tone.reach, start});
+           tone.reach, start, true});
     if (!tone.earlier || !timed)
       return false;
+    if (mlir::Operation *root = toneRoots(op->getOperand(0));
+        looseBounded.contains(root)) [[unlikely]]
+      readLoose.insert(root);
     // A change starts the count of phases, as the walk of any other does.
     phases();
     tone.held = kUnknownHeld;
@@ -2066,6 +2087,8 @@ struct ControllerWalk : ControllerExpressions {
     for (int64_t k = from; k < trips; ++k) {
       iteration.back() = k;
       block(*loop.getBody());
+      if (result.size() > recordLimit) [[unlikely]]
+        throw TooLong{};
     }
     iteration.pop_back();
   }
@@ -2411,7 +2434,150 @@ struct ControllerWalk : ControllerExpressions {
     if (latest > tone.reach) {
       tone.earlier = true;
       tone.reach = latest;
+      looseBounded.insert(root);
     }
+  }
+
+  /// The tones of loose changes noted since `mark` in a rolled loop (those
+  /// that count for nothing, markTimedTones), each with the reach the loop
+  /// leaves it at and whether that is only a bound. They are judged as the
+  /// check walk judges them, from the same rounds: a loop of at most
+  /// kSummarizeAfter rounds, which the check plays out, is walked out here
+  /// too, and the reach is the last round's; a longer one by rounds
+  /// `base + 1` and `base + 2` (walked here first where the export walked
+  /// only `base` and `base + 1`). A change held back alike in both moves on
+  /// as they do; any other leaves the tone between that and the later of
+  /// the two rounds' reaches moved on by the period to the end, and a later
+  /// timed change before it has an unknown phase. Walked rounds are taken
+  /// back. `last`: the last round walked; `afterOne`, `afterTwo`: the tones
+  /// after rounds `base + 1` and `base + 2` where they were walked.
+  struct LooseReach {
+    int64_t reach;
+    bool bound;
+  };
+  static constexpr int64_t kSummarizeAfter = 64;
+  LLVM_ATTRIBUTE_NOINLINE llvm::SmallDenseMap<mlir::Operation *, LooseReach, 4>
+  looseReaches(mlir::scf::ForOp loop, int64_t trips, int64_t base, int64_t last,
+               size_t depth, int64_t period, size_t mark,
+               const llvm::DenseMap<mlir::Operation *, Frame> *afterOne,
+               const llvm::DenseMap<mlir::Operation *, Frame> *afterTwo) {
+    llvm::SmallDenseMap<mlir::Operation *, LooseReach, 4> out;
+    llvm::SmallPtrSet<mlir::Operation *, 4> roots;
+    for (size_t i = mark; i < heldBackTones.size(); ++i)
+      if (!heldBackTones[i].counts)
+        roots.insert(heldBackTones[i].root);
+    if (roots.empty())
+      return out;
+    auto overflowed = [] {
+      return std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                 "branches");
+    };
+    auto reachOf = [&](const llvm::DenseMap<mlir::Operation *, Frame> &tones,
+                       mlir::Operation *root) {
+      auto found = tones.find(root);
+      return found == tones.end() ? startTone(root) : found->second;
+    };
+    bool walksOut =
+        pulse::constantTripCount(loop).value_or(0) <= kSummarizeAfter;
+    std::optional<State> saved;
+    size_t heldMark = heldBackTones.size();
+    int64_t round = iteration.back();
+    // Changes noted in rounds after `last` by a walk rolledFrom took back
+    // (a body that sets a phase, rolled from round 0 after all): set aside
+    // while the rounds are walked again, and kept as they were.
+    std::vector<HeldBack> setAside;
+    auto walkTo = [&](int64_t end) {
+      if (!saved) {
+        auto after = std::stable_partition(
+            heldBackTones.begin() + static_cast<std::ptrdiff_t>(mark),
+            heldBackTones.end(), [&](const HeldBack &held) {
+              return held.iteration[depth] <= last;
+            });
+        setAside.assign(std::make_move_iterator(after),
+                        std::make_move_iterator(heldBackTones.end()));
+        heldBackTones.erase(after, heldBackTones.end());
+        heldMark = heldBackTones.size();
+        saved = save();
+      }
+      ++rolling;
+      for (int64_t k = last + 1; k < end; ++k) {
+        iteration.back() = k;
+        block(*loop.getBody());
+      }
+      --rolling;
+      last = std::max(last, end - 1);
+    };
+    if (walksOut) {
+      walkTo(trips);
+      for (mlir::Operation *root : roots)
+        out[root] = {reachOf(frames, root).reach, false};
+    } else {
+      std::optional<llvm::DenseMap<mlir::Operation *, Frame>> walkedOne;
+      if (!afterTwo) {
+        // afterOne is the state now: kept, as the walk moves it on.
+        walkedOne = *afterOne;
+        afterOne = &*walkedOne;
+        walkTo(base + 3);
+        afterTwo = &frames;
+      }
+      int64_t later = trips - base - 3, span = 0;
+      llvm::SmallPtrSet<mlir::Operation *, 4> bounded;
+      for (auto &[op, pair] : heldBackByOp(mark, depth, base + 1, false)) {
+        mlir::Operation *root =
+            (pair.one.empty() ? pair.two : pair.one).front()->root;
+        if (!roots.contains(root))
+          continue;
+        bool alike = pair.one.size() == pair.two.size();
+        for (size_t k = 0; alike && k < pair.one.size(); ++k) {
+          const HeldBack &a = *pair.one[k], &b = *pair.two[k];
+          int64_t step = b.start - a.start;
+          bool oneReach =
+              b.reach == a.reach && step >= 0 && sameRoundInside(a, b, depth);
+          if (__builtin_mul_overflow(later, step, &span))
+            oneReach = false;
+          alike = b.reach - b.start == a.reach - a.start ||
+                  (oneReach && b.reach - b.lastStart >= span);
+        }
+        if (!alike)
+          bounded.insert(root);
+      }
+      for (mlir::Operation *root : roots) {
+        int64_t one = reachOf(*afterOne, root).reach;
+        int64_t two = reachOf(*afterTwo, root).reach;
+        int64_t moved = 0, reach = 0;
+        if (__builtin_mul_overflow(later, two - one, &moved))
+          throw overflowed();
+        if (__builtin_add_overflow(two, moved, &reach))
+          throw overflowed();
+        LooseReach loose{reach, false};
+        if (bounded.contains(root)) {
+          int64_t fromTwo = 0, fromOne = 0;
+          if (__builtin_mul_overflow(later, period, &span))
+            throw overflowed();
+          if (__builtin_add_overflow(two, span, &fromTwo))
+            throw overflowed();
+          if (__builtin_add_overflow(one, span, &fromOne))
+            throw overflowed();
+          if (__builtin_add_overflow(fromOne, period, &fromOne))
+            throw overflowed();
+          int64_t latest = std::max(fromTwo, fromOne);
+          if (latest > reach) {
+            loose = {latest, true};
+            looseBounded.insert(root);
+          }
+        }
+        out[root] = loose;
+      }
+    }
+    if (saved) {
+      heldBackTones.resize(heldMark);
+      heldBackTones.insert(heldBackTones.end(),
+                           std::make_move_iterator(setAside.begin()),
+                           std::make_move_iterator(setAside.end()));
+      restore(*saved);
+      iteration.back() = round;
+    }
+    return out;
   }
 
   /// The changes held back in the rounds of a rolled loop walked since
@@ -2424,7 +2590,7 @@ struct ControllerWalk : ControllerExpressions {
   /// rounds is `moved`; a round before `first` is exported as walked.
   LLVM_ATTRIBUTE_NOINLINE void heldBackMoved(size_t mark, size_t depth,
                                              int64_t first, int64_t more) {
-    for (auto &[op, pair] : heldBackByOp(mark, depth, first)) {
+    for (auto &[op, pair] : heldBackByOp(mark, depth, first, false)) {
       bool alike = pair.one.size() == pair.two.size();
       for (size_t k = 0; alike && k < pair.one.size(); ++k) {
         const HeldBack &a = *pair.one[k], &b = *pair.two[k];
@@ -2452,11 +2618,14 @@ struct ControllerWalk : ControllerExpressions {
   struct HeldPair {
     llvm::SmallVector<HeldBack *, 2> one, two;
   };
+  /// `counted`: only those that count (markTimedTones).
   llvm::MapVector<mlir::Operation *, HeldPair>
-  heldBackByOp(size_t mark, size_t depth, int64_t round) {
+  heldBackByOp(size_t mark, size_t depth, int64_t round, bool counted) {
     llvm::MapVector<mlir::Operation *, HeldPair> byOp;
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       HeldBack &held = heldBackTones[i];
+      if (counted && !held.counts)
+        continue;
       if (held.iteration[depth] == round)
         byOp[held.op].one.push_back(&held);
       else if (held.iteration[depth] == round + 1)
@@ -2475,24 +2644,50 @@ struct ControllerWalk : ControllerExpressions {
     return roots;
   }
 
-  /// The changes noted since `mark` whose loop moves them on otherwise.
+  /// The changes noted since `mark` that count (markTimedTones) and whose
+  /// loop moves them on otherwise.
   size_t movedCount(size_t mark) const {
     return static_cast<size_t>(std::count_if(
         heldBackTones.begin() + static_cast<std::ptrdiff_t>(mark),
         heldBackTones.end(),
-        [](const HeldBack &held) { return held.moved; }));
+        [](const HeldBack &held) { return held.counts && held.moved; }));
   }
 
+  /// Marks the changes noted since `mark` that count: those of a tone a
+  /// timed change noted since then changes. Every other is a phase shift,
+  /// or a phase set on a tone at the frequency its phase is counted from,
+  /// of a tone no timed change noted since then changes: it sets the same
+  /// phase whenever it takes effect. Held back otherwise from round to
+  /// round, it neither splits the loop nor walks its rounds out; the loop
+  /// rolls, and the reach it leaves its tone at is only known to lie
+  /// between two bounds (heldBackReach); unless the tone is `promoted`: a
+  /// later timed change reads it, and its changes count as timed ones do.
+  /// Returns whether any counts.
+  bool markTimedTones(size_t mark) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> timedTones;
+    for (size_t i = mark; i < heldBackTones.size(); ++i)
+      if (heldBackTones[i].timed)
+        timedTones.insert(heldBackTones[i].root);
+    bool any = false;
+    for (size_t i = mark; i < heldBackTones.size(); ++i) {
+      HeldBack &held = heldBackTones[i];
+      held.counts =
+          timedTones.contains(held.root) || promoted.contains(held.root);
+      any |= held.counts;
+    }
+    return any;
+  }
   /// The most rounds of a rolled loop walked one by one where a change in
   /// one is held back otherwise than in the rounds moved on from it, and
   /// not to one reach its start moves on to.
   static constexpr int64_t kWalkHeldTrips = 1 << 12;
 
-  /// The changes noted since `mark`, each counted once.
+  /// The changes noted since `mark` that count, each counted once.
   size_t heldBackOps(size_t mark) const {
     llvm::SmallPtrSet<mlir::Operation *, 16> ops;
     for (size_t i = mark; i < heldBackTones.size(); ++i)
-      ops.insert(heldBackTones[i].op);
+      if (heldBackTones[i].counts)
+        ops.insert(heldBackTones[i].op);
     return ops.size();
   }
 
@@ -2512,7 +2707,7 @@ struct ControllerWalk : ControllerExpressions {
     // often before it, in `round`.
     // Not a structured binding: clang 14 cannot capture one in the
     // lambdas below.
-    for (const auto &entry : heldBackByOp(mark, depth, round)) {
+    for (const auto &entry : heldBackByOp(mark, depth, round, true)) {
       const HeldPair &pair = entry.second;
       // Held back in `round` alone, in a round of the loops inside: from the
       // next on it is not.
@@ -2574,7 +2769,7 @@ struct ControllerWalk : ControllerExpressions {
     };
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       const HeldBack &held = heldBackTones[i];
-      if (held.iteration[depth] != last)
+      if (!held.counts || held.iteration[depth] != last)
         continue;
       if (const HeldBack *before = pair(held, last - 1)) {
         int64_t moved = held.start - before->start;
@@ -2586,6 +2781,8 @@ struct ControllerWalk : ControllerExpressions {
     }
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       const HeldBack &held = heldBackTones[i];
+      if (!held.counts)
+        continue;
       int64_t round = held.iteration[depth];
       if (round < last) {
         if (!pair(held, round + 1))
@@ -2624,13 +2821,13 @@ struct ControllerWalk : ControllerExpressions {
     }
   }
 
-  /// Whether a change noted since `mark` was noted in a loop inside the
-  /// loop at `depth`.
+  /// Whether a change noted since `mark` that counts was noted in a loop
+  /// inside the loop at `depth`.
   bool heldBackInside(size_t mark, size_t depth) const {
     return std::any_of(
         heldBackTones.begin() + static_cast<std::ptrdiff_t>(mark),
         heldBackTones.end(), [&](const HeldBack &held) {
-          return held.iteration.size() > depth + 1;
+          return held.counts && held.iteration.size() > depth + 1;
         });
   }
 
@@ -2798,7 +2995,8 @@ struct ControllerWalk : ControllerExpressions {
       // Rounds that differ while a change in them is held back: those
       // until none is are exported as walked, and the loop again from there.
       std::optional<int64_t> until;
-      if (heldBackTones.size() > heldBackMark && next) [[unlikely]] {
+      if (heldBackTones.size() > heldBackMark && next &&
+          markTimedTones(heldBackMark)) [[unlikely]] {
         until = heldBackUntil(heldBackMark, depth, iteration.back());
         if (!*splitsLeft)
           *splitsLeft = heldBackOps(heldBackMark) + 1;
@@ -2829,6 +3027,7 @@ struct ControllerWalk : ControllerExpressions {
     // its time.
     if (more > 0 && !everyRoundWalked && heldBackTones.size() > heldBackMark)
         [[unlikely]] {
+      markTimedTones(heldBackMark);
       size_t movedBefore = movedCount(heldBackMark);
       heldBackMoved(heldBackMark, depth, base + first, more);
       // A round whose change is held back otherwise than in the rounds
@@ -2870,6 +3069,18 @@ struct ControllerWalk : ControllerExpressions {
         }
       }
     }
+    // Loose changes: their tones' reaches as the check walk has them.
+    llvm::SmallDenseMap<mlir::Operation *, LooseReach, 4> loose;
+    if (more > 0 && !everyRoundWalked && heldBackTones.size() > heldBackMark)
+        [[unlikely]]
+      loose = looseReaches(loop, trips, base, base + first + 1, depth,
+                           std::max<int64_t>(*period, 0), heldBackMark,
+                           first == 0   ? &frames
+                           : first == 1 ? &framesNext
+                                        : &framesFirst,
+                           first == 0   ? nullptr
+                           : first == 1 ? &frames
+                                        : &framesNext);
     // The changes noted in the last round walked stand for those of the
     // rounds moved on too: a loop around this one holds them back until
     // the last of those starts.
@@ -2898,9 +3109,16 @@ struct ControllerWalk : ControllerExpressions {
         hold(frame, moved, reach);
       }
       frame.reach = reach;
-      if (heldBackTones.size() > heldBackMark) [[unlikely]]
-        heldBackReach(root, frame, walked, more * std::max<int64_t>(*period, 0),
-                      movedTones, heldLast);
+      if (heldBackTones.size() > heldBackMark) [[unlikely]] {
+        if (auto found = loose.find(root); found != loose.end()) {
+          frame.reach = found->second.reach;
+          frame.earlier = frame.earlier || found->second.bound;
+        } else {
+          heldBackReach(root, frame, walked,
+                        more * std::max<int64_t>(*period, 0), movedTones,
+                        heldLast);
+        }
+      }
     }
     // A line's reach moves as from the next-to-last iteration walked to the
     // last: a line first played in the loop has no reach before it.

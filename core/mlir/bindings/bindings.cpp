@@ -8490,11 +8490,29 @@ public:
   /// the module of a call's values, the events match where loops roll alike.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_rolled_dependencies() {
-    ControllerWalk walk(*module_, ControllerWalk::Walk::Rolled);
-    walk.runTime = runTime_;
-    walk.track = true;
+    auto made = [&] {
+      auto walk = std::make_unique<ControllerWalk>(
+          *module_, ControllerWalk::Walk::Rolled);
+      walk->runTime = runTime_;
+      walk->track = true;
+      return walk;
+    };
+    std::unique_ptr<ControllerWalk> walked = made();
     std::vector<ControllerLine> lines;
-    walkController(walk, lines, nullptr);
+    walkController(*walked, lines, nullptr);
+    // Walked again as controller_program() walks it, so the events match.
+    if (!walked->readLoose.empty()) [[unlikely]] {
+      std::unique_ptr<ControllerWalk> again = made();
+      again->promoted = walked->readLoose;
+      again->recordLimit = ControllerEventWalk::kMaxEvents;
+      std::vector<ControllerLine> linesAgain;
+      try {
+        walkController(*again, linesAgain, nullptr);
+        walked = std::move(again);
+      } catch (const ControllerWalk::TooLong &) {
+      }
+    }
+    ControllerWalk &walk = *walked;
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
         out;
     out.reserve(walk.result.size());
@@ -8600,30 +8618,58 @@ public:
                                   "execution");
     if (exportable && takesMoveLine()) [[unlikely]]
       refuseMoves();
-    ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
-                                         : ControllerWalk::Walk::Every);
-    // detail() names the windows each branch reads (measurements).
-    walk.holdsProbe = holds_probes();
-    walk.runTime = runTime_;
-    walk.persistent = pulse::persistentFrames(*module_);
-    if (segments) {
-      walk.segments.emplace(*module_);
-      walk.followSegments();
-    }
+    auto made = [&] {
+      auto walk = std::make_unique<ControllerWalk>(
+          *module_,
+          rolled ? ControllerWalk::Walk::Rolled : ControllerWalk::Walk::Every);
+      // detail() names the windows each branch reads (measurements).
+      walk->holdsProbe = holds_probes();
+      walk->runTime = runTime_;
+      walk->persistent = pulse::persistentFrames(*module_);
+      if (segments) {
+        walk->segments.emplace(*module_);
+        walk->followSegments();
+      }
+      return walk;
+    };
+    std::unique_ptr<ControllerWalk> walked = made();
     std::vector<ControllerLine> lines;
     ControllerWaveforms waveforms;
     std::vector<OffGridEvent> offGrid;
     std::vector<int64_t> found;
     {
       nb::gil_scoped_release release;
-      walkController(walk, lines, &waveforms,
+      walkController(*walked, lines, &waveforms,
                      slots.is_none() ? nullptr : &found);
+      // A tone a loop left at a reach only bounded, which a later timed
+      // change read at an unknown phase: walked again, each loop that held
+      // back its phase changes otherwise splits or walks its rounds out as
+      // for a timed change, and the tone is known. A walk past as many
+      // records as lower()'s check plays stops, and the first stands.
+      if (rolled && !walked->readLoose.empty()) [[unlikely]] {
+        std::unique_ptr<ControllerWalk> again = made();
+        again->promoted = walked->readLoose;
+        again->recordLimit = ControllerEventWalk::kMaxEvents;
+        std::vector<ControllerLine> linesAgain;
+        ControllerWaveforms waveformsAgain;
+        std::vector<int64_t> foundAgain;
+        try {
+          walkController(*again, linesAgain, &waveformsAgain,
+                         slots.is_none() ? nullptr : &foundAgain);
+          walked = std::move(again);
+          lines = std::move(linesAgain);
+          waveforms = std::move(waveformsAgain);
+          found = std::move(foundAgain);
+        } catch (const ControllerWalk::TooLong &) {
+        }
+      }
       if (own) {
-        offGrid = ownCycles(walk.result, std::get<0>(*own), std::get<1>(*own),
-                            std::get<2>(*own));
-        ownFrameUpdateCycles(walk, std::get<0>(*own), std::get<1>(*own));
+        offGrid = ownCycles(walked->result, std::get<0>(*own),
+                            std::get<1>(*own), std::get<2>(*own));
+        ownFrameUpdateCycles(*walked, std::get<0>(*own), std::get<1>(*own));
       }
     }
+    ControllerWalk &walk = *walked;
     if (exportable && (*module_)->hasAttr(pulse::kTransitionTonesAttr))
       refuseTransitionTones(walk);
     if (!slots.is_none()) {
