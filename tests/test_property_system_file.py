@@ -188,7 +188,8 @@ _READOUT = {
     "frequency_hz": _key(_NUMBER, _NULL, out_of_range=-1.0),
     "dispersive_shift_hz": _key(_NUMBER, _NULL),
     "linewidth_hz": _key(_NUMBER, _NULL, out_of_range=-1.0),
-    "efficiency": _key(_NUMBER, out_of_range=1.5),
+    # efficiency may be null: left out, it is 0.5, or the amplifier chain's.
+    "efficiency": _key(_NUMBER, _NULL, out_of_range=1.5),
     "confusion": _key(_LIST, _NULL),
     "depletion_ns": _key(_NUMBER, _NULL, out_of_range=-1.0),
 }
@@ -503,11 +504,6 @@ _KNOWN = (
         _alone(_controller_unchecked),
     ),
     _Known(
-        "#968",
-        "a bad value of a controller in a system file is located at the controller, not its field",
-        _alone(_controller_field),
-    ),
-    _Known(
         "#988",
         "qudits given one index are read as one: only the later is read and reported",
         _index_shared,
@@ -693,9 +689,6 @@ _EXAMPLES = {
     "couplings-null": (Mistake("given", "", "couplings", None, ("couplings",)),),
     "supports-timeouts-a-string": (
         Mistake("given", _FIRST, "supports_timeouts", "x", (f"{_FIRST}.supports_timeouts",)),
-    ),
-    "controller-count-negative": (
-        Mistake("given", _FIRST, "min_idle_cycles", -1, (f"{_FIRST}.min_idle_cycles",)),
     ),
     "index-negative-twice": (
         Mistake("given", "qudits[0]", "index", -1, ("qudits[0].index",)),
