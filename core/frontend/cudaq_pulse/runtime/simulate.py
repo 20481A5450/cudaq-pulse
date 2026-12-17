@@ -2298,11 +2298,14 @@ class _Stepper:
     def _adaptive(self, rho: Any, static: Any, driven: list[Any], n: int) -> tuple[Any, int]:
         """Up to *n* steps from ``done`` in adaptive steps
         (``_adaptive.evolve``), while they cost less than fixed ones: the
-        state and the fixed steps they cover (``done`` counts them)."""
+        state and the fixed steps they cover (``done`` counts them); none
+        where a term turns too fast for them to (``turns_too_fast``)."""
         from . import _adaptive
 
         assert self.cycle is not None
         start = self.t0 + self.done * self.h
+        if _adaptive.turns_too_fast(driven, start, start + n * self.h, self.h):
+            return rho, 0
         rho, reached = _adaptive.evolve(
             rho,
             static,

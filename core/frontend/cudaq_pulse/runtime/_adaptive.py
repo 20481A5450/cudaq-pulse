@@ -78,6 +78,26 @@ class Stats:
     accepted = 0
     rejected = 0
     evaluations = 0
+    # Stretches given adaptive steps, those that went back to fixed ones,
+    # and those the quarter-turn bound kept on fixed ones from the start.
+    stretches = 0
+    switched = 0
+    too_fast = 0
+
+
+def turns_too_fast(driven: list[tuple[int, Any, Any]], t0: float, t1: float, grid: float) -> bool:
+    """Whether a term of *driven* that plays in (t0, t1) turns so fast that
+    a quarter turn of it is shorter than the steps adaptive ones must cover
+    to cost less than fixed ones (``_RK4_EVALUATIONS``): then they cannot."""
+    least = 6 / _RK4_EVALUATIONS * grid
+    for _, params, _ in driven:
+        if len(params) <= 9 or not params[9]:
+            continue
+        lo, hi = _propagate.support(params)
+        if lo < t1 and hi > t0 and _QUARTER / abs(float(params[9])) < least:
+            Stats.too_fast += 1
+            return True
+    return False
 
 
 def _edges(driven: list[tuple[int, Any, Any]], t0: float, t1: float, cycle: float) -> list[float]:
@@ -162,6 +182,7 @@ def evolve(
             values[k] = np.asarray(evaluate_callback(terms[k][0], terms[k][1], times), dtype=float)
         return values
 
+    Stats.stretches += 1
     edges = _edges(terms, t0, t1, cycle)
     t = t0
     h = first
@@ -210,6 +231,7 @@ def evolve(
                     rho = new
                     k1 = k[6]
                     if stop == t1 and used > _RK4_EVALUATIONS * (t - t0) / grid + 7:
+                        Stats.switched += 1
                         # Dearer than fixed steps: on to the next grid point.
                         stop = min(t1, t0 + math.ceil((t - t0) / grid - 1e-9) * grid)
                         edge = min(edge, stop)
