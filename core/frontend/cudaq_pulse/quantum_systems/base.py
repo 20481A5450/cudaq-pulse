@@ -646,7 +646,8 @@ class ReadoutPulse(_Component):
 def _removed_readout_field(given: Mapping[str, Any]) -> None:
     """The refusal of a ``ReadoutPulse`` given *given*, keywords it does not
     take: ``photon_number``, which became the device's, with its conversion;
-    any other, as Python refuses an unexpected keyword."""
+    any other, worded as Python refuses an unexpected keyword (both
+    ``InvalidTypeError``, a ``TypeError``)."""
     if "photon_number" in given:
         raise InvalidTypeError(
             "ReadoutPulse has no photon_number: the photons a readout holds belong to the "
@@ -655,7 +656,7 @@ def _removed_readout_field(given: Mapping[str, Any]) -> None:
             "amplitude its readouts drive at, for a pulse that states none)"
         )
     name = next(iter(given))
-    raise TypeError(f"ReadoutPulse.__init__() got an unexpected keyword argument {name!r}")
+    raise InvalidTypeError(f"ReadoutPulse.__init__() got an unexpected keyword argument {name!r}")
 
 
 def _unit_photons(qudit: Any) -> float:
