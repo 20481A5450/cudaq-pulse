@@ -1603,10 +1603,26 @@ def _refuse_unknown_tones(
 
 def _unknown_tone_text(unknown: tuple[str, int, int | None], bare: bool) -> str:
     """What ``_refuse_unknown_tones`` says of the drive or readout
-    *unknown*, which lower() says too."""
+    *unknown*, which lower() says too; of a program too long to tell
+    (``_structured_unknown_tone``), what lower() says of it."""
     from ._system import _DESCRIBE
 
     kind, line, at = unknown
+    if not kind:
+        needs = (
+            "controllers[0]: the program computes at run time, and its version=2 walk "
+            "holds too many records to tell which tones it knows before it runs, so it needs "
+            "'runtime_frame_update'"
+        )
+        if bare:
+            return (
+                f"{needs}, which the one Controller compile() was given does not support; give "
+                f"its loops fewer rounds, or {_DESCRIBE}"
+            )
+        return (
+            f"{needs}, which the controller does not support; give its loops fewer rounds, or "
+            "run it on a controller that supports it"
+        )
     where = f"the {kind} on line {line}"
     if at is not None:
         where += f" at cycle {at}"
@@ -1626,9 +1642,11 @@ def _structured_unknown_tone(lowered: ScheduledKernel) -> tuple[str, int, int | 
     """The drive or readout that format /2 of *lowered* would write first
     at a tone it does not know (as ``_walk_structured`` finds it), from the
     walk the export makes and keeps for the module; None where it knows
-    every tone, where format /2 is not written for the program, whose
-    export refuses it, or where the walk would hold more records than the
-    check plays (a loop written out round by round), too long to tell."""
+    every tone, or where format /2 is not written for the program, whose
+    export refuses it. A walk that holds more records than the check plays
+    (a loop written out round by round) is too long to tell: None where the
+    check plays the program out against that limit, ``("", -1, None)``
+    where it computes at run time, which the check plays out without it."""
     if lowered.parameters or (lowered._role is not None and lowered._unbound()):
         return None
     generic = lowered._generic or lowered
@@ -2819,17 +2837,18 @@ def _structured_symbols(
     its iterations. They come from the module the role compiled; a loop
     that rolls only at this call's values is ``UnsupportedError``."""
     segments = lowered.classical != ()
-    # Whether the walk of this call's values walked again, splitting loops
-    # at phase changes they hold back otherwise: the module the role
-    # compiled, whose values are not known, walks as it did.
+    # The loops the walk of this call's values walked again with, split at
+    # phase changes they hold back otherwise: the module the role compiled,
+    # whose values are not known, walks with the same.
+    concrete = lowered._concrete()
     with lowered._lock:
-        again = lowered._concrete().rolled_again(segments)
-    structured = role.structured.get(again)
+        promoted = tuple(concrete.rolled_promoted(segments))
+    structured = role.structured.get(promoted)
     if structured is None:
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies(segments, again)
+            found = lowered._module.controller_rolled_dependencies(segments, list(promoted))
         named = _named_dependencies(role, [item for _, _, item in found])
-        structured = role.structured[again] = [
+        structured = role.structured[promoted] = [
             (_KINDS.get(kind, kind), trips, symbols)
             for (kind, trips, _), symbols in zip(found, named, strict=True)
         ]

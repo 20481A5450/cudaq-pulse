@@ -8491,16 +8491,39 @@ public:
   /// what it depends on, as controller_dependencies() gives it; an event of
   /// a rolled loop's body depends on what any of its iterations does. On
   /// the module of a call's values, the events match where loops roll alike.
-  /// `segments` as controller_program() takes it; `again`: whether the
-  /// module of the call's values walked again (rolled_again()), which this
-  /// module, whose values are not known, follows.
+  /// `segments` as controller_program() takes it; `promoted`: the (loop,
+  /// tone) pairs the module of the call's values walked again with
+  /// (rolled_promoted()), which this module, whose values are not known,
+  /// walks with too.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
-  controller_rolled_dependencies(bool segments, bool again) {
+  controller_rolled_dependencies(
+      bool segments,
+      const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted) {
     std::vector<ControllerLine> lines;
     std::unique_ptr<ControllerWalk> walked;
     {
       nb::gil_scoped_release release;
-      walked = rolledWalk(segments, true, lines, nullptr, nullptr, again);
+      std::lock_guard<std::recursive_mutex> guard(*lock_);
+      llvm::DenseSet<ControllerWalk::LoopTone> given;
+      if (!promoted.empty()) {
+        std::map<std::pair<std::string, int64_t>, mlir::Operation *> byPlace;
+        llvm::DenseMap<mlir::OperationName, int64_t> counts;
+        module_->walk([&](mlir::Operation *op) {
+          byPlace[{op->getName().getStringRef().str(),
+                   counts[op->getName()]++}] = op;
+        });
+        for (const auto &[loop, name, tone] : promoted) {
+          auto foundLoop = byPlace.find({"scf.for", loop});
+          auto foundTone = byPlace.find({name, tone});
+          if (foundLoop == byPlace.end() || foundTone == byPlace.end())
+            throw Unsupported(
+                "format /2 cannot name the symbols of this call: its export "
+                "splits a loop at phase changes held back otherwise that the "
+                "compiled program does not hold; export version 1 for it");
+          given.insert({foundLoop->second, foundTone->second});
+        }
+      }
+      walked = rolledWalk(segments, true, lines, nullptr, nullptr, &given);
     }
     ControllerWalk &walk = *walked;
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
@@ -8578,9 +8601,15 @@ public:
     bool runTime = false;
     llvm::DenseSet<ControllerWalk::LoopTone> promoted;
     std::optional<Unknown> unknown;
-    // unknown_tone()'s walk stopped too long at that version_ and runTime_.
-    uint64_t tooLong = UINT64_MAX;
-    bool tooLongRunTime = false;
+    // Whether the first walk held more records than firstLimit_, at the
+    // firstLimit_ it was walked with: too long to tell (unknown_tone()).
+    bool tooLong = false;
+    size_t firstLimit = 0;
+    // unknown_tone()'s walk stopped too long at this version_, runTime_
+    // and firstLimit_, before any walk was kept.
+    uint64_t stopped = UINT64_MAX;
+    bool stoppedRunTime = false;
+    size_t stoppedLimit = 0;
   };
 
   /// The most records a walk again holds after `first`: as many more than
@@ -8641,55 +8670,50 @@ public:
   /// goes again, with each such loop splitting, or walking its rounds out,
   /// at those changes as at timed ones. The walk again stands where every
   /// drive and readout it leaves at an unknown tone the first leaves so
-  /// too, and fewer; one that makes more records than kMaxEvents leaves the
-  /// first. What was chosen, and the first drive or readout at an unknown
-  /// tone, are kept for the module as it is (rolled_), so a later rolled
-  /// walk walks once. With `again`, the walk again stands where it is
-  /// `true` and is not made where `false`, whatever it knows, and nothing
-  /// is kept: as another module of the program chose (see
-  /// controller_rolled_dependencies).
+  /// too, and fewer; one that holds more than rolled_record_limit() records
+  /// more than the first, or that overflows, leaves the first. What was
+  /// chosen, whether the first walk held more than firstLimit_ records, and
+  /// the first drive or readout at an unknown tone, are kept for the module
+  /// as it is (rolled_), so a later rolled walk walks once. With `stop`, a
+  /// first walk past firstLimit_ stops (TooLong) and nothing is kept. With
+  /// `given`, the walk is made once with those (loop, tone) pairs, as
+  /// another module of the program chose (controller_rolled_dependencies),
+  /// and nothing is kept.
   std::unique_ptr<ControllerWalk>
   rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
              ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
-             std::optional<bool> again = std::nullopt,
-             size_t firstLimit = SIZE_MAX) {
+             const llvm::DenseSet<ControllerWalk::LoopTone> *given = nullptr,
+             bool stop = false) {
     // Both walks and what is kept, as one.
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = keptWalk(track, segments);
-    uint64_t version = version_.load();
-    bool fresh = !again && kept.version == version && kept.runTime == runTime_;
     std::unique_ptr<ControllerWalk> walked =
         madeWalk(ControllerWalk::Walk::Rolled, segments, track);
-    if (fresh)
-      walked->promoted = kept.promoted;
-    walked->recordLimit = firstLimit;
-    ++rolledWalks_;
-    walkController(*walked, lines, waveforms, slots);
-    std::optional<RolledWalk::Unknown> first;
-    if (fresh)
-      return walked;
-    if (again) {
-      if (*again && !walked->readLoose.empty()) {
-        std::unique_ptr<ControllerWalk> second =
-            madeWalk(ControllerWalk::Walk::Rolled, segments, track);
-        // Only for controller_rolled_dependencies(): no waveforms or slots.
-        assert(!waveforms && !slots);
-        second->promoted.insert(walked->readLoose.begin(),
-                                walked->readLoose.end());
-        second->recordLimit = grownLimit(*walked);
-        std::vector<ControllerLine> linesAgain;
-        ++rolledWalks_;
-        try {
-          walkController(*second, linesAgain, nullptr, nullptr);
-          if (second->result.size() > second->recordLimit)
-            throw ControllerWalk::TooLong{};
-          walked = std::move(second);
-          lines = std::move(linesAgain);
-        } catch (const ControllerWalk::TooLong &) {
-        }
-      }
+    if (given) {
+      walked->promoted = *given;
+      ++rolledWalks_;
+      walkController(*walked, lines, waveforms, slots);
       return walked;
     }
+    RolledWalk &kept = keptWalk(track, segments);
+    uint64_t version = version_.load();
+    size_t firstLimit = firstLimit_.load();
+    if (keptFresh(kept)) {
+      walked->promoted = kept.promoted;
+      ++rolledWalks_;
+      walkController(*walked, lines, waveforms, slots);
+      return walked;
+    }
+    walked->recordLimit = firstLimit;
+    walked->stopsAtLimit = stop;
+    ++rolledWalks_;
+    walkController(*walked, lines, waveforms, slots);
+    if (walked->result.size() > firstLimit) {
+      if (stop)
+        throw ControllerWalk::TooLong{};
+      walked->passedLimit = true;
+    }
+    bool tooLong = walked->passedLimit;
+    std::optional<RolledWalk::Unknown> first;
     auto unknown = unknownPulses(*walked, &first);
     if (!walked->readLoose.empty() && !unknown.empty()) [[unlikely]] {
       std::unique_ptr<ControllerWalk> second =
@@ -8722,49 +8746,76 @@ public:
           first = firstAgain;
         }
       } catch (const ControllerWalk::TooLong &) {
+        // The first walk stands, as where a walk again overflows.
+      } catch (const std::overflow_error &) {
       }
     }
     kept.version = version;
     kept.runTime = runTime_;
+    kept.firstLimit = firstLimit;
     kept.promoted = walked->promoted;
     kept.unknown = first;
+    kept.tooLong = tooLong;
     return walked;
+  }
+
+  /// Whether `kept` is of the module as it is.
+  bool keptFresh(const RolledWalk &kept) const {
+    return kept.version == version_.load() && kept.runTime == runTime_ &&
+           kept.firstLimit == firstLimit_.load();
+  }
+
+  /// The decision of the rolled walk with `segments`, made where none is
+  /// kept; whether the walk was too long to tell (see unknown_tone()).
+  bool decided(bool segments) {
+    RolledWalk &kept = keptWalk(false, segments);
+    if (keptFresh(kept))
+      return kept.tooLong;
+    uint64_t version = version_.load();
+    size_t firstLimit = firstLimit_.load();
+    if (kept.stopped == version && kept.stoppedRunTime == runTime_ &&
+        kept.stoppedLimit == firstLimit)
+      return true;
+    std::vector<ControllerLine> lines;
+    try {
+      rolledWalk(segments, false, lines, nullptr, nullptr, nullptr, true);
+    } catch (const ControllerWalk::TooLong &) {
+      kept.stopped = version;
+      kept.stoppedRunTime = runTime_;
+      kept.stoppedLimit = firstLimit;
+      return true;
+    }
+    return kept.tooLong;
   }
 
   /// The first drive or readout the rolled walk of controller_program(),
   /// with `segments`, leaves at a tone whose frequency or phase it does not
   /// know, which format /2 writes null: (kind, line, start, None where not
-  /// known), or None. Kept from that walk where the module is as it was.
-  /// A walk that writes a loop out round by round past as many records as
-  /// the check plays at most (ControllerEventWalk::kMaxEvents) stops:
-  /// OverflowError, the program too long to tell (kept as the verdict is).
+  /// known), or None. Kept from that walk where the module is as it was. A
+  /// first walk that holds more records than the check plays at most
+  /// (rolled_first_limit(), at first ControllerEventWalk::kMaxEvents) is too
+  /// long to tell, whichever walk was made first: OverflowError, or, for a
+  /// program that computes at run time (whose check plays it out without
+  /// that limit), ("", -1, None), which lower() refuses.
   std::optional<std::tuple<std::string, int64_t, std::optional<int64_t>>>
   unknown_tone(bool segments) {
     std::optional<RolledWalk::Unknown> first;
+    bool tooLong = false, runTime = false;
     {
       nb::gil_scoped_release release;
       std::lock_guard<std::recursive_mutex> guard(*lock_);
-      RolledWalk &kept = keptWalk(false, segments);
-      uint64_t version = version_.load();
-      if (kept.version != version || kept.runTime != runTime_) {
-        auto tooLong = [] {
-          return std::overflow_error(
-              "the rolled walk holds more than " +
-              std::to_string(ControllerEventWalk::kMaxEvents) + " records");
-        };
-        if (kept.tooLong == version && kept.tooLongRunTime == runTime_)
-          throw tooLong();
-        std::vector<ControllerLine> lines;
-        try {
-          rolledWalk(segments, false, lines, nullptr, nullptr, std::nullopt,
-                     ControllerEventWalk::kMaxEvents);
-        } catch (const ControllerWalk::TooLong &) {
-          kept.tooLong = version;
-          kept.tooLongRunTime = runTime_;
-          throw tooLong();
-        }
-      }
-      first = kept.unknown;
+      tooLong = decided(segments);
+      runTime = runTime_;
+      if (!tooLong)
+        first = keptWalk(false, segments).unknown;
+    }
+    if (tooLong) {
+      if (runTime)
+        return std::make_tuple(std::string(), int64_t(-1),
+                               std::optional<int64_t>());
+      throw std::overflow_error("the rolled walk holds more than " +
+                                std::to_string(firstLimit_.load()) +
+                                " records");
     }
     if (!first)
       return std::nullopt;
@@ -8779,11 +8830,49 @@ public:
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     RolledWalk &kept = keptWalk(false, segments);
-    if (kept.version != version_.load() || kept.runTime != runTime_) {
+    if (!keptFresh(kept)) {
       std::vector<ControllerLine> lines;
       rolledWalk(segments, false, lines, nullptr, nullptr);
     }
     return !kept.promoted.empty();
+  }
+
+  /// The (loop, tone) pairs the rolled walk of controller_program(), with
+  /// `segments`, walked again with (rolled_again()), each op named by its
+  /// place among the ops of its name in the module, in walk order: (place
+  /// of the loop, the tone's op name, its place), sorted. Another module of
+  /// the program finds the same ops by these (controller_rolled_dependencies).
+  std::vector<std::tuple<int64_t, std::string, int64_t>>
+  rolled_promoted(bool segments) {
+    std::vector<std::tuple<int64_t, std::string, int64_t>> out;
+    nb::gil_scoped_release release;
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    RolledWalk &kept = keptWalk(false, segments);
+    if (!keptFresh(kept)) {
+      std::vector<ControllerLine> lines;
+      rolledWalk(segments, false, lines, nullptr, nullptr);
+    }
+    if (kept.promoted.empty())
+      return out;
+    llvm::DenseMap<mlir::Operation *, int64_t> place;
+    llvm::DenseMap<mlir::OperationName, int64_t> counts;
+    module_->walk(
+        [&](mlir::Operation *op) { place[op] = counts[op->getName()]++; });
+    for (const ControllerWalk::LoopTone &pair : kept.promoted)
+      out.emplace_back(place.lookup(pair.first),
+                       pair.second->getName().getStringRef().str(),
+                       place.lookup(pair.second));
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
+  /// The first records a rolled walk holds before it is too long to tell
+  /// (unknown_tone()), for every module: at first
+  /// ControllerEventWalk::kMaxEvents; a non-negative `limit` sets it.
+  static int64_t rolled_first_limit(int64_t limit) {
+    if (limit >= 0)
+      firstLimit_.store(static_cast<size_t>(limit));
+    return static_cast<int64_t>(firstLimit_.load());
   }
 
   /// The most records a rolled walk again (rolledWalk) holds more than the
@@ -12758,6 +12847,10 @@ private:
   uint64_t rolledWalks_ = 0;
   // The most records a rolled walk again makes (rolled_record_limit()).
   size_t recordLimit_ = ControllerEventWalk::kMaxEvents;
+  // The records a first rolled walk holds before it is too long to tell
+  // (rolled_first_limit()), for every module.
+  static inline std::atomic<size_t> firstLimit_{
+      ControllerEventWalk::kMaxEvents};
   // Python threads may call into one module concurrently once the GIL is
   // released; MLIR does not allow concurrent mutation of one module.
   std::shared_ptr<std::recursive_mutex> lock_;
@@ -16918,9 +17011,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("controller_rolled_dependencies",
            &PulseModule::controller_rolled_dependencies,
            "For each event of controller_program() rolled, with "
-           "`segments`, walked again as `again` says: its kind, its trips "
-           "for a loop (else -1), and what it depends on",
-           nb::arg("segments"), nb::arg("again"))
+           "`segments`, walked again with the call's `promoted` pairs: its "
+           "kind, its trips for a loop (else -1), and what it depends on",
+           nb::arg("segments"), nb::arg("promoted"))
       .def("rolled_again", &PulseModule::rolled_again, nb::arg("segments"),
            "Whether controller_program() rolled, with `segments`, walked "
            "again and kept that walk; kept from that walk")
@@ -16928,6 +17021,16 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The first drive or readout controller_program() rolled, with "
            "`segments`, leaves at a tone whose frequency or phase it does "
            "not know (kind, line, start), or None; kept from that walk")
+      .def("rolled_promoted", &PulseModule::rolled_promoted,
+           nb::arg("segments"),
+           "The (loop, tone) pairs controller_program() rolled, with "
+           "`segments`, walked again with, by place among the ops of their "
+           "name: (loop, tone op name, tone)")
+      .def_static("rolled_first_limit", &PulseModule::rolled_first_limit,
+                  nb::arg("limit") = -1,
+                  "The records a first rolled walk holds before it is too "
+                  "long to tell, for every module; a non-negative argument "
+                  "sets it")
       .def("rolled_record_limit", &PulseModule::rolled_record_limit,
            nb::arg("limit") = -1,
            "The most records a rolled walk again makes; a non-negative "

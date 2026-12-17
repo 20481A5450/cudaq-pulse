@@ -913,6 +913,10 @@ struct ControllerWalk : ControllerExpressions {
   /// as the check walk plays at most (ControllerEventWalk::kMaxEvents), so
   /// that the walk again costs no more than the check.
   size_t recordLimit = SIZE_MAX;
+  /// Whether the walk stops past `recordLimit` (TooLong), or only notes
+  /// that it passed it (`passedLimit`).
+  bool stopsAtLimit = true;
+  bool passedLimit = false;
   struct TooLong {};
 
   /// Whether `a` and `b`, the same change noted in two rounds of the loop
@@ -2105,8 +2109,11 @@ struct ControllerWalk : ControllerExpressions {
     for (int64_t k = from; k < trips; ++k) {
       iteration.back() = k;
       block(*loop.getBody());
-      if (result.size() > recordLimit) [[unlikely]]
-        throw TooLong{};
+      if (result.size() > recordLimit) [[unlikely]] {
+        if (stopsAtLimit)
+          throw TooLong{};
+        passedLimit = true;
+      }
     }
     iteration.pop_back();
   }

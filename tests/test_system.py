@@ -2288,6 +2288,64 @@ def test_a_walk_again_is_kept_only_where_it_leaves_fewer_tones_unknown(seed, rou
         assert chosen == first
 
 
+@pytest.fixture
+def first_limit():
+    """Sets the records a first rolled walk holds before it is too long to
+    tell, restored afterwards."""
+    from cudaq_pulse._native._cudaq_pulse_native import PulseModule
+
+    kept = PulseModule.rolled_first_limit()
+    yield PulseModule.rolled_first_limit
+    PulseModule.rolled_first_limit(kept)
+
+
+def _changed_in_a_measured_if(a, b, f: float):
+    # A tone changed in an arm of a measured if (computed at run time), and
+    # never driven: every drive's tone is known.
+    da = get_drive_line(a)
+    ra = get_readout_line(a)
+    v = da.tones[(0, 2)]
+    shift_frequency(da.tone, f)
+    m = readout(ra, square(10, 0.05))
+    if m:
+        shift_phase(v, 0.5)
+    for _ in range(300):
+        drive(da, square(10, 0.05))
+        wait(da, 3)
+
+
+def test_lower_refuses_a_program_computed_at_run_time_too_long_to_tell(first_limit):
+    _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
+    first_limit(5)
+    # The check plays such a program out without its length limit: too long
+    # for the walk to tell its tones, it needs runtime_frame_update.
+    with pytest.raises(ControllerLimitError, match="too many records to tell which tones"):
+        _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
+    _kept_program(_changed_in_a_measured_if)
+
+
+def test_lower_leaves_a_program_too_long_to_tell_to_the_check(first_limit):
+    first_limit(5)
+    lacking = _kept_program(_split_once, supports=_NO_TONE_CHANGES)
+    with pytest.raises(OverflowError):
+        lacking._concrete().unknown_tone(False)
+
+
+@pytest.mark.parametrize("export_first", [True, False])
+def test_a_walk_too_long_to_tell_is_so_whichever_walk_comes_first(first_limit, export_first):
+    lowered = _kept_program(_split_once)
+    module = lowered._concrete()
+    first_limit(5)
+    if export_first:
+        lowered.export_to_controller(version=2)
+    for _ in range(2):
+        with pytest.raises(OverflowError):
+            module.unknown_tone(False)
+        lowered.export_to_controller(version=2)
+    first_limit(10**9)
+    assert module.unknown_tone(False) is None
+
+
 def _pinned_before_the_if(a, b, f: float):
     # As _split_once, but a drive on db pins db's tone after the loop; a
     # measured if then drives da on db's tone in one arm, which leaves the
@@ -2380,6 +2438,8 @@ def test_format_2_names_the_symbols_of_a_loop_split_by_a_walk_again():
     lowered = _kept_program(k)
     assert lowered._role is not None
     assert lowered._concrete().rolled_again(False)
+    # The module the role compiled walks with the call's pairs.
+    assert lowered._concrete().rolled_promoted(False)
     program = lowered.export_to_controller(version=2)
     assert any("symbols" in e for e in _plays(program["events"], []))
     assert not _tone_unknown_anywhere(lowered)
