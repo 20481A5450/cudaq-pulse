@@ -28,6 +28,7 @@ propagated exactly, as with the fixed step.
 from __future__ import annotations
 
 import math
+from collections import deque
 from typing import Any
 
 import numpy as np
@@ -65,12 +66,16 @@ _SAFETY, _SHRINK, _GROW = 0.9, 0.2, 5.0
 # The most of a turn a step takes of a term that turns: a quarter.
 _QUARTER = 0.5 * math.pi
 # What a fixed RK4 step costs, in evaluations of the Lindbladian, for the
-# switch back to it: four, counted as one, so that adaptive steps must
-# cover six fixed ones each. An RK4 step's Hamiltonians are built in
-# blocks and its coefficients asked for a stretch at once, so each costs
-# much less than a Dormand-Prince stage: on the flux CZ tutorial, adaptive
-# steps of about three fixed ones were 6% slower than them.
-_RK4_EVALUATIONS = 1
+# switch back to it: four, counted as one and a half, so that adaptive
+# steps must cover four fixed ones each. An RK4 step's Hamiltonians are
+# built in blocks and its coefficients asked for a stretch at once, so
+# each costs much less than a Dormand-Prince stage: on the flux CZ
+# tutorial, adaptive steps of about three fixed ones were 6% slower.
+_RK4_EVALUATIONS = 1.5
+# The switch judges the last this many accepted steps (with the rejected
+# ones between them), not the stretch so far: the first steps, from the
+# fixed step up, would count against a stretch that adaptive steps win.
+_WINDOW = 6
 # A quarter turn shorter than this many fixed steps keeps them
 # (``turns_too_fast``).
 _FASTEST_TURN = 3
@@ -144,7 +149,8 @@ def evolve(
 
     Adaptive steps run only while they cost less than fixed RK4 steps
     would over the time they cover (``_RK4_EVALUATIONS`` per step of
-    *grid*): once they cost more, they go on only to the next point of the
+    *grid*), over their last ``_WINDOW`` accepted steps: once they cost
+    more, they go on only to the next point of the
     fixed grid (``t0 + k * grid``) and stop there. Returns the state and
     the time it reached: *t1*, or that grid point, from which the caller
     takes fixed RK4 steps."""
@@ -193,6 +199,7 @@ def evolve(
     start = rho
     stop = t1
     used = 0
+    recent: deque[tuple[int, float]] = deque(maxlen=_WINDOW)
     with np.errstate(over="ignore", invalid="ignore"):
         for edge in edges:
             edge = min(edge, stop)
@@ -234,7 +241,14 @@ def evolve(
                     t += h
                     rho = new
                     k1 = k[6]
-                    if stop == t1 and used > _RK4_EVALUATIONS * (t - t0) / grid + 7:
+                    recent.append((used, h))
+                    used = 0
+                    if (
+                        stop == t1
+                        and len(recent) == _WINDOW
+                        and sum(e for e, _ in recent)
+                        > _RK4_EVALUATIONS * sum(s for _, s in recent) / grid
+                    ):
                         Stats.switched += 1
                         # Dearer than fixed steps: on to the next grid point.
                         stop = min(t1, t0 + math.ceil((t - t0) / grid - 1e-9) * grid)
