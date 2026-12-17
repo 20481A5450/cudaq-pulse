@@ -605,7 +605,8 @@ class _Dispatcher:
 
                     return _entry_for(entry, target)
                 return entry
-            settled = self._settle(kernel, values, target)
+            # Only a kernel that read its quantum system pays for this.
+            settled = target if self._capture is None else self._settle(kernel, values, target)
             if settled is not target:
                 target = settled
                 key = (target._identity, static, *[_static_key(values[i]) for i in static])

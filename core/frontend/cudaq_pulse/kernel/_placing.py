@@ -140,7 +140,8 @@ class _Placing(_Dispatcher):
 
                     return _entry_for(entry, target)
                 return entry
-            settled = self._settle(kernel, values, target)
+            # Only a kernel that read its quantum system pays for this.
+            settled = target if self._capture is None else self._settle(kernel, values, target)
             if settled is not target:
                 target = settled
                 key = self._key(target, values)
