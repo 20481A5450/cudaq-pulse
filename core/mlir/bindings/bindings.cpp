@@ -6,6 +6,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/complex.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
@@ -82,6 +83,7 @@
 #include <pthread.h>
 
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
+#include "cudaq-pulse/Dialect/Pulse/OneLineSyncs.h"
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
 
@@ -126,6 +128,7 @@
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/ToneChanges.h"
 #include "cudaq-pulse/Analysis/Turns.h"
+#include "cudaq-pulse/Dialect/Pulse/Measurements.h"
 
 // This file is compiled twice (BindingsCoupled.h): as the extension's
 // bindings, and, by bindingsCoupled.cpp, as the decoder and the event walks
@@ -2708,6 +2711,7 @@ mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
     cudaq_pulse::requireSimulationDialect(text, ctx);
     diagnostics.fail(what);
   }
+  pulse::eraseOneLineSyncs(module.get(), text);
   return module;
 }
 
@@ -9330,19 +9334,44 @@ public:
   }
 
   using ReadoutDrive =
-      std::tuple<int64_t, std::vector<int64_t>, double, double, double>;
+      std::tuple<int64_t, std::vector<int64_t>, double, double, double,
+                 std::vector<std::complex<double>>, int64_t, int64_t,
+                 std::vector<std::complex<double>>, bool>;
 
   /// Every readout on `path` as (readout index, iteration, tone frequency in
-  /// Hz, peak amplitude of its pulse, the frequency in Hz its line's tone
-  /// started the program at); NaN where a value is not a number.
+  /// Hz, peak amplitude of the pulse that drives its resonator, the
+  /// frequency in Hz its line's tone started the program at, that pulse's
+  /// complex envelope per cycle, the start of its window in cycles from the
+  /// pulse's start, the window's length in cycles, its weights per cycle,
+  /// whether it is an acquisition); NaN where a value is not a number. The
+  /// pulse of an acquisition is its probe's. The envelope is empty where a
+  /// sample is not a number, and the weights are empty for a readout (a flat
+  /// window) or where a weight is not a number.
   std::vector<ReadoutDrive>
   readout_drives(const std::vector<std::vector<int64_t>> &path) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto readouts = readoutOps();
     pulse::Path chosen = toPath(path, readouts);
     std::vector<ReadoutDrive> result;
-    pulse::ExecutionWalker walker(clock(), chosen);
+    double clockGHz = clock();
+    pulse::ExecutionWalker walker(clockGHz, chosen);
     walker.readoutTones = true;
+    // Each waveform's samples over a length, sampled once per walk: a
+    // readout in a loop drives the same envelope every round.
+    std::map<std::pair<const void *, int64_t>,
+             std::optional<std::vector<std::complex<double>>>>
+        sampled;
+    auto samples = [&](mlir::Value waveform, int64_t cycles)
+        -> const std::optional<std::vector<std::complex<double>>> & {
+      auto key = std::make_pair(waveform.getAsOpaquePointer(), cycles);
+      auto found = sampled.find(key);
+      if (found == sampled.end())
+        found =
+            sampled
+                .emplace(key, pulse::sampleEnvelope(waveform, cycles, clockGHz))
+                .first;
+      return found->second;
+    };
     walker.onReadout = [&](const pulse::Occurrence &occurrence,
                            const pulse::MeasurementKey &key) {
       int64_t index =
@@ -9351,10 +9380,32 @@ public:
         return value.isConstant() ? value.evaluate({})
                                   : std::numeric_limits<double>::quiet_NaN();
       };
-      result.emplace_back(index, key.iteration,
-                          number(occurrence.tone.frequencyHz),
-                          peakAmplitude(occurrence.op->getOperand(1)),
-                          number(occurrence.tone.frameFrequencyHz));
+      mlir::Operation *driver = pulse::measurementAnchor(occurrence.op);
+      bool acquired = driver != occurrence.op;
+      int64_t offset = 0, cycles = occurrence.durationCycles,
+              window = occurrence.durationCycles;
+      std::vector<std::complex<double>> weights;
+      if (acquired) {
+        auto placed = walker.probes.find(driver);
+        if (placed != walker.probes.end()) {
+          offset = occurrence.startCycles - placed->second.startCycles;
+          cycles = placed->second.durationCycles;
+        }
+        auto acquire = mlir::cast<pulse::AcquireOp>(occurrence.op);
+        if (const auto &found = samples(acquire.getWeights(), window))
+          weights = *found;
+      }
+      mlir::Value waveform = driver ? driver->getOperand(1) : mlir::Value();
+      std::vector<std::complex<double>> envelope;
+      if (waveform)
+        if (const auto &found = samples(waveform, cycles))
+          envelope = *found;
+      result.emplace_back(
+          index, key.iteration, number(occurrence.tone.frequencyHz),
+          waveform ? peakAmplitude(waveform)
+                   : std::numeric_limits<double>::quiet_NaN(),
+          number(occurrence.tone.frameFrequencyHz), std::move(envelope), offset,
+          window, std::move(weights), acquired);
       return false;
     };
     auto function = getFuncOp();
@@ -16316,7 +16367,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("readout_drives", &PulseModule::readout_drives, nb::arg("path"),
            nb::call_guard<nb::gil_scoped_release>(),
            "Every readout on a path: (index, iteration, frequency Hz, "
-           "amplitude, the frequency Hz its line's tone started at)")
+           "amplitude, the frequency Hz its line's tone started at, the "
+           "envelope per cycle of the pulse that drives its resonator, its "
+           "window's start and length in cycles from that pulse's start, its "
+           "weights per cycle, whether it is an acquisition)")
       .def("drive_frames", &PulseModule::drive_frames, nb::arg("path"),
            nb::arg("outcome") = -1, nb::arg("unknown_tones") = false,
            nb::call_guard<nb::gil_scoped_release>(),
