@@ -659,7 +659,13 @@ def simulate(
         fewer than 20 steps per period of the fastest frequency the
         simulation holds, a qudit's anharmonicity with three or more levels
         or the detuning of coupled qudits, warns with a ``PulseWarning``
-        that names that frequency and a step that resolves it. A step so
+        that names that frequency and a step that resolves it. Without a
+        step passed, the CPU backend steps a register too large to keep
+        its RK4 maps (more than 4 levels in all) adaptively where that
+        costs less than the default step: Dormand-Prince 5(4) steps, each
+        held to an error of at most 1e-12 plus 1e-10 times the state's
+        largest entry, from the default step up, ending on the edges of
+        pulses and of the clock cycles they play in. A step so
         coarse that the integrator diverges raises ``ExecutionError``,
         naming the same and the line that called ``simulate``, rather
         than returning a state that is not finite.

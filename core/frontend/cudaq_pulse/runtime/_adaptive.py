@@ -2,8 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Adaptive steps for the CPU backend's default step.
 
-Where ``simulate`` is given no ``dt_ns``, the density matrix is stepped by
-the Dormand-Prince 5(4) pair: each step's fifth-order result is kept, and
+Where ``simulate`` is given no ``dt_ns``, a stretch the CPU backend would
+step with fixed RK4 steps on the state (a register too large for kept
+maps, ``_propagate.MAX_MAPPED_DIM``, where its coefficients vary or an
+exact propagator does not pay) is stepped by the Dormand-Prince 5(4) pair
+while that costs less: each step's fifth-order result is kept, and
 its difference from the embedded fourth-order one is the step's error
 estimate. A step is accepted when that error, in the largest entry, is at
 most ``atol + rtol * max|rho|``; the next step is sized from it (safety
@@ -21,7 +24,12 @@ program:
 
 The first step of a stretch is the fixed default step (20 per period of the
 fastest rate the simulation holds), which the estimate then grows or shrinks.
-Stretches where nothing plays and the Lindbladian is constant are
+Once the last ``_WINDOW`` accepted steps, with their rejections, cost more
+evaluations than fixed steps over the same time (``_RK4_EVALUATIONS``
+each), the stretch steps on to the next point of the fixed grid and takes
+fixed steps from there; a stretch where a playing term turns a quarter
+turn in fewer than ``_FASTEST_TURN`` fixed steps takes them from the
+start. Stretches where nothing plays and the Lindbladian is constant are
 propagated exactly, as with the fixed step.
 """
 
@@ -81,19 +89,6 @@ _WINDOW = 6
 _FASTEST_TURN = 3
 
 
-class Stats:
-    """Steps taken and rejected, for measurement."""
-
-    accepted = 0
-    rejected = 0
-    evaluations = 0
-    # Stretches given adaptive steps, those that went back to fixed ones,
-    # and those the quarter-turn bound kept on fixed ones from the start.
-    stretches = 0
-    switched = 0
-    too_fast = 0
-
-
 def turns_too_fast(driven: list[tuple[int, Any, Any]], t0: float, t1: float, grid: float) -> bool:
     """Whether a term of *driven* that plays in (t0, t1) turns so fast that
     a quarter turn of it, which bounds an adaptive step, is shorter than
@@ -104,7 +99,6 @@ def turns_too_fast(driven: list[tuple[int, Any, Any]], t0: float, t1: float, gri
             continue
         lo, hi = _propagate.support(params)
         if lo < t1 and hi > t0 and _QUARTER / abs(float(params[9])) < least:
-            Stats.too_fast += 1
             return True
     return False
 
@@ -209,7 +203,6 @@ def evolve(
             values[k] = np.asarray(evaluate_callback(terms[k][0], terms[k][1], times), dtype=float)
         return values
 
-    Stats.stretches += 1
     edges = _edges(terms, t0, t1, cycle)
     t = t0
     h = first
@@ -246,7 +239,6 @@ def evolve(
                     if i == 6:
                         new = y
                     k.append(lindblad(y, stages[i]))
-                Stats.evaluations += 6 if k1 is not None else 7
                 used += 6 if k1 is not None else 7
                 error = sum((h * e) * kj for e, kj in zip(_E, k, strict=True) if e)
                 scale = atol + rtol * max(float(np.abs(rho).max()), float(np.abs(new).max()))
@@ -254,7 +246,6 @@ def evolve(
                 if not math.isfinite(err):
                     err = 1e10
                 if err <= 1.0:
-                    Stats.accepted += 1
                     t += h
                     rho = new
                     k1 = k[6]
@@ -266,12 +257,9 @@ def evolve(
                         and sum(e for e, _ in recent)
                         > _RK4_EVALUATIONS * sum(s for _, s in recent) / grid
                     ):
-                        Stats.switched += 1
                         # Dearer than fixed steps: on to the next grid point.
                         stop = min(t1, t0 + math.ceil((t - t0) / grid - 1e-9) * grid)
                         edge = min(edge, stop)
-                else:
-                    Stats.rejected += 1
                 factor = _GROW if err == 0.0 else _SAFETY * err**-0.2
                 h *= min(_GROW, max(_SHRINK, factor))
             t = edge
