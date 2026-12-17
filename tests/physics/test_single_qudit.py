@@ -47,12 +47,14 @@ def test_rabi_detuned(case):
     )
 
 
-# The level table names the first 2; the others each catch a fault the cover misses.
+# Level 0 runs the first 2; the others each catch a fault the cover misses.
 @pytest.mark.each_value(
     keep=[
         "ramsey-ramsey_echo_delta1.0MHz_tau100",
         "echo-ramsey_echo_delta2.5MHz_tau250",
         "echo-ramsey_echo_delta1.0MHz_tau100",
+        "echo-ramsey_echo_delta2.5MHz_tau100",
+        "ramsey-ramsey_echo_delta1.0MHz_tau250",
     ]
 )
 @pytest.mark.parametrize(

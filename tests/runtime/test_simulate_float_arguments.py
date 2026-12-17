@@ -341,7 +341,7 @@ _READOUTS = {
 }
 
 
-# The level table names the first 2; the others each catch a fault the cover misses.
+# Level 0 runs the first 2; the others each catch a fault the cover misses.
 @pytest.mark.each_value(
     keep=[
         "m_late-ideal",
@@ -358,7 +358,7 @@ def test_a_measured_kernel_simulates_as_with_the_values(name, readout, kernels, 
     assert _moved(_check(monkeypatch, with_arguments, with_constants, levels=2, **options))
 
 
-# The level table names the first; the others each catch a fault the cover misses.
+# Level 0 runs the first; the others each catch a fault the cover misses.
 @pytest.mark.each_value(keep=["amplitude_product-ideal", "tone-ideal"])
 @pytest.mark.parametrize("readout", ["ideal", "model"])
 @pytest.mark.parametrize("name", list(_CROSSTALK))

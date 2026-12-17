@@ -758,7 +758,8 @@ _MADE_IN_AN_ARM_OF_A_KEPT_CONDITION = {
 _READ_AGAIN = "        sync(d, r)\n        x = readout(r, square(200, 0.05))\n        sync(d, r)\n"
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["condition-else arm"])
 @pytest.mark.parametrize("arm", _MADE_IN_AN_ARM_OF_A_KEPT_CONDITION)
 @pytest.mark.parametrize(
     ("made", "other", "use"),

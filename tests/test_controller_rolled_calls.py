@@ -486,7 +486,8 @@ def _branches(n: int) -> dict[str, Any]:
     }
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["asap-overlapped"])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 def test_a_rolled_loop_branching_on_answers_has_every_iteration_s_events(name, schedule):

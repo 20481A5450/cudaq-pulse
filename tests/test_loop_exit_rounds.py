@@ -570,7 +570,7 @@ ROUNDS = {
 }
 
 
-# The level table names the first 3; the others each catch a fault the cover misses.
+# Level 0 runs the first 3; the others each catch a fault the cover misses.
 @pytest.mark.each_value(
     keep=[
         "read, leave on 0, flip-2",
