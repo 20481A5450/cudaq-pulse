@@ -187,9 +187,9 @@ class _PlainView:
     def controller_rolled_dependencies(self, tied: Any = None) -> Any:
         return self._module.controller_rolled_dependencies(None)
 
-    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], bool]:
+    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], list[str]]:
         # Sends the check to its walk, which reads this view's events.
-        return ["a program that holds a coupling line is checked from its walk"], False
+        return ["a program that holds a coupling line is checked from its walk"], []
 
     def controller_program(
         self,
