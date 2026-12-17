@@ -1619,7 +1619,7 @@ def _unknown_tone_texts(
     *supports* those capabilities, which lower() says too: for each
     capability a tone needs and the controller lacks, the first drive or
     readout that needs it; of a program too long to tell
-    (``_structured_unknown_tone``), that it needs both. A capability some
+    (``_structured_unknown_tone``), that it is refused without both. A capability some
     text of *noted* already names is not said again."""
     from ._system import _DESCRIBE
 
@@ -1634,19 +1634,20 @@ def _unknown_tone_texts(
         return []
     named = " and ".join(repr(capability) for capability in lacking)
     if not unknown[0][1]:
-        needs = (
+        refused = (
             "controllers[0]: the program computes at run time, and its version=2 walk "
-            "holds too many records to tell which tones it knows before it runs, so it needs "
-            "'runtime_frequency' and 'runtime_phase'"
+            "holds too many records to tell which tones it knows before it runs, so it is "
+            "refused unless the controller supports both 'runtime_frequency' and "
+            "'runtime_phase'"
         )
         if bare:
             return [
-                f"{needs}; the one Controller compile() was given does not support {named}; "
+                f"{refused}; the one Controller compile() was given does not support {named}; "
                 f"give its loops fewer rounds, or {_DESCRIBE}"
             ]
         return [
-            f"{needs}; the controller does not support {named}; give its loops fewer rounds, "
-            "or run it on a controller that supports both"
+            f"{refused}; the controller does not support {named}; give its loops fewer "
+            "rounds, or run it on a controller that supports both"
         ]
     texts: list[str] = []
     for capability, kind, line, at in unknown:
@@ -1722,8 +1723,10 @@ def _export_structured(
 ) -> tuple[dict[str, Any], Any]:
     """``export`` in format ``cudaq-pulse.controller/2``; with the *role* of
     a module of list or qudit parameters, its symbols as format /1 gives
-    them. Second, the first drive or readout on a tone not known before the
-    program runs (kind, line, cycle), or None."""
+    them. Second, for a tone's frequency, then its phase, where some drive
+    or readout is at one not known before the program runs, the capability
+    that needs and the first such: a list of (capability, kind, line,
+    cycle); None where every tone is known."""
     from . import _clocks
 
     waveforms = _Waveforms()

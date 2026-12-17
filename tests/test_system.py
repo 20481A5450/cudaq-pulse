@@ -1154,6 +1154,42 @@ def test_a_change_whose_cycle_depends_on_the_arm_leaves_its_tone_unknown():
     assert last_on_v(10**7, lacking) == pytest.approx(0.076969, abs=1e-6)
 
 
+def test_a_change_whose_cycle_depends_on_the_arm_needs_runtime_phase_alone():
+    # The kept loop leaves v's phase unknown and its frequency known: a
+    # controller with runtime_phase alone lowers it, one with
+    # runtime_frequency alone is refused for runtime_phase.
+    from cudaq_pulse.compiler import DEFAULT_PASSES
+
+    from tests._handles import ladder_target
+
+    target = ladder_target(2, clock_ghz=1.0)
+    passes = [p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES]
+    qudits = target.qudits[:2]
+
+    def compiled(capability):
+        control = pulse.ControlSystem(
+            controllers=[
+                pulse.Controller(
+                    drive_lines=[0, 1],
+                    readout_lines=[0, 1],
+                    supports=[*_NO_TONE_CHANGES, capability],
+                )
+            ]
+        )
+        return pulse.compile(
+            _changed_in_a_driving_arm(0),
+            control_system=control,
+            quantum_system=target,
+            passes=passes,
+        )
+
+    compiled("runtime_phase").lower(*qudits, 1e5)
+    with pytest.raises(ControllerLimitError) as refused:
+        compiled("runtime_frequency").lower(*qudits, 1e5)
+    assert "needs 'runtime_phase'" in str(refused.value)
+    assert "needs 'runtime_frequency'" not in str(refused.value)
+
+
 def _kept_program(kernel, clock_ghz=1.0, supports=None, values=(1e5,)):
     from cudaq_pulse.compiler import DEFAULT_PASSES
 
@@ -2387,13 +2423,13 @@ def test_lower_refuses_a_program_computed_at_run_time_too_long_to_tell(first_lim
         ("runtime_phase", "", -1, None),
     ]
     # The check plays such a program out without its length limit: too long
-    # for the walk to tell its tones, it needs both.
+    # for the walk to tell its tones, it is refused without both.
     with pytest.raises(ControllerLimitError) as refused:
         _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
     assert (
-        "too many records to tell which tones it knows before it runs, so it needs "
-        "'runtime_frequency' and 'runtime_phase'; the controller does not support "
-        "'runtime_frequency' and 'runtime_phase'"
+        "too many records to tell which tones it knows before it runs, so it is refused "
+        "unless the controller supports both 'runtime_frequency' and 'runtime_phase'; the "
+        "controller does not support 'runtime_frequency' and 'runtime_phase'"
     ) in str(refused.value)
     # A controller that lacks one of them is told so.
     for lacking, other in (
@@ -2403,8 +2439,8 @@ def test_lower_refuses_a_program_computed_at_run_time_too_long_to_tell(first_lim
         with pytest.raises(ControllerLimitError) as refused:
             _kept_program(_changed_in_a_measured_if, supports=[*_NO_TONE_CHANGES, other])
         assert (
-            f"so it needs 'runtime_frequency' and 'runtime_phase'; the controller does not "
-            f"support '{lacking}'; give its loops fewer rounds"
+            "unless the controller supports both 'runtime_frequency' and 'runtime_phase'; the "
+            f"controller does not support '{lacking}'; give its loops fewer rounds"
         ) in str(refused.value)
 
 

@@ -2088,9 +2088,8 @@ class ControlSystem:
         # line _broadcast_lines; set only then. Not a field.
         _shares = False
         # Whether its one controller lacks runtime_frequency or
-        # runtime_phase, so a check
-        # reads the version=2 export's tones (_unknown_in_export); set only
-        # then. Not a field.
+        # runtime_phase, so a check reads the version=2 export's tones
+        # (_unknown_in_export); set only then. Not a field.
         _fixed_tones = False
 
     def __repr__(self) -> str:
