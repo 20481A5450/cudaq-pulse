@@ -2073,24 +2073,24 @@ def _held_back_loop_source(seed):
     return "\n".join(lines) + "\n"
 
 
-# Programs lower() walks every round of to know a tone its summary of a
-# long loop leaves only bounded (rounds 1 and 2 held back otherwise), where
-# version=2, which keeps the loop, bounds it as the summary does.
-_KNOWN_ONLY_TO_A_FULL_WALK = {1775}
-
-
-@pytest.mark.parametrize("part", range(8))
+@pytest.mark.parametrize("part", range(24))
 def test_lower_accepts_a_loop_exactly_when_version_2_knows_every_phase(part):
-    # 2000 seeded programs, 250 per part (about 2 s each).
-    apart = set()
+    # 6000 seeded programs, 250 per part (about 2 s each).
     for seed in range(part * 250, part * 250 + 250):
         scope = {}
         exec(compile(_held_back_loop_source(seed), f"<seed {seed}>", "exec"), scope)
-        try:
-            _accepted_iff_known(scope["k"])
-        except (AssertionError, ControllerLimitError):
-            apart.add(seed)
-    assert apart == _KNOWN_ONLY_TO_A_FULL_WALK & set(range(part * 250, part * 250 + 250))
+        _accepted_iff_known(scope["k"])
+
+
+@pytest.mark.parametrize("seed", [1775, 5769])
+def test_phase_changes_held_back_otherwise_in_rounds_1_and_2_split_the_loop(seed):
+    # lower() walks every round of these and knows the tone after the loop:
+    # rounds 1 and 2 hold back a phase change of it otherwise. version=2
+    # splits the loop there as it does for a timed change, and knows the
+    # tone too.
+    scope = {}
+    exec(compile(_held_back_loop_source(seed), f"<seed {seed}>", "exec"), scope)
+    _last_drives_as_version_1(scope["k"])
 
 
 def test_a_kept_loop_that_sets_a_phase_then_retunes_starts_from_round_2():
