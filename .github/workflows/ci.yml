@@ -241,6 +241,21 @@ jobs:
       # checkout (tests/_sources.py). A test that reads a file the copy does
       # not hold fails there at collection, which only the wheels workflow
       # would see; collecting from the copy here catches it on the PR.
+      # Temporary: the level-2 collection, to check that the parts cover it.
+      - name: Level 2 collection (temporary)
+        if: env.PART == 'checks'
+        working-directory: build/dev
+        env:
+          PYTHONPATH: ${{ github.workspace }}/build/dev/python
+        run: >
+          uv run --no-sync python -m pytest "$GITHUB_WORKSPACE/tests" --collect-only -q
+          -m "not gpu" --level 2 -p no:cacheprovider > "$RUNNER_TEMP/collected.txt" || true
+      - if: env.PART == 'checks'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collected-${{ matrix.platform }}-py${{ matrix.python }}
+          path: ${{ runner.temp }}/collected.txt
+          retention-days: 3
       - name: A wheel's tests collect from their copy
         if: env.PART == 'checks' || env.PART == 'all'
         env:
