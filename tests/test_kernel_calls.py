@@ -2182,7 +2182,10 @@ def test_load_refuses_a_negative_wait(lengths):
     """A wait of no cycles is taken, as before; one below it is not."""
     q = lengths.qudits[10]
     pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
-    with pytest.raises(CompilationError, match=r"the value g sets a length, a whole number of cycles from 0, got -8"):
+    with pytest.raises(
+        CompilationError,
+        match=r"the value g sets a length, a whole number of cycles from 0, got -8",
+    ):
         pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": -8.0})
 
 
