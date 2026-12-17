@@ -474,7 +474,6 @@ class _Entry:
         "pins",
         "runtime",
         "qudit_count",
-        "captured",
     )
     # Set only on the entries kept to be scheduled again.
     qudit_count: int
@@ -495,9 +494,6 @@ class _Entry:
         self.runtime = runtime
         # Static arguments keyed by identity are kept alive with the entry.
         self.pins = pins
-        # The quantum system of the handles the kernel read from its globals
-        # and closures, if any.
-        self.captured: QuantumSystem | None = None
 
 
 class _Dispatcher:
@@ -681,11 +677,9 @@ def _no_device(name: str) -> NoQuantumSystemError:
 # The one quantum system of the handles *found* (``_captured.captured``)
 # that the kernel *name* reads; the error for handles of two.
 def _one_captured(name: str, found: list[Found]) -> QuantumSystem:
-    from ._captured import same
-
     where, _, system = found[0]
     for other_where, _, other in found[1:]:
-        if not same(system, other):
+        if other != system:
             raise QuantumSystemMismatchError(
                 _two_captured(name, (where, system), (other_where, other))
             )
@@ -702,12 +696,7 @@ def _two_captured(
     name: str, first: tuple[str, QuantumSystem], second: tuple[str, QuantumSystem]
 ) -> str:
     (a_where, a), (b_where, b) = first, second
-    if a == b:
-        why = (
-            f"two separate quantum systems, both named {a.name!r}, with the same definition, "
-            "as two pulse.quantum_system() calls make"
-        )
-    elif a.name == b.name:
+    if a.name == b.name:
         differences = _differences(a, b, "one", "the other")
         why = f"two different quantum systems, both named {a.name!r}: {'; '.join(differences)}"
     else:
@@ -715,46 +704,6 @@ def _two_captured(
     return (
         f"{name}() reads qudits of {why}: {a_where} holds handles of {_named(a)}, "
         f"{b_where} of {_named(b)}; read handles of one quantum system"
-    )
-
-
-# The quantum system of the handles the kernel *name* (its function *fn*)
-# reads from its globals and closures, checked against *target*, the one it
-# compiles for: None when it reads none.
-def _check_captured(
-    name: str, fn: types.FunctionType, target: QuantumSystem
-) -> QuantumSystem | None:
-    from ._captured import captured, same
-
-    found = captured(fn)
-    if not found:
-        return None
-    system = _one_captured(name, found)
-    for where, _, read in found:
-        if not same(read, target):
-            raise _captured_mismatch(name, target, where, read)
-    return system
-
-
-# Why *name*(), which compiles for *target*, cannot read the handles of
-# *captured* (from *where*).
-def _captured_mismatch(
-    name: str, target: QuantumSystem, where: str, captured: QuantumSystem
-) -> QuantumSystemMismatchError:
-    head = f"{name}() compiles for quantum system {target.name!r} and reads ({where}) handles of"
-    if captured == target:
-        why = (
-            f"{head} another, separate quantum system of that name with the same definition, "
-            "as two pulse.quantum_system() calls make"
-        )
-    elif captured.name == target.name:
-        differences = _differences(target, captured, "the one it compiles for", "the one it reads")
-        why = f"{head} another quantum system of that name: {'; '.join(differences)}"
-    else:
-        why = f"{head} {captured.name!r}"
-    return QuantumSystemMismatchError(
-        f"{why}; pass (or compile for) the quantum system whose handles it reads, or read "
-        "handles of the one it compiles for"
     )
 
 
@@ -1031,7 +980,6 @@ class Kernel[**P]:
             if found is not None:
                 return found
         fn = self.__pulse_kernel_fn__
-        captured = _check_captured(self.__name__, fn, target)
         names = self._names
         while True:
             static, runtime = self._split
@@ -1081,7 +1029,6 @@ class Kernel[**P]:
             dict_whole=builder.dict_whole,
         )
         entry = _Entry(lowered, guard, returns, (), runtime)
-        entry.captured = captured
         # A static argument keyed by identity (an array, a dataclass) keeps its
         # key when changed in place: the guard compares it, and the entry
         # keeps it alive.

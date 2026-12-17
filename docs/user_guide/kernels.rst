@@ -117,7 +117,7 @@ system of the qudit handles it uses. It gets them in one of three ways:
   global or a closure (``qs.qudits[0]`` with ``qs`` a global). Called without
   handles, it runs on that quantum system, as if the handles had been passed.
 * **Compiled for**: ``pulse.compile(k, quantum_system=qs)`` gives the kernel
-  ``qs`` whatever the call passes.
+  ``qs``, and the handles it is passed or reads are of ``qs``.
 
 .. code-block:: python
 
@@ -134,20 +134,19 @@ system of the qudit handles it uses. It gets them in one of three ways:
 A global is read when the kernel is called, as Python reads it: bound to
 another quantum system, the next call runs there, compiled once for it, and
 bound back, the call finds the program compiled before ("Caching and Python
-semantics" in :doc:`compilation`). A kernel
-called from another brings the handles it reads along. What counts is the
-value the kernel gets: a handle, a register, ``qs.qudits``, ``qs.qudit``, a
+semantics" in :doc:`compilation`). A kernel called from another brings the
+handles it reads along. What counts is the value the kernel gets: a handle, a register, ``qs.qudits``, ``qs.qudit``, a
 list, tuple or dict of handles, or the quantum system; a value read off a
 quantum system that is none of these (``qs.name``, ``qs.qudit_freq``) gives
 no quantum system.
 
-Handles of two quantum systems in one call raise
-``QuantumSystemMismatchError``, naming both: handles read from two quantum
-systems, handles read from one and passed from another, or handles read from
-one by a kernel compiled for another. Two ``pulse.quantum_system()`` calls make
-two separate quantum systems even with the same definition: read and pass the
-handles of one. A call that passes no handles, to a kernel that reads none
-and was not compiled for a quantum system, raises ``NoQuantumSystemError``.
+Handles of two different quantum systems in one call raise
+``QuantumSystemMismatchError``, naming both: a call without handles to a kernel
+that reads handles of two (the error says which global or closure holds
+each), and a kernel that names a qudit by a handle of one while it compiles
+for another, given by the handles passed or by ``quantum_system=``. A call
+that passes no handles, to a kernel that reads none and was not compiled for
+a quantum system, raises ``NoQuantumSystemError``.
 
 Besides its own qudits, a kernel may name a qudit it was not given by a
 handle it reads, and may read a dict keyed by handles with one of its own

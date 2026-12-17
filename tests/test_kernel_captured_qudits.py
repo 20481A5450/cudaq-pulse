@@ -117,8 +117,7 @@ def test_captured_and_passed_handles_of_one_system_mix():
 def test_captured_and_passed_handles_of_two_systems_are_refused():
     with pytest.raises(
         pulse.QuantumSystemMismatchError,
-        match=r"excite_given_and_second\(\) compiles for quantum system 'transmon_lattice:3' "
-        r"and reads \(global 'SYSTEM.qudits'\) handles of 'transmon_lattice:4'",
+        match=r"qudit 1 of transmon_lattice:4, and the kernel compiles for transmon_lattice:3",
     ):
         excite_given_and_second(OTHER.qudits[0])
 
@@ -134,7 +133,7 @@ def test_handles_of_two_captured_systems_are_refused():
         excite_both_systems.lower()
 
 
-def test_two_separate_equal_systems_read_by_one_kernel_are_refused():
+def test_two_equal_systems_read_by_one_kernel_are_one():
     one, two = pulse.systems.transmon_lattice(2), pulse.systems.transmon_lattice(2)
 
     @pulse.kernel
@@ -142,15 +141,23 @@ def test_two_separate_equal_systems_read_by_one_kernel_are_refused():
         drive(get_drive_line(one.qudits[0]), square(40, 0.1))
         drive(get_drive_line(two.qudits[1]), square(40, 0.1))
 
-    with pytest.raises(pulse.QuantumSystemMismatchError, match="two separate quantum systems"):
-        both.lower()
+    assert sorted(e.qudit for e in both.lower().schedule) == [0, 1]
+
+
+def test_a_handle_read_but_not_used_as_a_qudit_needs_no_match():
+    # Only the handles the kernel names qudits by are checked against the
+    # quantum system it compiles for.
+    @pulse.kernel
+    def counts(q):
+        drive(get_drive_line(q), square(20 * len(OTHER.qudits), 0.1))
+
+    assert [e.duration_cycles for e in counts.lower(SYSTEM.qudits[0]).schedule] == [60]
 
 
 def test_compile_for_another_system_than_the_captured_one_is_refused():
     with pytest.raises(
         pulse.QuantumSystemMismatchError,
-        match=r"excite_first\(\) compiles for quantum system 'transmon_lattice:3' and reads "
-        r"\(global 'SYSTEM.qudits'\) handles of 'transmon_lattice:4'",
+        match=r"qudit 0 of transmon_lattice:4, and the kernel compiles for transmon_lattice:3",
     ):
         pulse.compile(excite_first, quantum_system=OTHER)
 
@@ -225,17 +232,3 @@ def test_threads_that_call_first_at_once_compile_once():
     assert errors == []
     assert len({id(p) for p in programs}) == 1
     assert excite.cache_info().compiled == 1
-
-
-def test_runtime_qudits_of_another_equal_system_meet_the_captured_one():
-    one, two = pulse.systems.transmon_lattice(2), pulse.systems.transmon_lattice(2)
-
-    @pulse.kernel
-    def excite(q: pulse.Qudit):
-        drive(get_drive_line(q), square(20 * len(one.qudits), 0.1))
-
-    assert [e.duration_cycles for e in excite.lower(one.qudits[0]).schedule] == [40]
-    # The runtime qudit finds the same specialization; the captured handles
-    # are of another quantum system all the same.
-    with pytest.raises(pulse.QuantumSystemMismatchError, match="separate quantum system"):
-        excite.lower(two.qudits[0])

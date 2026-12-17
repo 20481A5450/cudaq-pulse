@@ -172,11 +172,3 @@ def still(paths: tuple[Path, ...], system: QuantumSystem) -> bool:
         if not any_found:
             return False
     return True
-
-
-def same(captured: QuantumSystem, target: QuantumSystem) -> bool:
-    """Whether a kernel that reads handles of *captured* runs on *target*:
-    the same quantum system, or one of them the other at a drift age."""
-    return captured is target or (
-        (captured._drift or target._drift) and captured._identity == target._identity
-    )

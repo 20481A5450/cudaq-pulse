@@ -127,10 +127,6 @@ class _Placing(_Dispatcher):
         entry = self._entries.get(key)
         if entry is not None and entry.guard.check():
             entry.tick = next(_ticks)
-            if entry.captured is not None and entry.captured is not target:
-                # Keyed by structure: another quantum system's handles find
-                # the specialization of one that read its own.
-                _captured_again(kernel, entry.captured, target)
             if target._drift:
                 from ..quantum_systems.drift import _entry_for
 
@@ -139,8 +135,6 @@ class _Placing(_Dispatcher):
         with self._lock:
             entry = self._entries.get(key)
             if entry is not None and entry.guard.check():
-                if entry.captured is not None and entry.captured is not target:
-                    _captured_again(kernel, entry.captured, target)
                 if target._drift:
                     from ..quantum_systems.drift import _entry_for
 
@@ -175,16 +169,6 @@ class _Placing(_Dispatcher):
         if entry.runtime:
             return entry.lowered._with_values(kernel._runtime_values(values, entry.runtime))
         return entry.lowered
-
-
-# Check again, for *target*, the handles of *captured* that *kernel* read
-# when it was traced for another quantum system of the same structure.
-def _captured_again(kernel: Kernel[Any], captured: QuantumSystem, target: QuantumSystem) -> None:
-    from ._captured import same
-    from ._kernel import _check_captured
-
-    if not same(captured, target):
-        _check_captured(kernel.__name__, kernel.__pulse_kernel_fn__, target)
 
 
 def _relocate(

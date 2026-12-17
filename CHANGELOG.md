@@ -20,12 +20,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   handles had been passed: `rabi()`, `rabi.lower()` and `pulse.compile(rabi)`
   no longer raise `NoQuantumSystemError`. The global is read at each call, so
   bound to another quantum system it moves the next call there, compiled once
-  for it. Handles of two quantum systems in one call, read from two, read
-  from one and passed from another, or read from one by a kernel compiled for
-  another, raise `QuantumSystemMismatchError` naming both and where the
-  kernel read them; a handle of another quantum system read by a kernel that
-  is passed handles was a `CompilationError` before. A kernel that passes
-  handles as arguments compiles and runs as before.
+  for it. A call without handles to a kernel that reads handles of two
+  quantum systems raises `QuantumSystemMismatchError`, naming both and the
+  global or closure that holds each. A kernel that names a qudit by a handle
+  of a quantum system other than the one it compiles for (the passed
+  handles' or `quantum_system=`'s) raises `QuantumSystemMismatchError` too,
+  naming both, where it raised `CompilationError` before. A kernel that
+  passes handles as arguments compiles and runs as before, with no added
+  work.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned

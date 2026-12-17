@@ -151,8 +151,8 @@ def from_another_system(q):
 def test_a_handle_of_another_quantum_system_is_refused():
     with pytest.raises(
         pulse.QuantumSystemMismatchError,
-        match=r"from_another_system\(\) compiles for quantum system 'ladder:\d+' and reads "
-        r"\(global 'ELSEWHERE'\) handles of 'ladder:4'",
+        match=r"qudit 1 of ladder:4, and the kernel compiles for ladder:\d+: take the handle "
+        r"from ladder:\d+, or pass handles of ladder:4",
     ):
         pulse.compile(from_another_system).lower(Q[0])
 
@@ -247,7 +247,7 @@ def test_a_handle_names_a_qudit_of_a_coupling_line(kernel):
     assert _program(kernel, CS.qudits[0]) == _program(coupled_given, *CS.qudits)
 
 
-def test_a_handle_of_another_system_in_a_coupling_line_is_refused_by_name():
+def test_a_handle_of_another_system_in_a_coupling_line_is_refused_by_place():
     elsewhere = _coupled("handles-coupled-elsewhere", 5.5e9).qudits[1]
 
     @pulse.kernel
@@ -256,8 +256,8 @@ def test_a_handle_of_another_system_in_a_coupling_line_is_refused_by_name():
 
     with pytest.raises(
         pulse.QuantumSystemMismatchError,
-        match=r"from_elsewhere\(\) compiles for quantum system 'handles-coupled' and reads "
-        r"\(closure variable 'elsewhere'\) handles of 'handles-coupled-elsewhere'",
+        match=r"get_coupling_line\(\): argument 2 is qudit 1 of handles-coupled-elsewhere, "
+        r"and the kernel compiles for handles-coupled",
     ):
         pulse.compile(from_elsewhere).lower(CS.qudits[0])
 
