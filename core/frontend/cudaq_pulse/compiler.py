@@ -66,7 +66,7 @@ if TYPE_CHECKING:
     from ._timing import ReservedAnswer as ReservedAnswer
     from ._timing import Timing as Timing
     from ._timing import TimingBreak as TimingBreak
-    from ._waits import _WaitLengths
+    from ._waits import _Sigmas, _WaitLengths
     from .classical import Link
     from .controller import UsageReport, _Parts
     from .kernel._kernel import CompiledKernel, Kernel
@@ -1017,6 +1017,7 @@ class ScheduledKernel:
         "scheduled",
         "_generic",
         "waits",
+        "_sigmas",
         "classical",
         "runtime_selects",
         "_arity",
@@ -1091,6 +1092,7 @@ class ScheduledKernel:
         # The module a call's view shares; None for that module itself.
         self._generic: ScheduledKernel | None = None
         self.waits = waits
+        self._sigmas: _Sigmas | None = None
         # The classical functions the program calls, in declaration order.
         self.classical: tuple[Any, ...] = ()
         # Whether ops read values measurements select while the program runs.
@@ -1105,7 +1107,8 @@ class ScheduledKernel:
         the parameters, and a wait length computed from the values that is not
         a non-negative number of cycles within the wait's bounds, or a
         waveform length that is not a whole number of cycles from 1 to 2**53,
-        an ``InvalidValueError``. A value that is not a real number (a bool, a numpy
+        or a sigma that is not positive and finite, an ``InvalidValueError``.
+        A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1162,9 +1165,12 @@ class ScheduledKernel:
         # The view is made here as in _with_values: a call to it would be a
         # third of a bind.
         waits = self.waits
-        if waits is not None:
+        if waits is not None or self._sigmas is not None:
             try:
-                waits.check(arguments)
+                if waits is not None:
+                    waits.check(arguments)
+                if self._sigmas is not None:
+                    self._sigmas.check(arguments)
             except TypeError:
                 _bind_checked(self.parameters, arguments)
                 raise
@@ -1193,6 +1199,8 @@ class ScheduledKernel:
         waits = self.waits
         if waits is not None:
             waits.check(values)
+        if self._sigmas is not None:
+            self._sigmas.check(values)
         view = _View()
         view._module = self._module
         view._text = None
@@ -2374,6 +2382,10 @@ def _build(
             scheduled=scheduled,
             waits=waits,
         )
+    if builder.sigmas:
+        from ._waits import _Sigmas
+
+        lowered._sigmas = _Sigmas(name, builder.sigmas)
     if waits is not None:
         if scheduled and not plain and vars(builder).get("moves"):
             # Each call's values schedule the program again: each schedule
@@ -3088,6 +3100,7 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
         options=options,
         waits=lowered.waits,
     )
+    result._sigmas = lowered._sigmas
     result.clocks = clocks
     result.fine_delays = fine_delays
     result.classical = lowered.classical

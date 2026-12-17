@@ -3403,6 +3403,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   now says the call "runs on the line's own tone" and "1 positional
   argument" (#776).
 
+- **A waveform's sigma is checked when its float arguments are bound.**
+  Zero could produce a NaN sample, and a negative sigma could turn a
+  `tanh_ramp` upside down. Both now raise `InvalidValueError` (#1067).
 - **A waveform called with the wrong arguments in a kernel names its
   parameters.** A wrong count gave only the counts (`gaussian: expected 3
   args, got 2`), and a misspelled keyword was reported as the missing

@@ -489,6 +489,7 @@ class PackedIRBuilder:
         # (length, lowest, highest or -1) of each wait whose length the
         # module computes from float arguments, checked at call time.
         self.variable_waits: list[tuple[Any, ...]] = []
+        self.sigmas: list[tuple[str, Any]] = []
         # Classical functions declared so far, in record order, and the
         # regions open now (ids), which bound where an answer is defined.
         self.classical: list[Any] = []
@@ -1248,6 +1249,7 @@ class PackedIRBuilder:
             [dict(region) for region in self._regions],
             self._n_readouts,
             len(self.variable_waits),
+            len(self.sigmas),
             len(self._block_marks),
             len(self.classical),
             list(self._scope),
@@ -1264,6 +1266,7 @@ class PackedIRBuilder:
             regions,
             self._n_readouts,
             waits,
+            sigmas,
             blocks,
             classical_count,
             scope,
@@ -1272,6 +1275,7 @@ class PackedIRBuilder:
         ) = checkpoint
         self._regions = regions
         del self.variable_waits[waits:]
+        del self.sigmas[sigmas:]
         if self.wait_grids is not None:
             del self.wait_grids[waits:]
         del self._block_marks[blocks:]
@@ -1626,6 +1630,8 @@ class PackedIRBuilder:
                 if dtype == "t64":
                     if cls is not int:
                         v = self._shape_time(wf_code, i, v)
+                    if i == 2 and is_symbolic(v) and is_arithmetic(v):
+                        self.sigmas.append((_WF_NAMES[wf_code], v))
                     dtype = "f64"
                 if is_symbolic(v):
                     pvid = self._get_numeric_vid(v, dtype)

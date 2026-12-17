@@ -205,6 +205,8 @@ def _no_lengths(values: Sequence[float]) -> tuple[()]:
 def _view_of(generic: ScheduledKernel, values: Sequence[float], timed: Any) -> ScheduledKernel:
     """A call of *generic* with *values* taking *timed*, the module kept for
     its lengths, made as ``ScheduledKernel._with_values`` makes a call."""
+    if generic._sigmas is not None:
+        generic._sigmas.check(values)
     view = _KeptView()
     view._module = timed
     view._text = None

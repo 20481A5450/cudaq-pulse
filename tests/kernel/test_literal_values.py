@@ -315,6 +315,54 @@ def test_a_kernel_that_traces_differently_the_second_time_still_says_what_is_wro
     assert _note(info.value).startswith(AT_HOST_CODE)
 
 
+@pytest.mark.parametrize(
+    "waveform",
+    [
+        "gaussian(40, 0.1, s)",
+        "drag(40, 0.1, s, -0.5)",
+        "tanh_ramp(40, 0.1, s)",
+        "gaussian_square(40, 0.1, s, 20)",
+    ],
+)
+def test_a_float_sigma_is_checked_on_every_bind(waveform):
+    kernel = _kernel(f"drive(d, {waveform})", "q, s: float")
+    call = kernel.lower(Q[0], 0.25)
+    assert not call.rescheduled
+    for value in (0.0, -1.0):
+        with pytest.raises(pulse.InvalidValueError, match="sigma.*positive"):
+            kernel.lower(Q[0], value)
+        with pytest.raises(pulse.InvalidValueError, match="sigma.*positive"):
+            call.generic.bind([value])
+        with pytest.raises(pulse.InvalidValueError, match="sigma.*positive"):
+            call.rebind({"s": value})
+
+
+def test_a_placed_waveform_checks_its_sigma_after_pickling():
+    import pickle
+
+    @pulse.kernel
+    def k(q: pulse.Qudit, s: float):
+        drive(get_drive_line(q), gaussian(40, 0.1, s * pulse.ns))
+
+    call = k.lower(Q[0], 2.0)
+    with pytest.raises(pulse.InvalidValueError, match="gaussian sigma.*positive"):
+        k.lower(Q[1], 0.0)
+    restored = pickle.loads(pickle.dumps(call))
+    with pytest.raises(pulse.InvalidValueError, match="gaussian sigma.*positive"):
+        restored.generic.bind([-1.0])
+
+
+def test_a_computed_sigma_is_checked_even_when_the_length_is_reused():
+    @pulse.kernel
+    def k(q, length: float, s: float):
+        drive(get_drive_line(q), gaussian(length, 0.1, s - 1))
+
+    for s in (2.0, 3.0, 4.0):
+        k.lower(Q[0], 40.0, s)
+    with pytest.raises(pulse.InvalidValueError, match="gaussian sigma.*positive"):
+        k.lower(Q[0], 40.0, 1.0)
+
+
 def _host_counter(calls):
     calls.append(1)
     return 0.1

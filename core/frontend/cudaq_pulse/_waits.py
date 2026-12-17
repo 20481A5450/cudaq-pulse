@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """The checks of a module's variable lengths, which bind runs on every call's
-values: its waits and its waveforms whose lengths floats set. Only a kernel
-with such a length loads them."""
+values, and of the sigmas its float arguments set."""
 
 from __future__ import annotations
 
@@ -52,6 +51,36 @@ def _computed(source: str) -> Any:
     """The length *source* computes from the call's values ``a``, compiled
     once for all its waits: every wait of one float has the same source."""
     return eval(f"lambda a: {source}", {"__builtins__": {}})
+
+
+class _Sigmas:
+    """Shape times checked on each call, independent of the schedule."""
+
+    def __init__(self, kernel: str, sigmas: list[tuple[str, Any]]) -> None:
+        from .kernel.ir_builder import arithmetic_source, arithmetic_text
+
+        self.kernel = kernel
+        self.expressions = tuple(
+            dict.fromkeys(
+                (name, arithmetic_text(value), str(arithmetic_source(value)))
+                for name, value in sigmas
+            )
+        )
+
+    def check(self, values: Sequence[float]) -> None:
+        for name, text, source in self.expressions:
+            try:
+                sigma = _computed(source)(values)
+            except ZeroDivisionError:
+                sigma = math.nan
+            if not 0 < sigma < math.inf:
+                # An infinite argument is reported by name when the program is used.
+                if any(math.isinf(v) for v in values):
+                    return
+                raise InvalidValueError(
+                    f"{self.kernel}(): {name} sigma must be positive and finite, "
+                    f"got {text} = {sigma}"
+                )
 
 
 class _WaitLength:
