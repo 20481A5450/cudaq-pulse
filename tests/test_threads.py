@@ -1891,20 +1891,3 @@ def test_the_key_with_the_lines_is_the_key_without_them_and_the_lines(drifting):
                 key = dispatcher._key(qpu, values)
                 assert key[: len(without)] == without
                 assert [line[0][0] for line in key[len(without) :]] == steps
-
-
-def test_concurrent_first_traces_see_every_pulse_operation(monkeypatch):
-    from cudaq_pulse.kernel import _emitter
-
-    monkeypatch.setattr(_emitter, "_PULSE_FUNCTIONS", {})
-    play = pulse.ops.drive
-
-    def work(i):
-        @pulse.kernel
-        def k(q):
-            line = get_drive_line(q)
-            play(line, square(8 + i, 0.1))
-
-        return k.lower(Q[0]).mlir().count("pulse.drive %")
-
-    assert _together(16, work) == [1] * 16

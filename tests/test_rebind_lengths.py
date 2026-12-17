@@ -104,6 +104,7 @@ def test_a_compiled_wait_length_rebinds_as_a_fresh_lower(system, policy):
         call.rebind({"tau": -10.0})
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("kept", (True, False), ids=("kept_loop", "written_out"))
 @pytest.mark.parametrize("policy", POLICIES)
 def test_rounds_follow_a_new_wait_length(system, policy, kept):
@@ -111,8 +112,8 @@ def test_rounds_follow_a_new_wait_length(system, policy, kept):
     program is the fresh lower, kept as a loop when it was."""
     a, b = system.qudits[0], system.qudits[1]
     compiled = pulse.compile(_rounds(kept), quantum_system=system, schedule=policy)
+    # Kept as a loop when it was: test/Python/rebind_lengths_rounds.py.
     call = compiled.lower(a, b, 20.0, 0.25)
-    assert ("scf.for" in call.mlir()) == kept
     for tau in (4.0, 60.0, 400.0):
         fresh = compiled.lower(a, b, tau, 0.25)
         assert_same(call.rebind({"tau": tau}), fresh)
@@ -139,6 +140,7 @@ def _as_loaded(call) -> tuple[str, list[int]]:
     return text, [int(index) for _, index in allocated]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("kept", (True, False), ids=("kept_loop", "written_out"))
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_loaded_wait_length_rebinds_as_a_fresh_load(system, policy, kept):
@@ -589,6 +591,10 @@ def test_chained_rebinds_read_the_module_once(system, monkeypatch):
             values={"width": width, "amplitude": 0.1, "gap_ns": 8.0},
         )
 
+    # A rebind reads the module again once the pool retires the context of
+    # its read (after 256 builders, which the tests run before this one in
+    # the same process may bring it to): keep that context for the rebinds.
+    monkeypatch.setenv("CUDAQ_PULSE_CONTEXT_MAX_MODULES", str(1 << 30))
     program = loaded(16)
     counts = _counting_builders(monkeypatch)
     for width in (24, 32, 40, 48):

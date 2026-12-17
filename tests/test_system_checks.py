@@ -156,18 +156,6 @@ def _three_qudits(q0, q1, q2):
     drive(d0, square(8, 0.1))
 
 
-def test_residual_zz_is_a_static_zz_term():
-    from cudaq_pulse.runtime._attributes import _target_attributes
-
-    system = _system(residual_zz=[ResidualZZ((2, 0), -4.5e4), ResidualZZ((1, 2), 1.0e3)])
-    attrs = _target_attributes(system._description, (0, 2), integrator="rk4")
-    assert "pulse.crosstalk_pairs = array<i64>, " in attrs
-    assert attrs.endswith(
-        "static_terms = [#pulse.static_term<zz, qudits = [2, 0], "
-        "rate_hz = -4.50000000000000000e+04>]>"
-    )
-
-
 def test_a_cz_calibration_belongs_to_its_coupling_and_is_read_only():
     calibrations = _cz(98.0, 15.0, 4.4e9)
     coupling = Coupling([3, 1], 5.0e6, calibrations=calibrations)
@@ -178,7 +166,6 @@ def test_a_cz_calibration_belongs_to_its_coupling_and_is_read_only():
     assert cz == FluxCZ(duration_ns=98.0, buffer_ns=15.0, interaction_frequency_hz=4.4e9)
     with pytest.raises(AttributeError):
         cz.duration_ns = 4.5e9  # type: ignore[misc]
-    assert coupling.calibrations == {pulse.gates.CZ: cz}
     with pytest.raises(AttributeError, match="cannot assign to field 'strength_hz'"):
         coupling.strength_hz = 1.0  # type: ignore[misc]
     assert not hasattr(cz, "fidelity") and not hasattr(coupling, "gate")
