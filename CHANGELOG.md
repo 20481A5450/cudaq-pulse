@@ -19,8 +19,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   global) runs on that quantum system when called without handles, as if the
   handles had been passed: `rabi()`, `rabi.lower()` and `pulse.compile(rabi)`
   no longer raise `NoQuantumSystemError`. The global is read at each call, so
-  bound to another quantum system it moves the next call there, compiled once
-  for it. A call without handles to a kernel that reads handles of two
+  bound to another quantum system (another drift age too), or to a helper
+  that reads another's handles, it moves the next call there, compiled once
+  for it; a call that finds every value it read before searches nothing. A call without handles to a kernel that reads handles of two
   quantum systems raises `QuantumSystemMismatchError`, naming both and the
   global or closure that holds each. A kernel that names a qudit by a handle
   of a quantum system other than the one it compiles for (the passed

@@ -132,21 +132,25 @@ system of the qudit handles it uses. It gets them in one of three ways:
    assert rabi.lower().quantum_system is system
 
 A global is read when the kernel is called, as Python reads it: bound to
-another quantum system, the next call runs there, compiled once for it, and
-bound back, the call finds the program compiled before ("Caching and Python
+another quantum system (or a helper that reads another's handles), the next
+call runs there, compiled once for it, and bound back, the call finds the
+program compiled before ("Caching and Python
 semantics" in :doc:`compilation`). A kernel called from another brings the
 handles it reads along. What counts is the value the kernel gets: a handle, a register, ``qs.qudits``, ``qs.qudit``, a
 list, tuple or dict of handles, or the quantum system; a value read off a
 quantum system that is none of these (``qs.name``, ``qs.qudit_freq``) gives
 no quantum system.
 
-Handles of two different quantum systems in one call raise
-``QuantumSystemMismatchError``, naming both: a call without handles to a kernel
-that reads handles of two (the error says which global or closure holds
-each), and a kernel that names a qudit by a handle of one while it compiles
-for another, given by the handles passed or by ``quantum_system=``. A call
-that passes no handles, to a kernel that reads none and was not compiled for
-a quantum system, raises ``NoQuantumSystemError``.
+``QuantumSystemMismatchError`` names both quantum systems when handles
+disagree: a call passes handles of two quantum systems; a call without
+handles goes to a kernel that reads handles of two (the error says which
+global or closure holds each; two drift ages of one quantum system are two);
+or a kernel names a qudit by a read handle of a quantum system other than
+the one it compiles for, that of the handles passed or of
+``quantum_system=``. A read handle the kernel names no qudit by
+(``len(other.qudits)``) is not checked. A call that passes no handles, to a
+kernel that reads none and was not compiled for a quantum system, raises
+``NoQuantumSystemError``.
 
 Besides its own qudits, a kernel may name a qudit it was not given by a
 handle it reads, and may read a dict keyed by handles with one of its own

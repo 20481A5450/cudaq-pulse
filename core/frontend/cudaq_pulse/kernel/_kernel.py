@@ -53,11 +53,14 @@ from ..compiler import (
     build,
     with_line_delays,
 )
+from ._captured import captured as _find_captured
+from ._captured import same as _same_system
+from ._captured import unchanged as _unchanged
 from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
-    from ._captured import _Found
+    from ._captured import _Check, _Found
 from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
@@ -508,9 +511,10 @@ class _Dispatcher:
         self.misses = 0
         self.evictions = 0
         self.pin: QuantumSystem | None = None
-        # For calls without handles: the paths the kernel read a quantum
-        # system's handles from, and that quantum system (_captured).
-        self._capture: tuple[tuple[Any, ...], QuantumSystem] | None = None
+        # For calls without handles: the values the search for the quantum
+        # system of the handles the kernel reads found, and that quantum
+        # system (_captured).
+        self._capture: tuple[tuple[_Check, ...], QuantumSystem] | None = None
         # The specialization a pinned all-float kernel is built with.
         self.general: ScheduledKernel | None = None
         # Set here, not later, for the reason ``Kernel.__init__`` gives: the
@@ -541,31 +545,42 @@ class _Dispatcher:
         return self._captured(kernel)
 
     # The quantum system of the handles *kernel* reads from its globals and
-    # closures, for a call that passes none: found again only when a path it
-    # was read from reads something else, as Python reads globals at the call.
+    # closures, for a call that passes none: searched for again only when a
+    # value the search read handles from, or walked into, is another object,
+    # as Python reads globals at the call.
     def _captured(self, kernel: Kernel[...]) -> QuantumSystem:
-        from ._captured import still
-
         held = self._capture
-        if held is not None and still(*held):
+        if held is not None and _unchanged(held[0]):
             return held[1]
         with self._lock:
             held = self._capture
-            if held is not None and still(*held):
+            if held is not None and _unchanged(held[0]):
                 return held[1]
-            from ._captured import captured
+            return self._search(kernel)
 
-            found = captured(kernel.__pulse_kernel_fn__)
-            if not found:
-                raise _no_device(kernel.__name__)
-            system = _one_captured(kernel.__name__, found)
-            # Each read once, though it holds many handles (a list of them).
-            paths: list[Any] = []
-            for _, path, _ in found:
-                if not paths or paths[-1] is not path:
-                    paths.append(path)
-            self._capture = (tuple(paths), system)
+    # Search *kernel*'s reads for its quantum system, under the lock.
+    def _search(self, kernel: Kernel[...]) -> QuantumSystem:
+        found, checks = _find_captured(kernel.__pulse_kernel_fn__)
+        if not found:
+            raise _no_device(kernel.__name__)
+        system = _one_captured(kernel.__name__, found)
+        self._capture = (checks, system)
         return system
+
+    # On a miss, under the lock: the quantum system to compile for. One the
+    # call took from the kernel's reads is searched for again, as a
+    # container read changed in place (which the guard saw, and no identity
+    # check does) may now hold another quantum system's handles.
+    def _settle(
+        self, kernel: Kernel[...], values: tuple[Any, ...], target: QuantumSystem
+    ) -> QuantumSystem:
+        held = self._capture
+        if held is None or held[1] is not target or self.pin is not None:
+            return target
+        for i in (*kernel._split[0], *kernel._slotted):
+            if _systems(values[i], None, kernel, set()) is not None:
+                return target
+        return self._search(kernel)
 
     def lookup(self, values: tuple[Any, ...]) -> _Entry:
         kernel = self.kernel
@@ -590,6 +605,17 @@ class _Dispatcher:
 
                     return _entry_for(entry, target)
                 return entry
+            settled = self._settle(kernel, values, target)
+            if settled is not target:
+                target = settled
+                key = (target._identity, static, *[_static_key(values[i]) for i in static])
+                entry = self._entries.get(key)
+                if entry is not None and entry.guard.check():
+                    if target._drift:
+                        from ..quantum_systems.drift import _entry_for
+
+                        return _entry_for(entry, target)
+                    return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
             # Tracing may have made float parameters static.
@@ -682,12 +708,12 @@ def _no_device(name: str) -> NoQuantumSystemError:
 # The one quantum system of the handles *found* (``_captured.captured``)
 # that the kernel *name* reads; the error for handles of two.
 def _one_captured(name: str, found: list[_Found]) -> QuantumSystem:
-    where, _, system = found[0]
-    for other_where, _, other in found[1:]:
-        if other != system:
-            raise QuantumSystemMismatchError(
-                _two_captured(name, (where, system), (other_where, other))
-            )
+    where, path, system = found[0]
+    for other_where, other_path, other in found[1:]:
+        if not _same_system(system, other):
+            # One read that holds both is named once.
+            second = (other_where if other_path is not path else "", other)
+            raise QuantumSystemMismatchError(_two_captured(name, (where, system), second))
     return system
 
 
@@ -696,20 +722,25 @@ def _named(system: QuantumSystem) -> str:
 
 
 # Why *name*() cannot read the handles of both *first* and *second*, each
-# (where it read them, their quantum system).
+# (where it read them, their quantum system); *second*'s where is empty
+# when one read holds both.
 def _two_captured(
     name: str, first: tuple[str, QuantumSystem], second: tuple[str, QuantumSystem]
 ) -> str:
     (a_where, a), (b_where, b) = first, second
-    if a.name == b.name:
+    if a == b:
+        why = f"two drift ages of quantum system {a.name!r}, which play different true values"
+    elif a.name == b.name:
         differences = _differences(a, b, "one", "the other")
         why = f"two different quantum systems, both named {a.name!r}: {'; '.join(differences)}"
     else:
         why = f"two different quantum systems, {a.name!r} and {b.name!r}"
-    return (
-        f"{name}() reads qudits of {why}: {a_where} holds handles of {_named(a)}, "
-        f"{b_where} of {_named(b)}; read handles of one quantum system"
-    )
+    if not b_where:
+        # One read holds both (a list of handles of two quantum systems).
+        held = f"{a_where} holds handles of both"
+    else:
+        held = f"{a_where} holds handles of {_named(a)}, {b_where} of {_named(b)}"
+    return f"{name}() reads qudits of {why}: {held}; read handles of one quantum system"
 
 
 class Kernel[**P]:
@@ -725,8 +756,10 @@ class Kernel[**P]:
     reads ``qs.qudits[0]`` from a global ``qs`` runs on ``qs`` when called
     without handles, as if the handle had been passed. A global is read at
     each call, as Python reads it, so bound to another quantum system it
-    moves the next call there (compiled once for it). Handles of two
-    quantum systems, read or passed, raise ``QuantumSystemMismatchError``.
+    moves the next call there (compiled once for it). Passed handles of two
+    quantum systems, read handles of two in a call without handles, and a
+    read handle that names a qudit of a quantum system other than the one
+    the kernel compiles for raise ``QuantumSystemMismatchError``.
 
     A kernel pickles as a function does. One that its module and qualified
     name find, outside ``__main__``, pickles as that name. Any other (in

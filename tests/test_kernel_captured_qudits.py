@@ -233,3 +233,151 @@ def test_threads_that_call_first_at_once_compile_once():
     assert errors == []
     assert len({id(p) for p in programs}) == 1
     assert excite.cache_info().compiled == 1
+
+
+def test_a_rebound_drift_age_is_the_one_the_call_plays():
+    from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck
+
+    drift = Drift({0: {"frequency_hz": OrnsteinUhlenbeck(200e3, 10 * pulse.s)}}, seed=5)
+    qpu = drift(SYSTEM, 0 * pulse.s)
+
+    @pulse.kernel
+    def excite():
+        drive(get_drive_line(qpu.qudits[0]), square(40, 0.1))
+
+    for batch in range(3):
+        qpu = drift(SYSTEM, batch * pulse.s)  # the chip at this batch
+        program = excite.lower()
+        assert program.quantum_system is qpu
+        assert program.quantum_system.true_qudits[0].frequency_hz == (
+            qpu.true_qudits[0].frequency_hz
+        )
+
+
+def test_two_drift_ages_read_by_one_kernel_are_refused():
+    from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck
+
+    drift = Drift({0: {"frequency_hz": OrnsteinUhlenbeck(200e3, 10 * pulse.s)}}, seed=5)
+    young, old = drift(SYSTEM, 0 * pulse.s), drift(SYSTEM, 1 * pulse.s)
+
+    @pulse.kernel
+    def both():
+        drive(get_drive_line(young.qudits[0]), square(40, 0.1))
+        drive(get_drive_line(old.qudits[1]), square(40, 0.1))
+
+    with pytest.raises(pulse.QuantumSystemMismatchError, match="two drift ages"):
+        both.lower()
+
+
+def _on_system():
+    return SYSTEM.qudits[0]
+
+
+def _on_other():
+    return OTHER.qudits[0]
+
+
+HELPER = _on_system
+HELPERS = [_on_system]
+
+
+@pulse.kernel
+def through_a_helper():
+    drive(get_drive_line(HELPER()), square(40, 0.1))
+
+
+@pulse.kernel
+def through_a_table():
+    drive(get_drive_line(HELPERS[0]()), square(40, 0.1))
+
+
+def test_rebinding_a_helper_moves_the_call_to_its_system(monkeypatch):
+    assert through_a_helper.lower().quantum_system is SYSTEM
+    monkeypatch.setattr(sys.modules[__name__], "HELPER", _on_other)
+    assert through_a_helper.lower().quantum_system is OTHER
+
+
+def test_a_table_of_helpers_is_searched_and_read_at_each_call():
+    assert through_a_table.lower().quantum_system is SYSTEM
+    HELPERS[0] = _on_other
+    try:
+        assert through_a_table.lower().quantum_system is OTHER
+    finally:
+        HELPERS[0] = _on_system
+    assert through_a_table.lower().quantum_system is SYSTEM
+
+
+def test_closures_of_one_code_each_bring_their_own_system():
+    def make(system):
+        def helper():
+            return system.qudits[0]
+
+        return helper
+
+    first, second = make(SYSTEM), make(OTHER)
+
+    @pulse.kernel
+    def both():
+        drive(get_drive_line(first()), square(40, 0.1))
+        drive(get_drive_line(second()), square(40, 0.1))
+
+    with pytest.raises(
+        pulse.QuantumSystemMismatchError,
+        match=r"closure variable 'system.qudits' in .*helper\(\) holds handles of quantum "
+        r"system 'transmon_lattice:4', closure variable 'system.qudits' in .*helper\(\) of",
+    ):
+        both.lower()
+
+
+def test_one_global_of_two_systems_is_named_once():
+    mixed = [SYSTEM.qudits[0], OTHER.qudits[0]]
+
+    @pulse.kernel
+    def reads_mixed():
+        drive(get_drive_line(mixed[0]), square(40, 0.1))
+
+    with pytest.raises(
+        pulse.QuantumSystemMismatchError,
+        match=r"closure variable 'mixed' holds handles of both; read handles",
+    ):
+        reads_mixed.lower()
+
+
+def test_subclasses_of_lists_and_dicts_hold_handles_too():
+    from collections import OrderedDict
+
+    class Handles(list):
+        pass
+
+    table = OrderedDict(a=OTHER.qudits[2])
+    held = Handles([OTHER.qudits[1]])
+
+    @pulse.kernel
+    def from_an_ordered_dict():
+        drive(get_drive_line(table["a"]), square(40, 0.1))
+
+    @pulse.kernel
+    def from_a_list_subclass():
+        drive(get_drive_line(held[0]), square(40, 0.1))
+
+    assert from_an_ordered_dict.lower().quantum_system is OTHER
+    assert from_a_list_subclass.lower().quantum_system is OTHER
+
+
+def test_a_call_with_the_global_unchanged_does_not_search_again(monkeypatch):
+    from cudaq_pulse.kernel import _kernel
+
+    many = list(SYSTEM.qudits)
+
+    @pulse.kernel
+    def first_of_many():
+        drive(get_drive_line(many[0]), square(40, 0.1))
+
+    first_of_many.lower()
+    searched = []
+    monkeypatch.setattr(
+        _kernel, "_find_captured", lambda fn: searched.append(fn) or _kernel._find_captured(fn)
+    )
+    for _ in range(5):
+        first_of_many.lower()
+    assert searched == []

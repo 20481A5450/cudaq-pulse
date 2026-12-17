@@ -24,7 +24,6 @@ from ._kernel import (
     _Dispatcher,
     _Entry,
     _execute,
-    _no_device,
     _passed_twice,
     _pin_mismatch,
     _QuditTwiceError,
@@ -93,7 +92,8 @@ class _Placing(_Dispatcher):
         pin = self.pin
         if wrong is not None:
             if found is None and pin is None:
-                raise _no_device(kernel.__name__)
+                # NoQuantumSystemError when the kernel reads no handles either.
+                self._captured(kernel)
             raise InvalidTypeError(
                 f"{kernel.__name__}(): argument {kernel._names[wrong]!r} must be a qudit handle "
                 f"or a register of them, not {type(values[wrong]).__name__}"
@@ -140,6 +140,17 @@ class _Placing(_Dispatcher):
 
                     return _entry_for(entry, target)
                 return entry
+            settled = self._settle(kernel, values, target)
+            if settled is not target:
+                target = settled
+                key = self._key(target, values)
+                entry = self._entries.get(key)
+                if entry is not None and entry.guard.check():
+                    if target._drift:
+                        from ..quantum_systems.drift import _entry_for
+
+                        return _entry_for(entry, target)
+                    return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
             # Tracing may have made float parameters static.
