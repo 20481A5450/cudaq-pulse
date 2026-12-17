@@ -200,16 +200,16 @@ controller cycle 1 is off the grid:
    drive 0 18 40
 
 The call of ``late`` runs a copy scheduled again for the grid. A copy
-never moves an operation earlier than its definition writes it: the drive
-written at cycle 1 starts at the next step of the grid, cycle 2, so the
-copy lasts 18 cycles, and ``x`` starts at cycle 18, on the grid. Each line
-keeps the order of its operations, and a gap its writer left is kept,
-rounded up to whole timesteps.
+starts each line no earlier than its first operation is written: the
+drive written at cycle 1 starts at the next step of the grid, cycle 2, so
+the copy lasts 18 cycles, and ``x`` starts at cycle 18, on the grid. Each
+line keeps the order of its operations. A gap between two operations of a
+line with no wait in it may close, as it does written out in place.
 
 Written as a kernel, the same gate states its gap as a wait of one cycle.
 The 1 GHz controller cannot wait one cycle of the 2 GHz clock, so the
-copy waits the whole timestep that covers it, 2 cycles, and the drives
-are the ones above:
+wait lasts the whole timestep that covers it, 2 cycles, in place as in a
+copy, and the drives are the ones above:
 
 .. code-block:: python
 

@@ -3178,18 +3178,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   line is refused. A coupling line now comes in as an operand like any
   other line.
 
-- **A definition scheduled again for a coarser timestep never moves an
-  operation earlier than written.** A timed definition whose pulse on a
-  line starts later than the line's operations before it end, with no wait
-  or sync in the gap (a first pulse some cycles in, or a gap between two
-  pulses), lost that gap in the copy made for a line whose controller
-  starts operations on a coarser grid: called at cycle 8, a gate whose
-  second line pulses at offset 4 played that pulse at 8 on a timestep of 8,
-  not at 16. The copy now keeps every such gap, rounded up to the line's
-  grid, also before a loop or a branch; and a wait in the copy lasts the
-  whole timesteps that cover it, where a wait of 1 cycle on a grid of 2
-  used to be refused. A gap left unstated and the same gap as a wait give
-  the same drives.
+- **A definition scheduled again for a coarser timestep keeps where each
+  line starts.** A timed definition whose first pulse on a line starts some
+  cycles in, with nothing before it on that line, lost that offset in the
+  copy made for a line whose controller starts operations on a coarser
+  grid: called at cycle 8, a gate whose second line first pulses at offset
+  4 played that pulse at 8 on a timestep of 8, not at 16. The copy now
+  starts each line no earlier than its first operation is written, rounded
+  up to the line's grid. A gap between two operations of a line with no
+  wait in it may still close, as it does written out in place.
+- **A wait on a line with a coarser timestep lasts whole timesteps.** A
+  wait of a constant length that is not a multiple of its line's grid now
+  lasts the whole timesteps that cover it, in place as in a copy of a
+  definition, so kept calls and the same operations written out agree. A
+  wait of 1 cycle on a grid of 2 lasts 2, where it used to be refused; a
+  first pulse left 1 cycle in and the same gap as a wait of 1 give the same
+  drives.
 
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,

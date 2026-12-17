@@ -10750,6 +10750,49 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
          << period << " cycles, and its rounds do not start one period apart";
 }
 
+/// A wait of a constant length on a line whose controller starts operations
+/// only every few program cycles lasts the whole timesteps that cover it:
+/// `wait(line, 1)` on a grid of 2 lasts 2, written in place or in a copy of
+/// a definition, and the operation after it starts where a gap of 1 left
+/// with no wait in it would put it. A variable wait keeps its bounds.
+static void roundWaitsUpToGrids(mlir::func::FuncOp function,
+                                const pulse::LineGrid &grid) {
+  llvm::SmallVector<std::pair<pulse::WaitOp, int64_t>> rounded;
+  {
+    pulse::AllocationTracer trace;
+    function.walk([&](pulse::WaitOp wait) {
+      if (wait->hasAttr("classical.variable") ||
+          wait->hasAttr("pulse.variable_wait"))
+        return;
+      // Only a constant length: a variable one keeps its bounds.
+      auto length =
+          wait.getDuration().getDefiningOp<pulse::DurationFromIntOp>();
+      std::optional<int64_t> cycles =
+          length ? pulse::constantInteger(length.getCycles()) : std::nullopt;
+      if (!cycles || *cycles <= 0)
+        return;
+      int64_t step = grid.of(wait.getLine(), trace);
+      if (step > 1 && *cycles % step != 0)
+        rounded.push_back({wait, pulse::LineGrid::roundUp(*cycles, step)});
+    });
+  }
+  for (auto [wait, cycles] : rounded) {
+    auto length = wait.getDuration().getDefiningOp<pulse::DurationFromIntOp>();
+    auto constant =
+        length ? length.getCycles().getDefiningOp<mlir::arith::ConstantOp>()
+               : mlir::arith::ConstantOp();
+    if (constant && length->hasOneUse() && constant->hasOneUse()) {
+      constant.setValueAttr(mlir::IntegerAttr::get(constant.getType(), cycles));
+      continue;
+    }
+    mlir::OpBuilder builder(wait);
+    mlir::Value value =
+        mlir::arith::ConstantIntOp::create(builder, wait.getLoc(), cycles, 64);
+    wait.getDurationMutable().assign(pulse::DurationFromIntOp::create(
+        builder, wait.getLoc(), wait.getDuration().getType(), value));
+  }
+}
+
 static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
                                             Resources &resources, bool isAlap,
                                             bool withCalls) {
@@ -10805,6 +10848,8 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   bool data = classical || function->hasAttr("pulse.selected_values");
   const pulse::ClockAttributes clocks(
       function->getParentOfType<mlir::ModuleOp>());
+  if (const pulse::LineGrid grid(clocks); grid.enabled()) [[unlikely]]
+    roundWaitsUpToGrids(function, grid);
   // An outcome waits for its readout to end on the delayed line, its fine
   // delay rounded up.
   resources.readoutDelays = clocks.readoutReady;

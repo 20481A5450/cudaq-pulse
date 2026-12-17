@@ -137,14 +137,13 @@ of another copy. Four things make one today:
   lines' grids is scheduled again for them, from cycle 0. The copy states
   ``pulse.line_grids``.
 
-A copy never moves an operation earlier than its function writes it. Each
-line keeps the order of its operations; an operation may start later, at
-the next step of its line's grid or where a limit lets it, and a wait
-lasts the whole timesteps that cover its length. A gap the function
-leaves on a line, with a wait or without one, is kept, rounded up. Inside
-a loop or a branch arm, a gap between two operations of a line written
-without a wait may close; the loop or the branch starts no earlier than
-written.
+A copy starts each line no earlier than its first operation is written,
+rounded up to the line's grid. Each line keeps the order of its
+operations. A gap between two operations of a line with no wait in it may
+close, as it does where the operations are written out in place. A wait of
+a constant length on a line with a coarser grid lasts the whole timesteps
+that cover it, in place as in a copy: a wait of 1 cycle on a grid of 2
+lasts 2.
 - **Starts not known exactly.** Under ``"rcp"`` and ``"alap_rcp"`` on
   controllers whose starts are not known exactly (no shared reference
   clock, or a clock skew), each pulse of a call takes a lane another
