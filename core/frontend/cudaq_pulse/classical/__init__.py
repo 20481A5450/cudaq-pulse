@@ -65,7 +65,11 @@ from .._units import Time, as_nanoseconds
 
 if TYPE_CHECKING:
     from ._link import Link as Link
+from .._errors import _hide
 from .._native import infer_list_lengths
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = [
     "Bits",
@@ -373,22 +377,16 @@ def _sized(kind: int, n: int, measured: bool = True) -> ValueType:
 
 
 _NOT_A_NAME: Any = object()
-_HINTS: dict[tuple[int, str], Any] = {}
 _BUILTIN_NAMES = {"float": float, "int": int, "bool": bool, "complex": complex, "None": None}
 
 
 # An annotation's value. A ``from __future__`` string is looked up when
 # it is a plain or dotted name or a one-level ``list[...]``/``tuple[...]``,
-# else evaluated; each is read once per module and string.
+# else evaluated.
 def _hint(t: Any, fn: Any) -> Any:
     if t.__class__ is not str:
         return t
     g = fn.__globals__
-    key = (id(g), t)
-    try:
-        return _HINTS[key]
-    except KeyError:
-        pass
     value = _name(t, g)
     if value is _NOT_A_NAME:
         value = _subscript(t, g)
@@ -400,7 +398,6 @@ def _hint(t: Any, fn: Any) -> Any:
                 f"{fn.__qualname__}: can't read the type hint {t!r} ({error}); a hint is read"
                 " in the function's module, so the names it uses must be defined there"
             ) from None
-    _HINTS[key] = value
     return value
 
 

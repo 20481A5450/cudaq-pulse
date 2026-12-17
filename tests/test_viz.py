@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import re
 import sys
+import sysconfig
 from types import SimpleNamespace
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse import InvalidValueError, viz
 
@@ -55,6 +57,28 @@ def _bars(ax):
         )
         for patch in ax.patches
     )
+
+
+@pulse.kernel
+def _back_to_back(q):
+    d = get_drive_line(q)
+    drive(d, gaussian(40, 0.1, 10.0))
+    drive(d, gaussian(40, 0.1, 10.0))
+    drive(d, gaussian(40, 0.1, 10.0))
+
+
+def test_back_to_back_pulses_are_drawn_apart():
+    lowered = _back_to_back.lower(Q[0])
+    assert len(lowered.schedule) == 3
+    end = max(e.start_cycles + e.duration_cycles for e in lowered.schedule)
+    fig = viz.plot_schedule(lowered, figsize=(8, 2))
+    fig.canvas.draw()
+    (ax,) = fig.axes
+    pixels = np.asarray(fig.canvas.buffer_rgba())[..., :3].astype(int)
+    (x0, y), (x1, _) = ax.transData.transform([(0, 0), (end, 0)])
+    row = pixels[pixels.shape[0] - round(y), round(x0) + 2 : round(x1) - 2]
+    green = (row[:, 1] > row[:, 0] + 20) & (row[:, 2] < 100)
+    assert int(green[0]) + int(np.sum(green[1:] & ~green[:-1])) == 3
 
 
 def test_each_line_is_a_row_and_each_event_a_bar(lowered):
@@ -169,9 +193,11 @@ def test_save_schedule_writes_the_image_and_closes_its_figure(lowered, tmp_path)
     svg = tmp_path / "schedule.svg"
     viz.save_schedule(lowered, str(svg))
     assert "<svg" in svg.read_text()
-    pdf = tmp_path / "schedule.pdf"
-    viz.save_schedule(lowered, pdf)
-    assert pdf.read_bytes().startswith(b"%PDF-")
+    # PDF output imports fontTools, which can enable the GIL on free-threaded builds.
+    if not sysconfig.get_config_var("Py_GIL_DISABLED"):
+        pdf = tmp_path / "schedule.pdf"
+        viz.save_schedule(lowered, pdf)
+        assert pdf.read_bytes().startswith(b"%PDF-")
     extensionless = tmp_path / "schedule"
     viz.save_schedule(lowered, extensionless)
     assert (tmp_path / "schedule.png").is_file()

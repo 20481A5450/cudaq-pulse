@@ -127,7 +127,10 @@ fails instead of skipping), `physics` (everything in `tests/physics`),
 that spend seconds in native code or child processes, which the sanitizers'
 Python sweep leaves out). `tests/conftest.py`
 sets `CUDAQ_PULSE_QUANTUM_SYSTEM=ladder:8192` for the whole session, and
-`CUDAQ_PULSE_VERIFY=1` unless it is set already. Tests run with
+`CUDAQ_PULSE_VERIFY=1` unless it is set already, and
+`CUDAQ_PULSE_TRACEBACK=full` unless it is set already, so that a failing
+test shows cudaq-pulse's own lines; the tests of the short tracebacks
+unset it. Tests run with
 the default unroll threshold; a test of a rolled loop of a few iterations
 passes `unroll_threshold=` to `pulse.compile` or `@pulse.kernel`.
 
@@ -237,6 +240,27 @@ change that touches what a level 1 or 2 test checks, without touching the
 test's file, runs that test before it is pushed:
 `pytest <its file> --level 2`.
 
+The push to `main` and a manual run build each leg once and split its
+levels 0 to 2 into 16 jobs (8 on macOS; `SHARDS` in `ci.yml`), each in one
+worker process per CPU, an idle worker taking tests from a busy one
+(pytest-xdist, `-n auto --dist worksteal`); a pull request builds and tests
+each Linux leg in one job and one process, and runs no macOS job (macOS
+runs on `main`, on a manual run and every night).
+`--shard I/N` keeps part I of N of the selected tests, balanced by the times
+in `tests/durations.json` (`tests/_shard.py`); the same locally:
+`pytest tests --level 2 -n auto --dist worksteal -m "not gpu" --shard 1/16`.
+Each CI job uploads its tests' times (`--durations-log`), and
+`python tools/ci/test-durations.py <logs>` writes `tests/durations.json`
+from them. A test that starts pytest in a child process drops
+`PYTEST_ADDOPTS` from the child's environment, so the child runs with the
+options the test writes.
+
+A sweep over random seeds runs a fixed list of about 20 seeds as its own
+cases and every seed in one level 3 case beside it, `<test>_at_every_seed`
+(`tests/_seeds.py`). That case names each seed that fails and the command
+that replays it, `CUDAQ_PULSE_SEEDS=<seed> pytest <its id>`; to run a seed in
+CI from then on, add it to the list of fixed seeds the report names.
+
 The levels are for the pytest suite only. The lit suite in `test/`, the C++
 runtime host tests and the perf gate have no level and are not selected by
 `--level`: a job that runs `pytest --level 0` keeps running them beside it.
@@ -310,6 +334,19 @@ Without `--level` every level runs. Select with `--level`, not with
 `-m level2`: `-m` sees only markers, not the table, and matches a marker on
 a file even for a test in it that is marked otherwise.
 
+### A test that fails once
+
+Every pytest run of CI goes through `python tests/_run.py`: when tests fail,
+it runs only those once more in a fresh process, and the second run decides.
+A test that failed from timing or order noise passes there; a test that
+fails twice fails the job. A collection error is not run again.
+
+A test that keeps failing for reasons other than a bug in the package
+(timing, a shared runner, an order it should not depend on) is fixed,
+deleted if it is not worth keeping, or marked `@pytest.mark.quarantine`
+until then: a quarantined test still runs, and its failure is listed in the
+run's output and the job summary, but never fails the job.
+
 ### Tests of an installed wheel
 
 `wheels.yml` runs the suite against each built wheel and again against the
@@ -337,8 +374,11 @@ request that runs the suite, in the `version` job of `wheels.yml` before any
 wheel is built, and
 first in each wheel's test command and in `install-test.sh`, on the copy
 itself, before the long run. A path built by hand instead
-(`_ROOT / "benchmarks" / ...`) is not seen by the check and fails only in
-`wheels.yml`, which does not run on pull requests.
+(`_ROOT / "benchmarks" / ...`) is not seen by the check. The `test (...)`
+jobs therefore also copy the test sources the same way and collect them
+(`A wheel's tests collect from their copy`), so such a test fails on the
+pull request instead of only in `wheels.yml`, which does not run on pull
+requests.
 
 Only the examples a test loads by name are listed. `tests/test_examples.py`
 runs every example it finds, so all of them in a checkout and the listed
@@ -519,10 +559,10 @@ case with
   `first_compile` and `first_idle_replacement`, which count a first time,
   runs at least 60 times first; every case starts from settled allocator
   state (glibc's heap and CPython's small-object allocator), so that a
-  change elsewhere in the package does not move a case it does not touch. A case fails at more than 0.4% above its baseline. It
-  also fails at more than 1% below, so that a speedup is recorded in the
-  baseline instead of hiding a later regression. A failure says whether it
-  is a regression, a gain or layout only (below). A failing row that is
+  change elsewhere in the package does not move a case it does not touch. A case fails at more than 0.4% above its baseline. More
+  than 1% below is a gain: the job reports it (a notice, and "Gains" in its
+  summary) and passes. A failure says whether it is a regression or layout
+  only (below). A failing row that is
   layout only against its base is judged against the base instead, at its own
   tolerance (below).
 - **Program sizes**: op count, packed program bytes and export bytes. Any
@@ -533,6 +573,28 @@ case with
 PYTHONPATH=build/dev/python python tools/perf-gate.py      # compare
 PYTHONPATH=build/dev/python python tools/perf-gate.py --update
 ```
+
+**The baseline in CI is main's own.** Every run but the one that takes a
+baseline compares with the `perf-gate-baseline` artifact of the newest push
+to `main` whose perf gate passed (`tools/perf-gate-main-baseline.py`; the
+log says which run). It reads that artifact through the API with the run's
+read-only token, as data, and never from a pull request's, a fork's or
+another branch's run. So a gain is kept from the next run on `main`, and
+nothing commits to `main`. The committed `benchmarks/baselines/perf_gate.json`
+is the fallback (no such run, an artifact from another environment, or no
+access to the API, which the run's page shows as a warning) and is taken
+instead when that run measured a commit before the file's last change, or
+when the change itself changes it: a baseline taken on purpose (below).
+
+**The anchor.** Each run on `main` may be up to a case's tolerance above
+the last, so every gated run, a pull request's and a push to `main`'s,
+also compares each case with the lower of its count in the committed
+`benchmarks/baselines/perf_gate.json` and in the baseline the run took,
+and fails a case more than 1% above it; its log and summary list each
+case's change. Only a baseline taken with a `perf_baseline` run and
+committed in a pull request (below) moves the committed anchor, and `main`'s
+measurements are taken only from commits after the last change of that
+file, so an older measurement never replaces a newly committed baseline.
 
 Without Valgrind (macOS, or Linux on another architecture), the tool
 compares and updates only the program sizes, and where `setarch -R` is
@@ -894,8 +956,8 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 
 - `ci.yml`: ruff and pre-commit; build, lit, pytest, mypy, and the benchmark
   baseline on Linux x86_64 (Python 3.12 to 3.15), Linux aarch64 (3.12 and
-  3.15), and macOS (3.12 to 3.14 on a push to `main` and a manual run;
-  3.12 alone on a pull request, which has few macOS runners), and the lit
+  3.15), and macOS (3.12; macOS runners are few, and the nightly run
+  tests 3.13 to 3.15 there), and the lit
   and pytest suites on
   free-threaded CPython 3.14t with the GIL off (level 0 holds three tests
   of `tests/test_threads.py`, so every pull request runs threads there;
@@ -933,7 +995,7 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
 - `property-nightly.yml`: the property tests (every test file that imports
   hypothesis) with random examples, the slow physics checks (`nightly`),
   the perf guard, and check-pulse at every test level on the platforms and
-  Python versions of `ci.yml` and on macOS with Python 3.15, every night and
+  Python versions of `ci.yml` and on macOS with Python 3.13 to 3.15, every night and
   on manual dispatch, with the seed in the job summary and the example
   database kept in the Actions cache. Two jobs run the suite once more each
   under a hash seed drawn for the run, which the job's name, the run's
@@ -968,7 +1030,7 @@ for the native and python classes, which is every change that can move it.
 `tests/test_ci_changes.py` holds the classes, the condition on each job, the
 tests that `test-docs` runs and the summary.
 
-One gap: the editor-types steps of `test (linux-x86_64, py3.12)` type-check
+One gap: the editor-types steps of the Linux x86-64, Python 3.12 leg type-check
 the Python code blocks of the pages and do not run for a change to the pages
 alone; they run on `main` after the merge.
 
@@ -1064,7 +1126,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
 
 - **What is covered.** The public API is the names in the `__all__` of
   `cudaq_pulse` and of its documented submodules (`cudaq_pulse.ops`,
-  `cudaq_pulse.compiler`, `cudaq_pulse.quantum_systems`,
+  `cudaq_pulse.compiler`, `cudaq_pulse.systems`, `cudaq_pulse.quantum_systems`,
   `cudaq_pulse.quantum_systems.transmon_model`, `cudaq_pulse.runtime`,
   `cudaq_pulse.runtime.simulate`, `cudaq_pulse.viz`, `cudaq_pulse.controller`,
   `cudaq_pulse.backends`, `cudaq_pulse.classical`,

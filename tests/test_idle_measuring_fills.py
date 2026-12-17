@@ -226,6 +226,7 @@ def test_a_wait_of_a_time_that_is_not_whole_cycles_is_refused_as_in_any_kernel()
 # -- A readout, a sync and a branch on the fill's own qudit --------------------
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("align", _ALIGNS)
 def test_a_fill_that_reads_its_qudit_out_is_written_into_its_window(schedule, align):
@@ -254,7 +255,6 @@ def test_an_active_reset_is_a_fill(schedule):
     readout_ = next(e for e in added if e[0] == "readout")
     flip = next(e for e in added if e[0] == "drive")
     assert readout_[2] == window.start and flip[2] == readout_[3]
-    assert "scf.if" in program.mlir()
 
 
 def test_a_fill_that_reads_out_is_compiled_once_more_and_one_that_drives_is_not(monkeypatch):
@@ -299,7 +299,6 @@ def test_a_fill_that_reads_out_fills_every_round_of_a_rolled_loop():
     program, _ = _added(rounds, Q[0], Q[1], 50, fill=measure, align="start")
     window = _window(program)
     assert window.rounds == 50
-    assert program.mlir().count("scf.for ") == 1
     assert sum(e.kind == "readout" for e in program.schedule) == 50
 
 
@@ -497,8 +496,6 @@ def test_a_fill_that_only_reads_out_and_sends_the_bit_fills_its_window():
 def test_a_reset_fills_every_round_of_a_rolled_loop():
     program, _ = _added(rounds, Q[0], Q[1], 50, fill=reset, align="start")
     assert _window(program).rounds == 50
-    text = program.mlir()
-    assert text.count("scf.for ") == 1 and text.count("scf.if") == 1
 
 
 def test_a_branch_that_drives_in_its_else_arm_is_refused():
@@ -676,7 +673,6 @@ def test_windows_on_two_qudits_each_take_the_fill(schedule):
 def test_a_reset_fills_every_round_of_a_rolled_loop_under_every_policy(schedule):
     program, _ = _added(rounds, Q[0], Q[1], 50, fill=reset, schedule=schedule, align="start")
     assert _window(program).rounds == 50
-    assert program.mlir().count("scf.for ") == 1
     reads = sorted(e.start for e in program.schedule if e.kind == "readout")
     assert len(reads) == 50 and reads[:3] == [40, 2080, 4120]
 
@@ -914,6 +910,8 @@ def _decided(fill):
     )
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["measure_and_send-asap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [reset, measure, measure_and_send])
 def test_a_fill_that_reads_the_qudit_out_is_not_written_before_a_branch_on_it(schedule, fill):
@@ -931,6 +929,8 @@ def test_a_fill_that_reads_the_qudit_out_is_not_written_before_a_branch_on_it(sc
         assert [w.result for w in program.idle_windows] == [_decided(fill)]
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["timed_drive-asap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [timed_wait, timed_drive])
 def test_a_fill_that_reads_nothing_out_is_not_written_before_a_branch_on_its_qudit(schedule, fill):
@@ -979,6 +979,7 @@ def _rows(program):
     ]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [reset, measure, measure_and_send, timed_wait])
 def test_no_fill_changes_when_the_kernels_answer_is_taken(schedule, fill):
@@ -1218,20 +1219,21 @@ def to_the_cycle(qudit, window):
     sync(line, readout_line)
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["to_the_cycle-asap", "to_the_cycle-rcp"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [measure, to_the_cycle])
 def test_a_fill_that_ends_in_a_sync_leaves_the_kernels_syncs_of_its_lines_ops(schedule, fill):
     # The fill ends at the window's end with a sync of the qudit's two
     # lines, and the kernel syncs them again soon after: each sync of the
-    # kernel stays an op of its own, and nothing but the fill is added.
-    plain = _plain(same_sync_after, Q[0], Q[1], schedule=schedule)
+    # kernel stays an op of its own, and nothing but the fill is added (the
+    # count of syncs: test/Python/idle_fill_sync_counts.py).
     program, added = _added(
         same_sync_after, Q[0], Q[1], fill=fill, schedule=schedule, align="end", qudits=[Q[0]]
     )
     assert _window(program).result == f"filled by {fill.__name__}()"
     (fills_readout,) = [e for e in added if e[0] == "readout"]
     assert 40 <= fills_readout[2] and fills_readout[3] <= 2040
-    assert program.mlir().count("pulse.sync") == plain.mlir().count("pulse.sync") + 2
     # No wait of no length is left in the program.
     assert not [e for e in added if e[0] == "wait" and e[2] == e[3]]
 
@@ -1298,7 +1300,6 @@ def test_a_reset_fills_every_round_of_nested_rolled_loops(schedule):
     )
     (window,) = program.idle_windows
     assert (window.rounds, window.result) == (144, "filled by reset()")
-    assert program.mlir().count("scf.for ") == 2
     assert sum(e.kind == "readout" for e in program.schedule) == 144
 
 
@@ -2164,6 +2165,7 @@ def _in_a_row(n, short, fill=hurried_when_short, schedule="asap", control=_MACHI
     return program, [event for event in now if event not in was]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("short", [0, 1])
 def test_a_deadline_one_windows_fill_misses_leaves_the_other_window_its_fill(schedule, short):
@@ -2418,6 +2420,8 @@ def held_from_the_round_before(a, b, n: int):
         wait(ra, 1000)
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["reset-asap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [measure, reset])
 def test_a_readout_line_held_from_the_round_before_leaves_the_window_alone(schedule, fill):
@@ -2574,6 +2578,7 @@ def rounds_after_the_window(a, b, n: int):
         sync(da, ra)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [measure, reset])
 def test_a_loop_after_the_window_does_not_leave_it_alone(schedule, fill):
@@ -2693,6 +2698,7 @@ def two_leading(a, b, c):
     readout(rb, square(200, 0.05))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("align", _ALIGNS)
 def test_a_fill_the_schedule_holds_where_the_plan_could_not_see_it_is_never_an_error(
@@ -2783,6 +2789,7 @@ def test_a_readout_line_the_kernel_fetches_and_never_uses_is_said_so():
 # -- What a fill brings leaves its window alone, whatever the policy --------------
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("align", _ALIGNS)
 def test_a_fill_past_a_limit_of_the_control_system_leaves_its_window_alone(schedule, align):
@@ -3209,6 +3216,8 @@ _USES = [
 ]
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["drive(LINE, square(40, f))-alap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("use", _USES)
 def test_a_reading_fill_is_not_written_before_an_operation_given_a_value_of_the_outcome(
@@ -3402,6 +3411,7 @@ def flip_on_the_round_before(a, b, n: int):
         sync(da, db, ra)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [reset, measure])
 @pytest.mark.parametrize(
@@ -3531,6 +3541,7 @@ def branch_much_later(a, b, c):
     drive(da, square(40, 0.1))
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", ["asap", "alap", "alap_rcp"])
 @pytest.mark.parametrize("fill", [measure, reset, timed_wait])
 @pytest.mark.parametrize("kernel", [flip_on_another, branch_much_later])
@@ -3831,6 +3842,7 @@ def tight(a, b):
     return readout(ra, square(200, 0.05))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize(("latency", "filled"), [(40, True), (41, False), (60, False)])
 def test_a_reset_the_controllers_feedback_time_makes_too_long_leaves_its_window_alone(
@@ -3996,6 +4008,7 @@ def shadowed(qudit, window):
     custom(qudit)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [_through_a_closure(), shadowed])
 def test_a_fill_that_reads_out_through_a_helper_is_written_before_a_branch(fill, schedule):

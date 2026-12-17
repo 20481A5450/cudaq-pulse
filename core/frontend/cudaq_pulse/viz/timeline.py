@@ -14,7 +14,10 @@ import os
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError
+from .._errors import InvalidTypeError, InvalidValueError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from matplotlib.figure import Figure
@@ -30,6 +33,8 @@ _WAIT_COLOR = "#b8bdc2"
 _SUBMIT_COLOR = "#00796b"
 _TEXT_COLOR = "#5c636a"
 _GRID_COLOR = "#e8e8e8"
+# A thin edge of the background's color keeps back-to-back bars apart.
+_BAR_EDGE: dict[str, Any] = {"edgecolor": "white", "linewidth": 0.8}
 _CLASSICAL_KINDS = ("submit", "answer")
 _MATPLOTLIB_REQUIRED = (
     'plotting a schedule needs matplotlib; install it with pip install "cudaq-pulse[viz]"'
@@ -147,14 +152,12 @@ def plot_schedule(
         if kind in ("drive", "readout", "probe"):
             color = _DRIVE_COLOR if kind == "drive" else _READOUT_COLOR
             ax.add_patch(
-                mpatches.Rectangle(
-                    (x, y - 0.3), w, 0.6, facecolor=color, edgecolor="none", alpha=0.9
-                )
+                mpatches.Rectangle((x, y - 0.3), w, 0.6, facecolor=color, alpha=0.9, **_BAR_EDGE)
             )
         elif kind == "submit":
             ax.add_patch(
                 mpatches.Rectangle(
-                    (x, y - 0.3), max(w, 1), 0.6, facecolor=_SUBMIT_COLOR, edgecolor="none"
+                    (x, y - 0.3), max(w, 1), 0.6, facecolor=_SUBMIT_COLOR, **_BAR_EDGE
                 )
             )
         elif kind == "answer":

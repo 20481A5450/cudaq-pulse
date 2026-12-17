@@ -12,10 +12,14 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from .._device import Qudit, Register
+from .._errors import _hide
 from ._bytecode_normalize import DecodedCode, decode
 from ._emitter import PulseIREmitter, _extract_closures
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, PythonIRBuilder
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 def compile_kernel_bytecode(
@@ -71,10 +75,9 @@ def _trace(
     emitter_type: type[PulseIREmitter] | None = None,
 ) -> Any:
     if len(args) != len(params):
-        raise CompilationError(
-            f"{fn.__name__}: expected {len(params)} args, got {len(args)}",
-            code="wrong_argument",
-        )
+        from ._emit_errors import kernel_arity_error
+
+        raise kernel_arity_error(fn, len(params), len(args))
 
     closures = _extract_closures(fn) if fn.__closure__ else {}
     if emitter_type is not None:

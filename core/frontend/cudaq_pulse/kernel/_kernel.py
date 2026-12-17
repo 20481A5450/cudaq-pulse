@@ -45,7 +45,7 @@ from .._device import (
     Qudit,
     Register,
 )
-from .._errors import InvalidTypeError
+from .._errors import InvalidTypeError, PulseError, _short_traceback
 from ..compiler import (
     _DEFAULT_MACHINE,
     CompileOptions,
@@ -57,9 +57,13 @@ from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
+from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, Parameter, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 CACHE_SIZE_ENV = "CUDAQ_PULSE_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = 32
@@ -348,23 +352,33 @@ def _two_systems(name: str, found: QuantumSystem, quantum_system: QuantumSystem)
             "the same definition, as two pulse.quantum_system() calls make; pass handles "
             "of one quantum system"
         )
-    from .._errors import _ranges
-
     both = (
         f"both named {quantum_system.name!r}"
         if found.name == quantum_system.name
         else f"named {found.name!r} and {quantum_system.name!r}"
     )
+    differences = _differences(found, quantum_system, "one", "the other")
+    return (
+        f"{name}() got qudits of two different quantum systems, {both}: "
+        f"{'; '.join(differences)}; pass handles of one quantum system"
+    )
+
+
+# What makes *first* and *second*, two quantum systems that are not equal,
+# differ, one clause each; *one* and *other* name them in the clauses.
+def _differences(first: QuantumSystem, second: QuantumSystem, one: str, other: str) -> list[str]:
+    from .._errors import _ranges
+
     differences = []
-    if found.layout != quantum_system.layout:
+    if first.layout != second.layout:
         differences.append(
-            f"one with layout {_ranges(found.layout)}, the other with layout "
-            f"{_ranges(quantum_system.layout)}"
+            f"{one} with layout {_ranges(first.layout)}, {other} with layout "
+            f"{_ranges(second.layout)}"
         )
-    elif found.fingerprint != quantum_system.fingerprint:
+    elif first.fingerprint != second.fingerprint:
         differences.append("the same layout, but different qudits, couplings or calibration")
-    one, other = found.control_system, quantum_system.control_system
-    if one != other:
+    a, b = first.control_system, second.control_system
+    if a != b:
 
         def described(system: Any) -> str:
             if system is None:
@@ -372,31 +386,37 @@ def _two_systems(name: str, found: QuantumSystem, quantum_system: QuantumSystem)
             count = len(system.controllers)
             return f"{count} controller{'' if count == 1 else 's'}"
 
-        def first_difference(a: Any, b: Any, path: str) -> str | None:
-            if isinstance(a, dict) and isinstance(b, dict):
-                for key in [*a, *(k for k in b if k not in a)]:
-                    if a.get(key) != b.get(key):
-                        return first_difference(a.get(key), b.get(key), f"{path}.{key}")
+        def first_difference(x: Any, y: Any, path: str) -> str | None:
+            if isinstance(x, dict) and isinstance(y, dict):
+                for key in [*x, *(k for k in y if k not in x)]:
+                    if key not in x or key not in y:
+                        return f"{path} has no {key!r} in {one if key not in x else other}"
+                    if x[key] != y[key]:
+                        return first_difference(x[key], y[key], f"{path}.{key}")
                 return None
-            if isinstance(a, list) and isinstance(b, list):
-                if len(a) != len(b):
-                    return f"{path} has {len(a)} in one and {len(b)} in the other"
-                for i, (x, y) in enumerate(zip(a, b, strict=True)):
-                    if x != y:
-                        return first_difference(x, y, f"{path}[{i}]")
+            if isinstance(x, list) and isinstance(y, list):
+                if len(x) != len(y):
+                    return f"{path} has {len(x)} in {one} and {len(y)} in {other}"
+                for i, (u, v) in enumerate(zip(x, y, strict=True)):
+                    if u != v:
+                        return first_difference(u, v, f"{path}[{i}]")
                 return None
-            return None if a == b else f"{path} is {a!r} in one and {b!r} in the other"
+            return None if x == y else f"{path} is {x!r} in {one} and {y!r} in {other}"
 
         where: str | None
-        if one is None or other is None:
-            where = f"one has {described(one)}, the other {described(other)}"
+        if a is None or b is None:
+            where = f"{one} has {described(a)}, {other} {described(b)}"
         else:
-            where = first_difference(one.as_dict(), other.as_dict(), "control_system")
+            from .._errors import UnsupportedError
+
+            try:
+                where = first_difference(a.as_dict(), b.as_dict(), "control_system")
+            except UnsupportedError:
+                # A control system a system file cannot hold (move lines, a
+                # backend without an id): no field to name.
+                where = None
         differences.append("their control systems differ" + (f" ({where})" if where else ""))
-    return (
-        f"{name}() got qudits of two different quantum systems, {both}: "
-        f"{'; '.join(differences)}; pass handles of one quantum system"
-    )
+    return differences
 
 
 # How many handles in *value* are of the qudit at *index*.
@@ -604,6 +624,14 @@ def _pin_mismatch(name: str, pin: QuantumSystem, got: QuantumSystem) -> QuantumS
             "another, separate quantum system of it with the same definition; pass "
             "handles of the quantum system it is compiled for"
         )
+    if got.name == pin.name:
+        # Two systems of one name: say what differs, as the names cannot.
+        differences = _differences(pin, got, "the system it is compiled for", "the qudits' system")
+        return QuantumSystemMismatchError(
+            f"{name}() is compiled for quantum system {pin.name!r} and got qudits of another "
+            f"quantum system of that name: {'; '.join(differences)}; take the qudits from the "
+            "quantum system it is compiled for (its qudits[i])"
+        )
     return QuantumSystemMismatchError(
         f"{name}() is compiled for quantum system {pin.name!r} and got qudits of {got.name!r}"
     )
@@ -776,11 +804,25 @@ class Kernel[**P]:
         returns ``None``. One call is one shot: for many, pass
         ``k.lower(*args)`` to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """Compile for these arguments without running; see ``ScheduledKernel``."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def cache_info(self) -> CacheInfo:
         """Specializations held, compiled and evicted by ``k(...)`` calls."""
@@ -825,13 +867,7 @@ class Kernel[**P]:
                         "compile the kernel for it"
                     )
                 if isinstance(v, bool) or not isinstance(v, (int, float)):
-                    try:
-                        v = v.__float__()
-                    except AttributeError:
-                        raise InvalidTypeError(
-                            f"{self.__name__}(): argument {self._names[i]!r} must be a "
-                            f"real number, not {type(v).__name__}"
-                        ) from None
+                    v = self._real(i, v)
                 v = float(v)
                 if v != v:
                     from .._errors import InvalidValueError
@@ -842,6 +878,20 @@ class Kernel[**P]:
                     )
             out.append(v)
         return out
+
+    # The value of float argument *i*, *v*, neither a float nor an int: its
+    # __float__, refused for a bool, as bind() refuses one.
+    def _real(self, i: int, v: Any) -> Any:
+        if (
+            isinstance(v, bool)
+            or not hasattr(v, "__float__")
+            or (type(v).__module__ == "numpy" and type(v).__name__ in ("bool", "bool_"))
+        ):
+            raise InvalidTypeError(
+                f"{self.__name__}(): argument {self._names[i]!r} must be a "
+                f"real number, not {type(v).__name__}"
+            )
+        return v.__float__()
 
     def _specialize(self, values: tuple[Any, ...], target: Any, options: CompileOptions) -> _Entry:
         if target.control_system is not None and options.machine is _DEFAULT_MACHINE:
@@ -1036,8 +1086,8 @@ class CompiledKernel[**P]:
     ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed
     and returns what the kernel returns. It holds one specialization per
     quantum system and static argument values, built on first use and never
-    evicted. A kernel pinned to a quantum system and without static parameters is
-    built when it is compiled.
+    evicted. A kernel pinned to a quantum system whose parameters are all
+    ``float`` is built when it is compiled.
 
     It pickles as its kernel (by reference), options and quantum system, without
     its specializations, which compile again on first use where it is
@@ -1083,17 +1133,33 @@ class CompiledKernel[**P]:
         returns ``None``. One call is one shot: for many, pass what
         ``.lower(*args)`` returns to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """The module for these arguments, specialized and scheduled."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def _view(self) -> ScheduledKernel:
         general = self._dispatch.general
         if general is None:
             if self.kernel._split[0]:
                 why = f"is specialized on {', '.join(self.kernel.static_parameters)}"
+            elif self.quantum_system is not None:
+                why = "is built for the qudits and list lengths each call passes"
             else:
                 why = (
                     "has no quantum system until it is called; pin one with compile(k, "
