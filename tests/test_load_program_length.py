@@ -160,6 +160,7 @@ def length_cycles(program) -> int:
     return round(program.duration / pulse.ns / CYCLE_NS)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("case", CASES)
 def test_a_loaded_program_is_held_to_the_longest_program_as_a_compiled_one(case, policy):
@@ -205,6 +206,7 @@ def _three_lines(first, second, third):
     return three
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     "waits", [(200, 300, 400), (201, 301, 401), (200, 301, 401), (200, 300, 401), (100, 301, 100)]
@@ -242,6 +244,7 @@ def test_each_controllers_longest_program_bounds_its_own_lines_on_load(waits, po
         assert (compiled[0] == "loaded") == fits
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("machine", (_one, _delayed), ids=("undelayed", "delayed"))
 @pytest.mark.parametrize("unrolled", (True, False), ids=("unrolled", "kept_loop"))
@@ -347,6 +350,7 @@ def test_a_shot_of_definitions_is_held_to_the_longest_program_as_the_shot_in_pla
             assert called[2].startswith(f"kernel 'shot' lasts {cycles} cycles, more than ")
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("shape", ["plain", "loop"])
 def test_a_wait_an_answer_sets_counts_at_its_highest_length_on_load(shape, policy):
@@ -441,6 +445,7 @@ def _with_limit(machine: ControlSystem, ns: float) -> ControlSystem:
     return ControlSystem(controllers=controllers, reference_clock_ghz=machine.reference_clock_ghz)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ("asap", "alap_rcp"))
 @pytest.mark.parametrize("machine", ("undelayed", "both_delayed", "two_controllers"))
 @pytest.mark.parametrize("kernel", ("in_place", "measured_if", "kept_loop"))
