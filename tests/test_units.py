@@ -170,6 +170,13 @@ def test_arithmetic_that_is_not_a_time_is_an_error(expression, message):
         expression(20 * ns)
 
 
+def test_unit_error_is_caught_as_pulse_error():
+    from cudaq_pulse import PulseError
+
+    with pytest.raises(PulseError, match="mixes a time with 3 cycles"):
+        _ = 20 * ns + 3
+
+
 @pytest.mark.each_value
 @pytest.mark.parametrize(
     "compare",
