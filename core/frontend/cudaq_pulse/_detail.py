@@ -222,4 +222,6 @@ def _detectors(lowered: ScheduledKernel, program: Mapping[str, Any]) -> Mapping[
     system = machine._system
     if system is None:
         return {}
-    return system.controllers[program.get("controller", 0)].detectors
+    index: int = program.get("controller", 0)
+    found: Mapping[int, int] = system.controllers[index].detectors
+    return found
