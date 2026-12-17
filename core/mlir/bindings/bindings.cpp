@@ -8634,7 +8634,8 @@ public:
   std::unique_ptr<ControllerWalk>
   rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
              ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
-             std::optional<bool> again = std::nullopt) {
+             std::optional<bool> again = std::nullopt,
+             size_t firstLimit = SIZE_MAX) {
     // Both walks and what is kept, as one.
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     RolledWalk &kept = rolled_[track][segments];
@@ -8644,6 +8645,7 @@ public:
         madeWalk(ControllerWalk::Walk::Rolled, segments, track);
     if (fresh)
       walked->promoted = kept.promoted;
+    walked->recordLimit = firstLimit;
     ++rolledWalks_;
     walkController(*walked, lines, waveforms, slots);
     std::optional<RolledWalk::Unknown> first;
@@ -8716,6 +8718,9 @@ public:
   /// with `segments`, leaves at a tone whose frequency or phase it does not
   /// know, which format /2 writes null: (kind, line, start, None where not
   /// known), or None. Kept from that walk where the module is as it was.
+  /// A walk that would hold more records than the check plays at most
+  /// (ControllerEventWalk::kMaxEvents), as a loop written out round by
+  /// round does, stops: OverflowError, the program too long to tell.
   std::optional<std::tuple<std::string, int64_t, std::optional<int64_t>>>
   unknown_tone(bool segments) {
     std::optional<RolledWalk::Unknown> first;
@@ -8725,7 +8730,14 @@ public:
       RolledWalk &kept = rolled_[false][segments];
       if (kept.version != version_.load() || kept.runTime != runTime_) {
         std::vector<ControllerLine> lines;
-        rolledWalk(segments, false, lines, nullptr, nullptr);
+        try {
+          rolledWalk(segments, false, lines, nullptr, nullptr, std::nullopt,
+                     ControllerEventWalk::kMaxEvents);
+        } catch (const ControllerWalk::TooLong &) {
+          throw std::overflow_error(
+              "the rolled walk holds more than " +
+              std::to_string(ControllerEventWalk::kMaxEvents) + " records");
+        }
       }
       first = kept.unknown;
     }

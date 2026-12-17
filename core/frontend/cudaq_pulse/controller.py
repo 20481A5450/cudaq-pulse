@@ -1626,8 +1626,9 @@ def _structured_unknown_tone(lowered: ScheduledKernel) -> tuple[str, int, int | 
     """The drive or readout that format /2 of *lowered* would write first
     at a tone it does not know (as ``_walk_structured`` finds it), from the
     walk the export makes and keeps for the module; None where it knows
-    every tone, or where format /2 is not written for the program, whose
-    export refuses it."""
+    every tone, where format /2 is not written for the program, whose
+    export refuses it, or where the walk would hold more records than the
+    check plays (a loop written out round by round), too long to tell."""
     if lowered.parameters or (lowered._role is not None and lowered._unbound()):
         return None
     generic = lowered._generic or lowered
