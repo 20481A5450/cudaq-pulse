@@ -10776,21 +10776,8 @@ static void roundWaitsUpToGrids(mlir::func::FuncOp function,
         rounded.push_back({wait, pulse::LineGrid::roundUp(*cycles, step)});
     });
   }
-  for (auto [wait, cycles] : rounded) {
-    auto length = wait.getDuration().getDefiningOp<pulse::DurationFromIntOp>();
-    auto constant =
-        length ? length.getCycles().getDefiningOp<mlir::arith::ConstantOp>()
-               : mlir::arith::ConstantOp();
-    if (constant && length->hasOneUse() && constant->hasOneUse()) {
-      constant.setValueAttr(mlir::IntegerAttr::get(constant.getType(), cycles));
-      continue;
-    }
-    mlir::OpBuilder builder(wait);
-    mlir::Value value =
-        mlir::arith::ConstantIntOp::create(builder, wait.getLoc(), cycles, 64);
-    wait.getDurationMutable().assign(pulse::DurationFromIntOp::create(
-        builder, wait.getLoc(), wait.getDuration().getType(), value));
-  }
+  for (auto [wait, cycles] : rounded)
+    pulse::setWaitCycles(wait, cycles);
 }
 
 static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,

@@ -12263,8 +12263,8 @@ private:
 
 bool isTimedPulseType(mlir::Type type) {
   return mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
-                   pulse::ToneType, pulse::MeasurementType,
-                   pulse::MoveLineType>(type) ||
+                   pulse::ToneType, pulse::MeasurementType, pulse::MoveLineType,
+                   pulse::CouplingLineType>(type) ||
          pulse::isClassicalType(type);
 }
 

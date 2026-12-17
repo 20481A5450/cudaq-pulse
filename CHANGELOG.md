@@ -3195,6 +3195,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   starts each line no earlier than its first operation is written, rounded
   up to the line's grid. A gap between two operations of a line with no
   wait in it may still close, as it does written out in place.
+
 - **A wait on a line with a coarser timestep lasts whole timesteps.** A
   wait of a constant length that is not a multiple of its line's grid now
   lasts the whole timesteps that cover it, in place as in a copy of a

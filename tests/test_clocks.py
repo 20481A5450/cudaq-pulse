@@ -344,6 +344,25 @@ def test_a_variable_wait_off_the_grid_fails_at_the_call():
         compiled.lower(Q[0], 3.0)
 
 
+@pulse.kernel
+def constant_wait(q):
+    d = get_drive_line(q)
+    drive(d, square(8, 0.1))
+    wait(d, 6)
+    drive(d, square(8, 0.1))
+
+
+def test_a_constant_wait_off_the_grid_lasts_whole_timesteps_a_float_one_is_checked():
+    """A wait of 6 cycles on a line of 4-cycle timesteps lasts 8; the same
+    length from a float argument is checked at each call instead, and
+    refused off the grid (the test above)."""
+    lowered = pulse.compile(constant_wait, control_system=_machine(0.5)).lower(Q[0])
+    assert [e.start for e in lowered.schedule if e.kind == "drive"] == [0, 16]
+    compiled = pulse.compile(variable_wait, control_system=_machine(0.5))
+    with pytest.raises(ValueError, match="nearest lengths are 4 and 8"):
+        compiled.lower(Q[0], 3.0)
+
+
 # ── Exports in the controller's own cycles ───────────────────────────────────
 
 

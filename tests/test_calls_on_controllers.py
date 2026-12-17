@@ -827,11 +827,12 @@ def _wait(line: str, out: str, start: int, cycles: int) -> str:
     )
 
 
-def _gate(length: int, second_line: str, returned: str) -> str:
-    """@g on two drive lines: an 8-cycle drive at 0 on the first, then
+def _gate(length: int, second_line: str, returned: str, first_start: int = 0) -> str:
+    """@g on two drive lines: an 8-cycle drive at *first_start* on the first, then
     *second_line* (the ops of the second line, ending in the line *returned*
     and its tone), called at cycle 8 in the shot after a drive on the
     first."""
+    first = _drive("d0", "t0", "a1", first_start)
     return f"""
 module {{
   func.func private @g(%d0: {D}, %t0: {T}, %d1: {D}, %t1: {T}) -> ({D}, {T}, {D}, {T})
@@ -840,7 +841,7 @@ module {{
     %amp = arith.constant 0.2 : f64
     %zero = arith.constant 0.0 : f64
     %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
-{_drive("d0", "t0", "a1", 0)}{second_line}    return %a1, %a1t, {returned} : {D}, {T}, {D}, {T}
+{first}{second_line}    return %a1, %a1t, {returned} : {D}, {T}, {D}, {T}
   }}
   func.func @shot(%qa: !pulse.qudit, %qb: !pulse.qudit) {{
     %a, %at = pulse.get_drive_line %qa : (!pulse.qudit) -> ({D}, {T})
@@ -862,6 +863,8 @@ module {{
 # after a wait of 4.
 OFFSET_GATE = _gate(12, _drive("d1", "t1", "b1", 4), "%b1, %b1t")
 WAITED_GATE = _gate(12, _wait("d1", "v", 0, 4) + _drive("v", "t1", "b1", 4), "%b1, %b1t")
+# The first line's first drive 3 cycles in, the second's 4 cycles in.
+BOTH_OFFSET_GATE = _gate(12, _drive("d1", "t1", "b1", 4), "%b1, %b1t", first_start=3)
 # A first drive 1 cycle in on the second line, unstated and after a wait of 1.
 GAP_GATE = _gate(9, _drive("d1", "t1", "b1", 1), "%b1, %b1t")
 WAIT_ONE_GATE = _gate(9, _wait("d1", "v", 0, 1) + _drive("v", "t1", "b1", 1), "%b1, %b1t")
@@ -954,3 +957,12 @@ def test_a_wait_of_one_cycle_on_a_grid_of_two_loads_in_place(policy):
     assert _drives_of(_in_place(9), 2, "asap") == [(1, 10)]
     copied = [d for d in _drives_of(WAIT_ONE_GATE, 2, "asap") if d[0] == 1]
     assert copied == [(1, 10)]
+
+
+def test_a_line_on_the_finer_grid_keeps_its_own_first_offset():
+    """@g's first line (grid 1) first drives 3 cycles in, its second (grid
+    8) 4 cycles in; the call starts at 8. The copy holds each line on its
+    own grid: the first line's drive at 8 + 3 = 11, as a wait of 3 written
+    out puts it, the second's at 16."""
+    drives = _drives_of(BOTH_OFFSET_GATE, 8, "asap")
+    assert drives == [(0, 0), (0, 11), (1, 16)]

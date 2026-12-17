@@ -1186,8 +1186,8 @@ definition serves every controller:
   two operations of a line with no wait in it may close, as it does written
   out in place. A wait of a constant length lasts the whole timesteps of
   its line that cover it, in place as in a copy (a wait of 1 cycle on a
-  grid of 2 lasts 2). It is made once per set of grids and shared by every call that
-  needs it, and the definition itself is not changed.
+  grid of 2 lasts 2). It is made once per set of grids and shared by every
+  call that needs it, and the definition itself is not changed.
 - A sync of lines on different grids is placed on their common grid, as one
   written in place is, so a call hands those lines on there.
 - In a branch on readouts a call waits, line by line, until their outcomes
