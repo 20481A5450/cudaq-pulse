@@ -13,6 +13,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A kernel takes its quantum system from the handles it reads.** A kernel
+  that reads qudit handles, or a quantum system, from a global or a closure
+  (`system.qudits[0]` with `system = pulse.systems.transmon_surface17()` a
+  global) runs on that quantum system when called without handles, as if the
+  handles had been passed: `rabi()`, `rabi.lower()` and `pulse.compile(rabi)`
+  no longer raise `NoQuantumSystemError`. The global is read at each call, so
+  bound to another quantum system it moves the next call there, compiled once
+  for it. Handles of two quantum systems in one call, read from two, read
+  from one and passed from another, or read from one by a kernel compiled for
+  another, raise `QuantumSystemMismatchError` naming both and where the
+  kernel read them; a handle of another quantum system read by a kernel that
+  is passed handles was a `CompilationError` before. A kernel that passes
+  handles as arguments compiles and runs as before.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned

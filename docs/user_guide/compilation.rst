@@ -144,11 +144,12 @@ reading ``returned`` then raises ``ExecutionError`` naming the measurement.
 Quantum systems
 ---------------
 
-A kernel runs on the quantum system of the qudit handles it is called with; see
+A kernel runs on the quantum system of the qudit handles it is called with, or of
+the handles it reads from its globals and closures; see :doc:`kernels` and
 :doc:`quantum_systems`. One kernel serves every quantum system it is called with, each with
-its own specializations. A call without handles raises ``NoQuantumSystemError``,
-unless the kernel is compiled for one quantum system (``quantum_system=`` below); the
-process quantum system is never used for it. Qudit frequencies and the pulse clock
+its own specializations. A call without handles, to a kernel that reads none, raises
+``NoQuantumSystemError``, unless the kernel is compiled for one quantum system
+(``quantum_system=`` below); the process quantum system is never used for it. Qudit frequencies and the pulse clock
 come from the quantum system.
 
 Caching and Python semantics

@@ -57,6 +57,7 @@ from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
+    from ._captured import Found
 from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
@@ -81,6 +82,7 @@ def _release_compiled_modules() -> None:
     for dispatcher in list(_dispatchers):
         dispatcher._entries.clear()
         dispatcher.general = None
+        dispatcher._capture = None
         dispatcher.kernel._traced.clear()
 
 
@@ -472,6 +474,7 @@ class _Entry:
         "pins",
         "runtime",
         "qudit_count",
+        "captured",
     )
     # Set only on the entries kept to be scheduled again.
     qudit_count: int
@@ -492,6 +495,9 @@ class _Entry:
         self.runtime = runtime
         # Static arguments keyed by identity are kept alive with the entry.
         self.pins = pins
+        # The quantum system of the handles the kernel read from its globals
+        # and closures, if any.
+        self.captured: QuantumSystem | None = None
 
 
 class _Dispatcher:
@@ -506,6 +512,9 @@ class _Dispatcher:
         self.misses = 0
         self.evictions = 0
         self.pin: QuantumSystem | None = None
+        # For calls without handles: the paths the kernel read a quantum
+        # system's handles from, and that quantum system (_captured).
+        self._capture: tuple[tuple[Any, ...], QuantumSystem] | None = None
         # The specialization a pinned all-float kernel is built with.
         self.general: ScheduledKernel | None = None
         # Set here, not later, for the reason ``Kernel.__init__`` gives: the
@@ -533,7 +542,29 @@ class _Dispatcher:
             return pin
         if found is not None:
             return found
-        raise _no_device(kernel.__name__)
+        return self._captured(kernel)
+
+    # The quantum system of the handles *kernel* reads from its globals and
+    # closures, for a call that passes none: found again only when a path it
+    # was read from reads something else, as Python reads globals at the call.
+    def _captured(self, kernel: Kernel[...]) -> QuantumSystem:
+        from ._captured import still
+
+        held = self._capture
+        if held is not None and still(*held):
+            return held[1]
+        with self._lock:
+            held = self._capture
+            if held is not None and still(*held):
+                return held[1]
+            from ._captured import captured
+
+            found = captured(kernel.__pulse_kernel_fn__)
+            if not found:
+                raise _no_device(kernel.__name__)
+            system = _one_captured(kernel.__name__, found)
+            self._capture = (tuple(path for _, path, _ in found), system)
+        return system
 
     def lookup(self, values: tuple[Any, ...]) -> _Entry:
         kernel = self.kernel
@@ -601,6 +632,7 @@ class _Dispatcher:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self._capture = None
         twins = self._twins
         if twins is not None:
             for made in twins.values():
@@ -639,9 +671,90 @@ def _pin_mismatch(name: str, pin: QuantumSystem, got: QuantumSystem) -> QuantumS
 
 def _no_device(name: str) -> NoQuantumSystemError:
     return NoQuantumSystemError(
-        f"{name}() was called without qudit handles, so it has no quantum system: pass "
-        "handles of a quantum system (qs.qudits[i]), or compile it for one with "
-        "cudaq_pulse.compile(k, quantum_system=qs)"
+        f"{name}() was called without qudit handles and reads none from its globals or "
+        "closures, so it has no quantum system: pass handles of a quantum system "
+        "(qs.qudits[i]), read them in the kernel from a global or closure, or compile it "
+        "for one with cudaq_pulse.compile(k, quantum_system=qs)"
+    )
+
+
+# The one quantum system of the handles *found* (``_captured.captured``)
+# that the kernel *name* reads; the error for handles of two.
+def _one_captured(name: str, found: list[Found]) -> QuantumSystem:
+    from ._captured import same
+
+    where, _, system = found[0]
+    for other_where, _, other in found[1:]:
+        if not same(system, other):
+            raise QuantumSystemMismatchError(
+                _two_captured(name, (where, system), (other_where, other))
+            )
+    return system
+
+
+def _named(system: QuantumSystem) -> str:
+    return f"quantum system {system.name!r}"
+
+
+# Why *name*() cannot read the handles of both *first* and *second*, each
+# (where it read them, their quantum system).
+def _two_captured(
+    name: str, first: tuple[str, QuantumSystem], second: tuple[str, QuantumSystem]
+) -> str:
+    (a_where, a), (b_where, b) = first, second
+    if a == b:
+        why = (
+            f"two separate quantum systems, both named {a.name!r}, with the same definition, "
+            "as two pulse.quantum_system() calls make"
+        )
+    elif a.name == b.name:
+        differences = _differences(a, b, "one", "the other")
+        why = f"two different quantum systems, both named {a.name!r}: {'; '.join(differences)}"
+    else:
+        why = f"two different quantum systems, {a.name!r} and {b.name!r}"
+    return (
+        f"{name}() reads qudits of {why}: {a_where} holds handles of {_named(a)}, "
+        f"{b_where} of {_named(b)}; read handles of one quantum system"
+    )
+
+
+# The quantum system of the handles the kernel *name* (its function *fn*)
+# reads from its globals and closures, checked against *target*, the one it
+# compiles for: None when it reads none.
+def _check_captured(
+    name: str, fn: types.FunctionType, target: QuantumSystem
+) -> QuantumSystem | None:
+    from ._captured import captured, same
+
+    found = captured(fn)
+    if not found:
+        return None
+    system = _one_captured(name, found)
+    for where, _, read in found:
+        if not same(read, target):
+            raise _captured_mismatch(name, target, where, read)
+    return system
+
+
+# Why *name*(), which compiles for *target*, cannot read the handles of
+# *captured* (from *where*).
+def _captured_mismatch(
+    name: str, target: QuantumSystem, where: str, captured: QuantumSystem
+) -> QuantumSystemMismatchError:
+    head = f"{name}() compiles for quantum system {target.name!r} and reads ({where}) handles of"
+    if captured == target:
+        why = (
+            f"{head} another, separate quantum system of that name with the same definition, "
+            "as two pulse.quantum_system() calls make"
+        )
+    elif captured.name == target.name:
+        differences = _differences(target, captured, "the one it compiles for", "the one it reads")
+        why = f"{head} another quantum system of that name: {'; '.join(differences)}"
+    else:
+        why = f"{head} {captured.name!r}"
+    return QuantumSystemMismatchError(
+        f"{why}; pass (or compile for) the quantum system whose handles it reads, or read "
+        "handles of the one it compiles for"
     )
 
 
@@ -652,6 +765,14 @@ class Kernel[**P]:
     ``k.lower(*args)`` returns the compiled module without running it.
     ``cudaq_pulse.compile(k)`` compiles ahead of the call. ``P`` is the
     decorated function's signature, so calls are checked against it.
+
+    A kernel runs on the quantum system of the qudit handles it is passed,
+    or of the handles it reads from its globals and closures: a kernel that
+    reads ``qs.qudits[0]`` from a global ``qs`` runs on ``qs`` when called
+    without handles, as if the handle had been passed. A global is read at
+    each call, as Python reads it, so bound to another quantum system it
+    moves the next call there (compiled once for it). Handles of two
+    quantum systems, read or passed, raise ``QuantumSystemMismatchError``.
 
     A kernel pickles as a function does. One that its module and qualified
     name find, outside ``__main__``, pickles as that name. Any other (in
@@ -669,9 +790,16 @@ class Kernel[**P]:
         def excite(q):
             drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
 
-        q = pulse.quantum_system("transmon_surface17").qudits[0]
-        program = excite.lower(q)  # Compile without simulating a shot.
+        qs = pulse.systems.transmon_surface17()
+        program = excite.lower(qs.qudits[0])  # Compile without simulating a shot.
         print(program.schedule)
+
+        @pulse.kernel
+        def excite_first():
+            excite(qs.qudits[0])  # Its qudit, and so its quantum system, from a global.
+
+        assert excite_first.lower().schedule == program.schedule
+        excite_first()  # One shot on qs.
     """
 
     __name__: str
@@ -903,6 +1031,7 @@ class Kernel[**P]:
             if found is not None:
                 return found
         fn = self.__pulse_kernel_fn__
+        captured = _check_captured(self.__name__, fn, target)
         names = self._names
         while True:
             static, runtime = self._split
@@ -952,6 +1081,7 @@ class Kernel[**P]:
             dict_whole=builder.dict_whole,
         )
         entry = _Entry(lowered, guard, returns, (), runtime)
+        entry.captured = captured
         # A static argument keyed by identity (an array, a dataclass) keeps its
         # key when changed in place: the guard compares it, and the entry
         # keeps it alive.
@@ -1083,8 +1213,9 @@ def _warn_static(kernel: str, params: list[str], operation: str, where: str = ""
 class CompiledKernel[**P]:
     """A kernel compiled ahead of its call by ``cudaq_pulse.compile``.
 
-    ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed
-    and returns what the kernel returns. It holds one specialization per
+    ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed,
+    or of those the kernel reads from its globals and closures, and returns
+    what the kernel returns. It holds one specialization per
     quantum system and static argument values, built on first use and never
     evicted. A kernel pinned to a quantum system whose parameters are all
     ``float`` is built when it is compiled.
