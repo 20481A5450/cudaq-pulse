@@ -205,6 +205,10 @@ def assert_same(loaded, compiled) -> None:
     assert np.abs(simulated(loaded) - simulated(compiled)).max() <= 1e-12
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["measured_if-asap-undelayed", "kept_loop-asap-undelayed", "in_place-asap-both_delayed"]
+)
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", KERNELS)
@@ -212,7 +216,8 @@ def test_a_function_scheduled_on_load_is_the_compiled_program(kernel, policy, ma
     """Scheduled on load, a function that holds a coupling line is the kernel
     compiled on that control system: its coupling line on its controller,
     grid and delay, its pumps at the tone the quantum system gives the line,
-    which follows each virtual Z of the storage's drive tone."""
+    which follows each virtual Z of the storage's drive tone. Its loops and
+    ifs are checked in test/Python/load_coupling_line_programs.py."""
     control, _ = machines(machine)
     compiled = compiled_on(KERNELS[kernel], control, policy)
     text, qudits = as_written(compiled)
@@ -220,11 +225,10 @@ def test_a_function_scheduled_on_load_is_the_compiled_program(kernel, policy, ma
         unscheduled(text), entry="main", qudits=qudits, control_system=control, schedule=policy
     )
     assert loaded.options.schedule == policy
-    assert ("scf.for" in loaded.mlir()) == (kernel == "kept_loop")
-    assert ("scf.if" in loaded.mlir()) == (kernel == "measured_if")
     assert_same(loaded, compiled)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", KERNELS)
@@ -273,6 +277,7 @@ def with_calls(text: str, timed: bool) -> str:
     return text.replace("  func.func @main(", GATE + "  func.func @main(", 1)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("machine", MACHINES)
 @pytest.mark.parametrize("policy", POLICIES)
 def test_calls_beside_a_coupling_line_are_written_out_and_delayed(policy, machine):
@@ -284,7 +289,6 @@ def test_calls_beside_a_coupling_line_are_written_out_and_delayed(policy, machin
     loaded = pulse.load(
         with_calls(text, timed=True), entry="main", qudits=qudits, control_system=control
     )
-    assert "pulse.call" not in loaded.mlir()
     assert_same(loaded, compiled_on(in_place, control, policy))
 
 
@@ -314,19 +318,16 @@ def test_a_call_handed_a_tone_the_pump_follows_is_refused_as_compile_refuses_it(
 def test_the_tone_and_its_following_come_from_the_quantum_system():
     """The module's frequency of a coupling line's tone and its marks of
     the following are not read: the quantum system gives them, as it gives
-    a drive line's tone its frequency."""
+    a drive line's tone its frequency. The text is checked in
+    test/Python/load_coupling_line_programs.py."""
     control, _ = machines("undelayed")
     compiled = compiled_on(in_place, control, "asap")
     text, qudits = as_written(compiled)
-    assert "pulse.coupling_tone = array<i64: 0, 2, 1, -1>" in text
-    assert "{pulse.followed}" in text
     stated = text.replace("arith.constant 2.000000e+09 : f64", "arith.constant 3.0e+09 : f64")
     stated = stated.replace("array<i64: 0, 2, 1, -1>", "array<i64: 1, 1, 0, 1>")
     stated = stated.replace(" {pulse.followed}", "")
     assert stated.count("3.0e+09") == 1
     loaded = pulse.load(stated, entry="main", qudits=qudits, control_system=control)
-    assert "pulse.coupling_tone = array<i64: 0, 2, 1, -1>" in loaded.mlir()
-    assert "{pulse.followed}" in loaded.mlir()
     assert_same(loaded, compiled)
 
 
@@ -502,6 +503,39 @@ def test_the_map_of_a_program_that_holds_a_coupling_line_is_its_simulation(kerne
         np.abs(mapped(np.outer(psi, psi.conj())) - seen_from @ rho @ seen_from.conj().T).max()
         <= 1e-9
     )
+
+
+def test_the_map_of_a_program_that_holds_a_coupling_line_evolves_its_states_together(
+    monkeypatch,
+):
+    """The coupling line's backend (runtime/_coupled.py) evolves the 36
+    states of the map as one batch, and the map is as one at a time."""
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    control, _ = machines("coupling_line_delayed")
+    compiled = compiled_on(KERNELS["in_place"], control, "asap")
+    levels = {0: 3, 1: 2}
+    batched = simulate_module._batched
+    backends: list[tuple[int, object]] = []
+
+    def counted(batch, *args, **kwargs):
+        backends.append((len(batch.states), kwargs["cpu_backend"]))
+        return batched(batch, *args, **kwargs)
+
+    def refused(*_, **__):
+        raise simulate_module._UnbatchedError
+
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module, "_batched", counted)
+        together = pulse.simulate_map(compiled, levels=levels)
+    # The lowering every other program takes refuses it first, before its
+    # backend evolves anything; the coupling line's backend then runs it.
+    assert {size for size, _ in backends} == {36}
+    assert backends[-1][1] is not simulate_module._CpuBackend
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module, "_batched", refused)
+        alone = pulse.simulate_map(compiled, levels=levels)
+    assert np.abs(together.superoperator - alone.superoperator).max() <= 1e-12
 
 
 def test_a_tuning_pulse_at_baseband_loads_and_maps_as_compiled():

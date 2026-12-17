@@ -691,7 +691,9 @@ def simulate(
         probability that true level ``k`` is reported ``r``; a level past its
         last row, or a qudit without one, is reported as itself) or its
         ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
-        ``"model_with_decay"`` adds relaxation during the readout window. A
+        ``"model_with_decay"`` reports as ``"model"`` does (the true level
+        is taken at the end of the readout's window, relaxation in it
+        included) and changes only the IQ points, below. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
@@ -700,9 +702,20 @@ def simulate(
         whatever the matrix's size, the state is projected on the true one,
         and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
-        points synthesized per shot at each readout's true level, from its
-        tone's frequency and its pulse's amplitude (``IQModel``; with
-        ``"model_with_decay"``, relaxation during the window too); it needs
+        points synthesized per shot from each readout's tone's frequency and
+        its pulse's amplitude (``IQModel``). The true level is taken at the
+        end of the readout's window, relaxation in it included; a point is
+        drawn at the level the window starts at, inferred from the
+        populations of all levels at its end (a qutrit at ``|0>`` may have
+        started at ``|2>``), under every ``readout``. With
+        ``"model_with_decay"`` a qudit that relaxed in the window
+        integrates each level's point for the time it held it, so its
+        relaxation counts once. A point holds each level at most once in
+        the window: exact without thermal population, and with one it
+        misses a qudit excited and relaxed again within the window, which
+        matters only where the window is long against T1 (0.095 of the
+        separation of ``|0>`` and ``|1>`` for a 2 us window at T1 = 0.3 us
+        and thermal population 0.15, 0.005 at T1 = 3 us). It needs
         ``shots_count``, and each shot from the call on is simulated as its own
         trajectory.
     quantum_system:
@@ -1275,6 +1288,40 @@ def _warn_coarse_step(
     )
 
 
+class _Batch:
+    """Initial density matrices stacked (batch x dim x dim), which
+    ``simulate_map`` passes as ``initial_state`` so that one run of the
+    stepper evolves them all: only a program without measurements, calls
+    or expectations on the CPU backend is run so (``_simulate_compiled``);
+    any other refuses it with ``_UnbatchedError``, and its states run one by
+    one."""
+
+    __slots__ = ("states",)
+
+    def __init__(self, states: npt.NDArray[np.complex128]) -> None:
+        self.states = states
+
+
+class _UnbatchedError(Exception):
+    """A simulation that does not run a ``_Batch`` of states at once."""
+
+
+def _batch_refused(lowered: Any, backend: str) -> bool:
+    """Whether ``simulate_map`` runs the states of *lowered* one at a time
+    without trying a batch: on the GPU, and for a program that calls
+    functions, measures or takes expectations (what ``_simulate_compiled``
+    refuses a ``_Batch`` for), found from its module without a simulation.
+    A module that cannot say is tried; the simulation refuses it."""
+    if backend != "cpu" or bool(getattr(lowered, "classical", None)):
+        return True
+    try:
+        return lowered._module.next_measurement([]) is not None
+    except _ExpectationsHeldError:
+        return True
+    except Exception:
+        return False
+
+
 class _ExpectationsHeldError(Exception):
     """Raised by the walk of a program without expectations when the
     program takes one: ``_simulate_lowered`` then simulates it as
@@ -1542,6 +1589,11 @@ def _simulate_compiled(
             break
     functions = tuple(getattr(compiled, "classical", ()))
     tree = bool(functions) or readout != "ideal"
+    batch = isinstance(initial_state, _Batch)
+    if batch and (tree or backend != "cpu"):
+        # simulate_map's states run one at a time: refused before any module
+        # is made for them.
+        raise _UnbatchedError
     if functions:
         # Calls are bound one execution at a time, on the concrete module
         # with loops that hold calls unrolled.
@@ -1575,6 +1627,16 @@ def _simulate_compiled(
         # measurement, at the time the schedule gave it.
         module = module.resolve_selects()
         lock = threading.RLock()
+    if batch:
+        # A program that takes expectations, or measures before it ends,
+        # runs simulate_map's states one at a time: refused as soon as its
+        # module is chosen.
+        try:
+            found = module.next_measurement([])
+        except _ExpectationsHeldError:
+            raise _UnbatchedError from None
+        if found is not None and (t_end is None or found[4] <= t_end):
+            raise _UnbatchedError
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -1619,6 +1681,20 @@ def _simulate_compiled(
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
 
     dim = math.prod(dims)
+    if isinstance(initial_state, _Batch):
+        return _batched(
+            initial_state,
+            module,
+            dims,
+            qudits,
+            dt_ns,
+            base,
+            lock,
+            arguments,
+            cpu_backend=cpu_backend,
+            t_start=t_start,
+            t_end=t_end,
+        )
     state = _initial_state(initial_state, dim)
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
@@ -1705,6 +1781,41 @@ def _simulate_compiled(
         times_ns=(t_start, t_end),
         true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
+    )
+
+
+def _batched(
+    batch: _Batch,
+    module: Any,
+    dims: tuple[int, ...],
+    qudits: tuple[int, ...],
+    dt_ns: float,
+    base: str,
+    lock: Any,
+    arguments: list[float],
+    *,
+    cpu_backend: Callable[..., _Backend],
+    t_start: float,
+    t_end: float,
+) -> SimulationResult:
+    """The states of *batch* evolved together over the program by the CPU
+    backend: its ``density_matrix`` stacks theirs, in order. A program that
+    measures before it ends, calls functions or takes expectations, and the
+    GPU backend, refused the batch before (``_simulate_compiled``)."""
+    dim = math.prod(dims)
+    if batch.states.shape[1:] != (dim, dim):
+        raise _UnbatchedError
+    engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
+    states = batch.states
+    if t_end > t_start:
+        states = engine.evolve(states, [], t_start, t_end)
+    return SimulationResult(
+        density_matrix=np.asarray(states),
+        dims=dims,
+        qudits=qudits,
+        measurements=[],
+        branches=[],
+        times_ns=(t_start, t_end),
     )
 
 
@@ -1920,7 +2031,6 @@ def _simulate_tree(
             target,
             compiled.qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
     )
@@ -1979,7 +2089,7 @@ def _simulate_tree(
             true = [-1] * len(measurements)
             truth = leaf.truth or {}
             for key, k in leaf.path:
-                true[column[key]] = truth.get(key, k)
+                true[column[key]] = truth[key][0] if key in truth else k
             true_rows.append(true)
             shots.append(leaf.count)
     records = true_records = None
@@ -2011,6 +2121,8 @@ def _simulate_tree(
 
 
 def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:
+    if isinstance(state, _Batch):
+        raise _UnbatchedError
     if state is None:
         psi = np.zeros(dim, dtype=np.complex128)
         psi[0] = 1.0
@@ -2090,6 +2202,8 @@ def _bounded(state: Any, start: Any) -> bool:
     """Whether every entry of *state*, evolved from *start*, is finite and
     at most twice what evolution keeps it to: *start*'s trace bounds each
     entry of a density matrix, and its norm each of a vector."""
+    if start.ndim == 3:
+        return all(_bounded(s, s0) for s, s0 in zip(state, start, strict=True))
     if start.ndim == 1:
         bound = math.sqrt(float(np.vdot(start, start).real))
     else:
@@ -2174,6 +2288,9 @@ _APART_RANGES = 3
 # Hamiltonians of its steps (three per step) in parts; a part and the one
 # built after it take at most about this many bytes.
 _STRETCH_BYTES = 1 << 25
+# The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
+# formed at once.
+_RK4_BLOCK = 256
 
 # The states of one batched GPU run take at most this many bytes.
 _BATCH_BYTES = 1 << 28
@@ -2383,28 +2500,71 @@ class _Stepper:
         """RK4 steps on *rho*, each under three Hamiltonians (its start,
         middle and end), from *parts* in order."""
         h = self.h
-        jumps, decay = self.jumps, self.decay
-        adjoints = [c.conj().T for c in jumps]
+        # The Lindbladian of a Hamiltonian H on r is a r + r b + sum c r c^+,
+        # a = -iH - decay/2 and b = iH - decay/2 (no decay without jumps):
+        # a and b of a block of steps' Hamiltonians at once, and the jumps as
+        # one stack, so that a step costs a few array operations, not a few
+        # per jump (a step of a small register is mostly their overhead).
+        jumps = np.stack(self.jumps) if self.jumps else None
+        adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
+        half_decay = 0.5 * self.decay if jumps is not None else None
 
-        def lindblad(r: Any, hm: Any) -> Any:
-            out = -1j * (hm @ r - r @ hm)
-            for c, ca in zip(jumps, adjoints, strict=False):
-                out += c @ r @ ca
-            if jumps:
-                out -= 0.5 * (decay @ r + r @ decay)
-            return out
+        # The Lindbladian chosen once, before the steps: without jumps; with
+        # them on one state, as one stack; on a batch of states
+        # (simulate_map), one jump at a time, so that no stack of a jump per
+        # state is formed.
+        if jumps is None or adjoints is None:
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                return out
+
+        elif rho.ndim == 2:
+            stacked, stacked_adjoints = jumps, adjoints
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                out += (stacked @ r @ stacked_adjoints).sum(axis=0)
+                return out
+
+        else:
+            pairs = list(zip(jumps, adjoints, strict=True))
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                for c, cd in pairs:
+                    out += c @ r @ cd
+                return out
+
+        def sides(hs: Any) -> tuple[Any, Any]:
+            if hs.ndim == 3 and hs.strides[0] == 0:
+                # One Hamiltonian for every step (constant): its a and b once.
+                a, b = sides(hs[0])
+                return np.broadcast_to(a, hs.shape), np.broadcast_to(b, hs.shape)
+            a, b = -1j * hs, 1j * hs
+            if half_decay is not None:
+                a -= half_decay
+                b -= half_decay
+            return a, b
 
         start = rho
         # A state that diverges raises _DivergedError below, not numpy's warnings.
         with np.errstate(over="ignore", invalid="ignore"):
             for hs in parts:
-                for step in range(len(hs) // 3):
-                    h0, hm, h1 = hs[3 * step], hs[3 * step + 1], hs[3 * step + 2]
-                    k1 = lindblad(rho, h0)
-                    k2 = lindblad(rho + 0.5 * h * k1, hm)
-                    k3 = lindblad(rho + 0.5 * h * k2, hm)
-                    k4 = lindblad(rho + h * k3, h1)
-                    rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+                count = len(hs) // 3
+                # a and b a block of steps at a time: a part's Hamiltonians
+                # may already take _STRETCH_BYTES.
+                for lo in range(0, count, _RK4_BLOCK):
+                    a, b = sides(hs[3 * lo : 3 * min(count, lo + _RK4_BLOCK)])
+                    for i in range(0, len(a), 3):
+                        k1 = lindblad(rho, a[i], b[i])
+                        k2 = lindblad(rho + 0.5 * h * k1, a[i + 1], b[i + 1])
+                        k3 = lindblad(rho + 0.5 * h * k2, a[i + 1], b[i + 1])
+                        k4 = lindblad(rho + h * k3, a[i + 2], b[i + 2])
+                        rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
         if not _bounded(rho, start):
             raise _DivergedError(h)
         return rho
