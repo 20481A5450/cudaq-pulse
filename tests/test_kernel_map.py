@@ -980,3 +980,41 @@ def test_a_program_the_batch_does_not_take_runs_its_states_one_at_a_time(kernel,
     batch = simulate_module._Batch(np.eye(2, dtype=complex)[None])
     with pytest.raises(simulate_module._UnbatchedError):
         pulse.simulate(program, initial_state=batch, levels=2)
+
+
+def test_a_batch_its_simulation_refuses_runs_its_states_one_at_a_time(monkeypatch):
+    """A program the check before the map lets through, that its
+    simulation then refuses (here a measured one, the check told it may
+    batch): the first batch is refused before anything is evolved, and the
+    states run one at a time from there."""
+    from cudaq_pulse.runtime import simulate as simulate_module
+
+    qs = _target(t1_us=30.0)
+    program = measured.lower(qs.qudits[0])
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module, "_batch_refused", lambda lowered, backend: False)
+        made, run = _batches(m)
+        found = pulse.simulate_map(program, levels=2)
+    assert run == [] and len(made) == 1
+    np.testing.assert_allclose(found.superoperator, _state_by_state(program, 2), rtol=0, atol=1e-12)
+
+
+def test_16_levels_in_all_run_in_batches_and_25_one_at_a_time(monkeypatch):
+    """Two qudits of 4 levels (16 in all) run their 256 states in batches,
+    with the map of one at a time; two of 5 (25) run theirs one at a time."""
+    from cudaq_pulse.runtime import _map
+
+    qs = _target(t1_us=30.0, qudit_count=2)
+    program = drive_pair.lower(qs.qudits[0], qs.qudits[1])
+    size = _map._MAP_BATCH_BYTES // (_map._COPIES * 16 * 16 * 16)
+    with monkeypatch.context() as m:
+        made, run = _batches(m)
+        together = pulse.simulate_map(program, levels=4)
+    assert run == [size] * (256 // size) + ([256 % size] if 256 % size else [])
+    alone = _one_at_a_time(program, levels=4)
+    np.testing.assert_allclose(together.superoperator, alone.superoperator, rtol=0, atol=1e-12)
+    short = idle_pair.lower(qs.qudits[0], qs.qudits[1], 4.0)
+    with monkeypatch.context() as m:
+        made, run = _batches(m)
+        pulse.simulate_map(short, levels=5)
+    assert made == run == []

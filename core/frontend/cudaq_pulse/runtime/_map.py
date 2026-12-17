@@ -48,12 +48,17 @@ if TYPE_CHECKING:
 __all__ = ["KernelMap", "simulate_map"]
 
 # The states simulate_map evolves together, and what one step of the stepper
-# forms from them (_COPIES of their stack: RK4's slopes and its arguments,
-# the Lindbladian's products), take at most this many bytes: about what a
-# core's cache holds, past which a batch's array operations wait on memory
-# (81 levels in batches of 26 took 1.35 times as long as one at a time).
+# forms from them, take at most this many bytes: about what a core's cache
+# holds, past which a batch's array operations wait on memory (81 levels in
+# batches of 26 took 1.35 times as long as one at a time). What a step forms
+# is an estimate, _COPIES stacks: the state and the step's start, RK4's four
+# slopes, the argument of the next slope and the sum, and the Lindbladian's
+# products, with a margin. Left out: an exact propagator of a constant
+# stretch ((dim**2)**2 numbers, 1 MB at 16 levels) and a kept map, which the
+# stepper forms and keeps once whether the states run in batches or one at
+# a time.
 _MAP_BATCH_BYTES = 1 << 21
-_COPIES = 12
+_COPIES = 14
 
 # Batches are formed for registers of at most this many levels in all. A
 # map's time against its states one at a time, on one runner: 0.28 (4

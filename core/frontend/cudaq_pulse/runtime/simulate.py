@@ -2507,19 +2507,35 @@ class _Stepper:
         adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
         half_decay = 0.5 * self.decay if jumps is not None else None
 
-        def lindblad(r: Any, a: Any, b: Any) -> Any:
-            out = a @ r
-            out += r @ b
-            if jumps is not None:
-                if r.ndim == 2:
-                    out += (jumps @ r @ adjoints).sum(axis=0)
-                else:
-                    # A batch of states (simulate_map): one jump at a time,
-                    # so that no stack of a jump per state is formed.
-                    assert adjoints is not None
-                    for c, cd in zip(jumps, adjoints, strict=True):
-                        out += c @ r @ cd
-            return out
+        # The Lindbladian chosen once, before the steps: without jumps; with
+        # them on one state, as one stack; on a batch of states
+        # (simulate_map), one jump at a time, so that no stack of a jump per
+        # state is formed.
+        if jumps is None or adjoints is None:
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                return out
+
+        elif rho.ndim == 2:
+            stacked, stacked_adjoints = jumps, adjoints
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                out += (stacked @ r @ stacked_adjoints).sum(axis=0)
+                return out
+
+        else:
+            pairs = list(zip(jumps, adjoints, strict=True))
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                for c, cd in pairs:
+                    out += c @ r @ cd
+                return out
 
         def sides(hs: Any) -> tuple[Any, Any]:
             if hs.ndim == 3 and hs.strides[0] == 0:
