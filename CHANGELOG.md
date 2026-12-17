@@ -3170,6 +3170,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`UnitError` derives from `PulseError` and `TypeError`.** Arithmetic that
+  mixes a time with a bare number (such as `20 * pulse.ns + 3`) is now caught
+  by `except pulse.PulseError` as well as `except TypeError` (#781).
+
 - **A simulated readout counts the relaxation in its window once.** A
   simulation takes a readout's true level at the end of its window,
   relaxation in it included, and IQ points were drawn at that level: under
