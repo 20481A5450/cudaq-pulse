@@ -532,18 +532,19 @@ _ARITHMETIC = {"add": "+", "sub": "-", "mul": "*", "div": "/"}
 
 
 def is_arithmetic(value: Any) -> bool:
-    """Whether *value* is ``+ - * /`` and negation of parameters and numbers:
-    what ``arithmetic_source`` can compute."""
+    """Whether *value* is ``+ - * /`` and negation of parameters and numbers,
+    with the ``ceil`` and ``max`` of a length ``area=`` solves
+    (``rounded_up``, ``larger``): what ``arithmetic_source`` can compute."""
     cls = value.__class__
     if cls is Parameter or cls is float or cls is int:
         return True
     if cls is ParameterExpression:
         for node in expression_nodes(value, ARITHMETIC):
             op = node.op
-            if op in _ARITHMETIC:
+            if op in _ARITHMETIC or op == "max":
                 if not (_arithmetic_operand(node.lhs) and _arithmetic_operand(node.rhs)):
                     return False
-            elif op == "neg" or (op == "cast" and node.dtype == "f64"):
+            elif op == "neg" or op == "ceil" or (op == "cast" and node.dtype == "f64"):
                 if not _arithmetic_operand(node.lhs):
                     return False
             else:
@@ -585,7 +586,8 @@ def arithmetic_source(value: Any) -> str | None:
             deep = max(depth.get(id(node.lhs), 0), depth.get(id(node.rhs), 0))
             deep += node.op != "cast"
             depth[id(node)] = deep
-            if deep > _WRITTEN_IN_PLACE:
+            # max writes its operands twice: as names.
+            if deep > _WRITTEN_IN_PLACE or node.op == "max":
                 flat = True
         if not flat and len(nodes) > 1:
             used: set[int] = set()
@@ -602,6 +604,14 @@ def arithmetic_source(value: Any) -> str | None:
             text: str | None
             if node.op == "neg":
                 text = None if lhs is None else f"(-{lhs})"
+            elif node.op == "ceil":
+                # As the module computes it, exactly for |x| < 2**63.
+                text = None if lhs is None else f"(-((-{lhs}) // 1.0))"
+            elif node.op == "max":
+                rhs = texts[id(node.rhs)] if id(node.rhs) in texts else _source_operand(node.rhs)
+                text = (
+                    None if lhs is None or rhs is None else f"({lhs} if {lhs} >= {rhs} else {rhs})"
+                )
             elif node.op == "cast":
                 text = lhs if node.dtype == "f64" else None
             else:
@@ -638,6 +648,23 @@ def _source_operand(value: Any) -> str | None:
     if isinstance(value, numbers.Real):
         return repr(float(value))
     return None
+
+
+def rounded_up(value: Any) -> Any:
+    """The least whole number at least *value*, a float or a symbolic
+    number: the module computes it with ``arith`` ops (truncate, compare,
+    select), exactly for ``|value| < 2**63``."""
+    if isinstance(value, _SymbolicNumber):
+        return ParameterExpression("ceil", value)
+    return float(math.ceil(value))
+
+
+def larger(a: Any, b: Any) -> Any:
+    """``a if a >= b else b``, of floats or symbolic numbers: NaN in *a*
+    gives *b*, as the module's compare and select do."""
+    if isinstance(a, _SymbolicNumber) or isinstance(b, _SymbolicNumber):
+        return ParameterExpression("max", a, b)
+    return a if a >= b else b
 
 
 def without_answers(value: Any) -> Any:
@@ -677,6 +704,10 @@ _PRECEDENCE = {"add": 1, "sub": 1, "mul": 2, "div": 2}
 
 
 def _arithmetic_node_text(node: Any, lhs: str, rhs: str, plain: Callable[[Any], bool]) -> str:
+    if node.op == "ceil":
+        return f"ceil({lhs})"
+    if node.op == "max":
+        return f"max({lhs}, {rhs})"
     if node.op == "neg":
         return f"-{_operand_text(node.lhs, lhs, 3, plain)}"
     if node.op == "cast":

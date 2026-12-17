@@ -1450,15 +1450,16 @@ class PackedIRBuilder:
         else:
             opcode = _BINARY_OP.get(value.op)
             if opcode is None:
-                raise CompilationError(
-                    f"unsupported symbolic operation {value.op!r}",
-                    code="symbolic_parameter",
-                )
-            lhs = yield value.lhs, dtype
-            rhs = yield value.rhs, dtype
-            result = self._next_id
-            self._next_id += 1
-            self._put((_header(_NUM_BINARY, 5), result, _NUMERIC_TYPE[dtype], opcode, lhs, rhs))
+                from ._rounding import rounding_steps
+
+                dtype = "f64"
+                result = yield from rounding_steps(self, value)
+            else:
+                lhs = yield value.lhs, dtype
+                rhs = yield value.rhs, dtype
+                result = self._next_id
+                self._next_id += 1
+                self._put((_header(_NUM_BINARY, 5), result, _NUMERIC_TYPE[dtype], opcode, lhs, rhs))
         if dtype != expected_dtype:
             result = self._emit_numeric_cast(result, dtype, expected_dtype)
         self._numeric_vids[cache_key] = result
