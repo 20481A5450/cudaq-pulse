@@ -126,7 +126,10 @@ qudit parameters gives it as the slot's symbols instead (``s0.f01``,
 ``s0.f_ro``; see below) and its lines leave it out. ``events`` lists every drive, readout,
 wait, sync, classical call and ``frame_update`` event (a tone change that
 no later pulse takes) in program order, once per loop
-iteration and both arms of a branch. ``segments``, ``calls``, ``links`` and
+iteration and both arms of a branch; a loop whose lines fall into groups
+that repeat at different periods, with nothing ordering one group against
+another, lists each group's rounds in turn (see ``loop`` events below).
+``segments``, ``calls``, ``links`` and
 ``manifest`` are those of ``ScheduledKernel.export_to_emulator()`` (see
 :doc:`classical_calls`).
 
@@ -502,10 +505,13 @@ length; for one on its own clock, or with line delays, export
     loop that does not repeat is exported once per iteration, as in ``/1``.
     A loop whose lines fall into groups that nothing in its body orders
     against each other (no sync, shared tone, or value one group reads from
-    another), and that repeat at different periods, is one ``loop`` event
-    per group, one after the other, each with its own ``period_cycles``:
-    they overlap in time, as two loops of the kernel on other lines can.
-    ``/1`` lists each group's rounds in turn, as it lists two such loops.
+    another) and that share no hardware (one physical line, one detector,
+    the links of one processor), and that repeat at different periods, is
+    one ``loop`` event per group, one after the other, each with its own
+    ``period_cycles``: they overlap in time, as two loops of the kernel on
+    other lines can. ``/1`` lists each group's rounds in turn, as it lists
+    two such loops; tones and branches keep the numbers the whole loop
+    gives them.
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``

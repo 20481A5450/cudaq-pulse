@@ -540,6 +540,10 @@ struct ControllerWalk : ControllerExpressions {
     // the groups first appear); an op in none belongs to every group.
     llvm::DenseMap<mlir::Operation *, int32_t> groupOf;
     int32_t groups = 0;
+    // Whether the body numbers anything in walk order (a branch, or with
+    // tracked tones a tone or a tone update), which a split walk numbers
+    // as the whole loop's walk does (`numbered`).
+    bool numbers = false;
   };
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<Split>> splits;
   // Whether loops are split: in the walks of an export (/1 and /2), whose
@@ -547,9 +551,31 @@ struct ControllerWalk : ControllerExpressions {
   // were. A check walks every loop whole.
   bool splitLoops = false;
   int64_t loopsSplit = 0;
-  mlir::Block *groupBody = nullptr;
-  llvm::DenseMap<mlir::Operation *, int32_t> groupOf;
-  int32_t group = 0;
+  // Lines (by index) and links (by id) that share hardware, each with its
+  // set: a loop keeps the lines of a set, and the calls on the links of
+  // one, in one group. A link in no set is a set of its own.
+  llvm::DenseMap<int64_t, int64_t> lineTies, linkTies;
+  // The loop body walked one group at a time, and that walk's state.
+  struct GroupWalk {
+    mlir::Block *body = nullptr;
+    const Split *split = nullptr;
+    int32_t group = 0;
+    size_t depth = 0;
+    // Where the whole loop's walk numbers each op's first branch and tone
+    // update in a round, and how many it numbers: from the bases, plus a
+    // round's count times the round.
+    struct Numbers {
+      int64_t branch = 0, branches = 0;
+      uint64_t update = 0, updates = 0;
+      bool operator==(const Numbers &) const = default;
+    };
+    int64_t branchBase = 0, branchesPerRound = 0;
+    uint64_t updateBase = 0, updatesPerRound = 0;
+    llvm::DenseMap<mlir::Operation *, Numbers> numbers;
+    int64_t branchEnd = 0;
+    uint64_t updateEnd = 0;
+  };
+  GroupWalk *grouped = nullptr;
   // The segment of each event, when the program has classical calls. A loop
   // holding a segment boundary is sampled at every iteration, so that the
   // walk visits the boundaries in program order; one rolled counts the
@@ -1386,14 +1412,44 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   void block(mlir::Block &body) {
-    if (&body == groupBody) [[unlikely]] {
-      for (mlir::Operation &op : body)
-        if (!groupOf.count(&op) || groupOf.lookup(&op) == group)
-          step(&op);
-      return;
-    }
     for (mlir::Operation &op : body)
       step(&op);
+  }
+
+  /// An iteration of `loop`'s body, by rolled(): of the group walked, where
+  /// the loop is split.
+  void loopBody(mlir::scf::ForOp loop) {
+    if (grouped && grouped->body == loop.getBody()) [[unlikely]]
+      groupBlock(*loop.getBody());
+    else
+      block(*loop.getBody());
+  }
+
+  /// The ops of a split loop's body in the group walked; each numbers its
+  /// branches and tone updates where the whole loop's walk does.
+  LLVM_ATTRIBUTE_NOINLINE void groupBlock(mlir::Block &body) {
+    GroupWalk &g = *grouped;
+    int64_t round = iteration[g.depth];
+    for (mlir::Operation &op : body) {
+      auto found = g.split->groupOf.find(&op);
+      if (found != g.split->groupOf.end() && found->second != g.group)
+        continue;
+      // An op that numbers nothing leaves the counts alone: a rolled walk
+      // reads a count that moves as a tone update.
+      GroupWalk::Numbers n =
+          g.split->numbers ? g.numbers.lookup(&op) : GroupWalk::Numbers();
+      if (n.branches)
+        nextBranch = g.branchBase + round * g.branchesPerRound + n.branch;
+      if (n.updates)
+        nextUpdate = g.updateBase +
+                     static_cast<uint64_t>(round) * g.updatesPerRound +
+                     n.update;
+      step(&op);
+      if (n.branches)
+        g.branchEnd = std::max(g.branchEnd, nextBranch);
+      if (n.updates)
+        g.updateEnd = std::max(g.updateEnd, nextUpdate);
+    }
   }
 
 #if PULSE_BINDINGS_COUPLED
@@ -1887,34 +1943,19 @@ struct ControllerWalk : ControllerExpressions {
       if (ids)
         for (int64_t id : ids.asArrayRef())
           sizes.push_back(carried[id].size());
-      auto iterations = [&] {
-        // A sampled walk that counts segments visits each boundary; a rolled
-        // one counts those of the iterations it does not walk.
-        if (walk == Walk::Every || trips < 2 ||
-            (segments && walk == Walk::Sampled && holdsBoundary(loop)))
-          everyIteration(loop, trips);
-        else if (walk == Walk::Sampled)
-          sampled(loop, trips);
-        else
-          rolled(loop, trips);
-      };
-      const Split *split = splitLoops && trips >= 2 ? splitOf(loop) : nullptr;
-      if (!split) {
-        iterations();
-      } else {
-        // Each group's rounds in turn, as consecutive loops are walked.
-        mlir::Block *outerBody = groupBody;
-        auto outerGroupOf = std::move(groupOf);
-        int32_t outerGroup = group;
-        ++loopsSplit;
-        groupBody = loop.getBody();
-        groupOf = split->groupOf;
-        for (group = 0; group < split->groups; ++group)
-          iterations();
-        groupBody = outerBody;
-        groupOf = std::move(outerGroupOf);
-        group = outerGroup;
-      }
+      // An export's walk may walk a loop one group of lines at a time.
+      if (splitLoops && trips >= 2) [[unlikely]]
+        if (splitIterations(loop, trips))
+          return exitLoop(loop, ids, sizes);
+      // A sampled walk that counts segments visits each boundary; a rolled one
+      // counts those of the iterations it does not walk.
+      if (walk == Walk::Every || trips < 2 ||
+          (segments && walk == Walk::Sampled && holdsBoundary(loop)))
+        everyIteration(loop, trips);
+      else if (walk == Walk::Sampled)
+        sampled(loop, trips);
+      else
+        rolled(loop, trips);
       if (ids)
         lastIteration(ids, sizes);
       if (loop->hasAttr("pulse.exit_updates"))
@@ -1999,6 +2040,113 @@ struct ControllerWalk : ControllerExpressions {
 
   // ── Loops ────────────────────────────────────────────────────────────
 
+  /// After a split loop: what follows its last iteration.
+  LLVM_ATTRIBUTE_NOINLINE void exitLoop(mlir::scf::ForOp loop,
+                                        mlir::DenseI64ArrayAttr ids,
+                                        const std::vector<size_t> &sizes) {
+    if (ids)
+      lastIteration(ids, sizes);
+    if (loop->hasAttr("pulse.exit_updates"))
+      listedUpdates(loop, "pulse.exit_updates");
+  }
+
+  /// The iterations of `loop` as its walk takes them: of the group walked,
+  /// where the loop is split.
+  void iterationsOf(mlir::scf::ForOp loop, int64_t trips) {
+    if (walk != Walk::Every)
+      rolled(loop, trips);
+    else if (grouped && grouped->body == loop.getBody())
+      groupIterations(loop, trips);
+    else
+      everyIteration(loop, trips);
+  }
+
+  /// Every iteration of the group walked of a split `loop`.
+  void groupIterations(mlir::scf::ForOp loop, int64_t trips) {
+    iteration.push_back(0);
+    for (int64_t k = 0; k < trips; ++k) {
+      iteration.back() = k;
+      groupBlock(*loop.getBody());
+    }
+    iteration.pop_back();
+  }
+
+  /// A split loop: each group's rounds in turn, as consecutive loops are
+  /// walked. Its branches and tone updates are numbered, and its tones
+  /// first numbered, as in the walk of the whole loop, from a walk of its
+  /// first two rounds: a loop whose rounds number differently is walked
+  /// whole.
+  LLVM_ATTRIBUTE_NOINLINE bool splitIterations(mlir::scf::ForOp loop,
+                                               int64_t trips) {
+    const Split *split = splitOf(loop);
+    if (!split)
+      return false;
+    GroupWalk g;
+    g.body = loop.getBody();
+    g.split = split;
+    g.depth = iteration.size();
+    g.branchBase = g.branchEnd = nextBranch;
+    g.updateBase = g.updateEnd = nextUpdate;
+    if (split->numbers && !numbered(loop, g)) {
+      iterationsOf(loop, trips);
+      return true;
+    }
+    ++loopsSplit;
+    GroupWalk *outer = grouped;
+    grouped = &g;
+    for (g.group = 0; g.group < split->groups; ++g.group)
+      iterationsOf(loop, trips);
+    grouped = outer;
+    if (split->numbers) {
+      nextBranch = g.branchEnd;
+      nextUpdate = g.updateEnd;
+    }
+    return true;
+  }
+
+  /// Walks the first two rounds of `loop` whole to find where each op of
+  /// the body numbers its first branch and tone update in a round, and
+  /// how many a round numbers; keeps the tones it numbers. False when the
+  /// two rounds number differently.
+  bool numbered(mlir::scf::ForOp loop, GroupWalk &g) {
+    State entry = save();
+    GroupWalk *outer = grouped;
+    grouped = nullptr;
+    iteration.push_back(0);
+    llvm::DenseMap<mlir::Operation *, GroupWalk::Numbers> second;
+    bool steady = true;
+    for (int64_t round = 0; round < 2; ++round) {
+      iteration.back() = round;
+      int64_t branch = nextBranch;
+      uint64_t update = nextUpdate;
+      auto &at = round == 0 ? g.numbers : second;
+      for (mlir::Operation &op : *loop.getBody()) {
+        GroupWalk::Numbers &n = at[&op];
+        n.branch = nextBranch - branch;
+        n.update = nextUpdate - update;
+        step(&op);
+        n.branches = nextBranch - branch - n.branch;
+        n.updates = nextUpdate - update - n.update;
+      }
+      int64_t branches = nextBranch - branch;
+      uint64_t updates = nextUpdate - update;
+      if (round == 0) {
+        g.branchesPerRound = branches;
+        g.updatesPerRound = updates;
+      } else {
+        steady = branches == g.branchesPerRound &&
+                 updates == g.updatesPerRound && second == g.numbers;
+      }
+    }
+    iteration.pop_back();
+    grouped = outer;
+    auto tones = toneIds;
+    restore(entry);
+    if (steady)
+      toneIds = std::move(tones);
+    return steady;
+  }
+
   void everyIteration(mlir::scf::ForOp loop, int64_t trips) {
     iteration.push_back(0);
     for (int64_t k = 0; k < trips; ++k) {
@@ -2006,6 +2154,14 @@ struct ControllerWalk : ControllerExpressions {
       block(*loop.getBody());
     }
     iteration.pop_back();
+  }
+
+  /// A key of the union of `splitOf` for set or link `id` of `kind` (0: a
+  /// set of lines, 1: a set of links, 2: a link), apart from the values
+  /// (aligned) and the ops (tagged 1).
+  static void *tieKey(int64_t id, uintptr_t kind) {
+    return reinterpret_cast<void *>((static_cast<uintptr_t>(id) << 4) |
+                                    (kind << 2) | 2);
   }
 
   /// Whether a value is plain data (a number, a length or a waveform),
@@ -2064,12 +2220,11 @@ struct ControllerWalk : ControllerExpressions {
         return at->second;
       bool tied = false;
       if (mlir::Operation *def = value.getDefiningOp()) {
+        // A result of an op with regions is what its regions yield, from
+        // anything in them: it ties.
         if (loop->isProperAncestor(def))
-          for (mlir::Value operand : def->getOperands())
-            if (tie(operand)) {
-              tied = true;
-              break;
-            }
+          tied = def->getNumRegions() != 0 ||
+                 llvm::any_of(def->getOperands(), tie);
       } else {
         // A value carried from the round before, or an argument of a region
         // inside the body.
@@ -2096,6 +2251,7 @@ struct ControllerWalk : ControllerExpressions {
         parent[a] = b;
     };
     std::vector<std::pair<mlir::Operation *, void *>> members;
+    auto made = std::make_unique<Split>();
     for (mlir::Operation &op : body->without_terminator()) {
       void *own = nullptr;
       auto add = [&](mlir::Value value) {
@@ -2114,10 +2270,29 @@ struct ControllerWalk : ControllerExpressions {
         mlir::Operation *physical = trace(value);
         if (!physical && mlir::isa<pulse::ToneType>(value.getType()))
           physical = toneRoots(value);
-        if (physical)
-          join(own, reinterpret_cast<char *>(physical) + 1);
+        if (!physical)
+          return;
+        join(own, reinterpret_cast<char *>(physical) + 1);
+        // Lines that share hardware are one.
+        if (auto line = lineIndex.find(physical); line != lineIndex.end())
+          if (auto set = lineTies.find(line->second); set != lineTies.end())
+            join(own, tieKey(set->second, 0));
       };
       op.walk([&](mlir::Operation *nested) {
+        // The calls on the links of one processor, or on one link, are one.
+        if (auto device =
+                nested->getAttrOfType<mlir::IntegerAttr>("classical.device")) {
+          int64_t link = device.getInt();
+          auto set = linkTies.find(link);
+          void *key =
+              set != linkTies.end() ? tieKey(set->second, 1) : tieKey(link, 2);
+          if (own)
+            join(own, key);
+          else
+            own = root(key);
+        }
+        if (mlir::isa<mlir::scf::IfOp>(nested) || (!tracked.empty() && runTime))
+          made->numbers = true;
         for (mlir::Value operand : nested->getOperands())
           add(operand);
         for (mlir::Value result : nested->getResults())
@@ -2146,7 +2321,6 @@ struct ControllerWalk : ControllerExpressions {
     llvm::DenseMap<void *, int32_t> number;
     std::vector<std::optional<int64_t>> period;
     std::vector<bool> timed;
-    auto made = std::make_unique<Split>();
     for (auto [op, own] : members) {
       auto [at, fresh] =
           number.try_emplace(root(own), static_cast<int32_t>(period.size()));
@@ -2475,7 +2649,7 @@ struct ControllerWalk : ControllerExpressions {
     auto frames0 = frames;
     size_t a0 = result.size();
     uint64_t setsBefore = phaseSets;
-    block(*loop.getBody());
+    loopBody(loop);
     // A phase the body sets starts every iteration but the first alike, so
     // only the iterations after the first move it by the same amount.
     // Two iterations are one step apart whatever the body does.
@@ -2492,7 +2666,7 @@ struct ControllerWalk : ControllerExpressions {
     auto latestNext = latest;
     size_t a1 = result.size();
     iteration.back() = 1;
-    block(*loop.getBody());
+    loopBody(loop);
     size_t a2 = result.size();
     if (segments)
       marks[2] = segments->mark();
@@ -2522,7 +2696,7 @@ struct ControllerWalk : ControllerExpressions {
         reachedNext = reached;
         latestNext = latest;
         iteration.back() = 2;
-        block(*loop.getBody());
+        loopBody(loop);
         if (segments)
           marks[3] = segments->mark();
         a = a1, b = a2, e = result.size();
@@ -2570,6 +2744,8 @@ struct ControllerWalk : ControllerExpressions {
     if (!period) {
       iteration.pop_back();
       restore(entry);
+      if (grouped && grouped->body == loop.getBody()) [[unlikely]]
+        return groupIterations(loop, trips);
       return everyIteration(loop, trips);
     }
     // The state after the last iteration: every number moves by the same

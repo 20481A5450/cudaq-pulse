@@ -7941,25 +7941,51 @@ public:
     walk.block<RunTime>(*module_->getBody());
   }
 
+  /// An export's walk splits loops (ControllerWalk::splitOf), with `tied`
+  /// the lines and the links that share hardware: (sets of line indices,
+  /// sets of link ids). None: the walk splits no loop.
+  static void splitWith(ControllerWalk &walk, nb::handle tied) {
+    if (tied.is_none())
+      return;
+    walk.splitLoops = true;
+    auto [lines, links] =
+        nb::cast<std::pair<std::vector<std::vector<int64_t>>,
+                           std::vector<std::vector<int64_t>>>>(tied);
+    for (size_t set = 0; set < lines.size(); ++set)
+      for (int64_t line : lines[set])
+        walk.lineTies[line] = static_cast<int64_t>(set);
+    for (size_t set = 0; set < links.size(); ++set)
+      for (int64_t link : links[set])
+        walk.linkTies[link] = static_cast<int64_t>(set);
+  }
+
   /// The walk of every execution with what each record depends on (see
-  /// ControllerWalk::track); with `split`, an export's walk (splitOf).
-  std::unique_ptr<ControllerWalk> trackedWalk(bool split = false) {
+  /// ControllerWalk::track); with `tied`, an export's walk (splitWith).
+  std::unique_ptr<ControllerWalk> trackedWalk(nb::handle tied = nb::none()) {
     auto walk =
         std::make_unique<ControllerWalk>(*module_, ControllerWalk::Walk::Every);
     walk->track = true;
-    walk->splitLoops = split;
+    splitWith(*walk, tied);
     std::vector<ControllerLine> lines;
     walkController(*walk, lines, nullptr);
     return walk;
   }
 
   /// For each event of controller_program(), not rolled, in the same order
-  /// (an export's walk, which splits loops),
-  /// the arguments of `main` its tone frequency, frame phase and waveform
-  /// are computed from; a qref argument stands for its qudit's native
-  /// frequency (see nativeOffset).
-  std::vector<ControllerWalk::Dependencies> controller_dependencies() {
-    return std::move(trackedWalk(/*split=*/true)->dependencies);
+  /// (with `tied`, as an export's walk given it: splitWith), its kind, its
+  /// line (-1: none) and the arguments of `main` its tone frequency, frame
+  /// phase and waveform are computed from; a qref argument stands for its
+  /// qudit's native frequency (see nativeOffset).
+  std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+  controller_dependencies(nb::object tied) {
+    std::unique_ptr<ControllerWalk> walk = trackedWalk(tied);
+    std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+        out;
+    out.reserve(walk->result.size());
+    for (size_t i = 0; i < walk->result.size(); ++i)
+      out.emplace_back(walk->result[i].kind, walk->result[i].line,
+                       std::move(walk->dependencies[i]));
+    return out;
   }
 
   /// For each event of controller_program(), not rolled, in the same order,
@@ -7990,17 +8016,17 @@ public:
   }
 
   /// For each event of controller_program() rolled, in the same order (a
-  /// loop before its body; an export's walk, which splits loops): its kind, its
+  /// loop before its body; with `tied`, splitWith): its kind, its
   /// trips for a loop (else -1), and what it depends on, as
   /// controller_dependencies() gives it; an event of a rolled loop's body
   /// depends on what any of its iterations does. On the module of a call's
   /// values, the events match where loops roll alike.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
-  controller_rolled_dependencies() {
+  controller_rolled_dependencies(nb::object tied) {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Rolled);
     walk.runTime = runTime_;
     walk.track = true;
-    walk.splitLoops = true;
+    splitWith(walk, tied);
     std::vector<ControllerLine> lines;
     walkController(walk, lines, nullptr);
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
@@ -8101,7 +8127,7 @@ public:
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
                      nb::object slots, bool exportable, nb::object ids,
-                     nb::object split) {
+                     nb::object split, nb::object tied) {
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -8111,7 +8137,10 @@ public:
       refuseMoves();
     ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
                                          : ControllerWalk::Walk::Every);
-    walk.splitLoops = !split.is_none();
+    if (!split.is_none())
+      splitWith(walk, tied.is_none()
+                          ? nb::object(nb::make_tuple(nb::list(), nb::list()))
+                          : tied);
     // detail() names the windows each branch reads (measurements).
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
@@ -15544,7 +15573,7 @@ PyObject *cudaq_pulse::coupledControllerProgram(
     program = borrowed.held.controller_program(
         nb::handle(parameters), nb::handle(amplitudes), segments, rolled,
         nb::none(), own, nb::none(), /*exportable=*/false, nb::none(),
-        /*split=*/nb::none());
+        /*split=*/nb::none(), /*tied=*/nb::none());
   });
   return program.release().ptr();
 }
@@ -16122,7 +16151,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
           "Whether the module takes a move line (pulse.moves): its moves are "
           "read from site_tree(), as no event lists them")
       .def("controller_dependencies", &PulseModule::controller_dependencies,
-           "For each event of controller_program(), not rolled: the "
+           nb::arg("tied").none() = nb::none(),
+           "For each event of controller_program(), not rolled (with `tied`, "
+           "an export's walk that splits loops): its kind, its line and the "
            "arguments its tone frequency, frame phase and waveform depend on")
       .def("place_carriers", &PulseModule::place_carriers, nb::arg("carriers"),
            nb::arg("frequencies"),
@@ -16174,8 +16205,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "repeats and line periods")
       .def("controller_rolled_dependencies",
            &PulseModule::controller_rolled_dependencies,
-           "For each event of controller_program() rolled: its kind, its "
-           "trips for a loop (else -1), and what it depends on")
+           nb::arg("tied").none() = nb::none(),
+           "For each event of controller_program() rolled (with `tied`, an "
+           "export's walk that splits loops): its kind, its trips for a loop "
+           "(else -1), and what it depends on")
       .def("holds_probes", &PulseModule::holds_probes,
            "Whether the module plays a pulse.probe (the controller exports "
            "do not carry its acquisitions)")
@@ -16211,11 +16244,14 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("own") = nb::none(), nb::arg("slots").none() = nb::none(),
            nb::arg("exportable") = true, nb::arg("ids").none() = nb::none(),
            nb::arg("split").none() = nb::none(),
+           nb::arg("tied").none() = nb::none(),
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
            "each event's op number (with_holds); with a list `split`, a loop "
            "whose lines repeat at different periods is walked one group of "
-           "lines at a time (an export's walk), and the list gets how many")
+           "lines at a time (an export's walk), and the list gets how many; "
+           "`tied`: (sets of lines, sets of links) that share hardware, "
+           "which a loop keeps in one group")
       .def("coupled_controller_events", &PulseModule::coupled_controller_events,
            nb::arg("parameters"), nb::arg("amplitudes"),
            nb::arg("slots").none() = nb::none(),

@@ -19,6 +19,7 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
+from cudaq_pulse import Qudit
 from cudaq_pulse.compiler import DEFAULT_PASSES
 from cudaq_pulse.controller import unroll
 
@@ -168,6 +169,69 @@ def _split(lowered):
     return len(periods) > 1
 
 
+def _walk(lowered, split):
+    """The events and tones of the walk of *lowered*: the export's, which
+    splits loops, or one that walks every loop whole, as before."""
+    from cudaq_pulse import controller
+
+    options = {"split": [], "tied": controller._tied(lowered)} if split else {}
+    with lowered._lock:
+        _, events, tones = lowered._concrete().controller_program(
+            controller._PARAMETERS, controller._AMPLITUDES, lowered.classical != (), **options
+        )
+    return events, tones
+
+
+def walks_split(lowered) -> bool:
+    """Whether the export of *lowered* walks a loop one group of lines at a time."""
+    from cudaq_pulse import controller
+
+    split: list[int] = []
+    with lowered._lock:
+        lowered._concrete().controller_program(
+            controller._PARAMETERS,
+            controller._AMPLITUDES,
+            lowered.classical != (),
+            split=split,
+            tied=controller._tied(lowered),
+        )
+    return bool(split[0])
+
+
+def by_line(events):
+    """Each line's *events* (format /1 dictionaries, in order), every number
+    kept, tones and branches included, but for their places in the list: an
+    event's index, and the readouts, answers and requests it reads, named
+    by what they are (kind, line, start)."""
+
+    def named(i):
+        e = events[i]
+        return (e["kind"], e.get("line"), e["start_cycles"])
+
+    lines: dict = {}
+    for event in events:
+        e = {k: v for k, v in event.items() if k != "index"}
+        if "refs" in e:
+            e["refs"] = [named(i) for i in e["refs"]]
+        if "conditions" in e:
+            e["conditions"] = [
+                {
+                    k: [named(i) for i in v] if k in ("readouts", "answers") else v
+                    for k, v in c.items()
+                }
+                for c in e["conditions"]
+            ]
+        lines.setdefault(str(e.get("line")), []).append(e)
+    return lines
+
+
+def _as_walked(lowered):
+    """Whether each line's events of the export's walk, with their tone and
+    branch numbers, are those of the walk of every loop whole."""
+    (split, tones), (whole, before) = _walk(lowered, True), _walk(lowered, False)
+    return by_line(split) == by_line(whole) and tones == before
+
+
 @pytest.mark.parametrize("policy", ["asap", "alap"])
 @pytest.mark.parametrize("name", list(_BODIES))
 def test_a_loop_is_written_as_one_loop_per_group_of_lines_that_repeat_alike(name, policy):
@@ -178,6 +242,7 @@ def test_a_loop_is_written_as_one_loop_per_group_of_lines_that_repeat_alike(name
     assert _unrolled_differences(flat, structured) == []
     # Each line does what it did; a loop not split is listed as it was.
     assert _as_before(f"body:{name}:{policy}", flat, _split(lowered))
+    assert _as_walked(lowered)
 
 
 @pytest.mark.level0
@@ -287,6 +352,7 @@ def test_random_loops_unroll_to_format_1_and_keep_each_lines_events(seed):
             assert rounds_seen == sorted(rounds_seen), source
         if name in golden:
             assert _as_before(name, flat, split), source
+        assert _as_walked(lowered), source
 
 
 @pytest.mark.level3
@@ -340,8 +406,10 @@ def test_the_readers_of_the_walks_take_a_split_loop():
     exec(_source(_BODIES["noset"], 6, before=()), scope)
     kernel = pulse.kernel(scope["k"], unroll_threshold=0)
     on_shared = pulse.compile(kernel, quantum_system=shared).lower(shared.qudits[:2])
+    # Its handles share one output: the loop stays whole, as before.
     structured = on_shared.export_to_controller(version=2)
-    assert len(_loops(structured["events"])) == 2
+    assert len(_loops(structured["events"])) == 1
+    assert not walks_split(on_shared)
     assert unroll(structured)["events"] == on_shared.export_to_controller()["events"]
 
     # Idle fills in line 1's rounds, which idle 150 cycles while line 0
@@ -357,6 +425,203 @@ def test_the_readers_of_the_walks_take_a_split_loop():
     structured = filled.export_to_controller(version=2)
     assert sorted(loop["period_cycles"] for loop in _loops(structured["events"])) == [100, 150]
     assert _unrolled_differences(filled.export_to_controller(), structured) == []
+
+
+# Two readout lines, line 0 measuring every 30 cycles and line 1 every 25,
+# apart from each other for the two rounds.
+_READOUTS = [
+    "readout(r[0], square(10, 0.05))",
+    "wait(r[0], 20)",
+    "wait(r[1], 15)",
+    "readout(r[1], square(5, 0.05))",
+    "wait(r[1], 5)",
+]
+
+
+def _on_detectors(detectors):
+    scope: dict = {}
+    source = "\n".join(
+        [
+            "def k(qs):",
+            "    r = [get_readout_line(qs[i]) for i in range(2)]",
+            "    for _ in range(2):",
+            *(f"        {line}" for line in _READOUTS),
+            "    sync(*r)",
+        ]
+    )
+    exec(source + "\n", scope)
+    system = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], detectors=detectors)
+        ]
+    )
+    return pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0), control_system=system, quantum_system=_TARGET
+    ).lower(_TARGET.qudits[:2])
+
+
+def test_lines_that_share_a_detector_stay_in_one_group():
+    for detectors, loops in (({0: 0, 1: 1}, 2), ({0: 0, 1: 0}, 1)):
+        lowered = _on_detectors(detectors)
+        structured = lowered.export_to_controller(version=2)
+        assert len(_loops(structured["events"])) == loops, detectors
+        assert walks_split(lowered) == (loops == 2)
+        assert _unrolled_differences(lowered.export_to_controller(), structured) == []
+        assert _as_walked(lowered)
+
+
+def test_the_links_of_one_processor_are_tied():
+    from cudaq_pulse import controller
+
+    links = {"a": pulse.Link(), "b": pulse.Link(), "c": pulse.Link()}
+    system = pulse.ControlSystem(
+        controllers=[
+            pulse.Controller(
+                drive_lines=[0, 1],
+                readout_lines=[0],
+                processors=[pulse.Processor(links=["a", "b"]), pulse.Processor(links=["c"])],
+            )
+        ],
+        links=links,
+    )
+    scope: dict = {}
+    exec(_source(_BODIES["base"], 4), scope)
+    lowered = pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0), control_system=system, quantum_system=_TARGET
+    ).lower(_TARGET.qudits[:2])
+    machine = lowered.options.machine
+    assert controller._tied(lowered)[1] == [sorted([machine.link_id("a"), machine.link_id("b")])]
+    # No call: the loop splits as on a system without processors.
+    assert walks_split(lowered)
+
+
+@pulse.classical(max_latency_ns=200)
+def _detuning() -> float:
+    return 0.0
+
+
+def _tracked_tones_k(a, b):
+    d = [get_drive_line(a), get_drive_line(b)]  # noqa: F821
+    upper = d[0].tones[(1, 2)]
+    x = _detuning.submit().result()
+    shift_frequency(d[0].tone, x)  # noqa: F821
+    shift_frequency(upper, x)  # noqa: F821
+    shift_frequency(d[1].tone, x)  # noqa: F821
+    for _ in range(4):
+        drive(d[0], square(16, 0.1))  # noqa: F821
+        drive(d[1], square(25, 0.1))  # noqa: F821
+        drive(d[0], square(16, 0.1), tone=upper)  # noqa: F821
+    sync(*d)  # noqa: F821
+
+
+_tracked_tones = pulse.kernel(_tracked_tones_k, unroll_threshold=0)
+
+
+def test_a_split_loop_numbers_its_tones_and_branches_as_the_whole_loop_did():
+    # Line 0 plays its own tone and its 1-2 tone every 32 cycles, line 1 its
+    # own every 25: the walk numbers the tones tracked at run time in the
+    # order the program first plays them (line 0's, line 1's, the 1-2 tone),
+    # not in the order of the groups.
+    lowered = pulse.compile(_tracked_tones, control_system=_SYSTEM, quantum_system=_TARGET).lower(
+        *_TARGET.qudits[:2]
+    )
+    assert walks_split(lowered)
+    assert _as_walked(lowered)
+    flat = lowered.export_to_controller()
+    assert _unrolled_differences(flat, lowered.export_to_controller(version=2)) == []
+    tones = [e["tone"] for e in flat["events"] if e["kind"] == "drive" and "tone" in e]
+    assert tones[:3] == [0, 2, 0]
+
+
+def test_a_value_an_if_yields_ties_what_it_is_computed_from():
+    # k is what the if yields: it comes from the readout, whatever the if
+    # tests, so the drive on line 1 that reads it is with the readout.
+    scope: dict = {}
+    source = "\n".join(
+        [
+            "def k(qs):",
+            "    d = [get_drive_line(qs[i]) for i in range(2)]",
+            "    r = get_readout_line(qs[0])",
+            "    for i in range(4):",
+            "        m = readout(r, square(20, 0.05))",
+            "        wait(r, 10)",
+            "        k = False",
+            "        if i < 2:",
+            "            if m:",
+            "                k = True",
+            "        if k:",
+            "            drive(d[1], square(25, 0.1))",
+            "        else:",
+            "            wait(d[1], 25)",
+            "    sync(*d, r)",
+        ]
+    )
+    exec(source + "\n", scope)
+    lowered = pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0), control_system=_SYSTEM, quantum_system=_TARGET
+    ).lower(_TARGET.qudits[:2])
+    structured = lowered.export_to_controller(version=2)
+    assert not walks_split(lowered)
+    assert _unrolled_differences(lowered.export_to_controller(), structured) == []
+
+
+def _two_qudits(controllers):
+    return pulse.quantum_system(
+        "transmon_surface17",
+        layout=[0, 1],
+        control_system=pulse.ControlSystem(controllers=controllers),
+    )
+
+
+def _role_kernel():
+    def k(a: Qudit, b: Qudit, f: float):
+        d = [get_drive_line(a), get_drive_line(b)]  # noqa: F821
+        set_frequency(d[0].tone, f)  # noqa: F821
+        for _ in range(6):
+            drive(d[0], square(30, 0.1))  # noqa: F821
+            wait(d[1], 5)  # noqa: F821
+            wait(d[1], 20)  # noqa: F821
+        sync(*d)  # noqa: F821
+
+    return pulse.kernel(k, unroll_threshold=0)
+
+
+def test_symbols_land_on_the_events_whose_values_they_name():
+    # A runtime frequency f on line 0: each of its drives names f, and none
+    # of line 1's waits does, whether the export splits the loop (one
+    # controller) or walks it whole (two).
+    from cudaq_pulse import controller
+    from cudaq_pulse._coupling_limits import _PlainView
+
+    def named(program):
+        found = []
+        for e in program["events"]:
+            if e["kind"] in ("drive", "wait"):
+                found.append((e["kind"], e.get("symbols", {}).get("frequency_hz")))
+        return found
+
+    one = _two_qudits([pulse.Controller(drive_lines=[0, 1])])
+    lowered = _role_kernel().lower(one.qudits[0], one.qudits[1], 5.1e9)
+    assert walks_split(lowered)
+    found = named(lowered.export_to_controller())
+    assert ("drive", ["f"]) in found
+    assert all(names == (["f"] if kind == "drive" else None) for kind, names in found)
+    # A program with a coupling line is walked whole (its check's view), and
+    # so is what its events depend on.
+    module = lowered._module
+    assert _PlainView(module, {}).controller_dependencies(
+        controller._tied(lowered)
+    ) == module.controller_dependencies(None)
+    assert module.controller_dependencies(None) != module.controller_dependencies(
+        controller._tied(lowered)
+    )
+
+    two = _two_qudits([pulse.Controller(drive_lines=[0]), pulse.Controller(drive_lines=[1])])
+    lowered = _role_kernel().lower(two.qudits[0], two.qudits[1], 5.1e9)
+    for index in (0, 1):
+        found = named(lowered.export_to_controller(controller=index))
+        assert found
+        assert all(names == (["f"] if kind == "drive" else None) for kind, names in found)
 
 
 if __name__ == "__main__":

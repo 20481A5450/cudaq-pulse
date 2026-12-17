@@ -1212,6 +1212,7 @@ def _walk(
                         events[index]["end_cycles"] = end
             frames: dict[str, Any] = {}
         else:
+            tied = None if split is None else _tied(lowered)
             # A check (without *values*) needs no value the export cannot name.
             with lowered._lock:
                 if own is None:
@@ -1222,6 +1223,7 @@ def _walk(
                         slots=slots,
                         exportable=values,
                         split=split,
+                        tied=tied,
                     )
                 else:
                     ratio = own.ratio
@@ -1233,6 +1235,7 @@ def _walk(
                         slots=slots,
                         exportable=values,
                         split=split,
+                        tied=tied,
                     )
     except ValueError as refused:
         _infinite_waveform(refused)
@@ -1300,10 +1303,74 @@ def _walk_structured(
             table,
             slots=slots,
             split=[],
+            tied=_tied(lowered),
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
     return lines, events, frames, (), []
+
+
+def _tied(lowered: ScheduledKernel) -> tuple[list[list[int]], list[list[int]]]:
+    """The lines and links of *lowered* that share hardware, which the walk
+    of an export keeps in one group of a loop it splits: (sets of line
+    indices, sets of link ids). A line of the control system that reaches
+    several qudits is one output for all their handles (each handle of a
+    qudit it reaches, if the qudit has other lines of the role too); the
+    readout lines of one detector share it; the links of one processor
+    share it."""
+    machine = lowered.options.machine
+    system = machine._system
+    if system is not None:
+        controllers: Sequence[Any] = system.controllers
+    else:
+        controllers = () if machine.controller is None else (machine.controller,)
+    if not controllers:
+        return [], []
+    module = lowered._concrete()
+    with lowered._lock:
+        # In the order the walks number lines (coupling lines apart).
+        rows = [row for row in module.lines() if row[0] != "coupling"]
+    parent = list(range(len(rows)))
+
+    def root(n: int) -> int:
+        while parent[n] != n:
+            parent[n] = parent[parent[n]]
+            n = parent[n]
+        return n
+
+    def tie(numbers: Sequence[int]) -> None:
+        for n in numbers[1:]:
+            parent[root(n)] = root(numbers[0])
+
+    links: list[list[int]] = []
+    for controller in controllers:
+        for each in (*controller.drive_lines, *controller.readout_lines):
+            reached = set(getattr(each, "qudits", ()))
+            if len(reached) > 1:
+                role = each._role
+                tie([n for n, (r, q) in enumerate(rows) if r == role and q[0] in reached])
+        detectors: Mapping[int, int] = controller.detectors
+        if detectors:
+            by: dict[int, list[int]] = {}
+            for n, (role, qudits) in enumerate(rows):
+                if role == "readout" and qudits[0] in detectors:
+                    by.setdefault(detectors[qudits[0]], []).append(n)
+            for numbers in by.values():
+                tie(numbers)
+        for processor in controller.processors:
+            ids = sorted(
+                {
+                    machine.link_id(link)
+                    for link in processor.links
+                    if not isinstance(link, str) or link in machine.link_names
+                }
+            )
+            if len(ids) > 1:
+                links.append(ids)
+    sets: dict[int, list[int]] = {}
+    for n in range(len(rows)):
+        sets.setdefault(root(n), []).append(n)
+    return [numbers for numbers in sets.values() if len(numbers) > 1], links
 
 
 def _computes_at_run_time(lowered: ScheduledKernel) -> bool:
@@ -1515,7 +1582,7 @@ def _export(
             if slots is None:
                 slots = []
                 lines = _walk(lowered, own=native, slots=slots)[0]
-            plan = _export_plan(lowered, role, slots, lines, events)
+            plan = _export_plan(lowered, role, slots, lines, events, split is not None)
         program["program_id"] = role.program_id
         program["symbols"] = _symbols(lowered, plan[0])
         for event, template in zip(events, plan[1], strict=True):
@@ -2451,6 +2518,8 @@ class _Parts:
             lowered, lines, checked, clocks, (), (), True, None, None, scanned
         )
         self.scanned = None
+        # What follows reads the export's events, in the walk's order (a split
+        # loop one group at a time), not those the check read.
         events = self.events
         if violations:
             self.calls()
@@ -2467,7 +2536,9 @@ class _Parts:
             if plan is None or len(plan[1]) != len(events):
                 slots: list[int] = []
                 walked = _walk(lowered, slots=slots)[0]
-                plan = _export_plan(lowered, role, slots, walked, events)
+                plan = _export_plan(
+                    lowered, role, slots, walked, events, len(system.controllers) == 1
+                )
             self.plan = plan
         count = len(system.controllers)
         self.members = [[] for _ in range(count)]
@@ -2769,7 +2840,7 @@ def _structured_symbols(
     structured = role.structured
     if structured is None:
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies()
+            found = lowered._module.controller_rolled_dependencies(_tied(lowered))
         named = _named_dependencies(role, [item for _, _, item in found])
         structured = role.structured = [
             (_KINDS.get(kind, kind), trips, symbols)
@@ -2809,16 +2880,29 @@ def _export_plan(
     slots: Sequence[int],
     lines: Sequence[Mapping[str, Any]],
     events: list[dict[str, Any]],
+    split: bool,
 ) -> _ExportPlan:
     """What a role's exports share, built once per role from a call's
-    *events*, its *lines* and their runtime-qudit *slots*."""
+    *events*, its *lines* and their runtime-qudit *slots*; *split*: whether
+    the export's walk splits loops (``_walk``), as the walk of what the
+    events depend on then does."""
     symbols = _symbol_plan(role, slots, lines)
     dependencies = role.dependencies
     if dependencies is None:
+        tied = _tied(lowered) if split else None
         with lowered._lock:
-            found = lowered._module.controller_dependencies()
-        dependencies = role.dependencies = _named_dependencies(role, found)
-    aligned = len(dependencies) == len(events)
+            found = lowered._module.controller_dependencies(tied)
+        named = _named_dependencies(role, [item for _, _, item in found])
+        dependencies = role.dependencies = [
+            (kind, line, symbols_of)
+            for (kind, line, _), symbols_of in zip(found, named, strict=True)
+        ]
+    # Each event takes what the event of the walk in its place depends on:
+    # the same kind of event, on the same line.
+    aligned = len(dependencies) == len(events) and all(
+        kind == event["kind"] and (kind not in _ON_LINE or line == event.get("line"))
+        for (kind, line, _), event in zip(dependencies, events, strict=True)
+    )
     templates: list[tuple[dict[str, Any], tuple[str, ...]] | None] = []
     for index, event in enumerate(events):
         template: dict[str, Any] = {}
@@ -2827,7 +2911,7 @@ def _export_plan(
             if 0 <= line < len(slots) and slots[line] >= 0:
                 template["qudit"] = f"s{slots[line]}"
         if aligned:
-            template.update(dependencies[index])
+            template.update(dependencies[index][2])
         lists = tuple(k for k, v in template.items() if type(v) is list)
         templates.append((template, lists) if template else None)
     plan: _ExportPlan = (symbols, templates)

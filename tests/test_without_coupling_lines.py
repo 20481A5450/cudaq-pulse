@@ -47,6 +47,7 @@ from tests import test_coupling_lines_fuzz as fuzz
 from tests import test_coupling_pulses_view as view
 from tests import test_load_coupling_definitions as cz
 from tests.test_load_schedule import POLICIES
+from tests.test_split_loops import by_line, walks_split
 
 
 class FluxBackend:
@@ -103,13 +104,6 @@ def twin_events(twin) -> list[dict]:
     with twin._lock:
         _, events, *_ = twin._concrete().controller_program(_PARAMETERS, _AMPLITUDES, False)
     return [{k: v for k, v in event.items() if k != "index"} for event in events]
-
-
-def _line_of(event: dict) -> int:
-    """The line of *event*, -1 for one of several lines (a sync): a stable
-    sort by it keeps each line's events in their order."""
-    line = event.get("line")
-    return -1 if line is None else line
 
 
 def _unsynced(event: dict) -> dict:
@@ -169,17 +163,18 @@ def checked(program):
     assert "coupling" not in text and "pulse.followed" not in text
     assert text.count("scf.for") == program.mlir().count("scf.for")
     assert text.count("scf.if") == program.mlir().count("scf.if")
-    # Format /1 lists the walk's events, each line's fine delay the program's:
-    # the export's walk, which lists a loop the twin's lines no longer tie one
-    # group of lines at a time (the program's coupling line tied them).
+    # Format /1 lists the walk's events, each line's fine delay the program's.
+    exported = [
+        {k: v for k, v in e.items() if k != "index"} for e in twin.export_to_controller()["events"]
+    ]
+    if walks_split(twin):
+        # The export's walk lists a loop the twin's lines no longer tie (the
+        # program's coupling line tied them) one group of lines at a time:
+        # each line's events are the program's.
+        assert by_line(exported) == by_line(found)
+    else:
+        assert exported == found
     exported = twin.export_to_controller()
-    with twin._lock:
-        _, walked, *_ = twin._concrete().controller_program(
-            _PARAMETERS, _AMPLITUDES, False, split=[]
-        )
-    by_line = [{k: v for k, v in e.items() if k != "index"} for e in walked]
-    assert [{k: v for k, v in e.items() if k != "index"} for e in exported["events"]] == by_line
-    assert sorted(by_line, key=_line_of) == sorted(found, key=_line_of)
     assert [(line["role"], line["qudit"]) for line in exported["lines"]] == [
         (line.role, line.qudits[0]) for line in kept
     ]

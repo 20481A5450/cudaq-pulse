@@ -129,8 +129,9 @@ class _Role:
         self.used: tuple[int, ...] = ()
         self.every: tuple[int, ...] = ()
         self.program_id = ""
-        # The symbols each exported event's fields depend on, once exported.
-        self.dependencies: list[dict[str, list[str]]] | None = None
+        # Each exported event's kind and line (-1: none), and the symbols its
+        # fields depend on, once exported.
+        self.dependencies: list[tuple[str, int, dict[str, list[str]]]] | None = None
         # The qudits a call uses, by its carriers (at most _PLACEMENTS).
         self.placed: dict[tuple[int, ...], tuple[int, ...]] = {}
         # A call without float values is its carriers and quantum system: its view,

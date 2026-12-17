@@ -160,6 +160,13 @@ class _PlainView:
     def specialize(self, *args: Any, **kwargs: Any) -> _PlainView:
         return _PlainView(self._module.specialize(*args, **kwargs), self._owners)
 
+    def controller_dependencies(self, tied: Any = None) -> Any:
+        # As its walk, which splits no loop.
+        return self._module.controller_dependencies(None)
+
+    def controller_rolled_dependencies(self, tied: Any = None) -> Any:
+        return self._module.controller_rolled_dependencies(None)
+
     def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], bool]:
         # Sends the check to its walk, which reads this view's events.
         return ["a program that holds a coupling line is checked from its walk"], False
@@ -176,6 +183,7 @@ class _PlainView:
         exportable: bool = True,
         ids: Any = None,
         split: list[int] | None = None,
+        tied: Any = None,
     ) -> tuple[Any, ...]:
         # The walk of a program that holds a coupling line splits no loop.
         if split is not None:
