@@ -407,9 +407,10 @@ def test_the_readers_of_the_walks_take_a_split_loop():
     exec(_source(_BODIES["noset"], 6, before=()), scope)
     kernel = pulse.kernel(scope["k"], unroll_threshold=0)
     on_shared = pulse.compile(kernel, quantum_system=shared).lower(shared.qudits[:2])
-    # Its handles share one output: the loop stays whole, as before.
+    # Its handles share one output: the loop stays whole and, its lines
+    # moving by different periods, is written out round by round, as before.
     structured = on_shared.export_to_controller(version=2)
-    assert len(_loops(structured["events"])) == 1
+    assert _loops(structured["events"]) == []
     assert not walks_split(on_shared)
     assert unroll(structured)["events"] == on_shared.export_to_controller()["events"]
 
@@ -462,7 +463,9 @@ def _on_detectors(detectors):
 
 
 def test_lines_that_share_a_detector_stay_in_one_group():
-    for detectors, loops in (({0: 0, 1: 1}, 2), ({0: 0, 1: 0}, 1)):
+    # On one detector the loop stays whole: written out round by round, as
+    # before.
+    for detectors, loops in (({0: 0, 1: 1}, 2), ({0: 0, 1: 0}, 0)):
         lowered = _on_detectors(detectors)
         structured = lowered.export_to_controller(version=2)
         assert len(_loops(structured["events"])) == loops, detectors
