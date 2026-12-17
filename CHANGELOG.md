@@ -3336,6 +3336,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   string gave `InvalidValueError`, and an exported program or `None` passed to
   `controller.export()` failed with an `AttributeError`. The two calls now
   raise `InvalidTypeError` (#950).
+- **Lattice names explain invalid counts and topologies.** `transmon_lattice`
+  requires a positive count in ASCII digits without leading zeroes, explains
+  an empty topology, and rejects rings with fewer than three qudits before
+  constructing couplings, including calls through `systems.transmon_lattice` (#951).
 - **`pulse.simulate` rejects a negative `t_end` before scheduling.** `t_end=-5`
   and `t_end=-5 * pulse.ns` now raise `InvalidValueError: t_end must be a time
   of 0 or more, got -5 ns` instead of a late error that named a `t_start`
