@@ -33,6 +33,13 @@ from pathlib import Path
 import pytest
 from cudaq_pulse._native import _cudaq_pulse_native as native
 
+from tests import _child
+
+# The library reads CUDAQ_PULSE_TEST_WALK_LOOPS once, as it loads: setting it
+# in this process (monkeypatch) changes nothing, and set as this process
+# started, both sides would walk. Only the child of `walked` sets it.
+assert "CUDAQ_PULSE_TEST_WALK_LOOPS" not in os.environ or __name__ == "__main__"
+
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 CASES = Path(__file__).parent / "skip_walk_cases"
 
@@ -49,6 +56,7 @@ _DIFFERED = {
     "u3064": ("rcp", {"max_drives": 3, "max_readouts": 1}),
     "u3510": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "t464": ("alap_rcp", {"max_drives": 3, "max_readouts": 2}),
+    "unused_tail": ("alap", {"readout_latency": 30}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -57,7 +65,9 @@ def case_list(name: str) -> list[tuple[str, dict]]:
     """The policy and limits `name` differed under, then the other policies."""
     policy, limits = _DIFFERED[name]
     rcp = limits or _RCP
-    others = [(other, rcp if "rcp" in other else {}) for other in POLICIES if other != policy]
+    # A readout's latency holds under every policy.
+    latency = {k: v for k, v in limits.items() if k == "readout_latency" and "rcp" not in policy}
+    others = [(other, rcp if "rcp" in other else latency) for other in POLICIES if other != policy]
     return [(policy, limits), *others]
 
 
@@ -123,11 +133,54 @@ def nested(inner: int | None, outer: int | None) -> str:
 """
 
 
+def grouped_in_a_round(trips: int) -> str:
+    """Three rounds, a period apart, of a loop of `trips` iterations that drives one
+    line for 40 cycles and reads another out for 100: the two move apart, each
+    by its own step (groups)."""
+    period = 200 * trips + 1000
+    return f"""{_ALIASES}module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000,
+      lines = [#pulse.line<drive, qudits = [0], controller = 0>,
+               #pulse.line<readout, qudits = [1], controller = 0>]>}} {{
+  func.func @kernel() {{
+    %q0 = pulse.qudit_alloc {{qudit = 0 : i64}} : !pulse.qudit
+    %q1 = pulse.qudit_alloc {{qudit = 1 : i64}} : !pulse.qudit
+    %d, %td = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})
+    %r, %tr = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({_R}, {_T})
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c3 = arith.constant 3 : index
+    %cn = arith.constant {trips} : index
+    %n40 = arith.constant 40 : i64
+    %n100 = arith.constant 100 : i64
+    %a = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %w40 = pulse.square %n40, %a, %z : i64, f64, f64 -> {_W}
+    %w100 = pulse.square %n100, %a, %z : i64, f64, f64 -> {_W}
+    %o:4 = scf.for %i = %c0 to %c3 step %c1
+        iter_args(%d0 = %d, %t0 = %td, %r0 = %r, %s0 = %tr) -> ({_D}, {_T}, {_R}, {_T}) {{
+      %p:4 = scf.for %j = %c0 to %cn step %c1
+          iter_args(%d1 = %d0, %t1 = %t0, %r1 = %r0, %s1 = %s0) -> ({_D}, {_T}, {_R}, {_T}) {{
+        %d2, %t2 = pulse.drive %d1, %w40, %t1 : {_D}, {_W}, {_T} -> {_D}, {_T}
+        %r2, %s2, %m = pulse.readout %r1, %w100, %s1, iq
+            : {_R}, {_W}, {_T} -> {_R}, {_T}, !pulse.measurement
+        scf.yield %d2, %t2, %r2, %s2 : {_D}, {_T}, {_R}, {_T}
+      }}
+      scf.yield %p#0, %p#1, %p#2, %p#3 : {_D}, {_T}, {_R}, {_T}
+    }} {{pulse.period_cycles = {period} : i64}}
+    return
+  }}
+}}
+"""
+
+
 class _Writer:
     """The kernel of one random program, line by line."""
 
-    def __init__(self, rng: random.Random) -> None:
+    def __init__(self, rng: random.Random, top_trips: int | None = None) -> None:
         self.rng = rng
+        # The trips of every loop not in a loop, where not None.
+        self.top_trips = top_trips
         self.lines: list[str] = []
         self.count = 0
         self.indent = "    "
@@ -166,7 +219,8 @@ class _Writer:
         )
         state[key] = (f"{out}#0", f"{out}#1")
 
-    def readout(self, state: State, key: Key, cycles: int) -> None:
+    def readout(self, state: State, key: Key, cycles: int) -> str:
+        """A readout; its measurement."""
         (line, tone), wave = state[key], self.square(cycles, 0.2)
         out, out_tone, bit = self.name(), self.name(), self.name()
         self.op(
@@ -174,6 +228,37 @@ class _Writer:
             f" : {_R}, {_W}, {_T} -> {_R}, {_T}, !pulse.measurement"
         )
         state[key] = (out, out_tone)
+        return bit
+
+    def measured_if(self, state: State, bit: str, key: Key | None) -> None:
+        """A branch on `bit`: where `key` is a drive line, a drive on it in one arm;
+        else a value of each arm that nothing takes."""
+        test = self.name()
+        self.op(f"{test} = pulse.is_set {bit} : !pulse.measurement -> i1")
+        out = self.name()
+        if key is None:
+            self.op(f"{out} = scf.if {test} -> (f64) {{")
+            self.indent += "  "
+            self.op(f"scf.yield {self.constant(0.5, 'f64')} : f64")
+            self.indent = self.indent[:-2]
+            self.op("} else {")
+            self.indent += "  "
+            self.op(f"scf.yield {self.constant(0.25, 'f64')} : f64")
+            self.indent = self.indent[:-2]
+            self.op("}")
+            return
+        before = state[key]
+        self.op(f"{out}:2 = scf.if {test} -> ({_D}, {_T}) {{")
+        self.indent += "  "
+        self.drive(state, key, self.rng.choice([12, 40]))
+        self.op(f"scf.yield {state[key][0]}, {state[key][1]} : {_D}, {_T}")
+        self.indent = self.indent[:-2]
+        self.op("} else {")
+        self.indent += "  "
+        self.op(f"scf.yield {before[0]}, {before[1]} : {_D}, {_T}")
+        self.indent = self.indent[:-2]
+        self.op("}")
+        state[key] = (f"{out}#0", f"{out}#1")
 
     def wait(self, state: State, key: Key, cycles: int) -> None:
         (line, tone), n = state[key], self.constant(cycles, "i64")
@@ -198,6 +283,8 @@ class _Writer:
     ) -> str:
         """An scf.for of `trips` rounds over the lines `keys` and the phase `phase`,
         stating `period` where it is not None; `body` writes a round. The phase after."""
+        if self.top_trips is not None and self.indent == "    ":
+            trips = self.top_trips
         zero, one = self.constant(0, "index"), self.constant(1, "index")
         count = self.constant(trips, "index")
         inner = {key: (self.name(), self.name()) for key in keys}
@@ -223,9 +310,10 @@ class _Writer:
         return f"{out}#{2 * len(keys)}"
 
 
-def program(seed: int) -> tuple[str, list[tuple[str, dict]]]:
+def program(seed: int, top_trips: int | None = None) -> tuple[str, list[tuple[str, dict]]]:
     """A random program of loops that state their period, nested or alone, and the
-    cases it is scheduled under."""
+    cases it is scheduled under; each loop not in a loop of `top_trips` rounds
+    where not None."""
     rng = random.Random(seed)
     controllers = rng.choice([1, 2, 2])
     grids = [rng.choice([1, 2, 3, 4]) for _ in range(controllers)]
@@ -248,7 +336,7 @@ def program(seed: int) -> tuple[str, list[tuple[str, dict]]]:
         "#pulse.control_system<clock_period_fs = 1000000, "
         f"lines = [{', '.join(lines)}], controllers = [{', '.join(ctrls)}]>"
     )
-    w = _Writer(rng)
+    w = _Writer(rng, top_trips)
     state: State = {}
     for q in range(qudits):
         w.op(f"%q{q} = pulse.qudit_alloc {{qudit = {q} : i64}} : !pulse.qudit")
@@ -278,7 +366,10 @@ def program(seed: int) -> tuple[str, list[tuple[str, dict]]]:
                 w.drive(at, keys[0], 40)
             w.drive(at, keys[1], rng.choice([16, 24, 40]))
             for key in keys[2:]:
-                w.readout(at, key, rng.choice([40, 100]))
+                bit = w.readout(at, key, rng.choice([40, 100]))
+                # A branch on it: a drive in one arm, or a value nothing takes.
+                if rng.random() < 0.4:
+                    w.measured_if(at, bit, rng.choice([keys[1], None]))
 
         return body
 
@@ -289,9 +380,19 @@ def program(seed: int) -> tuple[str, list[tuple[str, dict]]]:
             w.loop(at, keys, phase, rng.choice([12, 20, 40, 120]), inner, round_body(keys))
             read = [key for key in readouts if key in at]
             if read and rng.random() < 0.5:
-                w.readout(at, rng.choice(read), 100)
+                bit = w.readout(at, rng.choice(read), 100)
+                if rng.random() < 0.5:
+                    w.measured_if(at, bit, rng.choice([keys[0], None]))
 
         return body
+
+    def middle_body(
+        keys: list[Key], trips: int, period: int | None, body: Callable[[State, str], None]
+    ) -> Callable[[State, str], None]:
+        def middle(at: State, phase: str) -> None:
+            w.loop(at, keys, phase, trips, period, body)
+
+        return middle
 
     phase = w.constant(0.0, "f64")
     if rng.random() < 0.5:
@@ -305,15 +406,18 @@ def program(seed: int) -> tuple[str, list[tuple[str, dict]]]:
         if rng.random() < 0.5:
             hold(state, [key for key in drives if key not in keys])
         if rng.random() < 0.6:
-            # A nest: a loop in an outer loop of a few rounds, a period stated on
-            # either or both.
-            stated = rng.choice(["inner"] * 9 + ["outer"] * 8 + ["both"] * 3)
-            inner = rng.choice([120, 240, 600]) if stated != "outer" else None
+            # A nest: a loop in an outer loop of a few rounds or many, a period
+            # stated on either or both; or three deep, the middle loop stating one.
+            stated = rng.choice(["inner"] * 9 + ["outer"] * 8 + ["both"] * 3 + ["deep"] * 4)
+            inner = rng.choice([120, 240, 600]) if stated in ("inner", "both") else None
             outer = rng.choice([120000, 360000]) if stated != "inner" else None
             around = sorted(set(keys) | {rng.choice(drives + readouts)})
-            phase = w.loop(
-                state, around, phase, rng.choice([2, 3, 4]), outer, outer_body(keys, inner)
-            )
+            outer_trips = rng.choice([2, 3, 4, 40])
+            if stated == "deep":
+                middle = middle_body(around, outer_trips, outer, outer_body(keys, None))
+                phase = w.loop(state, around, phase, rng.choice([2, 3]), None, middle)
+            else:
+                phase = w.loop(state, around, phase, outer_trips, outer, outer_body(keys, inner))
         else:
             trips, period = rng.choice([20, 60, 300]), rng.choice([120, 240, 600])
             phase = w.loop(state, keys, phase, trips, period, round_body(keys))
@@ -333,7 +437,10 @@ def program(seed: int) -> tuple[str, list[tuple[str, dict]]]:
     limits = {"max_drives": rng.choice([2, 3]), "max_readouts": rng.choice([1, 2])}
     if rng.random() < 0.5:
         limits["switch_penalty"] = rng.choice([1, 2, 4])
-    return text, [(policy, limits if "rcp" in policy else {}) for policy in POLICIES]
+    # A readout's latency, which a branch on it waits for, under every policy.
+    latency = {"readout_latency": 30} if rng.random() < 0.3 else {}
+    limits |= latency
+    return text, [(policy, limits if "rcp" in policy else latency) for policy in POLICIES]
 
 
 def outcome(text: str, policy: str, limits: dict) -> list:
@@ -351,8 +458,24 @@ def outcome(text: str, policy: str, limits: dict) -> list:
         return ["refused", next((line.strip() for line in lines if "loc(" in line), str(error))]
 
 
+def verdict(text: str, policy: str, limits: dict) -> str:
+    """Whether `text` scheduled under `policy` is accepted by pulse-verify, or
+    the refusal: at any trip count, with no events listed."""
+    try:
+        module = native.MLIRPipeline().parse_to_module(text)
+        module.schedule(policy, **limits)
+        module.run_passes(["pulse-verify"])
+        return "accepted"
+    except RuntimeError as error:
+        lines = str(error).splitlines()
+        return next((line.strip() for line in lines if "loc(" in line), str(error))
+
+
 def programs(spec: list) -> list[tuple[str, str, dict]]:
-    """The cases of `spec`: ["file", name], ["nested", inner, outer] or ["seed", n]."""
+    """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
+    ["huge", n] (seed n, each loop not in a loop of 10**9 rounds, asap and
+    alap) or
+    ["grouped", n] (grouped_in_a_round(n))."""
     out = []
     for kind, *args in spec:
         if kind == "file":
@@ -361,9 +484,18 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
         elif kind == "nested":
             text = nested(*args)
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "grouped":
+            text = grouped_in_a_round(args[0])
+            out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         else:
-            text, cases = program(args[0])
-            out += [(text, policy, limits) for policy, limits in cases]
+            text, cases = program(args[0], 10**9 if kind == "huge" else None)
+            # Under rcp and alap_rcp a loop around one that states its period
+            # is still walked, round by round: not yet at 10**9 rounds.
+            out += [
+                (text, policy, limits)
+                for policy, limits in cases
+                if kind != "huge" or "rcp" not in policy
+            ]
     return out
 
 
@@ -373,13 +505,15 @@ def outcomes(spec: list) -> list[list]:
 
 def walked(spec: list) -> list[list]:
     """outcomes(spec) in a process whose passes walk every iteration."""
+    path = os.pathsep.join(p for p in sys.path if p)
     run = subprocess.run(
         [sys.executable, __file__, json.dumps(spec)],
-        env=dict(os.environ, CUDAQ_PULSE_TEST_WALK_LOOPS="1"),
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_WALK_LOOPS="1"),
         capture_output=True,
         text=True,
         check=True,
         timeout=1800,
+        cwd=Path(__file__).parent.parent,
     )
     return json.loads(run.stdout)
 
@@ -403,7 +537,8 @@ _TONE_CHANGE_PLACEMENT = {"s686", "s1312"}
         pytest.param(
             name,
             marks=pytest.mark.xfail(
-                reason="a walked copy's tone change is placed before the tone is free"
+                reason="a walked copy's tone change is placed before the tone is free",
+                strict=True,
             ),
         )
         if name in _TONE_CHANGE_PLACEMENT
@@ -421,6 +556,46 @@ def test_stated_loop_in_a_stated_loop_keeps_both_periods():
     events = outcome(nested(100, 300), "asap", {})
     assert [event[3] for event in events if event[0] == "drive"] == [0, 100, 300, 400, 600, 700]
     compare([["nested", inner, outer] for inner, outer in ((100, 300), (100, 200), (40, 80))])
+
+
+def test_groups_in_a_round_schedule_alike_skipped_and_walked():
+    compare([["grouped", trips] for trips in (7, 40, 300)])
+
+
+def bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> tuple[list[str], float]:
+    """The verdicts of programs(spec), skipped, in a child stopped past `cpu_s` seconds or
+    `rss_mb` MB, and the seconds they took there: the passes leave iterations
+    out, or they could not finish."""
+    code = _child.limits(cpu_s, rss_mb)
+    code += "import json, time\nfrom tests.test_skip_walk_agree import programs, verdict\n"
+    code += f"cases = programs({spec!r})\nstart = time.process_time()\n"
+    code += "found = [verdict(*case) for case in cases]\n"
+    code += "print(json.dumps([found, time.process_time() - start]))\n"
+    root = Path(__file__).parent.parent
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p))
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=root,
+        env=env,
+        timeout=4 * cpu_s,
+    )
+    assert run.returncode == 0, f"the child exited {run.returncode}: {run.stderr[-2000:]}"
+    found, seconds = json.loads(run.stdout.splitlines()[-1])
+    return found, seconds
+
+
+def test_groups_in_a_round_of_10_9_iterations_schedule_in_well_under_a_second():
+    found, seconds = bounded([["grouped", 10**9]], cpu_s=20)
+    assert found == ["accepted"] * len(POLICIES), found
+    assert seconds < 1.0, f"{seconds:.2f} s of CPU for the four policies"
+
+
+def test_loops_of_10_9_rounds_schedule_in_bounded_time_and_memory():
+    # The nests below, each loop not in a loop taking 10**9 rounds: a pass
+    # that walked them would not finish.
+    bounded([["huge", seed] for seed in range(320, 360)])
 
 
 def test_stated_period_nests_schedule_alike_skipped_and_walked():
