@@ -914,7 +914,10 @@ def test_the_old_run_time_tone_capability_is_refused_naming_its_two_replacements
     # A system file that holds it is refused with the same message.
     data = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=[])).as_dict()
     data["control_system"]["controllers"][0]["supports"] = ["runtime_frame_update"]
-    with pytest.raises(pulse.PulseError, match=re.escape(message)):
+    # The file's problem is at its key, so its message drops the field name.
+    with pytest.raises(
+        pulse.PulseError, match=re.escape(message.removeprefix("Controller.supports "))
+    ):
         pulse.QuantumSystem.from_dict(data)
 
 
@@ -1638,7 +1641,7 @@ def _broken_reference(tmp_path, edits):
             [
                 ("instruction_cycle", 20, "is not a controller field"),
                 ("min_idle_cycles", 21, "cannot be negative, got -4"),
-                ("supports[10]", 38, "has an unknown capability 'loops'"),
+                ("supports[11]", 39, "has an unknown capability 'loops'"),
             ],
             id="key-count-capability",
         ),
@@ -1646,7 +1649,7 @@ def _broken_reference(tmp_path, edits):
             [_NEGATIVE_IDLE, _UNKNOWN_CAPABILITY],
             [
                 ("min_idle_cycles", 21, "cannot be negative, got -4"),
-                ("supports[10]", 38, "has an unknown capability 'loops'"),
+                ("supports[11]", 39, "has an unknown capability 'loops'"),
             ],
             id="count-capability",
         ),
@@ -1683,9 +1686,9 @@ def test_a_description_file_with_three_mistakes_reads_as_three_located_problems(
         f"  {where}:20: instruction_cycle: is not a controller field; did you mean "
         "'instruction_cycles'?\n"
         f"  {where}:21: min_idle_cycles: cannot be negative, got -4\n"
-        f"  {where}:38: supports[10]: has an unknown capability 'loops' (did you mean "
+        f"  {where}:39: supports[11]: has an unknown capability 'loops' (did you mean "
         "'loop'?); the capabilities are play, readout, wait, sync, call, answer, branch, "
-        "runtime_frame_update, forward_outcome, loop"
+        "runtime_frequency, runtime_phase, forward_outcome, loop"
     )
 
 
