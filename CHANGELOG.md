@@ -2102,6 +2102,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Trajectories on a small coupled register take one dense product per
+  step.** On a register of at most 128 levels whose mode-by-mode products
+  take at least `dim * dim` multiplications per column (two modes with a
+  coupling, such as a storage and a buffer), the trajectory stepper also
+  holds `H_eff` as dense matrices, forms it once per coefficient set of an
+  RK4 step and applies it in one matrix product wherever that, the forming
+  included, takes no more multiplications than the products mode by mode.
+  A detuned two-photon exchange of 8 x 3 levels takes one matrix product
+  per slope in place of nine; the results agree to rounding.
 - **`pulse.simulate_map` evolves its states together.** The L**2 states a
   map is built from run through one run of the CPU stepper, stacked along a
   batch axis, instead of one `simulate` each: the program is lowered and its
