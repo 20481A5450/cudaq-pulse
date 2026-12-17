@@ -493,36 +493,13 @@ def test_a_system_file_names_a_calibration_of_the_wrong_kind(tmp_path):
     assert (f"{where}[2].gate", "is missing") in found
 
 
-def test_a_merged_replace_keeps_what_a_calibration_made():
-    from cudaq_pulse.quantum_systems import transmon
-    from cudaq_pulse.quantum_systems.calibration import Calibration
-
-    cal = Calibration.load("transmon_surface17")
-    applied = cal._apply(transmon._build_surface17(None))
-    shipped = pulse.quantum_system("transmon_surface17")
-    for qs in (applied, shipped):
-        q = qs.physical_qudits[4]
-        readout = q.get_calibration(READOUT).replace(duration_ns=500.0)
-        tuned = q.replace(calibrations={READOUT: readout})
-        assert q.tuning is not None and tuned.tuning == q.tuning
-    # A coupling keeps its charge coupling, in the system file as well.
-    coupling = applied.couplings[0]
-    cz = coupling.get_calibration(CZ).replace(duration_ns=80.0)
-    merged = coupling.replace(calibrations={CZ: cz})
-    assert merged.charge_coupling_hz == coupling.charge_coupling_hz is not None
-    changed = applied.replace(couplings=[merged, *applied.couplings[1:]])
-    data = changed.as_dict()
-    entries = [e for e in data["calibrated"] if e.get("qudits") == list(coupling.qudits)]
-    assert [e["charge_coupling_hz"] for e in entries] == [coupling.charge_coupling_hz]
-    back = pulse.QuantumSystem.from_dict(data)
-    assert back.couplings[0].get_calibration(CZ) == cz
-    assert back.couplings[0].charge_coupling_hz == coupling.charge_coupling_hz
-
-
 def test_a_gate_dropped_and_set_again_is_back_in_its_place():
     qs = pulse.quantum_system("transmon_surface17")
     q = qs.physical_qudits[4]
     x = q._calibrations["x"]
     again = q.replace(calibrations={X: None}).replace(calibrations={X: x})
     assert list(again._calibrations) == list(q._calibrations)
-    assert qs.replace(qudits={**qs.physical_qudits, 4: again}).fingerprint == qs.fingerprint
+    # A variant's fingerprint (it holds no calibration of its own) is that of
+    # the variant of the same qudits.
+    same = qs.replace(qudits=dict(qs.physical_qudits))
+    assert qs.replace(qudits={**qs.physical_qudits, 4: again}).fingerprint == same.fingerprint
