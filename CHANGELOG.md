@@ -2155,16 +2155,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
   its phase likewise; they replace the one capability that covered both. A
   pulse whose tone's frequency is known only at run time needs the first,
-  one whose phase is, the second. A tone that two arms of a branch leave
-  apart has neither known after the branch, so a frequency or a phase that
-  an outcome chooses needs both. The shipped reference controller
-  supports both. A controller or a system file that lists the old
+  one whose phase is, the second. A tone that two arms of a measured branch
+  leave apart is unknown after the branch only in what the arms change:
+  arms that differ only in the tone's phase (a `shift_phase` or `set_phase`
+  in one arm) need only `RUNTIME_PHASE` at a later drive. Arms that differ
+  in its frequency need both: the tone's phase turns at that frequency from
+  the branch on, so its phase is unknown too, and stays unknown when the
+  frequency is set again until the phase is set. The shipped reference
+  controller supports both. A controller or a system file that lists the old
   `"runtime_frame_update"` is refused with a message naming the two new
   values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do
   not change: a controller that supports both lists them as the one word
   `"runtime_frame_update"`, in the place of the first, and one that supports
   only one of them is refused for export with an `UnsupportedError`, as the
-  frozen formats cannot say so.
+  frozen formats cannot say so. Their keys do not change, but one value
+  does: after a branch whose arms differ only in a tone's phase, a later
+  drive's `frequency_hz` is the frequency it plays at, where it was `null`.
+  For the same reason, `max_frequency_offset_hz` no longer refuses such a
+  drive as playing a tone whose frequency is not known before it runs.
 
 - **`QuantumSystemMismatchError` between two quantum systems of one name says
   what differs.** A kernel compiled for `transmon_surface17` with a control
