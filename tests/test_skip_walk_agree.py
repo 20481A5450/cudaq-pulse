@@ -524,14 +524,19 @@ def verdict(text: str, policy: str, limits: dict) -> str:
 
 def programs(spec: list) -> list[tuple[str, str, dict]]:
     """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
+    ["file-huge", name] (the file with its loops of 1000 rounds at 10**9),
     ["huge", n] (seed n, each loop not in a loop of 10**9 rounds, asap and
     alap), ["huge-few", n] (those cases at their own rounds), ["long", n]
     (held_long(n)) or
     ["grouped", n] (grouped_in_a_round(n))."""
     out = []
     for kind, *args in spec:
-        if kind == "file":
+        if kind in ("file", "file-huge"):
             text = (CASES / f"{args[0]}.mlir").read_text()
+            if kind == "file-huge":
+                text = text.replace(
+                    "arith.constant 1000 : index", "arith.constant 1000000000 : index"
+                )
             out += [(text, policy, limits) for policy, limits in case_list(args[0])]
         elif kind == "nested":
             text = nested(*args)
@@ -658,6 +663,27 @@ def test_loops_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     found, _ = bounded([["huge", seed] for seed in seeds])
     few = [verdict(*case) for seed in seeds for case in programs([["huge-few", seed]])]
     assert [v == "accepted" for v in found] == [v == "accepted" for v in few], (found, few)
+
+
+# The programs of a measured branch whose tails the skipped loop has to place: each loop of
+# 1000 rounds in them. Not tail_carried_measurement: a loop that reads a measurement it
+# carries is not grouped (loopGroups), and is walked, on main as here.
+_TAILS = (
+    "unused_tail",
+    "tail_untimed_use",
+    "tail_inner_branch_measurement",
+    "tail_in_inner_loop",
+    "inner_branch_drives",
+    "inner_branch_nested",
+)
+
+
+def test_branch_tails_of_10_9_rounds_schedule_in_bounded_time_and_memory():
+    # Each tail is placed where walking ends it (the agreement cases above), at 10**9
+    # rounds as at 1000, so the loop is never walked to place it.
+    assert all("arith.constant 1000 : index" in (CASES / f"{n}.mlir").read_text() for n in _TAILS)
+    found, _ = bounded([["file-huge", name] for name in _TAILS])
+    assert found == ["accepted"] * len(found), found
 
 
 def test_a_loop_past_2_61_cycles_is_refused():
