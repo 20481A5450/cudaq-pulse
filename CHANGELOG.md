@@ -3710,6 +3710,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidValueError` for text that is not a JSON array of objects, or an
   estimate with a field missing or one an `Estimate` does not have, naming
   its position (`estimate 0 has no "value"`).
+- **Editor setup preserves multiline mypy plugin lists in INI files.**
+  Adding the Pulse plugin could join its name to the next plugin's and
+  prevent mypy from loading either one (#1069).
 - **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
   always wrote "qudits", so a system file with one qudit read "with 1 qudits".
   It now uses the same singular as the process line. The module docstring also
