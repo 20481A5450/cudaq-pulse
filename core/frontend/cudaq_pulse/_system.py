@@ -2204,11 +2204,16 @@ class ControlSystem:
         # The indices of the controllers that block on calls.
         _blocking: tuple[int, ...] = field(init=False)
         _shares: ClassVar[Any]
+        _fixed_tones: ClassVar[bool]
     else:
         # False, or with a line that reaches several qudits what writes its
         # programs' exports: the _shared_lines module, or with a broadcast
         # line _broadcast_lines; set only then. Not a field.
         _shares = False
+        # Whether its one controller lacks runtime_frame_update, so a check
+        # reads the version=2 export's tones (_unknown_in_export); set only
+        # then. Not a field.
+        _fixed_tones = False
 
     def __repr__(self) -> str:
         return _non_default_repr(self)
@@ -2381,6 +2386,9 @@ class ControlSystem:
         )
         links: dict[int | str, Link] = {name: link for name, link in self.links.items()}
         one = controllers[0] if single else None
+        if one is not None and one.supports is not None:
+            if "runtime_frame_update" not in one.supports:
+                object.__setattr__(self, "_fixed_tones", True)
         # Programs are checked against the system as one controller (or,
         # without controllers, against its lanes only) when that controller
         # plays every line, supports everything, computes nothing, and no
@@ -3393,7 +3401,7 @@ class ControlSystem:
                     need(index, "call" if kind == "submit" else "answer", event)
                 verb = "sends the measurements of" if kind == "submit" else "answers"
                 self._reach(lowered, event, callers, verb, found)
-        if unresolved is None and len(self.controllers) == 1:
+        if self._fixed_tones and unresolved is None:
             self._unknown_in_export(lowered, events, lacked, found)
         return found
 
@@ -3412,9 +3420,6 @@ class ControlSystem:
         export refuses it, from the walk the export makes and keeps."""
         from .controller import _structured_unknown_tone, _unknown_tone_text
 
-        supports = self.controllers[0].supports
-        if supports is None or "runtime_frame_update" in supports:
-            return
         if any("'runtime_frame_update'" in text for text in lacked):
             return
         if not any(event["kind"] in _PLAYED for event in events):

@@ -6865,9 +6865,7 @@ public:
         pulse::createPulseLowerSelectsPass(runtime));
     programs_.clear();
     calls_ = {};
-    for (auto &byTrack : rolled_)
-      for (RolledWalk &kept : byTrack)
-        kept = RolledWalk();
+    rolled_.reset();
     runPipeline(pm, *module_, "lowering selects failed");
     return keepsSelects();
   }
@@ -8582,6 +8580,15 @@ public:
     std::optional<Unknown> unknown;
   };
 
+  /// What rolledWalk() chose, by `track` and `segments` (rolled_, made on
+  /// first use: a module that is never walked rolled, as most specialized
+  /// ones, carries one pointer).
+  RolledWalk &keptWalk(bool track, bool segments) {
+    if (!rolled_)
+      rolled_ = std::make_unique<RolledWalk[]>(4);
+    return rolled_[2 * track + segments];
+  }
+
   /// A walk of the module as controller_program() walks it: `kind`, with
   /// `segments`, and with `track` as controller_rolled_dependencies() asks.
   std::unique_ptr<ControllerWalk> madeWalk(ControllerWalk::Walk kind,
@@ -8638,7 +8645,7 @@ public:
              size_t firstLimit = SIZE_MAX) {
     // Both walks and what is kept, as one.
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = rolled_[track][segments];
+    RolledWalk &kept = keptWalk(track, segments);
     uint64_t version = version_.load();
     bool fresh = !again && kept.version == version && kept.runTime == runTime_;
     std::unique_ptr<ControllerWalk> walked =
@@ -8727,7 +8734,7 @@ public:
     {
       nb::gil_scoped_release release;
       std::lock_guard<std::recursive_mutex> guard(*lock_);
-      RolledWalk &kept = rolled_[false][segments];
+      RolledWalk &kept = keptWalk(false, segments);
       if (kept.version != version_.load() || kept.runTime != runTime_) {
         std::vector<ControllerLine> lines;
         try {
@@ -8753,7 +8760,7 @@ public:
   bool rolled_again(bool segments) {
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = rolled_[false][segments];
+    RolledWalk &kept = keptWalk(false, segments);
     if (kept.version != version_.load() || kept.runTime != runTime_) {
       std::vector<ControllerLine> lines;
       rolledWalk(segments, false, lines, nullptr, nullptr);
@@ -8768,9 +8775,7 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     if (limit >= 0) {
       recordLimit_ = static_cast<size_t>(limit);
-      for (auto &byTrack : rolled_)
-        for (RolledWalk &kept : byTrack)
-          kept = RolledWalk();
+      rolled_.reset();
     }
     return static_cast<int64_t>(recordLimit_);
   }
@@ -12730,7 +12735,7 @@ private:
   llvm::SmallVector<mlir::Operation *> windowOps_;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> windowRoots_;
   // What rolledWalk() chose (RolledWalk), by track and segments.
-  RolledWalk rolled_[2][2];
+  std::unique_ptr<RolledWalk[]> rolled_;
   // The rolled walks rolledWalk() made (rolled_walks()).
   uint64_t rolledWalks_ = 0;
   // The most records a rolled walk again makes (rolled_record_limit()).
