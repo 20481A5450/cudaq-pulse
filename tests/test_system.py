@@ -2300,8 +2300,8 @@ def first_limit():
 
 
 def _changed_in_a_measured_if(a, b, f: float):
-    # A tone changed in an arm of a measured if (computed at run time), and
-    # never driven: every drive's tone is known.
+    # A tone's phase shifted in an arm of a measured if (computed at run
+    # time), then set: every drive's tone is known.
     da = get_drive_line(a)
     ra = get_readout_line(a)
     v = da.tones[(0, 2)]
@@ -2309,6 +2309,8 @@ def _changed_in_a_measured_if(a, b, f: float):
     m = readout(ra, square(10, 0.05))
     if m:
         shift_phase(v, 0.5)
+    set_phase(v, 0.25)
+    drive(da, square(10, 0.05), tone=v)
     for _ in range(300):
         drive(da, square(10, 0.05))
         wait(da, 3)
