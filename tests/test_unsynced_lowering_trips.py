@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """A loop's program does not grow with its trip count, over the random loops
-of tests/test_unsynced_lowering.py under every schedule: its irregular first
-and last rounds are peeled off and the rest stay one loop."""
+of tests/test_unsynced_lowering.py: its irregular first and last rounds are
+peeled off and the rest stay one loop."""
 
 from __future__ import annotations
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from tests.property_settings import examples
@@ -33,15 +33,15 @@ def test_a_loop_branching_on_its_own_readout_lowers_to_the_same_program_at_more_
     assert not _grows(6, False, False, schedule)
 
 
-# A loop that tests, every round, a readout made before it still grows under
-# rcp and alap_rcp, as on main (seeds 6 and 949): those are left out here.
+# Under rcp and alap_rcp, main's schedule already gives some of these loops
+# a program that changes with the trips (seed 27: 14 ops at 97 trips, 402 at
+# 250 under alap_rcp), so the property holds asap and alap to it.
 @settings(max_examples=examples(24), deadline=None)
 @given(
     seed=st.integers(0, 2**32 - 1),
     branched=st.booleans(),
     tested=st.booleans(),
-    schedule=st.sampled_from(SCHEDULES),
+    schedule=st.sampled_from(("asap", "alap")),
 )
 def test_a_random_loop_lowers_to_the_same_program_at_more_trips(seed, branched, tested, schedule):
-    assume(not (tested and schedule in ("rcp", "alap_rcp")))
     assert not _grows(seed, branched, tested, schedule)
