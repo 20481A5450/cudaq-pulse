@@ -9,8 +9,11 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING, Any
 
-from .._errors import CompilationError, InvalidTypeError, InvalidValueError, NotFoundError
+from .._errors import CompilationError, InvalidTypeError, InvalidValueError, NotFoundError, _hide
 from .ir_builder import IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._emitter import PulseIREmitter, _Held
@@ -119,7 +122,7 @@ def calibrated_waveform(emitter: PulseIREmitter, pulse: Any) -> IRValue | None:
             (factor,) = emit("square", [duration * ns, complex(math.cos(phase), math.sin(phase))])
             (waveform,) = emit("wf_mul", [waveform, factor])
         return waveform
-    duration, amplitude, sigma, _, _ = pulse._values
+    duration, amplitude, sigma, _ = pulse._values
     if duration is None:
         raise CompilationError(
             f"{pulse!r} has no duration_ns, so it does not play", code="calibration"

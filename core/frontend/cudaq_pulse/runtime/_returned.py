@@ -23,10 +23,13 @@ from typing import Any
 
 import numpy as np
 
-from .._errors import CompilationError, ExecutionError, UnsupportedError
+from .._errors import CompilationError, ExecutionError, UnsupportedError, _hide
 from ..kernel._kernel import _Measured, _Sequence
 from ..kernel._returned import _Keyed, chosen
 from .simulate import SimulationResult
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__: list[str] = []
 
@@ -271,5 +274,23 @@ setattr(SimulationResult, "returned", property(returned))  # noqa: B010
 setattr(SimulationResult, "errors", property(errors))  # noqa: B010
 setattr(SimulationResult, "counts", property(counts))  # noqa: B010
 setattr(SimulationResult, "code_state", code_state)  # noqa: B010
+
+
+def _iq(self: SimulationResult) -> Any:
+    from ._iq import iq
+
+    return iq(self)
+
+
+def _iq_trace(self: SimulationResult, measurement: Any) -> Any:
+    from ._iq import iq_trace
+
+    return iq_trace(self, measurement)
+
+
+_iq.__doc__ = "The IQ point of each shot's measurements (``runtime._iq.iq``)."
+_iq_trace.__doc__ = "The trace of one measurement's window (``runtime._iq.iq_trace``)."
+setattr(SimulationResult, "iq", property(_iq))  # noqa: B010
+setattr(SimulationResult, "iq_trace", _iq_trace)  # noqa: B010
 if "__getattr__" in vars(SimulationResult):
     delattr(SimulationResult, "__getattr__")

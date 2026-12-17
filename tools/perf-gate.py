@@ -11,8 +11,9 @@ Runs the cases of ``benchmarks/perf_gate/cases.py`` and compares them with
 - instructions executed per repetition (Callgrind's ``Ir``), measured under
   Valgrind on Linux x86-64; more than ``REGRESSION`` above the baseline
   fails (a case of ``cases.py`` may declare its own ``tolerance``, which
-  the baseline records), and more than ``IMPROVEMENT`` below it fails too,
-  until the baseline is updated, so that the gain is kept. Callgrind's
+  the baseline records); more than ``IMPROVEMENT`` below it is a gain,
+  reported and passing: the baseline taken from main's CI after the merge
+  keeps it (``tools/perf-gate-main-baseline.py``). Callgrind's
   cache simulation, with a fixed cache geometry, also gives an estimate of
   cycles (``L1 hits + 5 x LL hits + 35 x memory accesses``); it is
   reported, not gated.
@@ -27,7 +28,7 @@ Runs the cases of ``benchmarks/perf_gate/cases.py`` and compares them with
   type version tags and so its method cache's collisions; the case still
   fails, to be judged before re-baselining, unless its own change moved
   it by layout (below). Otherwise it is a
-  ``regression`` or a ``gain`` (to keep by updating the baseline), with
+  ``regression`` or a ``gain`` (which passes), with
   each counter's change if the work changed, or a note that the change is
   in native code if it did not. A baseline without the work (format 1)
   labels only regressions and gains.
@@ -210,6 +211,12 @@ STATES = 11
 # instructions per repetition, where a few hundred make a percent).
 SPREAD_WARNING = 0.03
 IMPROVEMENT = 0.01
+# The most a case may be above its anchor (--anchor: the lower of the
+# committed baseline, taken by a perf_baseline run, and the baseline this run
+# compares with): the baseline refreshes from main's own runs, each of which
+# may be up to its tolerance above the last, and the anchor bounds what they
+# add up to; a gain lowers it, so a gain is not room to creep back.
+ANCHOR_DRIFT = 0.01
 
 # The paths a change may touch and keep its base's measured code: the
 # package's Python sources, and files the perf-gate job never reads. Any
@@ -1018,7 +1025,9 @@ def compare(
 # A case not in the baseline yet ("new") is reported and passes: a baseline
 # comes only from a CI run (--help, taking a baseline), and the first one
 # taken from main's CI after the case is added gates it.
-FAILING = {"slower", "improved", "sizes", "removed", "no baseline"}
+# A gain ("improved") is reported and passes (gain_notes): only a slowdown
+# fails on instructions.
+FAILING = {"slower", "sizes", "removed", "no baseline"}
 
 
 def failure_kind(r: Row) -> str | None:
@@ -1088,7 +1097,7 @@ def failure_reason(r: Row) -> str:
     kind = failure_kind(r)
     reason = {
         "slower": f"{_pct(r.delta)} instructions (limit +{100 * r.tolerance:g}%)",
-        "improved": f"{_pct(r.delta)} instructions (limit -{100 * IMPROVEMENT:g}%)",
+        "improved": f"{_pct(r.delta)} instructions (beyond -{100 * IMPROVEMENT:g}%)",
         "sizes": f"program sizes changed: {r.sizes}",
         "removed": "in the baseline but no longer a case",
         "no baseline": "no instruction count in the baseline",
@@ -1109,7 +1118,7 @@ def failure_reason(r: Row) -> str:
             + keyed
         )
     if kind == "gain":
-        reason += ": update the baseline to keep the gain"
+        reason += ": passes, kept by the next baseline from main's CI"
     if kind == "layout only":
         reason += f"; {LAYOUT_ONLY}"
     elif r.work_changes == []:
@@ -1127,6 +1136,26 @@ def failure_reason(r: Row) -> str:
     elif r.scope:
         reason += f"; judged against the stored baseline: no base built in this job ({r.scope})"
     return f"{r.name}: {kind}, {reason}{keyed}"
+
+
+def gain_notes(rows: list[Row]) -> list[str]:
+    """One line for each row more than ``IMPROVEMENT`` below the baseline
+    (and not judged against its base): reported, and passing."""
+    notes = []
+    for r in rows:
+        if r.verdict != "improved":
+            continue
+        line = f"{r.name}: gain, {_pct(r.delta)} instructions (beyond -{100 * IMPROVEMENT:g}%)"
+        if r.work_changes:
+            line += f"; Python work changed per repetition: {', '.join(r.work_changes)}"
+        elif r.work_changes == []:
+            line += "; same Python work" + (
+                f" (within {100 * LAYOUT_SHIFT:g}%: may be layout only)"
+                if abs(r.delta or 0) <= LAYOUT_SHIFT
+                else ": the change is below Python, in native code"
+            )
+        notes.append(line + ": passes")
+    return notes
 
 
 def layout_notes(rows: list[Row]) -> list[str]:
@@ -1948,6 +1977,152 @@ def measure_native_base(
         _git("worktree", "remove", "--force", str(source))
 
 
+# The record of a base measured beside the gate (--base-only), in its
+# directory beside the dumps of its runs.
+BASE_RECORD = "base.json"
+
+
+def host_key(environment: dict[str, Any]) -> dict[str, Any]:
+    """What a base measured on another runner must share with this one to
+    stand for a base measured here: the environment the baseline pins
+    (_environment), the kernel, and the CPU's vendor, model and flags (what
+    Valgrind's emulated CPU, and so glibc's choice of its string functions,
+    follows)."""
+    cpu: dict[str, str] = {}
+    try:
+        for line in Path("/proc/cpuinfo").read_text().splitlines():
+            key, _, value = line.partition(":")
+            key = key.strip()
+            if key in ("vendor_id", "model name", "flags") and key not in cpu:
+                cpu[key] = value.strip()
+    except OSError:
+        pass
+    return {**environment, "kernel": platform.release(), "cpu": cpu}
+
+
+def measure_base_only(
+    commit: str,
+    python: str,
+    pythonpath: str,
+    processes: int,
+    environment: dict[str, Any],
+    out: Path,
+) -> str:
+    """Measures the base *commit* as this tree's gate would if a row failed
+    (base_scope: on the tree's build, or built beside it), on a runner of
+    its own while the gate measures the tree, and writes the record
+    (BASE_RECORD) and the dumps (DIR/dumps/base or native-base) into
+    *out*; or writes why it measured nothing. Returns that reason, "" when
+    the base was measured."""
+    sha = (_git("rev-parse", "--verify", f"{commit}^{{commit}}") or "").strip()
+    record: dict[str, Any] = {
+        "commit": sha,
+        "host": host_key(environment),
+        "processes": processes,
+        # Whether its Callgrind runs had address randomization off, as the
+        # gate's own must for a base to stand in for one measured there.
+        "no_aslr": bool(_no_aslr()),
+        "kind": None,
+        "scope": "",
+        "why": "",
+        "counts": {},
+    }
+    out.mkdir(parents=True, exist_ok=True)
+    dumps = out / "dumps"
+    scope = base_scope(commit)
+    record["scope"] = scope
+    why = ""
+    tree = Path(pythonpath)
+    if not scope:
+        record["kind"] = "base"
+        # The tree's build, which the base's Python sources run on.
+        if not (tree / "cudaq_pulse").is_dir():
+            build_tree(ROOT, tree.parent, python)
+        env = _run_env(pythonpath, str(run_dir() / "home"))
+        base, why = measure_base(
+            commit, python, env, pythonpath, processes, run_dir(), dumps / "base"
+        )
+        if base is not None:
+            record["counts"] = {n: [c, w] for n, (c, w) in base.items()}
+    elif scope.startswith("the change touches measured code"):
+        record["kind"] = "native-base"
+        why = native_base_scope(commit)
+        if not why:
+            # The tree's package makes way for the base's (measure_native_base):
+            # this job does not build the tree.
+            tree.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix="perf-gate-") as tmp:
+                native, why = measure_native_base(
+                    commit, python, pythonpath, processes, Path(tmp), dumps / "native-base"
+                )
+            if native is not None:
+                record["counts"] = {n: [c, w] for n, (c, w, _) in native.items()}
+    else:
+        why = scope
+    record["why"] = why
+    (out / BASE_RECORD).write_text(json.dumps(record, indent=2) + "\n")
+    return why
+
+
+def measured_beside(
+    directory: Path | None,
+    fetch: str | None,
+    kind: str,
+    commit: str,
+    scope: str,
+    environment: dict[str, Any],
+    processes: int,
+    dumps: Path,
+    *,
+    no_aslr: bool,
+) -> tuple[dict[str, tuple[float, dict[str, float] | None]] | None, str]:
+    """The base the perf-gate-base job measured (--base-only) while this job
+    measured the tree, its runs' dumps copied to *dumps* / *kind*: each
+    case's count and Python work; or None and why it does not stand for a
+    base measured here, which is then measured here. It stands for one
+    only when it is the same base commit, judged the same way (*kind*,
+    *scope*), from as many starting states, with address randomization off
+    as in this job's runs (*no_aslr*) or on as in them, on a host with the
+    same environment, kernel and CPU (host_key)."""
+    if directory is None:
+        return None, "no base measured beside this job"
+    if fetch:
+        got = subprocess.run(fetch, shell=True, check=False)
+        if got.returncode:
+            return None, f"the base measured beside this job was not fetched ({got.returncode})"
+    path = directory / BASE_RECORD
+    if not path.is_file():
+        return None, "no base was measured beside this job"
+    try:
+        record = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        return None, f"the base measured beside this job cannot be read: {e}"
+    sha = (_git("rev-parse", "--verify", f"{commit}^{{commit}}") or "").strip()
+    host = host_key(environment)
+    theirs = record.get("host") or {}
+    differ = sorted(k for k in set(host) | set(theirs) if host.get(k) != theirs.get(k))
+    runs = directory / "dumps" / kind
+    problem = (
+        "it measured another commit"
+        if not sha or record.get("commit") != sha
+        else f"it measured nothing: {record.get('why')}"
+        if record.get("why")
+        else "it judged the change another way"
+        if record.get("kind") != kind or record.get("scope") != scope
+        else f"its host differs ({', '.join(differ)})"
+        if differ
+        else "its address randomization differs from this job's"
+        if record.get("no_aslr") is not no_aslr
+        else "it ran from other starting states"
+        if record.get("processes") != processes or len(run_dirs(runs)) != processes
+        else ""
+    )
+    if problem:
+        return None, f"the base measured beside this job is not used: {problem}"
+    shutil.copytree(runs, dumps / kind)
+    return {n: (float(c), w) for n, (c, w) in record["counts"].items()}, ""
+
+
 def failure_counts(rows: list[Row]) -> str:
     """The failures on instructions by kind, as "1 regression, 2 gains"."""
     counted = collections.Counter(failure_kind(r) for r in rows if r.verdict in FAILING)
@@ -1955,6 +2130,40 @@ def failure_counts(rows: list[Row]) -> str:
     return ", ".join(
         f"{counted[k]} {k if counted[k] == 1 else plural[k]}" for k in plural if counted[k]
     )
+
+
+def anchor_errors(
+    anchor: dict[str, Any],
+    instructions: dict[str, Measured] | None,
+    name: str,
+    baseline: dict[str, Any] | None = None,
+) -> tuple[list[str], list[str]]:
+    """Each case's change from its anchor (one line each, for the log): the
+    lower of the *anchor*'s count and the *baseline*'s, and a failure for
+    each more than ``ANCHOR_DRIFT`` above it. A case the anchor does not
+    count is not compared."""
+    drift: list[str] = []
+    errors: list[str] = []
+    for case, m in sorted((instructions or {}).items()):
+        fixed = anchor.get("cases", {}).get(case, {}).get("instructions")
+        if not fixed:
+            continue
+        lower = ((baseline or {}).get("cases", {}).get(case) or {}).get("instructions")
+        if lower and lower < fixed:
+            fixed, name_of = lower, "the baseline, below the anchor"
+        else:
+            name_of = f"the anchor {name}"
+        measured = count(m.instructions)
+        change = measured / fixed - 1
+        drift.append(f"{case} {_pct(change)}")
+        if measured - fixed > ANCHOR_DRIFT * fixed:
+            errors.append(
+                f"{case}: {_pct(change)} instructions above {name_of} "
+                f"(limit +{100 * ANCHOR_DRIFT:g}%): main's runs have added up to more than "
+                "the anchor allows; find the cause, or take a new anchor with a "
+                "perf_baseline run (--help, the anchor)"
+            )
+    return drift, errors
 
 
 def baseline_error(baseline: dict[str, Any], frozen: bool = False) -> str | None:
@@ -2255,6 +2464,29 @@ def _update_command() -> str:
 
 
 _REGENERATE = """\
+the baseline in CI:
+  Every run but the one that takes a baseline compares with main's own
+  measurement: the perf-gate-baseline artifact of the newest push to
+  main whose perf gate passed, read through the API as data
+  (tools/perf-gate-main-baseline.py, which says which run it took). The
+  committed benchmarks/baselines/perf_gate.json is taken instead when
+  there is none, when it is newer, when its environment differs (a new
+  pin), or when the change changes it (a baseline taken on purpose,
+  below). Nothing commits to main: the committed file is the fallback
+  and changes only by a pull request.
+
+the anchor:
+  Every CI run but the one that takes a baseline also compares each case
+  with its anchor (--anchor): the lower of the committed
+  benchmarks/baselines/perf_gate.json and the baseline the run compares
+  with, and fails a case more than 1% above it. Each of main's runs may
+  be up to its tolerance above the last; the anchor bounds what they add
+  up to, and as it follows a gain down, a gain is not room to creep back.
+  A pull request is held to it too, so that its merge cannot turn main
+  red. The log and the summary give every case's change from it. Only a
+  new baseline taken as below (a perf_baseline run, its artifact
+  committed in a pull request) moves the committed anchor up.
+
 taking a baseline:
   The instruction counts are only taken in CI's environment (the perf-gate
   job of .github/workflows/ci.yml); every run of the job uploads its
@@ -2289,12 +2521,14 @@ taking a baseline:
   --cpus does not change the count).
 
 regressions, gains and "layout only":
-  Every failure on instructions fails the gate, and says its kind; the
-  log's "Perf gate failed" line and the summary count them by kind.
+  A row above its limit fails the gate, and says its kind; the log's
+  "Perf gate failed" line and the summary count them by kind. A gain
+  passes.
   - regression: above the limit. Find the cause, or, if it is intended,
     take a new baseline.
-  - gain: more than 1% below. Take a new baseline to keep it, so that a
-    later regression cannot hide in it.
+  - gain: more than 1% below. Reported (a notice, and the summary's
+    "Gains"), and passes: in CI the baseline is the newest measurement of
+    main's own CI (below), so the gain is kept once it is merged.
   - layout only: the same Python work as the baseline's (its "Python
     work" column says "same"), or as its base's where the row was
     compared with its base, and a change of at most 2% either way. The
@@ -2344,6 +2578,16 @@ base comparison:
   kept: a later change can give it back. The base is measured only when
   a row fails on instructions, in about half a minute; its dumps are in
   the base directory of the dumps.
+
+  In CI the base is measured beside the gate: the perf-gate-base job
+  measures it (--base-only DIR), on a runner of its own, while the gate
+  measures the tree, as the gate would measure it here; the gate takes it
+  (--base-measured DIR, --fetch-base COMMAND) only when a row needs its
+  base, and only when it is the same commit, judged the same way, from
+  as many starting states, with address randomization as off (or on) as
+  in its own runs, on a host with the same environment, kernel and CPU
+  model and flags (measured_beside); otherwise it measures the base
+  here. Either way the base's dumps are where they would be.
 
 native base comparison:
   A change to native code moves the build's layout too, and its base's
@@ -2435,6 +2679,12 @@ def main() -> int:
         help="the commit this tree's change was applied to: a failure it could judge is "
         "compared with it (--help, base comparison)",
     )
+    parser.add_argument(
+        "--anchor",
+        type=Path,
+        help="also fail a case more than ANCHOR_DRIFT (1%%) above the lower of this "
+        "baseline's count and --baseline's: CI, with the committed baseline (--help, the anchor)",
+    )
     parser.add_argument("--update", action="store_true", help="rewrite the baseline")
     parser.add_argument("--out", type=Path, help="write this run in the baseline's format")
     parser.add_argument("--summary", type=Path, help="append a Markdown report to this file")
@@ -2466,9 +2716,44 @@ def main() -> int:
         help="only build the package into DIR as the perf-gate job does (GATE_CMAKE_ARGS), "
         "as it builds a base it compares by calls",
     )
+    parser.add_argument(
+        "--base-only",
+        type=Path,
+        metavar="DIR",
+        help="only measure the base (--base-commit) as a failing row would have it measured, "
+        "into DIR, for the gate's --base-measured: CI's perf-gate-base job",
+    )
+    parser.add_argument(
+        "--base-measured",
+        type=Path,
+        metavar="DIR",
+        help="a base measured by --base-only: used, when a row needs its base, in place of "
+        "measuring it here if it stands for one measured here (measured_beside)",
+    )
+    parser.add_argument(
+        "--fetch-base",
+        metavar="COMMAND",
+        help="a shell command that fills --base-measured's DIR, run only when a row needs its base",
+    )
     args = parser.parse_args()
     if args.build:
         build_tree(ROOT, (ROOT / args.build).resolve(), args.python)
+        return 0
+    if args.base_only:
+        if not args.base_commit:
+            parser.error("--base-only measures the --base-commit")
+        if run_dir().exists():
+            shutil.rmtree(run_dir())
+        (run_dir() / "home").mkdir(parents=True)
+        why = measure_base_only(
+            args.base_commit,
+            args.python,
+            str((ROOT / args.pythonpath).resolve()),
+            args.processes,
+            _environment(args.python),
+            args.base_only.resolve(),
+        )
+        print(f"base not measured: {why}" if why else "base measured")
         return 0
     if args.dumps and args.dumps.exists() and any(args.dumps.iterdir()):
         parser.error(f"--dumps {args.dumps} is not empty")
@@ -2556,22 +2841,36 @@ def main() -> int:
                     "off (setarch -R)" if no_aslr else "on: setarch -R is not permitted here"
                 )
                 python_work, work_note = measure_python_work(args.python, env)
-                # The base is measured only when a row fails on instructions:
-                # a layout-only row is judged against it.
+                # The base is measured only when a row is slower: a
+                # layout-only row is judged against it. A gain passes.
                 if (
                     args.base_commit
                     and not problems
                     and python_work is not None
                     and any(
-                        r.verdict == "slower"
-                        and r.work_changes is not None
-                        or r.verdict == "improved"
-                        and r.work_changes == []
+                        r.verdict == "slower" and r.work_changes is not None
                         for r in compare(baseline, sizes, instructions, python_work)
                     )
                 ):
                     scope = base_scope(args.base_commit)
                     if not scope:
+                        base, beside = measured_beside(
+                            args.base_measured,
+                            args.fetch_base,
+                            "base",
+                            args.base_commit,
+                            scope,
+                            environment,
+                            args.processes,
+                            dumps,
+                            no_aslr=no_aslr,
+                        )
+                        if beside:
+                            print(beside)
+                    if not scope and base is not None:
+                        base_calls = calls_by_run(dumps / "base")
+                        tree_calls = calls_by_run(dumps)
+                    elif not scope:
                         base, scope = measure_base(
                             args.base_commit,
                             args.python,
@@ -2591,14 +2890,33 @@ def main() -> int:
                         if not why and not has_symbols(Path(pythonpath)):
                             why = "this tree's extension has no symbols (build it with --build)"
                         if not why:
-                            native, why = measure_native_base(
+                            counts, beside = measured_beside(
+                                args.base_measured,
+                                args.fetch_base,
+                                "native-base",
                                 args.base_commit,
-                                args.python,
-                                pythonpath,
+                                scope,
+                                environment,
                                 args.processes,
-                                workdir,
-                                dumps / "native-base",
+                                dumps,
+                                no_aslr=no_aslr,
                             )
+                            if counts is not None:
+                                calls = calls_by_run(dumps / "native-base")
+                                native = {
+                                    n: (c, w, [run.get(n, {}) for run in calls])
+                                    for n, (c, w) in counts.items()
+                                }
+                            else:
+                                print(beside)
+                                native, why = measure_native_base(
+                                    args.base_commit,
+                                    args.python,
+                                    pythonpath,
+                                    args.processes,
+                                    workdir,
+                                    dumps / "native-base",
+                                )
                             tree_calls = calls_by_run(dumps)
                         if why:
                             scope += f"; and not against its base built here: {why}"
@@ -2647,6 +2965,7 @@ def main() -> int:
             r.shift = shift_detail(*median_pair(pairs))
     notes = layout_notes(rows)
     keyed = keyed_notes(rows)
+    gains = gain_notes(rows)
     # Counts that failed the checks are reported but never become a baseline.
     # The listed functions' entries and cost per repetition, from this run's
     # dumps, for the baseline that this run may become.
@@ -2710,6 +3029,10 @@ def main() -> int:
             print(f"::notice title=Perf gate::{line}: {why}")
         for line in keyed:
             print(f"::notice title=Perf gate::{line}: {AS_KEYED}")
+        for line in gains:
+            print(f"::notice title=Perf gate::{line}")
+    if gains:
+        print("\nGains (pass):\n" + "".join(f"  {line}\n" for line in gains))
     if notes:
         why = AS_NATIVE_BASE if native is not None else AS_BASE
         print("\nLayout:\n" + "".join(f"  {line}\n" for line in notes) + f"  ({why})")
@@ -2785,6 +3108,17 @@ def main() -> int:
             baseline, instructions is not None, no_aslr, note, args.baseline.name
         )
     lines += strict
+    anchor_drift: list[str] = []
+    if args.anchor and not problems:
+        anchor_drift, drifted = anchor_errors(
+            json.loads(args.anchor.read_text()), instructions, args.anchor.name, baseline
+        )
+        lines += drifted
+        if anchor_drift:
+            print(
+                f"\nAgainst the anchor (the lower of {args.anchor} and the baseline): "
+                + ", ".join(anchor_drift)
+            )
     if os.environ.get("GITHUB_ACTIONS"):
         dumps_hint = "the perf-gate-callgrind-dumps artifact has each run's dumps and Valgrind log"
     elif args.dumps:
@@ -2832,6 +3166,13 @@ def main() -> int:
                     + f" To inspect: {dumps_hint}.\n\n"
                 )
             f.write(render(rows, markdown=True) + "\n\n")
+            if gains:
+                f.write(
+                    "> [!TIP]\n"
+                    f"> **Gains ({len(gains)}), which pass.** "
+                    + " ".join(f"{line}." for line in gains)
+                    + " The baseline taken from main's CI after the merge keeps them.\n\n"
+                )
             if notes:
                 f.write(
                     "> [!NOTE]\n"
@@ -2856,8 +3197,8 @@ def main() -> int:
             f.write(
                 f"Fails above +{100 * REGRESSION:.1f}% "
                 + (f"(own tolerances: {own}) " if own else "")
-                + f"or below -{100 * IMPROVEMENT:.1f}% "
-                "instructions per repetition, or on any change in program size; a row with "
+                + "instructions per repetition, or on any change in program size; more than "
+                f"{100 * IMPROVEMENT:.1f}% below is a gain, which passes; a row with "
                 "its base's Python work, and no call outside the layout classes that differs "
                 "from its base's, is judged against its base built in this job: it passes as "
                 f"layout up to +{100 * REGRESSION:.1f}% above it, and any lower count passes "
@@ -2874,6 +3215,11 @@ def main() -> int:
             )
             if note:
                 f.write(f"{note}\n\n")
+            if anchor_drift:
+                f.write(
+                    f"Against the anchor, the lower of `{args.anchor}` and the baseline "
+                    f"(limit +{100 * ANCHOR_DRIFT:g}%): " + ", ".join(anchor_drift) + ".\n\n"
+                )
             if new_note:
                 f.write(f"{new_note[0].upper()}{new_note[1:]}.\n\n")
             if work_note:
@@ -2918,8 +3264,10 @@ def main() -> int:
     if bootstrapped:
         print("\nPerf gate passed in bootstrap mode: instruction counts were not gated.")
     else:
-        passed = [f"{len(notes)} layout"] * bool(notes) + [f"{len(keyed)} address-keyed"] * bool(
-            keyed
+        passed = (
+            [f"{len(gains)} gain{'s' * (len(gains) > 1)}"] * bool(gains)
+            + [f"{len(notes)} layout"] * bool(notes)
+            + [f"{len(keyed)} address-keyed"] * bool(keyed)
         )
         print("\nPerf gate passed" + (f" ({', '.join(passed)})." if passed else "."))
     return 0

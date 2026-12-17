@@ -532,6 +532,8 @@ def _rounds(trips, together=True, beside=False):
     return rounds
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["2-True-False"])
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("beside", [False, True])
 @pytest.mark.parametrize("tones", [1, 2, 3])
@@ -621,6 +623,8 @@ def _rounds_and_one(trips, before, length, together):
     return rounds
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(keep=["across-two-1-False"])
 @pytest.mark.parametrize("together", [True, False])
 @pytest.mark.parametrize("tones", [1, 2])
 @pytest.mark.parametrize(
@@ -1456,6 +1460,7 @@ def _assert_slots_serve_every_path(program, tones):
                 assert any(arms2.get(branch, arm) != arm for branch, arm in arms.items())
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     "kernel", [arms_and_a_third, nested_arms, elif_chain, arms_in_a_rolled_loop]
 )

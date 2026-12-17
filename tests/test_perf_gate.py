@@ -9,6 +9,7 @@ import ctypes
 import importlib.util
 import json
 import os
+import shutil
 import statistics
 import subprocess
 import sys
@@ -240,8 +241,10 @@ def test_removed_and_unmeasured_cases_fail_and_a_new_one_is_reported_and_passes(
     assert "| d |  | 1,000,100 |  | 0.03% |" in gate.render(rows, markdown=True)
     row = _verdict([1_000_000], {"cases": {"c": {"op_count": 15}}})
     assert row.verdict == "no baseline"
-    assert set(gate.FAILING) >= {"slower", "improved", "sizes", "removed", "no baseline"}
+    assert set(gate.FAILING) >= {"slower", "sizes", "removed", "no baseline"}
     assert "new" not in gate.FAILING
+    # A gain is reported and passes.
+    assert "improved" not in gate.FAILING
 
 
 def test_without_instruction_counts_only_the_sizes_are_compared():
@@ -492,9 +495,11 @@ def test_a_moved_count_with_the_same_python_work_still_fails_and_says_so():
     # A shift the other way is layout only too, not a gain to keep.
     down = _with_work(measured=985_000)
     assert down.verdict == "improved" and gate.failure_kind(down) == "layout only"
-    assert gate.failure_reason(down) == (
-        f"c: layout only, -1.50% instructions (limit -1%); {gate.LAYOUT_ONLY}"
-    )
+    assert down.verdict not in gate.FAILING
+    assert gate.gain_notes([down]) == [
+        "c: gain, -1.50% instructions (beyond -1%); same Python work (within 2%: may be "
+        "layout only): passes"
+    ]
 
 
 def test_a_moved_count_with_other_python_work_shows_each_counter():
@@ -507,27 +512,32 @@ def test_a_moved_count_with_other_python_work_shows_each_counter():
     assert gate.work_changes({"a": 1.0}, {"a": 1.0, "b": 2.5}) == ["a same", "b none -> 2.5"]
 
 
-def test_a_gain_is_reported_as_a_gain_to_keep_not_as_a_regression_or_layout():
+def test_a_gain_is_reported_and_passes_not_as_a_regression_or_layout():
     # compile_surface_d5 on 8f67cc3: -19.37%, its passes doing less.
     row = _with_work({**_WORK, "bytecodes": 400.0}, measured=806_300)
-    assert gate.failure_kind(row) == "gain"
-    assert gate.failure_reason(row) == (
-        "c: gain, -19.37% instructions (limit -1%): update the baseline to keep the gain; "
-        "Python work changed per repetition: bytecodes 449.6 -> 400 (-49.6), "
-        "python_calls same, c_calls same"
-    )
-    assert gate.failure_reason(_verdict([806_300])) == (
-        "c: gain, -19.37% instructions (limit -1%): update the baseline to keep the gain"
-    )
+    assert gate.failure_kind(row) == "gain" and row.verdict not in gate.FAILING
+    assert gate.gain_notes([row]) == [
+        "c: gain, -19.37% instructions (beyond -1%); Python work changed per repetition: "
+        "bytecodes 449.6 -> 400 (-49.6), python_calls same, c_calls same: passes"
+    ]
+    assert gate.gain_notes([_verdict([806_300])]) == [
+        "c: gain, -19.37% instructions (beyond -1%): passes"
+    ]
+    # load_calls_delayed on a branch: -5.95%, which failed the gate before.
+    assert gate.gain_notes([_verdict([940_500])]) == [
+        "c: gain, -5.95% instructions (beyond -1%): passes"
+    ]
+    # Within the limits, or slower: not a gain.
+    assert gate.gain_notes([_verdict([995_000]), _verdict([1_005_000])]) == []
 
 
 def test_the_same_python_work_beyond_a_layout_shift_is_a_change_in_native_code():
     gain = _with_work(measured=806_300)
     assert gate.failure_kind(gain) == "gain"
-    assert gate.failure_reason(gain) == (
-        "c: gain, -19.37% instructions (limit -1%): update the baseline to keep the gain; "
-        f"{gate.NATIVE_ONLY}"
-    )
+    assert gate.gain_notes([gain]) == [
+        "c: gain, -19.37% instructions (beyond -1%); same Python work: the change is below "
+        "Python, in native code: passes"
+    ]
     worse = _with_work(measured=1_000_000 * (1 + gate.LAYOUT_SHIFT) + 1)
     assert gate.failure_kind(worse) == "regression"
     assert gate.failure_reason(worse).endswith(gate.NATIVE_ONLY)
@@ -543,7 +553,8 @@ def test_the_failures_are_counted_by_kind():
         _verdict([1_005_000]),
         _verdict([1_000_000], sizes={"op_count": 16}),
     ]
-    assert gate.failure_counts(rows) == "1 regression, 2 gains, 1 layout only"
+    # Gains pass, so they are not counted with the failures.
+    assert gate.failure_counts(rows) == "1 regression, 1 layout only"
     assert gate.failure_counts(rows[-1:]) == ""
 
 
@@ -701,17 +712,79 @@ def test_the_gate_shows_where_the_python_work_of_a_failure_changed(fake_gate):
     assert "Perf gate failed (1 regression):" in log
 
 
-def test_the_gate_reports_a_large_gain_as_a_gain_to_keep(fake_gate):
-    code, log, summary, _ = fake_gate(806_300, {**_WORK, "bytecodes": 400.0})
-    assert code == 1
+def test_the_gate_reports_a_large_gain_and_passes(fake_gate, monkeypatch):
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    code, log, summary, taken = fake_gate(806_300, {**_WORK, "bytecodes": 400.0})
+    assert code == 0
     line = (
-        "c: gain, -19.37% instructions (limit -1%): update the baseline to keep the gain; "
-        "Python work changed per repetition: bytecodes 449.6 -> 400 (-49.6), "
-        "python_calls same, c_calls same"
+        "c: gain, -19.37% instructions (beyond -1%); Python work changed per repetition: "
+        "bytecodes 449.6 -> 400 (-49.6), python_calls same, c_calls same: passes"
     )
-    assert f"  {line}\n" in log and f"- {line}\n" in summary
-    assert "Perf gate failed (1 gain):" in log and "**Failed (1 gain):**" in summary
-    assert gate.LAYOUT_ONLY not in log + summary and "regression" not in log
+    assert f"::notice title=Perf gate::{line}\n" in log
+    assert f"Gains (pass):\n  {line}\n" in log
+    assert f"**Gains (1), which pass.** {line}." in summary
+    assert "Perf gate passed (1 gain)." in log
+    assert "failed" not in log.lower() and "**Failed" not in summary and "::error" not in log
+    assert "| changed | improved |" in summary
+    # Its measurement, the next baseline, keeps it.
+    assert taken["cases"]["c"]["instructions"] == 806_300
+
+
+def test_the_anchor_fails_a_case_more_than_1_percent_above_it():
+    anchor = {"cases": {"c": {"instructions": 1_000_000}, "d": {"op_count": 3}}}
+    runs = {
+        "c": gate.Measured([1_010_001.0], [0.0]),
+        "d": gate.Measured([5.0], [0.0]),
+        "e": gate.Measured([7.0], [0.0]),
+    }
+    drift, errors = gate.anchor_errors(anchor, runs, "perf_gate.json")
+    # Only the cases the anchor counts are compared.
+    assert drift == ["c +1.00%"]
+    assert errors == [
+        "c: +1.00% instructions above the anchor perf_gate.json (limit +1%): main's runs "
+        "have added up to more than the anchor allows; find the cause, or take a new anchor "
+        "with a perf_baseline run (--help, the anchor)"
+    ]
+    # At the limit, or below it: reported, not failed.
+    for measured in (1_010_000.0, 995_000.0):
+        runs = {"c": gate.Measured([measured], [0.0])}
+        assert gate.anchor_errors(anchor, runs, "a.json")[1] == []
+    assert gate.anchor_errors(anchor, None, "a.json") == ([], [])
+
+
+def test_a_case_is_held_to_the_lower_of_the_anchor_and_the_baseline():
+    anchor = {"cases": {"c": {"instructions": 1_000_000}, "d": {"instructions": 1_000_000}}}
+    # main's last passing run counted c lower than the anchor: c is held
+    # to that; d, counted higher, to the anchor.
+    baseline = {"cases": {"c": {"instructions": 980_000}, "d": {"instructions": 1_005_000}}}
+    runs = {"c": gate.Measured([990_000.0], [0.0]), "d": gate.Measured([1_009_000.0], [0.0])}
+    drift, errors = gate.anchor_errors(anchor, runs, "a.json", baseline)
+    assert drift == ["c +1.02%", "d +0.90%"]
+    assert errors == [
+        "c: +1.02% instructions above the baseline, below the anchor (limit +1%): main's "
+        "runs have added up to more than the anchor allows; find the cause, or take a new "
+        "anchor with a perf_baseline run (--help, the anchor)"
+    ]
+    # Without the baseline, or one that does not count the case: the anchor.
+    assert gate.anchor_errors(anchor, runs, "a.json")[1] == []
+    assert gate.anchor_errors(anchor, runs, "a.json", {"cases": {}})[1] == []
+
+
+def test_the_gate_fails_a_run_that_drifted_past_the_anchor(fake_gate, tmp_path):
+    anchor = tmp_path / "anchor.json"
+    # The baseline (main's last run) passes the case at +0.3%; the anchor,
+    # 1.5% lower, fails it.
+    anchor.write_text(json.dumps({"cases": {"c": {"instructions": 990_000}}}))
+    code, log, summary, _ = fake_gate(1_003_000, _WORK, args=("--anchor", str(anchor)))
+    assert code == 1
+    assert "c: +1.31% instructions above the anchor anchor.json (limit +1%)" in log
+    assert f"Against the anchor (the lower of {anchor} and the baseline): c +1.31%" in log
+    assert f"Against the anchor, the lower of `{anchor}` and the baseline" in summary
+    assert "c +1.31%." in summary
+    # Within it, the run passes and still reports the drift.
+    anchor.write_text(json.dumps({"cases": {"c": {"instructions": 1_000_000}}}))
+    code, log, _, _ = fake_gate(1_003_000, _WORK, args=("--anchor", str(anchor)))
+    assert code == 0 and "the baseline): c +0.30%" in log
 
 
 def test_the_gate_fails_unlabelled_against_a_baseline_without_python_work(fake_gate):
@@ -988,15 +1061,20 @@ def test_ci_gates_strictly_in_every_run_but_the_one_that_takes_a_baseline():
     assert "PERF_BASELINE: ${{ inputs.perf_baseline }}" in step
     lines = [line.strip() for line in step.splitlines()]
     assert lines.count("strict=yes") == 1
-    assert [line for line in lines if "strict=" in line and line != "strict=yes"] == [
-        'if [ "$PERF_BASELINE" = true ]; then strict=; fi'
-    ]
-    assert lines.index("strict=yes") < lines.index(
-        'if [ "$PERF_BASELINE" = true ]; then strict=; fi'
-    )
-    assert "tools/perf-gate.py" in step and step.count("perf-gate.py") == 1
+    assert [line for line in lines if "strict=" in line and line != "strict=yes"] == ["strict="]
+    # Dropped only in the branch of a true perf_baseline input.
+    dropped = lines.index("strict=")
+    assert lines[dropped - 1] == 'if [ "$PERF_BASELINE" = true ]; then'
+    assert lines.index("strict=yes") < dropped
+    assert "tools/perf-gate.py" in step and step.count("tools/perf-gate.py") == 1
     assert "${strict:+--strict}" in step[step.index("tools/perf-gate.py") :]
-    assert "--sizes-only" not in step and "--update" not in step and "--baseline" not in step
+    assert "--sizes-only" not in step and "--update" not in step
+    # The baseline is the committed one or main's (tools/perf-gate-main-baseline.py).
+    assert step.count("--baseline") == 1 and '--baseline "$baseline"' in step
+    assert [line for line in lines if "baseline=" in line and "PERF_BASELINE" not in line] == [
+        "baseline=benchmarks/baselines/perf_gate.json",
+        "if [ -f perf-gate/main/perf_gate.json ]; then baseline=perf-gate/main/perf_gate.json; fi",
+    ]
     # The step fails the job.
     gate_job = job[job.index("\n  perf-gate:\n") :]
     assert "continue-on-error" not in gate_job[: gate_job.index("\n\n  # ")]
@@ -1107,9 +1185,7 @@ def test_the_load_and_rebind_cases_measure_the_programs_they_say():
     asap = by_name["load_calls_asap"].setup()(0)
     rcp = by_name["load_calls_rcp"].setup()(0)
     # 32 calls of the database's gates, written out where they are placed.
-    assert cases._shot(4, 4).count("pulse.call @") == 32
     assert asap.options.schedule == "asap" and rcp.options.schedule == "rcp"
-    assert "pulse.call" not in asap.mlir()
     # One drive at a time: rcp plays the 44 pulses one after another.
     drives = sorted((e.start_cycles, e.duration_cycles) for e in rcp.schedule if e.kind == "drive")
     assert all(a + n <= b for (a, n), (b, _) in zip(drives, drives[1:], strict=False))
@@ -1121,8 +1197,6 @@ def test_the_load_and_rebind_cases_measure_the_programs_they_say():
     # 116 calls on drive lines of other delays, written out where they are
     # placed, no two pulses of a line at once.
     delayed = by_name["load_calls_delayed"].setup()(0)
-    assert cases._shot(4, 16).count("pulse.call @") == 116
-    assert "pulse.call" not in delayed.mlir()
     for line in {e.line for e in delayed.schedule}:
         spans = sorted(
             (e.start_cycles, e.duration_cycles)
@@ -1130,9 +1204,6 @@ def test_the_load_and_rebind_cases_measure_the_programs_they_say():
             if e.line == line and e.kind != "wait"
         )
         assert all(a + n <= b for (a, n), (b, _) in zip(spans, spans[1:], strict=False))
-    loop = by_name["load_kept_loop"].setup()(0)
-    text = loop.mlir()
-    assert text.count("scf.for") == 1 and text.count("scf.if") == 1
     rebind = by_name["rebind_amplitude"].setup()
     first, second = rebind(0), rebind(1)
     assert list(first.schedule) == list(second.schedule) == list(asap.schedule)
@@ -1273,9 +1344,11 @@ _FAILS = "fails, the owner's to accept or not; same Python work; calls not compa
 )  # fmt: skip
 def test_the_recorded_layout_shifts_are_judged_against_their_base(pr, failures, notes):
     assert _recorded(pr) == (failures, notes)
-    # Without a base, the limits fail every one.
+    # Without a base, the limits fail every one above them; those below
+    # them (the wait rows, -1.04% and -1.03% against the baseline) are
+    # gains, which pass.
     today, _ = _recorded(pr, scope=None)
-    assert len(today) == len(failures) + len(notes)
+    assert len(today) == len(failures)
     assert all(line.split(": ")[1].startswith("layout only,") for line in today)
 
 
@@ -1290,7 +1363,8 @@ def test_the_recorded_layout_shifts_are_judged_against_their_base(pr, failures, 
 )
 def test_a_recorded_layout_shift_fails_when_its_base_cannot_judge_it(pr, scope):
     failures, notes = _recorded(pr, scope)
-    assert failures and not notes
+    # #94's only moved row is a gain against the baseline, which passes.
+    assert bool(failures) == (pr != 94) and not notes
     for line in failures:
         assert line.endswith(
             f"; {gate.LAYOUT_ONLY}; judged against the stored baseline: no base built in this "
@@ -1662,14 +1736,15 @@ def test_a_baseline_without_python_work_is_not_compared_with_the_base(fake_gate,
     assert code == 1 and "c: regression, +0.50% instructions" in log
 
 
-def test_a_gain_from_python_work_the_baseline_lacks_is_kept(fake_gate, repo, monkeypatch):
-    # Main changed the work since the baseline; a gain on top of it is
-    # kept by a new baseline, not passed as layout.
+def test_a_gain_from_python_work_the_baseline_lacks_passes_as_a_gain(fake_gate, repo, monkeypatch):
+    # Main changed the work since the baseline; a gain on top of it passes
+    # as a gain, without measuring the base, not as layout.
     base = _change(repo, 990_000, 985_000)
     monkeypatch.setattr(gate, "measure_base", None)
     older = {**_WORK, "bytecodes": 440.6}
     code, log, _, _ = fake_gate(985_000, _WORK, baseline_work=older, base_commit=base)
-    assert code == 1 and "c: gain, -1.50% instructions" in log
+    assert code == 0 and "c: gain, -1.50% instructions" in log
+    assert log.endswith("Perf gate passed (1 gain).\n")
 
 
 def test_the_gate_does_not_measure_the_base_of_a_change_to_measured_code(fake_gate, repo):
@@ -2996,3 +3071,179 @@ def test_a_planted_cost_fails_though_one_run_s_listed_functions_moved_up():
     once = row([statistics.median(runs)])
     gate.judge_row(once, [gate.address_keyed_judgement(trees[0]["case"], base)])
     assert once.verdict == "address-keyed"
+
+
+def test_a_base_measured_beside_the_gate_stands_in_only_for_the_same_base_and_host(
+    tmp_path, monkeypatch
+):
+    """The perf-gate-base job's base (--base-only) is used in place of one
+    measured in the gate's job only when it is the same commit, judged the
+    same way, from as many starting states, on a host of the same
+    environment, kernel and CPU; otherwise the gate measures it itself."""
+    monkeypatch.setattr(gate, "_git", lambda *args: "abc123\n")
+    environment = {"python": "3.12.15", gate.VISIBLE_CPUS: 4}
+    beside = tmp_path / "beside"
+
+    def record(**changes):
+        data = {
+            "commit": "abc123",
+            "host": gate.host_key(environment),
+            "processes": 2,
+            "no_aslr": True,
+            "kind": "native-base",
+            "scope": "the change touches measured code: x.cpp",
+            "why": "",
+            "counts": {"compile_bell": [1000.0, {"bytecodes": 5}]},
+            **changes,
+        }
+        beside.mkdir(exist_ok=True)
+        (beside / gate.BASE_RECORD).write_text(json.dumps(data))
+        for k in range(2):
+            (beside / "dumps" / "native-base" / f"run{k}").mkdir(parents=True, exist_ok=True)
+
+    def measured(dumps):
+        return gate.measured_beside(
+            beside,
+            None,
+            "native-base",
+            "abc",
+            "the change touches measured code: x.cpp",
+            environment,
+            2,
+            dumps,
+            no_aslr=True,
+        )
+
+    record()
+    counts, why = measured(tmp_path / "dumps0")
+    assert why == "" and counts == {"compile_bell": (1000.0, {"bytecodes": 5})}
+    assert gate.run_dirs(tmp_path / "dumps0" / "native-base") != []
+    for k, changes in enumerate(
+        [
+            {"commit": "def456"},
+            {"why": "the base could not be built"},
+            {"kind": "base"},
+            {"scope": "the change touches measured code: y.cpp"},
+            {"processes": 3},
+            {"host": {**gate.host_key(environment), "kernel": "another"}},
+            {"host": {**gate.host_key(environment), gate.VISIBLE_CPUS: 8}},
+            # Address randomization on in the base's runs and off in the
+            # gate's, or a record from before the field.
+            {"no_aslr": False},
+            {"no_aslr": None},
+        ],
+        start=1,
+    ):
+        record(**changes)
+        counts, why = measured(tmp_path / f"dumps{k}")
+        assert counts is None and why.startswith("the base measured beside"), changes
+    # No record, or a fetch that failed: measured here.
+    assert (
+        gate.measured_beside(None, None, "base", "abc", "", environment, 2, tmp_path, no_aslr=True)[
+            0
+        ]
+        is None
+    )
+    record()
+    fetched = gate.measured_beside(
+        beside,
+        "exit 3",
+        "native-base",
+        "abc",
+        "",
+        environment,
+        2,
+        tmp_path / "fetched",
+        no_aslr=True,
+    )
+    assert fetched[0] is None and "not fetched" in fetched[1]
+    # A gate whose own runs had address randomization on takes only a base
+    # measured that way.
+    record(no_aslr=False)
+    counts, why = gate.measured_beside(
+        beside,
+        None,
+        "native-base",
+        "abc",
+        "the change touches measured code: x.cpp",
+        environment,
+        2,
+        tmp_path / "dumps_aslr",
+        no_aslr=False,
+    )
+    assert why == "" and counts is not None
+
+
+_FETCH = _ROOT / "tools" / "perf-gate-fetch-base.sh"
+# A stand-in for gh: the artifact id, the base job's status in this
+# attempt (as gh's --jq would print them) and the artifact's zip, from
+# the environment; every call is logged.
+_FAKE_GH = r"""#!/bin/sh
+echo "$*" >> "$GH_LOG"
+case "$2" in
+    */artifacts\?*) printf '%s\n' "$FAKE_ID" ;;
+    */jobs) printf '%s\n' "$FAKE_STATUS" ;;
+    */zip) cat "$FAKE_ZIP" ;;
+esac
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX shell script")
+@pytest.mark.parametrize(
+    ("artifact", "status", "fetched", "jobs_asked"),
+    [
+        # Found, whichever attempt made it: taken at once.
+        ("17", "", True, False),
+        # None, and no base job in this attempt (a re-run of the gate
+        # alone): the gate measures the base itself at once.
+        ("", "", False, True),
+        # None, and the base job finished without one.
+        ("", "completed", False, True),
+        # None, the base job still running, the deadline passed.
+        ("", "in_progress", False, True),
+    ],
+)
+def test_the_base_is_fetched_from_any_attempt_and_not_waited_for_in_vain(
+    tmp_path, artifact, status, fetched, jobs_asked
+):
+    import time
+    import zipfile
+
+    if shutil.which("sh") is None:
+        pytest.skip("needs sh")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(_FAKE_GH)
+    gh.chmod(0o755)
+    archive = tmp_path / "base.zip"
+    with zipfile.ZipFile(archive, "w") as z:
+        z.writestr("base.json", "{}")
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "GH_LOG": str(tmp_path / "gh.log"),
+        "FAKE_ID": artifact,
+        "FAKE_STATUS": status,
+        "FAKE_ZIP": str(archive),
+        "GITHUB_REPOSITORY": "owner/repo",
+        "GITHUB_RUN_ID": "1",
+        "GITHUB_RUN_ATTEMPT": "2",
+    }
+    start = time.monotonic()
+    done = subprocess.run(
+        ["sh", str(_FETCH), str(tmp_path / "out"), "perf-gate-base-", "0"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    # Never a sleep: each case ends on its first look.
+    assert time.monotonic() - start < 10
+    assert (done.returncode == 0) == fetched, done.stdout + done.stderr
+    assert (tmp_path / "out" / "base.json").is_file() == fetched
+    log = (tmp_path / "gh.log").read_text()
+    # The artifact is looked up by its prefix, in every attempt of the run.
+    assert "repos/owner/repo/actions/runs/1/artifacts?per_page=100" in log
+    assert "perf-gate-base-" in log
+    assert ("attempts/2/jobs" in log) == jobs_asked

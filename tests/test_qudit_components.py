@@ -18,12 +18,13 @@ from cudaq_pulse.quantum_systems import (
     MicrowaveDrive,
     PhysicalQudit,
     Readout,
+    ReadoutPulse,
     SimulationModel,
     TransmonModel,
-    transmon_surface17,
 )
 from cudaq_pulse.runtime._call_tree import ReadoutModel
 from cudaq_pulse.runtime._calls import IQModel
+from cudaq_pulse.systems import transmon_surface17
 
 
 class _Unmodelled(Readout):
@@ -58,7 +59,7 @@ def test_a_component_is_a_read_only_value():
     assert a == b and hash(a) == hash(b)
     assert a != DispersiveReadout(frequency_hz=7e9) and a != MicrowaveDrive()
     assert repr(a) == "DispersiveReadout(frequency_hz=7000000000.0, linewidth_hz=1000000.0)"
-    assert (a.frequency_hz, a.efficiency, a.confusion, a.depletion_ns) == (7e9, 0.5, None, None)
+    assert (a.frequency_hz, a.efficiency, a.confusion, a.depletion_ns) == (7e9, None, None, None)
     with pytest.raises(AttributeError, match="is read-only"):
         a.linewidth_hz = 2e6  # type: ignore[misc]
     with pytest.raises(AttributeError):
@@ -87,6 +88,11 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
         "efficiency",
         "confusion",
         "depletion_ns",
+        "phase_rad",
+        "delay_ns",
+        "loss_db",
+        "amplifiers",
+        "photons_at_unit_amplitude",
     )
     for tuned in ("x_amplitude", "x_duration_ns", "x_sigma_ns"):
         with pytest.raises(TypeError):
@@ -94,6 +100,11 @@ def test_the_components_hold_physics_and_not_tuned_pulses():
     for tuned in ("amplitude", "duration_ns", "sigma_ns", "integration_ns", "photon_number"):
         with pytest.raises(TypeError):
             DispersiveReadout(**{tuned: 1.0})
+    # The photons a readout holds are the device's, not the calibration's.
+    with pytest.raises(pulse.InvalidTypeError, match=r"photons_at_unit_amplitude=n / a\*\*2"):
+        ReadoutPulse(photon_number=4.0)  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="unexpected keyword argument 'photons'"):
+        ReadoutPulse(photons=4.0)  # type: ignore[arg-type]
 
 
 def test_the_anharmonicity_is_a_keyword_a_qudit_may_leave_out():
@@ -237,9 +248,9 @@ def test_a_readout_no_model_knows_is_refused():
     with pytest.raises(pulse.UnsupportedError, match="no readout model for _Unmodelled"):
         IQModel(target._description, (0,), decay=False)
     with pytest.raises(pulse.UnsupportedError, match="no readout model for _Unmodelled"):
-        ReadoutModel(target._description, (0,), (2,), decay=False)
+        ReadoutModel(target._description, (0,), (2,))
     # Without a readout, ideal reports, and no IQ points.
-    assert ReadoutModel(_target()._description, (0,), (2,), decay=True).reports(0, 1) == [(1, 1.0)]
+    assert ReadoutModel(_target()._description, (0,), (2,)).reports(0, 1) == [(1, 1.0)]
     with pytest.raises(
         pulse.UnsupportedError, match="qudit 0 has no readout: IQ points are synthesized"
     ):

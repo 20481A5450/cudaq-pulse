@@ -3,7 +3,8 @@
 """The neutral-atom target: atoms held in optical tweezers.
 
 Loaded on first use (``from cudaq_pulse.quantum_systems.neutral_atom import
-...``), so a program that uses no atoms pays nothing for it.
+...``, ``pulse.systems.atom_array(N)`` or the name ``"atom_array:N"``), so a
+program that uses no atoms pays nothing for it.
 """
 
 from __future__ import annotations
@@ -12,15 +13,17 @@ import math
 import numbers
 from typing import TYPE_CHECKING, Any, ClassVar
 
-from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError
+from .._errors import InvalidTypeError, InvalidValueError, Problem, UnsupportedError, _hide
 from .base import Readout, ResidualZZ, _Field, _finite
 from .models import OscillatorModel, SimulationModel
 
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
-    from .._device import QuantumSystem
     from .base import _Description
 
-__all__ = ["FluorescenceReadout", "NeutralAtomModel", "atom_array"]
+__all__ = ["FluorescenceReadout", "NeutralAtomModel"]
 
 
 class NeutralAtomModel(SimulationModel):
@@ -117,8 +120,10 @@ class NeutralAtomModel(SimulationModel):
         return f"{type(self).__name__}(c6_hz_um6={self._c6_hz_um6!r})"
 
     # Simulated as two-level oscillators are, with the pair terms added by
-    # _with_terms, which simulate() calls before it chooses a path.
+    # _with_terms, which simulate() calls before it chooses a path: by the
+    # dense stepper, which keeps what result.iq draws from.
     _simulate = OscillatorModel._simulate
+    _keeps_iq = OscillatorModel._keeps_iq
 
     def _with_terms(
         self,
@@ -259,8 +264,9 @@ class FluorescenceReadout(Readout):
     overlap of the bright and dark counts. Imaging leaves the atom in its
     level: an atom lost or pumped out of its state while it is imaged is not
     modelled yet. ``readout="model"`` reports levels 0 and 1 through them,
-    as for a ``DispersiveReadout``, and a higher level as itself;
-    ``"model_with_decay"`` adds relaxation during the readout window.
+    as for a ``DispersiveReadout``, and a higher level as itself, and so
+    does ``"model_with_decay"``: the simulation takes the level at the
+    readout's end, relaxation during it included.
 
     There is no resonator: a call that takes the readout's IQ points is
     refused, and so is a ``readout_crosstalk`` entry that shifts another
@@ -321,39 +327,8 @@ _ARRAY_ATTRIBUTION = (
 )
 
 
-def atom_array(atom_count: int, *, topology: str = "linear") -> QuantumSystem:
-    """A neutral-atom quantum system of *atom_count* atoms 5 um apart, in a
-    row or on a square grid, named ``"atom_array:N"`` (``"atom_array:N:grid"``
-    for the grid), as the registry names it.
-
-    Each atom is a ``PhysicalQudit`` of two levels, ground 0 and Rydberg 1,
-    with no frequency of its own: a line's tone is an offset from its
-    ground-Rydberg transition. The system has ``NeutralAtomModel`` with the
-    C6 of 87Rb's 70S level, a ``Drive`` of a 2 MHz Rabi rate at amplitude 1,
-    a ``FluorescenceReadout`` with errors of 2 % (1 read as 0) and 1 % (0 read
-    as 1), a Rydberg lifetime of 150 us and a ground-Rydberg T2* of 4 us, on
-    a 1 GHz clock. The values are illustrative, of the order the public
-    literature reports, not those of a device (``attribution`` says so).
-    It has no control system: each atom gets a drive line and a readout
-    line of its own unless a program gives one.
-
-    Parameters
-    ----------
-    atom_count : int
-        Number of atoms, 1 or more.
-    topology : str
-        ``"linear"`` (a row along x, atom k at ``(5 k, 0)`` um) or
-        ``"grid"`` (a square grid of side ``ceil(sqrt(atom_count))``,
-        filled row by row).
-    """
-    from .._device import _calibrated
-
-    built = _described_atom_array(atom_count, topology=topology)
-    return _calibrated(built, None, f"atom_array({atom_count})", None, None)
-
-
 def _described_atom_array(atom_count: int, *, topology: str = "linear") -> _Description:
-    """The description ``atom_array(...)`` and the name ``"atom_array:N"``
+    """The description ``pulse.systems.atom_array(...)`` and the name ``"atom_array:N"``
     are built from."""
     from ._sited import sited
     from .base import Drive, PhysicalQudit, _Description

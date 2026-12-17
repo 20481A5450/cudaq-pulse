@@ -4,9 +4,11 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import math
 import re
+import textwrap
 
 import cudaq_pulse as pulse
 import cudaq_pulse.controller as controller_module
@@ -261,6 +263,7 @@ def test_export_samples_envelopes_at_a_multiple_of_the_clock():
         _program(sample_rate_ghz=1.5 * pulse.quantum_system().clock_ghz)
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize(
     ("rate", "error"),
@@ -910,6 +913,7 @@ def test_a_sample_rate_is_a_positive_number(rate):
 _COUNT_LIMITS = ["waveform_memory_samples", "max_frequencies_per_line", "max_pulses"]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", _COUNT_LIMITS)
 @pytest.mark.parametrize("wrong", [0, -1, 1.5, math.nan, math.inf, True, "2", 2 * pulse.ns])
 def test_a_count_limit_is_a_positive_int(name, wrong):
@@ -1943,6 +1947,30 @@ def test_a_runtime_qudits_tones_reset_to_the_symbols_of_its_native_frequencies(v
             assert tone["reset_phase"] == 0.0
 
 
+@pulse.kernel
+def retuned_plain(q):
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    m = readout(r, square(40, 0.05))
+    if m:
+        shift_phase(d.tone, 0.25)
+        shift_phase(r.tone, 0.5)
+    drive(d, square(16, 0.1))
+    readout(r, square(40, 0.05))
+
+
+def test_a_runtime_qudits_detail_lines_have_the_native_frequency_of_their_qudit():
+    bound = pulse.compile(retuned_slot)
+    plain = pulse.compile(retuned_plain)
+    for qudit in (Q[1], Q[2]):
+        lowered = bound.lower(qudit)
+        expected = [line["native_frequency_hz"] for line in plain.lower(qudit).detail().lines]
+        assert expected
+        assert [line["native_frequency_hz"] for line in lowered.detail().lines] == expected
+        exported = lowered.export_to_controller()["lines"]
+        assert all("native_frequency_hz" not in line for line in exported)
+
+
 @pulse.classical(max_latency_ns=200)
 def scaled(bits: pulse.Bits, value: float) -> float:
     return value * (bits[0] + bits[1])
@@ -2064,3 +2092,24 @@ def test_a_program_computing_nothing_at_run_time_exports_no_run_time_keys():
     keys = {"tone", "frame_updates", "phase_offset_rad", "length", "operands"}
     assert all(not keys & e.keys() for e in events)
     assert all("runtime" not in (e.get("waveform") or {}) for e in events)
+
+
+def test_detail_example_runs_as_written(capsys):
+    doc = inspect.getdoc(pulse.ScheduledKernel.detail)
+    example, printed = doc.split("Example::", 1)[1].split("\nprints::", 1)
+    exec(compile(textwrap.dedent(example), "detail Example", "exec"), {})
+    assert capsys.readouterr().out == textwrap.dedent(printed).strip() + "\n"
+
+
+def test_the_detail_records_are_importable_from_compiler():
+    from cudaq_pulse import _detail
+    from cudaq_pulse.compiler import Acquisition, Detail, Pulse, ToneChange, Wait
+
+    assert (Detail, Pulse, Wait, ToneChange, Acquisition) == (
+        _detail.Detail,
+        _detail.Pulse,
+        _detail.Wait,
+        _detail.ToneChange,
+        _detail.Acquisition,
+    )
+    assert inspect.signature(pulse.ScheduledKernel.detail).return_annotation == "Detail"

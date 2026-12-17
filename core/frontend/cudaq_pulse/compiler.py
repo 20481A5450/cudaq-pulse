@@ -25,7 +25,14 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 import cudaq_pulse.classical as classical
 
-from ._errors import InvalidTypeError, InvalidValueError, _closest
+from ._errors import (
+    InvalidTypeError,
+    InvalidValueError,
+    PulseError,
+    _closest,
+    _hide,
+    _short_traceback,
+)
 from ._native import PackedValueError, PulseModuleBuilder
 from ._units import Time, _time
 from .kernel._bytecode_normalize import UnsupportedInterpreterError
@@ -37,13 +44,21 @@ from .kernel._unroll import (
 )
 from .kernel.ir_builder import CompilationError, SymbolicValueError
 
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from matplotlib.figure import Figure
 
-    from . import _clocks, _detail
+    from . import _clocks
     from ._classical_report import ClassicalCall as ClassicalCall
+    from ._detail import Acquisition as Acquisition
+    from ._detail import Detail as Detail
+    from ._detail import Pulse as Pulse
+    from ._detail import ToneChange as ToneChange
+    from ._detail import Wait as Wait
     from ._device import QuantumSystem
     from ._exposure import Exposure as Exposure
     from ._exposure import QuditExposure as QuditExposure
@@ -144,6 +159,37 @@ class _Module(ModuleType):
         from ._timing import LoopTiming
 
         return LoopTiming
+
+    # The records of ScheduledKernel.detail(), loaded with the first one made.
+    @property
+    def Detail(self) -> type[Detail]:  # noqa: N802
+        from ._detail import Detail
+
+        return Detail
+
+    @property
+    def Pulse(self) -> type[Pulse]:  # noqa: N802
+        from ._detail import Pulse
+
+        return Pulse
+
+    @property
+    def Wait(self) -> type[Wait]:  # noqa: N802
+        from ._detail import Wait
+
+        return Wait
+
+    @property
+    def ToneChange(self) -> type[ToneChange]:  # noqa: N802
+        from ._detail import ToneChange
+
+        return ToneChange
+
+    @property
+    def Acquisition(self) -> type[Acquisition]:  # noqa: N802
+        from ._detail import Acquisition
+
+        return Acquisition
 
 
 sys.modules[__name__].__class__ = _Module
@@ -1611,16 +1657,21 @@ class ScheduledKernel:
         ``cudaq_pulse.classical.emulation``). On a control system of several
         controllers, that of the one *controller* indexes, in its cycles.
         A program that moves qudits has none: no event of it is a move."""
-        if self._module.moves:
-            from ._errors import UnsupportedError
+        # An error leaves with the caller's own lines.
+        try:
+            if self._module.moves:
+                from ._errors import UnsupportedError
 
-            raise UnsupportedError(
-                "export_to_emulator(): the program moves qudits (move() on a move line), "
-                "and the emulator's program has no event for a move"
-            )
-        from .classical.wire import _emulation_export as export
+                raise UnsupportedError(
+                    "export_to_emulator(): the program moves qudits (move() on a move line), "
+                    "and the emulator's program has no event for a move"
+                )
+            from .classical.wire import _emulation_export as export
 
-        return export(self, controller)
+            return export(self, controller)
+        except PulseError as error:
+            _short_traceback(error)
+            raise
 
     def export_to_controller(
         self,
@@ -1644,16 +1695,68 @@ class ScheduledKernel:
         and any other number ``InvalidValueError``."""
         from .controller import export
 
-        return export(self, sample_rate_ghz, controller, version)
+        # On one line, the try adds no instruction to an export that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return export(self, sample_rate_ghz, controller, version)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
-    def detail(self, *, controller: int | None = None) -> _detail.Detail:
+    def detail(self, *, controller: int | None = None) -> Detail:
         """The program as typed records, for a controller backend: every
         drive, readout, probe and wait as it plays, with its waveform and its
         tone's frequency and phase (from the walk the export runs), and every
         acquisition a ``pulse.probe`` anchors (``pulse.acquire``), with its
         window, weights and discriminator. A program that measures with
         acquisitions is read this way: ``export_to_controller`` does not
-        carry them. *controller* is as ``export_to_controller``'s."""
+        carry them. Each line has the ``native_frequency_hz`` its tone
+        starts every shot at, also in a program whose qudits are bound per
+        call, where ``export_to_controller`` names it as a symbol instead.
+        *controller* is as ``export_to_controller``'s.
+
+        It returns a ``compiler.Detail``: the program's ``lines``, its clock,
+        its ``events`` in program order (``compiler.Pulse``,
+        ``compiler.Wait`` and ``compiler.ToneChange`` records) and its
+        ``acquisitions`` (``compiler.Acquisition`` records). A tone change
+        takes no time: the wait after it starts where it is.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            qs = pulse.quantum_system("transmon_surface17")
+
+            @pulse.kernel
+            def x_then_measure(qudit):
+                d = get_drive_line(qudit)
+                r = get_readout_line(qudit)
+                drive(d, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+                shift_phase(d.tone, 0.5)
+                wait(d, 20 * pulse.ns)
+                sync(d, r)
+                return readout(r, square(400 * pulse.ns, 0.05))
+
+            detail = x_then_measure.lower(qs.qudits[0]).detail()
+            print(detail.clock_ghz, len(detail.lines), len(detail.events), len(detail.acquisitions))
+            for event in detail.events:
+                name = type(event).__name__
+                duration = getattr(event, "duration_cycles", None)
+                kind = getattr(event, "kind", None)
+                print(name, event.index, event.line, event.start_cycles, duration, kind)
+            first = detail.events[0]
+            print(first.waveform["shape"], round(first.frequency_hz / 1e9, 4), first.phase_rad)
+
+        prints::
+
+            2.0 2 4 0
+            Pulse 0 0 0 80 drive
+            ToneChange 1 0 80 None None
+            Wait 2 0 80 40 None
+            Pulse 4 1 120 800 readout
+            gaussian 3.885 0.0
+        """
         from ._detail import detail
 
         return detail(self, controller)
@@ -3295,31 +3398,36 @@ def compile[**P](
     quantum_system:
         Pin the compiled kernel to one quantum system: a call with handles of
         another raises ``QuantumSystemMismatchError``, and a call without handles
-        runs on it. A pinned kernel without static parameters is built now.
+        runs on it. A pinned kernel whose parameters are all ``float`` is built now.
     """
     from .kernel._kernel import CompiledKernel, Kernel, _check_quantum_system
 
-    if not isinstance(kernel, Kernel):
-        raise InvalidTypeError(
-            f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
+    # An error leaves with the caller's own lines.
+    try:
+        if not isinstance(kernel, Kernel):
+            raise InvalidTypeError(
+                f"compile() expects a @cudaq_pulse.kernel, got {type(kernel).__name__}"
+            )
+        _check_quantum_system(quantum_system)
+        if control_system is None and quantum_system is not None:
+            control_system = quantum_system.control_system
+        options = CompileOptions.make(
+            root_schedule(kernel.schedule, schedule),
+            passes,
+            control_system,
+            flatten_schedules,
+            kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
+            unit_warnings,
         )
-    _check_quantum_system(quantum_system)
-    if control_system is None and quantum_system is not None:
-        control_system = quantum_system.control_system
-    options = CompileOptions.make(
-        root_schedule(kernel.schedule, schedule),
-        passes,
-        control_system,
-        flatten_schedules,
-        kernel.unroll_threshold if unroll_threshold is None else unroll_threshold,
-        unit_warnings,
-    )
-    if max_traced_operations is not None:
-        from .kernel._trace_limit import limited
+        if max_traced_operations is not None:
+            from .kernel._trace_limit import limited
 
-        options = limited(options, max_traced_operations)
-    if loop_exit is not None:
-        from .kernel._loop_exit import compiling
+            options = limited(options, max_traced_operations)
+        if loop_exit is not None:
+            from .kernel._loop_exit import compiling
 
-        kernel, options = compiling(kernel, options, loop_exit, unroll_threshold)
-    return CompiledKernel(kernel, options, quantum_system)
+            kernel, options = compiling(kernel, options, loop_exit, unroll_threshold)
+        return CompiledKernel(kernel, options, quantum_system)
+    except PulseError as error:
+        _short_traceback(error)
+        raise

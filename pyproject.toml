@@ -92,6 +92,8 @@ build = [
 ]
 test = [
     "pytest>=8",
+    # ci.yml runs levels 0 to 2 of the push to main in worker processes (-n).
+    "pytest-xdist>=3.6",
     "hypothesis>=6",
     "lit>=18",
     # Pickles kernels as Ray and Dask do; its tests skip without it.
@@ -147,11 +149,10 @@ cmake.build-type = "Release"
 install.components = ["CudaqPulse"]
 install.strip = true
 wheel.packages = []
-# One abi3 wheel per platform covers the GIL builds of CPython 3.12 and newer.
-# A free-threaded CPython has no stable ABI before 3.15's abi3t, so
-# scikit-build-core ignores this there and tags the wheel for its one version
-# (cp314t).
-wheel.py-api = "cp312"
+# No wheel.py-api: each wheel is tagged for its one CPython (cp312, cp313,
+# cp314, cp315, cp314t) and its extension built against the full C API, whose
+# in-place reads (of a list's items, say) the limited API's calls are
+# several times slower than.
 # Building needs only [build-system]. uv.lock, which pins the development
 # tools and the optional CUDA wheels, stays out of the sdist.
 sdist.exclude = [".cache", "build", "dist", "wheelhouse", "tools-wheelhouse", ".github", "/uv.lock", "/challenges"]
@@ -208,9 +209,9 @@ local_scheme = "no-local-version"
 describe_command = ["git", "describe", "--dirty", "--tags", "--long", "--match", "v*"]
 
 [tool.cibuildwheel]
-# cp312 builds the abi3 wheel that also covers 3.13 and later; cp314t builds
-# the free-threaded wheel, which covers 3.14t only.
-build = ["cp312-*", "cp314t-*"]
+# One wheel per CPython: cp312 to cp315 for the GIL builds, cp314t for the
+# free-threaded one. wheels.yml builds each in a job of its own (CIBW_BUILD).
+build = ["cp312-*", "cp313-*", "cp314-*", "cp315-*", "cp314t-*"]
 skip = ["*-musllinux_*"]
 manylinux-x86_64-image = "manylinux_2_28"
 manylinux-aarch64-image = "manylinux_2_28"
@@ -238,14 +239,18 @@ test-sources = [
     "benchmarks/classical/classical_calls.py",
     "examples/transmon/transmon_surface17_surface_code_cycle.py",
     "examples/transmon/transmon_surface17_memory_gadgets.py",
+    "examples/transmon/transmon_surface17_flux_cz.py",
 ]
+# Level 0 of the CPU tests, in worker processes: every test of the suite
+# runs against the installed wheels in the install-test jobs of
+# .github/workflows/wheels.yml, which test these same wheels.
 test-command = [
-    # In a second, before the long run: the copy holds every file listed.
+    # In a second: the copy holds every file listed.
     "python tests/_sources.py check",
     "python -c \"import cudaq_pulse._build_config as c; assert sorted(c.GPU_RUNTIME_LIBRARIES) == [12, 13], 'release wheels must include the CUDA 12 and CUDA 13 GPU runtimes'\"",
     "python -c \"import sys, sysconfig, cudaq_pulse; assert not sysconfig.get_config_var('Py_GIL_DISABLED') or not sys._is_gil_enabled(), 'importing cudaq_pulse enabled the GIL'\"",
     "cudaq-pulse-opt --version",
-    "python -m pytest -m \"not gpu\"",
+    "python tests/_run.py -m \"not gpu\" --level 0 -n auto",
 ]
 
 [tool.cibuildwheel.linux]
@@ -270,7 +275,7 @@ test-command = [
     "python -c \"import cudaq_pulse._build_config as c; assert not c.GPU_RUNTIME_ENABLED, 'macOS wheels must be compiler-only'\"",
     "python -c \"import sys, sysconfig, cudaq_pulse; assert not sysconfig.get_config_var('Py_GIL_DISABLED') or not sys._is_gil_enabled(), 'importing cudaq_pulse enabled the GIL'\"",
     "cudaq-pulse-opt --version",
-    "python -m pytest -m \"not gpu\"",
+    "python tests/_run.py -m \"not gpu\" --level 0 -n auto",
 ]
 
 [tool.codespell]
@@ -322,6 +327,8 @@ ignore = ["UP018"]
 
 [tool.ruff.lint.per-file-ignores]
 "test/**/lit*.cfg.py" = ["F821"]
+# The lit tests of the frontend: FileCheck lines quote whole lines of IR.
+"test/Python/**" = ["E501"]
 # Short corpus constructors (_C, _O, ...).
 "tests/workloads/bug_corpus.py" = ["N802"]
 # Column-aligned report tables.
@@ -355,4 +362,7 @@ markers = [
     "level1: behaviour test, the level of a test without a level marker (--level 1)",
     "level2: exhaustive test: a sweep, a property test or a large program (--level 2)",
     "level3: fine detail or a long case (--level 3); not the nightly marker",
+    "pairwise: run the all-pairs combinations of the stacked parametrize decorators (tests/_pairwise.py)",
+    "each_value: run combinations of the stacked parametrize decorators that hold each value of each (tests/_pairwise.py)",
+    "quarantine: brittle test that runs and is reported but never fails the run (tests/_run.py)",
 ]
