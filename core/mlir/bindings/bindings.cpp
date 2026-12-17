@@ -9030,8 +9030,8 @@ public:
       for (size_t i = 0; i < 2; ++i)
         if (const auto &found = program.firstUnknown[i]) {
           const auto &[kind, line, start] = *found;
-          unknown.append(nb::make_tuple(nb::str(capabilities[i]),
-                                        nb::str(kind), line,
+          unknown.append(nb::make_tuple(nb::str(capabilities[i]), nb::str(kind),
+                                        line,
                                         start ? nb::cast(*start) : nb::none()));
         }
       frames["first_unknown_tone"] = unknown;
