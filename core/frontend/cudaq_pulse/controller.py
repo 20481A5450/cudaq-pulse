@@ -2994,17 +2994,7 @@ def _export_plan(
             (kind, line, symbols_of)
             for (kind, line, _), symbols_of in zip(found, named, strict=True)
         ]
-    # Each event takes what the event of the walk in its place depends on:
-    # the same kind of event, on the same line (none: -1).
-    aligned = len(dependencies) == len(events) and all(
-        kind == event["kind"]
-        and (
-            kind not in _ON_LINE
-            or line == event.get("line", -1)
-            or (line < 0 and event.get("line") is None)
-        )
-        for (kind, line, _), event in zip(dependencies, events, strict=True)
-    )
+    aligned = _aligned(dependencies, events)
     templates: list[tuple[dict[str, Any], tuple[str, ...]] | None] = []
     for index, event in enumerate(events):
         template: dict[str, Any] = {}
@@ -3019,6 +3009,19 @@ def _export_plan(
     plan: _ExportPlan = (symbols, templates, _shape(events))
     role.export_plan[key] = plan
     return plan
+
+
+def _aligned(
+    dependencies: Sequence[tuple[str, int, Any]], events: Sequence[Mapping[str, Any]]
+) -> bool:
+    """Whether each event takes what the event of the walk in its place
+    depends on: the same kind of event, on the same line (none: -1 in the
+    walk, ``None`` in the export)."""
+    return len(dependencies) == len(events) and all(
+        kind == event["kind"]
+        and (kind not in _ON_LINE or line == event["line"] or (line < 0 and event["line"] is None))
+        for (kind, line, _), event in zip(dependencies, events, strict=True)
+    )
 
 
 def _shape(events: Sequence[Mapping[str, Any]]) -> list[tuple[str, Any]]:

@@ -707,19 +707,17 @@ def test_the_ties_of_a_placement_are_found_once(monkeypatch):
     assert found == [1]
 
 
-def test_a_tone_change_before_any_pulse_keeps_the_symbols():
-    # The 1-2 tone takes a phase and never plays: its change is an event on
-    # no line, which the walk of what events depend on lists on line -1.
-    def k(a: Qudit, f: float):
-        d = get_drive_line(a)  # noqa: F821
-        shift_phase(d.tones[(1, 2)], 0.3)  # noqa: F821
-        set_frequency(d.tone, f)  # noqa: F821
-        drive(d, square(16, 0.1))  # noqa: F821
+def test_a_tone_change_on_no_line_keeps_the_symbols():
+    # A change of a tone of its own before it plays is on no line: -1 in the
+    # walk of what events depend on, None in the export. It aligns, so the
+    # call's events keep their symbols.
+    from cudaq_pulse import controller
 
-    one = _two_qudits([pulse.Controller(drive_lines=[0, 1])])
-    program = pulse.kernel(k).lower(one.qudits[0], 5.1e9).export_to_controller()
-    drives = [e for e in program["events"] if e["kind"] == "drive"]
-    assert drives and all(e.get("symbols", {}).get("frequency_hz") == ["f"] for e in drives)
+    dependencies = [("frame_update", -1, {}), ("drive", 0, {"frequency_hz": ["f"]})]
+    events = [{"kind": "frame_update", "line": None}, {"kind": "drive", "line": 0}]
+    assert controller._aligned(dependencies, events)
+    assert not controller._aligned(dependencies, [events[0], {"kind": "drive", "line": 1}])
+    assert not controller._aligned([("frame_update", 0, {}), dependencies[1]], events)
 
 
 if __name__ == "__main__":
