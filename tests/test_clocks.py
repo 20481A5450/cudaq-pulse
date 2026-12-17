@@ -266,14 +266,14 @@ def off_grid(q):
 def test_a_length_off_the_grid_fails_to_compile_naming_the_line_and_the_fix():
     with pytest.raises(ControllerLimitError) as caught:
         pulse.compile(off_grid, control_system=_machine(1.0)).lower(Q[3])
-    drive, wait = caught.value.violations
+    # The wait of 5 lasts the 3 timesteps that cover it; the drive's
+    # length is refused.
+    (drive,) = caught.value.violations
     assert drive == (
         "line d3 moves in timesteps of 2 cycles; 41 cycles isn't a whole number of "
         "timesteps (the drive at cycle 0; pulse.round_duration(line, 41) gives 42, or "
         "40 rounding down)"
     )
-    assert wait.startswith("line d3 moves in timesteps of 2 cycles; 5 cycles isn't")
-    assert "(the wait at cycle 42; pulse.round_duration(line, 5) gives 6" in wait
     # A controller that starts every cycle takes it.
     assert pulse.compile(off_grid, control_system=_machine(2.0)).lower(Q[3]).schedule
 
