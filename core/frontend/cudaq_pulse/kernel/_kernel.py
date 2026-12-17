@@ -57,7 +57,7 @@ from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
-    from ._captured import Found
+    from ._captured import _Found
 from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
@@ -676,7 +676,7 @@ def _no_device(name: str) -> NoQuantumSystemError:
 
 # The one quantum system of the handles *found* (``_captured.captured``)
 # that the kernel *name* reads; the error for handles of two.
-def _one_captured(name: str, found: list[Found]) -> QuantumSystem:
+def _one_captured(name: str, found: list[_Found]) -> QuantumSystem:
     where, _, system = found[0]
     for other_where, _, other in found[1:]:
         if other != system:

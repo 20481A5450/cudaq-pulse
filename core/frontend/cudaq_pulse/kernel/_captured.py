@@ -32,8 +32,8 @@ if TYPE_CHECKING:
 
     # Where a captured value is read from: (globals or cell, name or None,
     # attribute chain); and, found, how the error names it and its system.
-    type Path = tuple[Any, str | None, tuple[str, ...]]
-    type Found = tuple[str, Path, QuantumSystem]
+    type _Path = tuple[Any, str | None, tuple[str, ...]]
+    type _Found = tuple[str, _Path, QuantumSystem]
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -84,7 +84,7 @@ def systems_of(value: Any) -> Iterator[QuantumSystem]:
         yield value.__self__
 
 
-def _read(path: Path) -> Any:
+def _read(path: _Path) -> Any:
     """The value at *path* now; raises when it cannot be read."""
     holder, name, chain = path
     value = holder.cell_contents if name is None else holder[name]
@@ -93,13 +93,13 @@ def _read(path: Path) -> Any:
     return value
 
 
-def captured(fn: types.FunctionType) -> list[Found]:
+def captured(fn: types.FunctionType) -> list[_Found]:
     """``(where, path, quantum system)`` for each quantum system *fn* reads
     from a global or a closure cell, directly or through the helpers and
     kernels it reaches, in the order the reads are met."""
     from . import _guard
 
-    found: list[Found] = []
+    found: list[_Found] = []
     visited: set[int] = set()
 
     def walk(func: types.FunctionType, depth: int) -> None:
@@ -111,7 +111,7 @@ def captured(fn: types.FunctionType) -> list[Found]:
         cells = func.__closure__ or ()
         of = "" if depth == 0 else f" in {func.__qualname__}()"
         for kind, name, chain, _ in _guard._reads(func.__code__):
-            path: Path
+            path: _Path
             if kind == "g":
                 if name not in fn_globals:
                     continue
@@ -157,7 +157,7 @@ def captured(fn: types.FunctionType) -> list[Found]:
     return found
 
 
-def still(paths: tuple[Path, ...], system: QuantumSystem) -> bool:
+def still(paths: tuple[_Path, ...], system: QuantumSystem) -> bool:
     """Whether each of *paths* still reads handles of *system* alone."""
     for path in paths:
         try:
