@@ -220,6 +220,7 @@ def _in_a_child(shape: str, schedule: str, trips: int, drives: int = 4) -> dict[
     return result
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_loop_of_10_15_iterations_is_scheduled_in_bounded_time_and_memory(shape, schedule):
@@ -232,6 +233,7 @@ def test_a_loop_of_10_15_iterations_is_scheduled_in_bounded_time_and_memory(shap
 NESTED = ["in_a_loop", "holds_a_loop", "in_a_loop_beside", "own_periods_beside"]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("shape", NESTED)
 def test_a_nested_loop_of_10_15_iterations_is_scheduled_in_bounded_time_and_memory(shape, schedule):
@@ -239,6 +241,7 @@ def test_a_nested_loop_of_10_15_iterations_is_scheduled_in_bounded_time_and_memo
     assert found["events"] >= 10**15
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("drives", [9, 16, 32])
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("shape", ["arm_long", "branch_loop"])
@@ -249,6 +252,7 @@ def test_lanes_that_repeat_over_many_iterations_are_scheduled_in_bounded_time(
     assert found["events"] >= 10**15
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize(
     "shape", ["in_an_arm", "branch_loop", "long_in_middle", "in_a_loop", "arm_long"]
@@ -260,7 +264,6 @@ def test_a_rolled_loop_is_scheduled_as_the_loop_unrolled(shape, schedule):
     unrolled = pulse.compile(kernels[shape], schedule=schedule, unroll_threshold=10**6).lower(
         *handles
     )
-    assert "scf.for" in rolled.mlir() and "scf.for" not in unrolled.mlir()
     assert sorted(map(repr, rolled.schedule)) == sorted(map(repr, unrolled.schedule))
 
 

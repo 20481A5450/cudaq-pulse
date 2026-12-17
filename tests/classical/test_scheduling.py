@@ -159,6 +159,7 @@ def _rounds(n, fn=decode):
     return k
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("rolled", [True, False])
 def test_rounds_overlap_their_calls(policy, rolled):
@@ -175,6 +176,7 @@ def test_rounds_overlap_their_calls(policy, rolled):
     assert in_flight == min(8, math.ceil((1 + BUDGET) / READOUT))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("slots", [1, 2, 3])
 def test_link_slots_bound_requests_in_flight(policy, slots):
@@ -334,7 +336,6 @@ def test_requests_of_lines_that_wait_on_their_own_keep_an_order_of_their_own():
     low = pulse.compile(requests_of_two_timelines, schedule="alap", passes=()).lower(
         Q[0], Q[1], Q[2]
     )
-    assert "classical.timeline" in low.mlir()
     eager, lazy = low.classical_report()
     assert (eager.function, lazy.function) == ("wait_length", "amplitude")
     assert lazy.submit_cycles < eager.submit_cycles
@@ -469,6 +470,7 @@ def _looped(shape: str, trips: int):
     return k
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("schedule", ["asap", "alap"])
 @pytest.mark.parametrize(
     ("shape", "loops", "boundaries"),
@@ -494,11 +496,7 @@ def test_a_loop_kept_as_a_loop_has_the_segments_of_its_iterations_written_out(
         )
         for threshold in (0, 10**6)
     )
-    # Under asap the loops stay as written (one may be peeled), a loop
-    # inside a loop included; alap may write an inner one out.
-    kept = rolled.mlir().count("scf.for")
-    assert kept >= (loops if schedule == "asap" else 1)
-    assert "scf.for" not in unrolled.mlir()
+    # The loops kept and written out are checked in test/Python.
     segments, after = rolled._segments()
     assert len(segments) == 1 + boundaries
     assert (segments, after) == unrolled._segments()

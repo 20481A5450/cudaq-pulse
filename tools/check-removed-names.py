@@ -52,6 +52,7 @@ _WORDS = {
     "parameter_drift": "Drift(laws, seed=...) and drift(qs, age)",
     "parameter_drift_seed": "Drift(laws, seed=...)",
     "parameter_drift_time": "the age passed to drift(qs, age)",
+    "RUNTIME_FRAME_UPDATE": "RUNTIME_FREQUENCY and RUNTIME_PHASE",
 }
 _PATTERNS = [
     (re.compile(rf"(?<![\w-]){re.escape(old)}(?![\w-])"), old, new) for old, new in _WORDS.items()
@@ -62,6 +63,17 @@ _PATTERNS = [
         "cudaq_pulse.quantum_systems",
     ),
     (re.compile(r"\bpulse\.device\("), "pulse.device(", "pulse.quantum_system("),
+    # The shipped quantum systems and their registry moved to pulse.systems.
+    (
+        re.compile(
+            r"\bquantum_systems(?:\.(?:cat|neutral_atom|transmon))?"
+            r"(?:\.| import (?:\([^()]*|[^\n(]*))"
+            r"\b(?:transmon_surface17|transmon_lattice|cat_chain|atom_array"
+            r"|available_quantum_systems|register_quantum_system|UnknownQuantumSystemError)\b"
+        ),
+        "a shipped quantum system or its registry in cudaq_pulse.quantum_systems",
+        "pulse.systems (pulse.systems.cat_chain(3), pulse.systems.available_quantum_systems())",
+    ),
     (re.compile(r"\b(?:Event|Capability)\.ACQUIRE\b"), "ACQUIRE", "READOUT"),
     (
         re.compile(r"\bgates\.(?:SX|MEASURE)\b"),

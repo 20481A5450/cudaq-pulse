@@ -14,6 +14,7 @@ import sys
 import threading
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from .._errors import _hide
 from ._bytecode_normalize import FOR_ITER, LOAD_CONST, POP_TOP
 from ._emitter import (
     _CHOICE_COMPARE,
@@ -48,6 +49,9 @@ from .ir_builder import (
     shared_text,
     written_together,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._bytecode_normalize import DecodedCode
@@ -420,10 +424,14 @@ def loaded() -> Any:
 # module, which puts what it stands for in its place, and calls it: a
 # kernel compiles to the same program whether it is the process's first
 # or not, and a process whose kernels only choose between values does not
-# import the module.
+# import the module. A thread checks a mark that goes in after the last
+# of them, so one that finds the first in place before the rest puts them
+# all in again (the same stand-ins) and never traces without one
+# (`n.bit_length()` with no __getattr__). No lock: a process forked while
+# another thread held one would keep it held.
 def stand_ins() -> None:
     cls: Any = _Choice
-    if "__invert__" in cls.__dict__:
+    if "_stood_in" in cls.__dict__:
         return
 
     def late(name: str) -> Any:
@@ -445,6 +453,7 @@ def stand_ins() -> None:
         return _CHOICE_OPS["pow"](base, exponent)
 
     _CHOICE_OPS["pow"] = power
+    cls._stood_in = True
 
 
 _BOOL_OR_CHOICE = frozenset({bool, _Choice})
@@ -531,6 +540,16 @@ def compared(other: Any) -> Any:
         held = truth_value(other, ())
         return other if held is None else held
     return other
+
+
+def not_compared(value: _NotMeasurement, symbol: str, other: Any) -> Any:
+    """``value == other`` or ``value != other`` (*symbol*) for *value*,
+    ``not`` of a measurement result or of a condition on answers: the
+    result's truth compares as a condition kept in a value does."""
+    held = compared(value)
+    if held is value:
+        return UndecidableComparison(negated(value), symbol, other)
+    return held == other if symbol == "==" else held != other
 
 
 def _truth_logic(symbol: str, lhs: Any, rhs: Any) -> Any:

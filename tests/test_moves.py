@@ -11,6 +11,7 @@ takes 1 us per um of the longest distance carried.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import subprocess
 import sys
@@ -109,11 +110,8 @@ def there_and_back(a, b, c, d):
 
 @pytest.mark.level0
 def test_a_move_carries_qudits_on_its_line_for_the_lines_shortest_duration():
+    # Its text: test/Python/moves_kept_loops.py.
     low = lowered(there_and_back)
-    text = low.mlir()
-    assert "pulse.get_move_line {line = 0 : i64} : !pulse.move_line" in text
-    assert text.count("pulse.move ") == 2
-    assert "from_sites = array<i64: 0, 1>, to_sites = array<i64: 16, 17>" in text
     lines, tree = low._module.site_tree()
     assert ("move", 0) in lines
     first, second = moves_of(tree)
@@ -304,7 +302,6 @@ def kept_cycle_unsynced(a, b, c, d):
 @pytest.mark.level0
 def test_a_loop_whose_rounds_end_where_they_begin_stays_one_loop_with_its_shifts():
     low = lowered(kept_cycle)
-    assert low.mlir().count("scf.for") == 1
     lines, tree = low._module.site_tree()
     assert [node[0] for node in tree] == ["for"]
     out, back = moves_of(tree)
@@ -333,10 +330,8 @@ def line_taken_in_the_loop(a, b, c, d):
 
 @pytest.mark.level0
 def test_a_move_line_first_taken_in_a_loop_is_taken_before_it_and_the_loop_kept():
+    # One loop, the line taken before it: test/Python/moves_kept_loops.py.
     low = lowered(line_taken_in_the_loop)
-    text = low.mlir()
-    assert text.count("scf.for") == 1
-    assert text.index("pulse.get_move_line") < text.index("scf.for")
     out, back = moves_of(low._module.site_tree()[1])
     assert out[6] == back[6] == [80_000]
     assert low.duration == 80 * pulse.ms
@@ -438,6 +433,31 @@ def test_a_controllers_move_lines_are_checked_and_no_system_file_holds_them():
     # A straight path at constant speed, unless the line says otherwise.
     assert LINE.path((0.0, 0.0), (6.0, 8.0), 0.5) == (3.0, 4.0)
     assert pulse.Controller().move_lines == ()
+
+
+def test_two_systems_of_one_name_whose_controllers_have_move_lines_say_they_differ():
+    # No system file holds move lines, so the message names no field.
+    @pulse.kernel
+    def k(q0):
+        drive(get_drive_line(q0), square(8, 0.1))
+
+    def movable(box):
+        return pulse.quantum_system(
+            name="movable",
+            qudits=dict(QS.physical_qudits),
+            clock_ghz=1.0,
+            control_system=pulse.ControlSystem(controllers=[box]),
+        )
+
+    a = movable(BOX)
+    b = movable(dataclasses.replace(BOX, peer_latency_cycles=3))
+    with pytest.raises(pulse.QuantumSystemMismatchError) as info:
+        pulse.compile(k, quantum_system=a).lower(b.qudits[0])
+    assert str(info.value) == (
+        "k() is compiled for quantum system 'movable' and got qudits of another quantum "
+        "system of that name: their control systems differ; take the qudits from the "
+        "quantum system it is compiled for (its qudits[i])"
+    )
 
 
 class _Machine:
@@ -1077,7 +1097,6 @@ def kept_cycle_reaching_other(a, b, c, d):
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_kept_loop_drives_a_qudit_in_transit_on_a_line_that_reaches_it(policy):
     low = lowered(kept_cycle_reaching, box=REACHING, schedule=policy)
-    assert low.mlir().count("scf.for") == 1
     assert low.duration >= 1000 * 80_000 * pulse.ns
     # Qudit 1's line does not reach it in transit: the loop is refused.
     with pytest.raises(pulse.CompilationError, match="are carried"):

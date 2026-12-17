@@ -14,6 +14,7 @@ from cudaq_pulse.classical import Link
 from cudaq_pulse.classical import calibration as cal
 from cudaq_pulse.controller import ControllerLimitError, OpClass, OpCounts, OpCycles
 
+from tests import _seeds
 from tests._handles import Q, ladder_target
 
 _CYCLES = {"div": 8, "sqrt": 8, "exp": 12, "log": 12, "trig": 12}
@@ -515,6 +516,7 @@ def _in_flight(calls):
     )
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", _POLICIES)
 @pytest.mark.parametrize("slots", [1, 2, 3])
 @pytest.mark.parametrize(
@@ -532,8 +534,11 @@ def test_the_link_rows_of_a_program_that_compiles_are_within_its_slots(
     assert report.within_limits
 
 
+_REQUEST_SEEDS = list(range(20))
+
+
 @pytest.mark.level2
-@pytest.mark.parametrize("seed", range(40))
+@pytest.mark.parametrize("seed", _REQUEST_SEEDS)
 def test_generated_requests_never_report_more_than_their_slots(seed):
     import random
 
@@ -551,6 +556,15 @@ def test_generated_requests_never_report_more_than_their_slots(seed):
             third,
         )
         assert report.within_limits
+
+
+@pytest.mark.level3
+def test_generated_requests_never_report_more_than_their_slots_at_every_seed():
+    _seeds.every_seed(
+        test_generated_requests_never_report_more_than_their_slots,
+        range(40),
+        keep="_REQUEST_SEEDS",
+    )
 
 
 @pytest.mark.level0
