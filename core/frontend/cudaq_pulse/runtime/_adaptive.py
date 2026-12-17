@@ -161,18 +161,35 @@ def evolve(
     supports = [_propagate.support(params) for _, params, _ in terms]
     rates = [abs(float(params[9])) if len(params) > 9 else 0.0 for _, params, _ in terms]
 
-    def generator(t: float, values: npt.NDArray[np.float64], index: int) -> Any:
-        hamiltonian = static.copy()
-        for k, (_, _, op) in enumerate(terms):
-            value = values[k, index]
-            if value:
-                hamiltonian += value * op
-        a = -1j * hamiltonian
-        b = 1j * hamiltonian
+    # Terms with one operator (every pulse of a line's quadrature) add into
+    # one coefficient, as the fixed steps' do: a step's seven Hamiltonians
+    # are one product of its coefficients with the distinct operators.
+    rows: dict[bytes, int] = {}
+    distinct: list[npt.NDArray[np.complex128]] = []
+    row_of = []
+    for _, _, op in terms:
+        row = rows.setdefault(op.tobytes(), len(distinct))
+        if row == len(distinct):
+            distinct.append(op)
+        row_of.append(row)
+    operators = np.stack(distinct) if distinct else None
+    row_index = np.asarray(row_of, dtype=np.intp)
+
+    def generators(values: npt.NDArray[np.float64]) -> list[Any]:
+        """The (a, b) of each of the seven stages of a step."""
+        if operators is None:
+            hs = np.broadcast_to(static, (7, *static.shape))
+        else:
+            summed = np.zeros((len(distinct), 7))
+            np.add.at(summed, row_index, values)
+            hs = np.tensordot(summed.T, operators, axes=1)
+            hs += static
+        a = -1j * hs
+        b = 1j * hs
         if half_decay is not None:
             a -= half_decay
             b -= half_decay
-        return a, b
+        return list(zip(a, b, strict=True))
 
     def lindblad(r: Any, ab: Any) -> Any:
         a, b = ab
@@ -219,7 +236,7 @@ def evolve(
                 if h > most:
                     h = most
                     values = coefficients(t, h, active)
-                stages = [generator(t, values, i) for i in range(7)]
+                stages = generators(values)
                 k = [lindblad(rho, stages[0]) if k1 is None else k1]
                 for i in range(1, 7):
                     y = rho
