@@ -5318,6 +5318,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
+- **The launcher looks for imports beside the script.**
+  `python -m cudaq_pulse` could load a different module of the same name
+  in the working directory. Python's safe path option still applies (#1071).
 - **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
   Passing a script path that is not a file or `-m MODULE` for a module that
   cannot be found now prints `python -m cudaq_pulse: error: cannot find the
