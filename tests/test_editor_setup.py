@@ -157,7 +157,7 @@ def test_importing_the_package_writes_nothing(tmp_path):
 
 KERNELS = """\
 import cudaq_pulse as pulse
-
+from helper import WIDTH
 
 def square(x: int) -> int:
     return x * x
@@ -166,7 +166,7 @@ def square(x: int) -> int:
 @pulse.kernel
 def good(qubit: pulse.Qudit, amplitude: float) -> None:
     line = get_drive_line(qubit)
-    drive(line, gaussian(40, amplitude, 10.0))
+    drive(line, gaussian(WIDTH, amplitude, 10.0))
 
 
 @pulse.kernel
@@ -183,7 +183,11 @@ def test_mypy_plugin_defines_and_types_the_kernel_language(tmp_path):
     (tmp_path / "plain.py").write_text("drive(1)\n")
     (tmp_path / "mypy.ini").write_text(f"[mypy]\nplugins = {PLUGIN}\n")
     limit = sys.getrecursionlimit()
-    for _ in range(2):  # the second run reads mypy's cache
+    helper = tmp_path / "helper.py"
+    helper.write_text("WIDTH = 40\n")
+    for run in range(3):
+        if run == 2:  # mypy rechecks the unchanged kernel after its dependency changes
+            helper.write_text("WIDTH = 40\nGAIN = 2.0\n")
         try:
             stdout, _, _ = api.run(
                 [
@@ -191,6 +195,7 @@ def test_mypy_plugin_defines_and_types_the_kernel_language(tmp_path):
                     str(tmp_path / "mypy.ini"),
                     "--cache-dir",
                     str(tmp_path / "cache"),
+                    str(helper),
                     str(tmp_path / "app.py"),
                     str(tmp_path / "plain.py"),
                 ]
