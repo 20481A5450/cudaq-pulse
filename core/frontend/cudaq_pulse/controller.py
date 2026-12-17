@@ -2993,29 +2993,52 @@ def _lease(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
     """Timed probe *event* with the cycles its acquisition windows hold its
     qudit's detector as its start and end. The windows of a probe are one
     acquisition: they hold the detector from the first one's start to the
-    last one's end, and the recovery follows the last. A window whose offset
-    is not known is taken to span the probe, and one whose offset is known
-    but not its length to span the probe and its offset. ``None`` for a
-    probe without windows, which holds no detector, or one that is not
-    timed (another controller's)."""
+    last one's end, and the recovery follows the last. ``None`` for a probe
+    without windows, which holds no detector, or one that is not timed
+    (another controller's); *event* itself when a window's offset or length
+    is not known (``_unknown_window``)."""
     windows = event.get("acquisitions")
     start = event["start_cycles"]
     if not windows or start is None or event["end_cycles"] is None:
         return None
-    duration = event["duration_cycles"]
     first = last = None
     for w in windows:
         offset, length = w["offset_cycles"], w["window_cycles"]
-        if offset is None:
-            lo, hi = 0, duration
-        elif length is None:
-            lo, hi = min(offset, 0), max(offset, duration)
-        else:
-            lo, hi = offset, offset + length
-        first = lo if first is None else min(first, lo)
-        last = hi if last is None else max(last, hi)
+        if offset is None or length is None:
+            return event
+        first = offset if first is None else min(first, offset)
+        last = offset + length if last is None else max(last, offset + length)
     assert first is not None and last is not None
     return {**event, "start_cycles": start + first, "end_cycles": start + last}
+
+
+def _windows_known(event: Mapping[str, Any]) -> bool:
+    """Whether the program's values give the offset and the length of each
+    acquisition window of probe *event*."""
+    return all(
+        w["offset_cycles"] is not None and w["window_cycles"] is not None
+        for w in event["acquisitions"]
+    )
+
+
+# What follows where a probe whose windows are not known starts, in its
+# violation (``_unknown_window``).
+_UNKNOWN_WINDOW = (
+    " has an offset or a length known only when the program runs; the controller "
+    "holds a detector only for windows whose place the program's values give"
+)
+
+
+def _unknown_window(detector: int, event: Mapping[str, Any]) -> str:
+    """The violation of probe *event* on *detector* with a window whose
+    offset or length the program's values do not give: it is known only
+    when the program runs, and a controller holds a detector only for
+    windows it knows. A check before the values are bound waits for them
+    instead."""
+    return (
+        f"detector {detector}: the acquisition window of qudit {event['qudit']} anchored at "
+        f"{event['start_cycles']}{_UNKNOWN_WINDOW}"
+    )
 
 
 def _pairs(
@@ -3221,11 +3244,25 @@ def _violations(
         by_acquirer: dict[int, list[Mapping[str, Any]]] = {}
         held_by: Iterable[Mapping[str, Any]] = timed
         if lowered._module.holds_probes():
-            # The windows of a probe hold the detector, not the probe.
-            held_by = [
-                *timed,
-                *filter(None, (_lease(e) for e in events if e["kind"] == "probe")),
-            ]
+            # The windows of a probe hold the detector, not the probe. The
+            # probes are found among the raw events, so that a control
+            # system's view of them (another controller's untimed) copies
+            # none of the other events.
+            leased: list[Mapping[str, Any]] = []
+            for k, probe in enumerate(getattr(events, "raw", events)):
+                if probe["kind"] != "probe" or probe["qudit"] not in limits.detectors:
+                    continue
+                lease = _lease(events[k])
+                if lease is None:
+                    continue
+                if not _windows_known(lease):
+                    if unresolved is not None:
+                        unresolved.append("detectors")
+                    else:
+                        found.append(_unknown_window(limits.detectors[probe["qudit"]], lease))
+                    continue
+                leased.append(lease)
+            held_by = [*timed, *leased]
         for event in held_by:
             if event["kind"] in ("readout", "probe") and event["qudit"] in limits.detectors:
                 by_acquirer.setdefault(limits.detectors[event["qudit"]], []).append(event)

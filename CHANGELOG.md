@@ -54,14 +54,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (default 0). `export_to_controller` refuses a program that acquires; a
   backend reads it with the new `ScheduledKernel.detail()`, typed records
   of every pulse, wait and tone change, with each window's weights,
-  levels and `detector` (a window whose offset is known only at run time
-  has `offset_cycles`, `window_start_cycles` and `window_cycles` of
-  `None`). On a controller that states `detectors`, the windows of a probe
+  levels and `detector` (a window whose offset or length is not yet
+  known has `None` for what it lacks; one the kernel's arguments place is
+  known once they are bound at load). On a controller that states `detectors`, the windows of a probe
   are one acquisition on its qudit's detector: it is held from the first
   window's start to the last window's end, gaps included, and
   `detector_recovery_cycles` follows the last window. The controller check
   refuses a readout or acquisition that starts while another holds the
-  same detector, naming both. On a control system of several controllers,
+  same detector, naming both, and checks a window the kernel's arguments
+  place at its place once they are bound; a window on a qudit with a
+  detector whose offset or length only a measurement's outcome gives is
+  refused. On a control system of several controllers,
   a probe is its readout line's controller's, as a readout is: only that
   controller's program and detector check hold it.
 - **An Example for `classical.random_index`.** Its docstring shows a kernel

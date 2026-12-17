@@ -5654,8 +5654,7 @@ private:
     for (auto [measurement, acquire] : anchored) {
       nb::object entry = dict();
       put(entry, key("index"), integer(measurement));
-      std::optional<int64_t> from = acquire.getWindowStartCycles();
-      std::optional<int64_t> to = acquire.getWindowEndCycles();
+      auto [from, to] = ControllerExpressions::windowCycles(acquire);
       put(entry, key("offset_cycles"), from ? integer(*from) : nb::none());
       put(entry, key("window_cycles"),
           from && to ? integer(*to - *from) : nb::none());

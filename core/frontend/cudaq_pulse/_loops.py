@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, overload
 from ._errors import UnsupportedError, _hide
 from .controller import (
     _PLAYED,
+    _UNKNOWN_WINDOW,
     WaveformMemoryScope,
     _checks_pulse_lengths,
     _exclusive,
@@ -31,6 +32,7 @@ from .controller import (
     _pulse_length,
     _sample_rates,
     _samples_per_own_cycle,
+    _windows_known,
     shape_key,
 )
 
@@ -1475,8 +1477,35 @@ def parts(
         )
         if lowered._module.holds_probes():
             # The windows of a probe hold the detector, not the probe: each
-            # probe with windows has their cycles in its place.
+            # probe with windows has their cycles in its place; one whose
+            # windows are not known waits for the call's values, or is
+            # refused.
             held_by = [(_lease(e) or e) if e["kind"] == "probe" else e for e in events]
+
+            def placed_at_run_time(i: int) -> _Text | None:
+                e = events[i]
+                if (
+                    e["kind"] != "probe"
+                    or held_by[i] is not e
+                    or e["qudit"] not in detectors
+                    or not e.get("acquisitions")
+                    or e["end_cycles"] is None
+                    or _windows_known(e)
+                    or (mine is not None and not mine(i))
+                ):
+                    return None
+                return _Text(
+                    f"detector {detectors[e['qudit']]}: the acquisition window of qudit "
+                    f"{e['qudit']} anchored at ",
+                    (e["start_cycles"], i),
+                    _UNKNOWN_WINDOW,
+                )
+
+            if unresolved is not None:
+                if any(placed_at_run_time(i) for i in range(len(events))):
+                    unresolved.append("detectors")
+            else:
+                found.extend(_each_event(tree, placed_at_run_time))
             read = set(_events_of(readouts))
             readouts = _keep(
                 tree,

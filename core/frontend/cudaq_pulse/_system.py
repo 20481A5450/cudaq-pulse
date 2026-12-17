@@ -1224,7 +1224,11 @@ class Controller:
     ``detector_recovery_cycles``. The acquisition windows of one probe
     (``pulse.acquire``) are one acquisition: they hold the detector from
     the first window's start to the last window's end, gaps between them
-    included, and the recovery follows the last window. The check refuses
+    included, and the recovery follows the last window. A window whose
+    offset or length the kernel's arguments give is checked at its place
+    once they are bound, when the program loads; one placed only when the
+    program runs (by a measurement's outcome) on a qudit with a detector is
+    refused, since its hold is not known. The check refuses
     a readout or acquisition that starts while an earlier one on the same
     detector holds it on a path of the program they share (the two arms of
     one measured ``if`` share none). In rolled loops readouts and
@@ -2004,6 +2008,12 @@ class _SeenBy(Sequence[dict[str, Any]]):
 
     def __len__(self) -> int:
         return len(self._events)
+
+    @property
+    def raw(self) -> Sequence[dict[str, Any]]:
+        """The events as every controller has them, to filter before
+        reading them through this view."""
+        return self._events
 
     def __getitem__(self, k: Any) -> Any:
         return self._seen(self._events[k])
@@ -3176,7 +3186,7 @@ class ControlSystem:
             user = owners[event["line"]]
             if user is None:
                 continue
-            forwards = several and kind in _PLAYED
+            forwards = several and kind in _OWNED
             if run_time:
                 readouts: list[int] = []
                 answers: list[int] = []
@@ -3377,9 +3387,7 @@ class ControlSystem:
                 if index is None:
                     continue
                 need(index, _NEEDS[kind], event)
-                if kind in _PLAYED and (
-                    event["frequency_hz"] is None or event["phase_rad"] is None
-                ):
+                if kind in _OWNED and (event["frequency_hz"] is None or event["phase_rad"] is None):
                     # Without a call's values, the tone may be a parameter's.
                     if unresolved is None:
                         need(index, "runtime_frame_update", event)

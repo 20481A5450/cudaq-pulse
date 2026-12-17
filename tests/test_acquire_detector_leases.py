@@ -320,7 +320,7 @@ def test_a_window_is_held_into_the_next_round_of_a_loop_that_states_its_period(m
     assert _agree(monkeypatch, _stated(offset), SHARED) == (expected if offset < 16 else [])
 
 
-# ── Windows whose place is not known ─────────────────────────────────────────
+# ── Windows placed by values ────────────────────────────────────────────────
 
 PROBED = (
     "!pulse.readout_line, !pulse.waveform, !pulse.tone\n"
@@ -330,72 +330,136 @@ LINES = "!pulse.readout_line, !pulse.tone"
 LEVELS = "levels(%z, %z, %thr, %one, %z, %z)\n        : i64 -> !pulse.measurement"
 
 
-def _unknown_offset() -> str:
-    """Qudit 0's window at an offset made at run time from a value, so no
-    check knows it; qudit 1's window 50 cycles into a probe beside it."""
-    return f"""module attributes {{pulse.param_names = ["thr", "x"]}} {{
-  func.func @main(%thr: f64, %x: f64, %q0: !pulse.qudit, %q1: !pulse.qudit,
+def _placed_by_values(offset: str, length: str, other: int) -> str:
+    """Qudit 0's window at *offset* for *length* cycles (MLIR values, of
+    the constants and the values ``x`` and ``y``), and qudit 1's window of
+    30 cycles *other* cycles into a probe beside it."""
+    return f"""module attributes {{pulse.param_names = ["thr", "x", "y"]}} {{
+  func.func @main(%thr: f64, %x: f64, %y: f64, %q0: !pulse.qudit, %q1: !pulse.qudit,
       %q2: !pulse.qudit) {{
     %r, %rt = pulse.get_readout_line %q0 : (!pulse.qudit) -> ({LINES})
     %s, %st = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({LINES})
     %n = arith.constant 100 : i64
     %c30 = arith.constant 30 : i64
-    %c50 = arith.constant 50 : i64
+    %c90 = arith.constant 90 : i64
+    %other = arith.constant {other} : i64
     %a = arith.constant 0.1 : f64
     %z = arith.constant 0.0 : f64
     %one = arith.constant 1.0 : f64
-    %off = arith.fptosi %x : f64 to i64
+    %xi = arith.fptosi %x : f64 to i64
+    %yi = arith.fptosi %y : f64 to i64
     %w = pulse.square %n, %a, %z : i64, f64, f64 -> !pulse.waveform
     %wt = pulse.square %c30, %one, %z : i64, f64, f64 -> !pulse.waveform
+    %wl = pulse.square {length}, %one, %z : i64, f64, f64 -> !pulse.waveform
     %r1, %rt1, %p = pulse.probe %r, %w, %rt : {PROBED}
-    %m = pulse.acquire %p, %off, %wt, {LEVELS}
+    %m = pulse.acquire %p, {offset}, %wl, {LEVELS}
     %s1, %st1, %p1 = pulse.probe %s, %w, %st : {PROBED}
-    %m1 = pulse.acquire %p1, %c50, %wt, {LEVELS}
+    %m1 = pulse.acquire %p1, %other, %wt, {LEVELS}
     return
   }}
 }}"""
 
 
-def test_a_window_at_an_unknown_offset_holds_the_detector_over_its_probe(monkeypatch):
-    def load(qpu: Any) -> Any:
-        return pulse.load(
-            _unknown_offset(),
-            entry="main",
-            qudits=list(qpu.qudits),
-            values={"thr": 0.002, "x": 20.0},
-            schedule="asap",
-        )
+def _load(text: str, qpu: Any, **values: float) -> Any:
+    return pulse.load(
+        text,
+        entry="main",
+        qudits=list(qpu.qudits),
+        values={"thr": 0.002, **values},
+        schedule="asap",
+    )
 
-    lowered = load(QPU)
-    assert lowered.detail().acquisitions[0].offset_cycles is None
+
+@pytest.mark.parametrize(
+    ("offset", "length", "x", "y", "window"),
+    [
+        # An offset of the value x = 110: qudit 0's window spans 110 to 140.
+        ("%xi", "%c30", 110.0, 0.0, (110, 140)),
+        # A length of the value y = 30 at offset 90: it spans 90 to 120.
+        ("%c90", "%yi", 0.0, 30.0, (90, 120)),
+    ],
+)
+def test_a_window_placed_by_values_is_checked_at_its_place_once_they_are_bound(
+    monkeypatch, offset, length, x, y, window
+):
+    # Qudit 1's window starts at 120, before the detector is free at the end
+    # of qudit 0's and 16 cycles.
+    lowered = _load(_placed_by_values(offset, length, 120), QPU, x=x, y=y)
+    (first, _) = lowered.detail().acquisitions
+    assert (first.window_start_cycles, first.window_cycles) == (window[0], 30)
     refused = [
-        "detector 0: the acquisition window of qudit 1 at 50 starts before the detector is "
-        "free at 116 (the acquisition window of qudit 0 at 0)"
+        "detector 0: the acquisition window of qudit 1 at 120 starts before the detector is "
+        f"free at {window[1] + 16} (the acquisition window of qudit 0 at {window[0]})"
     ]
     assert _walked(monkeypatch, lowered, SHARED, True) == refused
     assert _detector(check(lowered, SHARED)) == refused
     assert _detector(controller._native_check(lowered, SHARED)) == refused
     with pytest.raises(ControllerLimitError) as error:
-        load(_target(ControlSystem(controllers=[SHARED])))
+        _load(
+            _placed_by_values(offset, length, 120),
+            _target(ControlSystem(controllers=[SHARED])),
+            x=x,
+            y=y,
+        )
     assert _detector(error.value.violations) == refused
+    # Past the recovery, it is accepted.
+    _load(
+        _placed_by_values(offset, length, window[1] + 16),
+        _target(ControlSystem(controllers=[SHARED])),
+        x=x,
+        y=y,
+    )
 
 
-@pytest.mark.parametrize(
-    ("offset", "held"), [(None, (0, 100)), (40, (0, 100)), (130, (0, 130)), (-20, (-20, 100))]
+READ = (
+    "!pulse.readout_line, !pulse.waveform, !pulse.tone\n"
+    "        -> !pulse.readout_line, !pulse.tone, !pulse.measurement"
 )
-def test_a_window_of_unknown_length_holds_the_probe_and_its_offset(offset, held):
-    # No program the frontends make leaves a window's length unknown to the
-    # check; the rule is the native check's too (ControllerProgram.h).
-    probe_event = {
-        "kind": "probe",
-        "start_cycles": 1000,
-        "end_cycles": 1100,
-        "duration_cycles": 100,
-        "acquisitions": [{"offset_cycles": offset, "window_cycles": None}],
-    }
-    leased = controller._lease(probe_event)
-    assert leased is not None
-    assert (leased["start_cycles"], leased["end_cycles"]) == (1000 + held[0], 1000 + held[1])
+
+
+def _placed_by_an_outcome(offset: str, length: str) -> str:
+    """Qudit 0's window with an offset or a length (``%chosen``) that qudit
+    2's readout chooses: the program knows it only when it runs."""
+    return f"""module attributes {{pulse.param_names = ["thr"]}} {{
+  func.func @main(%thr: f64, %q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit) {{
+    %r, %rt = pulse.get_readout_line %q0 : (!pulse.qudit) -> ({LINES})
+    %u, %ut = pulse.get_readout_line %q2 : (!pulse.qudit) -> ({LINES})
+    %n = arith.constant 100 : i64
+    %c30 = arith.constant 30 : i64
+    %c10 = arith.constant 10 : i64
+    %c20 = arith.constant 20 : i64
+    %a = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %one = arith.constant 1.0 : f64
+    %w = pulse.square %n, %a, %z : i64, f64, f64 -> !pulse.waveform
+    %u1, %ut1, %m2 = pulse.readout %u, %w, %ut, iq : {READ}
+    %set = pulse.is_set %m2 : !pulse.measurement -> i1
+    %chosen = arith.select %set, %c10, %c20 : i64
+    %wt = pulse.square {length}, %one, %z : i64, f64, f64 -> !pulse.waveform
+    %r1, %rt1, %p = pulse.probe %r, %w, %rt : {PROBED}
+    %m = pulse.acquire %p, {offset}, %wt, {LEVELS}
+    return
+  }}
+}}"""
+
+
+@pytest.mark.parametrize(("offset", "length"), [("%chosen", "%c30"), ("%c10", "%chosen")])
+def test_a_window_placed_when_the_program_runs_is_refused_on_a_detector(
+    monkeypatch, offset, length
+):
+    text = _placed_by_an_outcome(offset, length)
+    with pytest.raises(ControllerLimitError) as error:
+        _load(text, _target(ControlSystem(controllers=[SHARED])))
+    (refused,) = _detector(error.value.violations)
+    assert refused.startswith("detector 0: the acquisition window of qudit 0 anchored at ")
+    assert refused.endswith(controller._UNKNOWN_WINDOW)
+    lowered = _load(text, QPU)
+    assert _walked(monkeypatch, lowered, SHARED, True) == [refused]
+    assert _walked(monkeypatch, lowered, SHARED, False) == [refused]
+    assert _detector(controller._native_check(lowered, SHARED)) == [refused]
+    assert _detector(check(lowered, SHARED)) == [refused]
+    # Without a detector for qudit 0 it is accepted.
+    _load(text, _target(ControlSystem(controllers=[Controller()])))
 
 
 # ── Control systems ──────────────────────────────────────────────────────────
@@ -456,3 +520,119 @@ def test_windows_of_qudits_each_call_binds_are_checked_per_call():
     ]
     # Qudit 2 has no detector.
     assert compiled.lower(qpu.qudits[0], qpu.qudits[2]) is not None
+
+
+def _two_controllers(detectors: bool = True) -> Any:
+    """Qudit 0's lines on controller 0, which states a detector for qudit 1
+    too; qudit 1's and 2's on controller 1. A program clock in common lines
+    their pulses up, so a check may take a rolled loop's first copy for all."""
+    first = Controller(
+        drive_lines=[0],
+        readout_lines=[0],
+        detectors={0: 0, 1: 0} if detectors else {},
+        detector_recovery_cycles=16,
+    )
+    second = Controller(
+        drive_lines=[1, 2],
+        readout_lines=[1, 2],
+        detectors={1: 7} if detectors else {},
+        detector_recovery_cycles=16,
+    )
+    return _target(ControlSystem(controllers=[first, second], reference_clock_ghz=0.01))
+
+
+def test_each_controller_holds_its_own_probes_through_a_rolled_loop(monkeypatch):
+    from cudaq_pulse import _loops
+
+    reached = []
+    parts = _loops.parts
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        reached.append(args[11:13])
+        return parts(*args, **kwargs)
+
+    monkeypatch.setattr(_loops, "parts", counted)
+    program = _lowered(_kernel(50, rounds=1000), _two_controllers())
+    # The check took the loop's first copy, for each controller of the system.
+    assert [index for _, index in reached] == [0, 1]
+    assert all(isinstance(whole, _loops.Shared) for whole, _ in reached)
+    assert {w.detector for w in program.detail(controller=1).acquisitions} == {7}
+
+
+def test_a_probe_needs_a_controller_that_reads_out():
+    plays = Controller(supports=["play", "wait"])
+    with pytest.raises(ControllerLimitError, match="needs 'readout'"):
+        _lowered(_kernel(50), _target(ControlSystem(controllers=[plays])))
+
+
+@pulse.kernel
+def _probe_turned_by_an_outcome(q0, q1, q2):
+    """A probe on qudit 0's line whose tone turns by qudit 2's readout."""
+    r0, r2 = get_readout_line(q0), get_readout_line(q2)
+    phase = 0.1
+    if readout(r2, square(40, 0.05)):
+        phase = 0.5
+    shift_phase(r0.tone, phase)
+    held = probe(r0, square(100, 0.05))
+    acquire(held, 10, (square(30, 1.0), square(30, 0.0)), ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))
+
+
+def test_a_probe_on_a_tone_an_outcome_turns_needs_runtime_tone_updates():
+    others = [c for c in pulse.Capability if c != pulse.Capability.RUNTIME_FRAME_UPDATE]
+    lacking = _target(ControlSystem(controllers=[Controller(supports=others)]))
+    with pytest.raises(ControllerLimitError, match="needs 'runtime_frame_update'"):
+        _lowered(_probe_turned_by_an_outcome, lacking)
+    _lowered(_probe_turned_by_an_outcome, _target(ControlSystem(controllers=[Controller()])))
+
+
+def _branch_after_rounds(kind: str) -> Any:
+    """Rounds of a readout of qudit 0 (controller 0), then, after the
+    loop, a drive or a probe of qudit 1 (controller 1) if the last one is
+    set: controller 1 takes the outcome of a copy after the first."""
+
+    @pulse.kernel
+    def after(q0, q1, q2):
+        r0 = get_readout_line(q0)
+        d1, r1 = get_drive_line(q1), get_readout_line(q1)
+        m = readout(r0, square(40, 0.05))
+        for _ in range(1000):
+            m = readout(r0, square(40, 0.05))
+        sync(r0, d1, r1)
+        if m:
+            if kind == "probe":
+                held = probe(r1, square(100, 0.05))
+                acquire(
+                    held,
+                    10,
+                    (square(30, 1.0), square(30, 0.0)),
+                    ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)),
+                )
+            else:
+                drive(d1, square(20, 0.1))
+
+    return after
+
+
+@pytest.mark.parametrize("kind", ["drive", "probe"])
+def test_a_probe_on_an_outcome_from_a_rolled_loop_is_forwarded_like_a_drive(monkeypatch, kind):
+    # A branch the frontends write after a rolled loop tests the value the
+    # loop carries out, which names no readout of it; the check is given the
+    # branch on the readout of the loop's first copy here, which another
+    # controller takes after the loop: then a later copy's readout would be
+    # forwarded, and the check walks every copy instead of the first.
+    from cudaq_pulse import _system
+
+    summarized = _system.ControlSystem._summarized
+    taken: list[Any] = []
+
+    def tested(self: Any, lowered: Any, lines: Any, events: Any, repeats: Any, *rest: Any) -> Any:
+        ((begin, end, *_),) = repeats
+        (inside,) = [k for k in range(begin, end) if events[k]["kind"] == "readout"]
+        (branch,) = [e for e in events if e["kind"] == kind and e["conditions"]]
+        branch["conditions"] = [{**branch["conditions"][0], "readouts": [inside]}]
+        taken.append(summarized(self, lowered, lines, events, repeats, *rest))
+        return taken[-1]
+
+    monkeypatch.setattr(_system.ControlSystem, "_summarized", tested)
+    _lowered(_branch_after_rounds(kind), _two_controllers(detectors=False))
+    assert taken and all(result is None for result in taken)
