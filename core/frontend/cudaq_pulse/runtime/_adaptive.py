@@ -65,10 +65,11 @@ _SAFETY, _SHRINK, _GROW = 0.9, 0.2, 5.0
 # The most of a turn a step takes of a term that turns: a quarter.
 _QUARTER = 0.5 * math.pi
 # What a fixed RK4 step costs, in evaluations of the Lindbladian, for the
-# switch back to it: four, counted as three, so that adaptive steps must
-# win clearly (an RK4 step's Hamiltonians are built in blocks, cheaper
-# than a Dormand-Prince stage's).
-_RK4_EVALUATIONS = 3
+# switch back to it: four, counted as two, so that adaptive steps must win
+# clearly (an RK4 step's Hamiltonians are built in blocks, and its
+# coefficients asked for a stretch at once: each costs less than a
+# Dormand-Prince stage, measured on the flux CZ tutorial).
+_RK4_EVALUATIONS = 2
 
 
 class Stats:
