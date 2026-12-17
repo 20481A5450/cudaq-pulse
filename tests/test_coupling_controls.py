@@ -1860,11 +1860,15 @@ def test_a_merged_replace_keeps_what_a_calibration_made():
 
     mine = _my_lab_coupled()
     qs = transmon_surface17(calibration=mine)
-    for system in (qs, pulse.quantum_system("transmon_surface17")):
-        q = system.physical_qudits[D4]
-        readout = q.get_calibration(READOUT).replace(duration_ns=500.0)
-        tuned = q.replace(calibrations={READOUT: readout})
-        assert q.tuning is not None and tuned.tuning == q.tuning
+    q = qs.physical_qudits[D4]
+    readout = q.get_calibration(READOUT).replace(duration_ns=500.0)
+    tuned = q.replace(calibrations={READOUT: readout})
+    assert q.tuning is not None and tuned.tuning == q.tuning
+    # A shipped qudit gives its tuning by being the shipped qudit's values;
+    # one with another readout is not, as with any other change.
+    shipped = pulse.quantum_system("transmon_surface17").physical_qudits[D4]
+    assert shipped.tuning is not None
+    assert shipped.replace(calibrations={READOUT: readout}).tuning is None
     g_c = mine.charge_coupling_hz("X2-D4")
     (coupling,) = (c for c in qs.couplings if set(c.qudits) == {X2, D4})
     cz = coupling.get_calibration(CZ).replace(duration_ns=80.0)
