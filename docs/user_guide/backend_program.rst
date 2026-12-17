@@ -49,7 +49,17 @@ probe's ``iteration`` it names one outcome. A probe's acquisitions are listed
 by ``index``. A branch on a window names its probe's event in its
 condition's ``readouts``, and the window in ``measurements``: in a program
 that holds a probe, each condition lists the kernel's numbers of the
-measurements it reads, which are the ``index`` of each window. Records are per occurrence, as format ``/1`` lists events.
+measurements it reads, which are the ``index`` of each window. Records are
+per occurrence, as format ``/1`` lists events.
+
+An acquisition's ``detector`` is the detector of the controller that records
+it (``Controller.detectors`` of the probe's qudit, the one a call binds in a
+program whose qudits are bound per call), or ``None`` when the controller
+states none for that qudit. The windows of one probe are one acquisition on that detector: it is
+held from the first window's start to the last window's end, gaps between
+windows included, and ``detector_recovery_cycles`` follows the last window.
+The controller check refuses a readout or acquisition that starts while
+another holds the same detector.
 
 .. code-block:: python
 
@@ -57,10 +67,18 @@ measurements it reads, which are the ``index`` of each window. Records are per o
 
 
    def windows(program):
-       """Each window's start and its weights, sampled at sample midpoints."""
+       """Each window's line, start, detector and outcome number, and its
+       weights sampled at sample midpoints."""
        for window in program.detail().acquisitions:
            weights = sample_waveform(window.weights, window.window_cycles, at=0.5)
-           yield window.window_start_cycles, weights  # the probe's start plus the offset
+           # The start is the probe's start plus the offset.
+           yield (
+               window.probe.line,
+               window.window_start_cycles,
+               window.detector,
+               window.index,
+               weights,
+           )
 
 .. _backend-program-exporting:
 
