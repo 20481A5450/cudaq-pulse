@@ -2423,6 +2423,10 @@ public:
   /// The loops gone through without jumps: a jump in each did not hold, and
   /// no value caught up with another where it failed (jumpSplitAt).
   const llvm::DenseSet<mlir::Operation *> *unjumped = nullptr;
+  /// The loops left by a split after the round a jump started from, where
+  /// the round that checked went past its paces of its own (jumpSplitAt):
+  /// one that does so again does it in its last round, which is split off.
+  const llvm::DenseSet<mlir::Operation *> *splitAfterJump = nullptr;
   /// The loops regrouped on shifts of their own grids alone (regroupsOwned)
   /// that no round skipped since (`tentative`), and those whose regroup was
   /// undone (`refused`): scheduleRounds keeps them. A pass that goes
@@ -6094,21 +6098,46 @@ private:
     if (!roundsMoved(loop, k - sign, k, periods.get(), nullptr, sign) ||
         periods->empty() || !onePeriodPerLine(*periods))
       return std::nullopt;
-    int64_t to = k + sign * copies;
-    for (auto [time, move] : llvm::zip(carried, pace.moves))
-      time += copies * move;
-    for (auto [bound, move] : llvm::zip(bounds, pace.boundMoves))
-      bound += copies * move;
+    // `time` moved on by `copies` times `move`, in `out`: false where that
+    // is past 2**63 or reaches kNever either way. kNever stays as it is.
+    auto movedOn = [copies](int64_t time, int64_t move, int64_t &out) {
+      out = time;
+      if (time == kNever || move == 0)
+        return true;
+      int64_t distance = 0;
+      if (__builtin_mul_overflow(copies, move, &distance))
+        return false;
+      if (__builtin_add_overflow(time, distance, &out))
+        return false;
+      return out < kNever && out > -kNever;
+    };
+    llvm::SmallVector<int64_t> movedCarried(carried.size());
+    llvm::SmallVector<int64_t> movedBounds(bounds.size());
+    for (auto [time, move, out] : llvm::zip(carried, pace.moves, movedCarried))
+      if (!movedOn(time, move, out))
+        return std::nullopt;
+    for (auto [bound, move, out] :
+         llvm::zip(bounds, pace.boundMoves, movedBounds))
+      if (!movedOn(bound, move, out))
+        return std::nullopt;
     // The round jumped to keeps its samples, those of round k moved.
+    llvm::SmallVector<std::pair<mlir::Operation *, Sample>> movedSamples;
     for (auto &[op, period] : *periods) {
       auto &list = samples[op];
       auto now = roundRun(list, list.size(), depth, k);
       for (size_t j = now.first; j < now.second; ++j) {
         Sample moved = list[j];
-        moved.iteration[depth] = to;
-        moved.start += copies * period;
-        list.push_back(std::move(moved));
+        if (!movedOn(moved.start, period, moved.start))
+          return std::nullopt;
+        movedSamples.push_back({op, std::move(moved)});
       }
+    }
+    int64_t to = k + sign * copies;
+    llvm::copy(movedCarried, carried.begin());
+    llvm::copy(movedBounds, bounds.begin());
+    for (auto &[op, moved] : movedSamples) {
+      moved.iteration[depth] = to;
+      samples[op].push_back(std::move(moved));
     }
     // So do the covers of the loops inside round k.
     for (size_t i = 0, n = covers.size(); i < n; ++i)
@@ -6137,13 +6166,13 @@ private:
   /// Whether round `jump.check`, which took the carried values from
   /// `before` to `after` and the timelines' bounds from `boundsBefore` to
   /// `bounds`, moved them and started every op as the paces of the jump
-  /// have it.
+  /// have it. The callers also hold it to the state paceOf is asked under
+  /// (the same waits, holds and offsets as the round before).
   bool jumpHeld(const Jump &jump, mlir::scf::ForOp loop,
                 llvm::ArrayRef<int64_t> before, llvm::ArrayRef<int64_t> after,
-                llvm::ArrayRef<Carried> kinds, llvm::ArrayRef<int64_t> bounds,
+                llvm::ArrayRef<int64_t> bounds,
                 llvm::ArrayRef<int64_t> boundsBefore, int64_t sign) {
-    for (auto [was, now, kind, move] :
-         llvm::zip(before, after, kinds, jump.pace.moves))
+    for (auto [was, now, move] : llvm::zip(before, after, jump.pace.moves))
       if (now - was != move)
         return false;
     for (auto [now, was, move] :
@@ -6158,23 +6187,21 @@ private:
   /// where a value whose round moved it past its pace, by `missed`, would
   /// have been caught up with by one with a faster pace, that much sooner
   /// than the round that checked. Backward, the split is before the round
-  /// after that one. Where that is no later than the round the jump started
-  /// from for every value that could have caught up, nothing caught up in
-  /// the rounds jumped over: the round that checked, the last one (the
-  /// first backward), went past its paces of its own (`own`), and as it was
-  /// simulated, the jump held. 0 where no value went past its pace: the
-  /// paces did not change where one value caught up with another, so the
-  /// loop is not split but gone through again without jumps.
+  /// after that one. `own` where that is no later than the round the jump
+  /// started from for every value that could have caught up: the value was
+  /// taken over either in the round that checked alone or right after the
+  /// round the jump started from, its miss grown with each round jumped
+  /// over; which, the miss does not tell (the forward caller splits after
+  /// the round the jump started from). 0 then, and where no value went past
+  /// its pace: the loop is not split here.
   static int64_t jumpSplitAt(const Jump &jump, llvm::ArrayRef<int64_t> before,
-                             llvm::ArrayRef<int64_t> after,
-                             llvm::ArrayRef<Carried> kinds, int64_t sign,
+                             llvm::ArrayRef<int64_t> after, int64_t sign,
                              bool &own) {
     // Rounds from the round that checked back to where the catching up
     // comes, the soonest one found.
     int64_t span = std::abs(jump.check - jump.from), back = 0;
     int64_t soonest = std::numeric_limits<int64_t>::max();
-    for (auto [was, now, kind, move] :
-         llvm::zip(before, after, kinds, jump.pace.moves)) {
+    for (auto [was, now, move] : llvm::zip(before, after, jump.pace.moves)) {
       int64_t missed = sign * ((now - was) - move);
       if (missed <= 0)
         continue;
@@ -8821,20 +8848,34 @@ private:
         // their paces had them only if this one does too.
         if (jump && k == jump->check) {
           bool own = false;
-          if (!jumpHeld(*jump, loop, previous, carried, kinds, floors,
-                        floorsBefore, 1)) {
-            int64_t at = jumpSplitAt(*jump, previous, carried, kinds, 1, own);
-            // Only the loop's last round goes past its paces of its own:
-            // a round after one that stopped short is split where it
-            // did not hold.
-            if (!own || jump->shortOf) {
-              jumpSplit = Regroup{loop, at};
-              break;
-            }
+          bool kept = bounded && waitEnds == waitEndsBefore &&
+                      heldFloors == heldFloorsBefore &&
+                      heldEnds == heldEndsBefore;
+          if (!kept || !jumpHeld(*jump, loop, previous, carried, floors,
+                                 floorsBefore, 1)) {
+            // A check that failed is never kept. Where the round that
+            // checked went past its paces of its own, a faster value took
+            // over right after the round the jump started from or only in
+            // the round that checked: the loop is split after the round the
+            // jump started from, so that the rounds from there on are
+            // simulated; a loop left by such a split that does so again
+            // took over in its last round, which is split off.
+            int64_t at = jumpSplitAt(*jump, previous, carried, 1, own);
+            bool again =
+                own && splitAfterJump && splitAfterJump->contains(loop);
+            if (own)
+              at = again ? jump->check : jump->from + 1;
+            jumpSplit = Regroup{loop, at, own && !again};
+            break;
           } else if (jump->shortOf && crossings < kMostCrossings) {
             ++crossings;
             ++jumpTries;
           }
+          // The rounds jumped over held: regrouping looks at the rounds
+          // from here on, none from before the jump.
+          jumped = false;
+          recent = RecentStates();
+          recentLanes.reset();
           jump.reset();
           lastPace.reset();
         } else if (!jump) {
@@ -8844,9 +8885,9 @@ private:
             pace = paceOf(previous, carried, kinds, floors, floorsBefore, 1);
           if (pace && lastPace && pace->moves == lastPace->moves &&
               pace->boundMoves == lastPace->boundMoves && jumpTries > 0) {
-            --jumpTries;
             if (auto made =
                     jumpRounds(loop, k, count - 1, 1, *pace, carried, floors)) {
+              --jumpTries;
               jump = std::move(made);
               jumped = true;
               lastShift.reset();
@@ -10489,8 +10530,10 @@ private:
       if (mayJumpHere) [[unlikely]] {
         if (jump && k == jump->check) {
           bool own = false;
-          if (!jumpHeld(*jump, loop, previous, carried, kinds, ceilings,
-                        ceilingsBefore, -1)) {
+          bool kept = offsetsKept && pinned.empty() && tracks.empty() &&
+                      heldCeilings == heldCeilingsBefore;
+          if (!kept || !jumpHeld(*jump, loop, previous, carried, ceilings,
+                                 ceilingsBefore, -1)) {
             // Backward, no round goes past its paces of its own: what is
             // before the loop is placed after its first round. A round off
             // them was caught up with in the rounds jumped over, also by a
@@ -10498,13 +10541,18 @@ private:
             // of its readers on two lines): the loop is split where that
             // came, or, where that is not known, gone through again
             // without jumps.
-            jumpSplit = Regroup{
-                loop, jumpSplitAt(*jump, previous, carried, kinds, -1, own)};
+            jumpSplit =
+                Regroup{loop, jumpSplitAt(*jump, previous, carried, -1, own)};
             break;
           } else if (jump->shortOf && crossings < kMostCrossings) {
             ++crossings;
             ++jumpTries;
           }
+          // The rounds jumped over held: regrouping looks at the rounds
+          // from here on, none from before the jump.
+          jumped = false;
+          recent = RecentStates();
+          recentLanes.reset();
           jump.reset();
           lastPace.reset();
         } else if (!jump) {
@@ -10515,9 +10563,9 @@ private:
                 paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
           if (pace && lastPace && pace->moves == lastPace->moves &&
               pace->boundMoves == lastPace->boundMoves && jumpTries > 0) {
-            --jumpTries;
             if (auto made =
                     jumpRounds(loop, k, 0, -1, *pace, carried, ceilings)) {
+              --jumpTries;
               jump = std::move(made);
               jumped = true;
               lastShift.reset();
@@ -13031,6 +13079,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   int64_t latency = readoutLatencyOf(resources, controllers);
   // The loops a jump did not hold in where no split helps (jumpSplitAt).
   llvm::DenseSet<mlir::Operation *> unjumped;
+  // The loops left by a split after the round a jump started from
+  // (Scheduler::splitAfterJump).
+  llvm::DenseSet<mlir::Operation *> splitAfterJump;
   // Loops regrouped on shifts of their own grids alone (regroupsOwned); of
   // those no forward pass skipped yet, each as it was before, to put back
   // if one goes through it (Scheduler::OwnedRegroups); and those put back.
@@ -13057,6 +13108,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       frontPeels.erase(loop);
       regroupedOwned.erase(loop);
       refusedOwned.erase(loop);
+      unjumped.erase(loop);
+      splitAfterJump.erase(loop);
       dropOriginal(loop);
     });
   };
@@ -13087,6 +13140,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     scheduler.mayPeelHead = headPeels < kRegroupRounds;
     scheduler.mayJump = jumpSplits < kJumpSplitRounds;
     scheduler.unjumped = &unjumped;
+    scheduler.splitAfterJump = &splitAfterJump;
     scheduler.regroupedBy = regroupedBy;
     scheduler.uncapped = std::exchange(uncapped, false);
     if constexpr (Gridded) {
@@ -13118,6 +13172,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         }
         dropOriginal(loop);
         splitFront(loop, at);
+        if (scheduler.jumpSplit->owned)
+          splitAfterJump.insert(loop);
         return true;
       }
       if (scheduler.headPeel) {

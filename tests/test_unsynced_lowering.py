@@ -36,7 +36,7 @@ CPU_S = 60
 RSS_MB = 600
 
 
-def _kernels(n: int) -> dict[str, Any]:
+def _kernels(n: int, held: int = 600) -> dict[str, Any]:
     @pulse.kernel
     def two_lines(q, r, t):
         a = get_drive_line(q)
@@ -242,7 +242,7 @@ def _kernels(n: int) -> dict[str, Any]:
     def drifts_then_locks(q, r, t):
         b = get_drive_line(r)
         p = get_readout_line(q)
-        wait(b, 600)
+        wait(b, held)
         for _ in range(n):
             m = readout(p, square(40, 0.05))
             if m:
@@ -475,6 +475,22 @@ def test_a_loop_irregular_at_its_ends_lowers_to_the_same_program_at_more_trips(s
             != _size(_random_kernel(seed, 250, branched), schedule)
         ]
     assert grow == []
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+@pytest.mark.parametrize("trips", [5, 8, 13])
+def test_a_loop_that_drifts_then_locks_schedules_as_unrolled_whatever_is_held_before_it(
+    trips, schedule
+):
+    # The drive is held before the loop for 0 to 700 cycles: the readout's
+    # 40 cycles a round take over its own 10 in any round, the first ones
+    # and the last ones included, or in none.
+    differ = [
+        held
+        for held in range(0, 701)
+        if _differs(_kernels(trips, held)["drifts_then_locks"], schedule)
+    ]
+    assert differ == []
 
 
 def test_a_loop_that_drifts_then_locks_rolls_both_parts_at_any_trip_count():

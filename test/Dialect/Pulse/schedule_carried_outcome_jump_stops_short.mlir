@@ -7,9 +7,23 @@
 // and keeps its time while the lines move, until the round's own reader of
 // it catches up and it moves with them. The jump over the inner loop's
 // rounds stops one round before the two meet, and jumps again past it, so
-// neither pass goes through every round; both schedule and verify.
-// RUN: cudaq-pulse-opt --pulse-schedule-alap --pulse-verify %s > /dev/null
-// RUN: cudaq-pulse-opt "--pulse-schedule-rcp=alap=true" --pulse-verify %s > /dev/null
+// neither pass goes through every round; both schedule and verify. The
+// rounds keep their periods: 864 cycles a round of the inner loop, and the
+// outer loop's rounds a round of 100,000 of them apart.
+// RUN: cudaq-pulse-opt --pulse-schedule-alap --pulse-verify %s | FileCheck %s --check-prefix=ALAP
+// RUN: cudaq-pulse-opt "--pulse-schedule-rcp=alap=true" --pulse-verify %s | FileCheck %s --check-prefix=RCP
+
+// ALAP: pulse.readout {{.*}}<{duration_cycles = 24 : i64, period_cycles = array<i64: 86400124>, start_cycles = 40 : i64}>
+// ALAP: scf.for
+// ALAP: pulse.readout {{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 86400124, 864>, start_cycles = 64 : i64}>
+// ALAP: pulse.readout {{.*}}<{duration_cycles = 100 : i64, period_cycles = array<i64: 86400124, 864>, start_cycles = 128 : i64}>
+// ALAP: pulse.readout {{.*}}<{duration_cycles = 100 : i64, period_cycles = array<i64: 86400124, 864>, start_cycles = 228 : i64}>
+
+// RCP: pulse.readout {{.*}}<{duration_cycles = 24 : i64, period_cycles = array<i64: 86400200>, start_cycles = 40 : i64}>
+// RCP: scf.for
+// RCP: pulse.readout {{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 86400200, 864>, start_cycles = 64 : i64}>
+// RCP: pulse.readout {{.*}}<{duration_cycles = 100 : i64, period_cycles = array<i64: 86400200, 864>, start_cycles = 128 : i64}>
+// RCP: pulse.readout {{.*}}<{duration_cycles = 100 : i64, period_cycles = array<i64: 86400200, 864>, start_cycles = 228 : i64}>
 
 !d = !pulse.drive_line
 !r = !pulse.readout_line

@@ -9,6 +9,7 @@
 // RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-asap" | FileCheck %s
 // RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-alap" | FileCheck %s
 // RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-rcp" | FileCheck %s
+// RUN: cudaq-pulse-opt %s --split-input-file "--pulse-schedule-rcp=alap=true" | FileCheck %s
 
 // Only the count reads the bits.
 // CHECK-LABEL: func.func @main
