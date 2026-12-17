@@ -225,7 +225,8 @@ def test_a_loop_whose_lines_move_apart_schedules_1e8_rounds_as_1e3(name):
     # rounds out one by one, at once.
     assert "refused" in big, big.get("events", [])[:3]
     assert "iterations do not repeat one period apart" in big["refused"]
-    assert "100000000 iterations" in big["refused"]
+    # Its first round peeled off or not.
+    assert re.search(r"this one's (100000000|99999999) iterations", big["refused"])
 
 
 @pytest.mark.parametrize("name", sorted(_PROGRAMS))
