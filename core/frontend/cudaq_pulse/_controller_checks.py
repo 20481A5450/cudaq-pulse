@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 
 from ._errors import InvalidTypeError, InvalidValueError, _closest
 from ._system import (
+    _REPLACED_CAPABILITIES,
     DriveLine,
     Processor,
     ReadoutLine,
@@ -34,7 +35,6 @@ from ._system import (
     _lines,
     _longest_program,
     _processor_of,
-    _REPLACED_CAPABILITIES,
     _update_buses,
     _whole,
 )
