@@ -206,10 +206,14 @@ def check(seed: int, straight: bool, policy: str | None) -> str:
         else:
             left.remove(match)
     pairs = list(zip(unknown, left, strict=True))
-    if all(m[:2] == e[:2] and m[2:] == (None, None) for m, e in pairs):
+    if all(
+        m[:2] == e[:2] and m[3] is None and (m[2] is None or same([(*m[:3], e[3])], [e]))
+        for m, e in pairs
+    ):
         # The export compares a tone the arms of a branch leave at its
         # frequency by the end of its latest drive only where an arm changes
-        # it; the model always does, and may leave unknown what is known.
+        # it; the model always does, and may leave unknown what is known:
+        # the phase, and the frequency where the arms leave it apart.
         return "unknown in the model"
     return f"differs: (model, export) {pairs[:3]}"
 
