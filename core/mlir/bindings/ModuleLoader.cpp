@@ -1341,12 +1341,13 @@ private:
         kept.push_back(builder.getStringAttr(name));
         continue;
       }
-      // A length is a whole number of cycles, at least 1, as a kernel's
-      // call of a definition takes it.
+      // A length is a whole number of cycles: a wait's (f64) from 0, as
+      // load took it before; a waveform's width (i64) from 1.
       const double number =
           whole ? static_cast<double>(value.whole) : value.number;
-      if ((!whole && std::trunc(number) != number) ||
-          (number < 1 && (!whole || setsLength(argument, module)))) {
+      const bool width = whole && setsLength(argument, module);
+      if ((!whole && (std::trunc(number) != number || number < 0)) ||
+          (width && number < 1)) {
         llvm::SmallString<24> text;
         if (whole)
           text = std::to_string(value.whole);
@@ -1354,7 +1355,8 @@ private:
           llvm::APFloat(number).toString(text);
         throw std::invalid_argument("load: the value " + name +
                                     " sets a length, a whole number of "
-                                    "cycles from 1, got " +
+                                    "cycles from " +
+                                    (width ? "1" : "0") + ", got " +
                                     std::string(text.str()));
       }
       mlir::Value constant =

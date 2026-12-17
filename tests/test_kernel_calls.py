@@ -1159,7 +1159,7 @@ def test_a_float_length_that_is_not_whole_is_refused_by_call_and_load(lengths):
         program.rebind({"g": 12.5})
     with pytest.raises(
         CompilationError,
-        match=r"the value g sets a length, a whole number of cycles from 1, got 12.5",
+        match=r"the value g sets a length, a whole number of cycles from 0, got 12.5",
     ):
         pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 12.5})
     loaded = pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 12.0})
@@ -2178,10 +2178,12 @@ def test_an_i64_takes_a_whole_float(wide):
     assert events(pulse.compile(whole).lower(q)) == events(pulse.compile(counted).lower(q))
 
 
-def test_load_refuses_a_length_of_zero(lengths):
+def test_load_refuses_a_negative_wait(lengths):
+    """A wait of no cycles is taken, as before; one below it is not."""
     q = lengths.qudits[10]
-    with pytest.raises(CompilationError, match=r"the value g sets a length, a whole number"):
-        pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
+    pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
+    with pytest.raises(CompilationError, match=r"the value g sets a length, a whole number of cycles from 0, got -8"):
+        pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": -8.0})
 
 
 @pulse.kernel
@@ -2216,7 +2218,10 @@ def answered_length(q):
 @pulse.kernel
 def chosen_amp(q):
     m = call("mz", q, amp=0.1)
-    call("x", q, amp=0.3 if m else 0.1)
+    amp = 0.1
+    if m:
+        amp = 0.3
+    call("x", q, amp=amp)
 
 
 @pytest.mark.parametrize("kernel", [answered_amp, answered_length, chosen_amp])
