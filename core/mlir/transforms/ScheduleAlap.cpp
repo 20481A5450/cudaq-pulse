@@ -7724,7 +7724,8 @@ private:
 
   /// The group (of `groups`, forward) of the measurements a branch's
   /// condition reads (`facts`), each from a timed op of `loop`'s body (in
-  /// a loop of it or not; through the arms of a branch that yields it), or
+  /// a loop of it or not; through the arms of a branch that yields it and
+  /// the yield of a loop that carries it), or
   /// kStill where each is from before the loop (they do not move); none
   /// where they are of several, or of neither.
   static constexpr unsigned kStill = ~0u;
@@ -7733,16 +7734,32 @@ private:
                  const LoopGroups &groups) {
     std::optional<unsigned> group;
     int steps = 4096;
+    llvm::SmallDenseSet<mlir::Value, 8> seen;
     llvm::SmallVector<mlir::Value, 4> pending(facts.measurements.begin(),
                                               facts.measurements.end());
     while (!pending.empty()) {
       mlir::Value measurement = pending.pop_back_val();
+      if (!seen.insert(measurement).second)
+        continue;
       if (--steps < 0)
         return std::nullopt;
       unsigned of;
       if (!loop->isAncestor(measurement.getParentRegion()->getParentOp())) {
         of = kStill;
       } else {
+        // One a loop carries: what its body yields, and for a loop in the
+        // body, what it starts from.
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(measurement)) {
+          auto carrier =
+              mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
+          if (!carrier || arg.getArgNumber() == 0)
+            return std::nullopt;
+          unsigned n = arg.getArgNumber() - 1;
+          pending.push_back(carrier.getBody()->getTerminator()->getOperand(n));
+          if (carrier != loop)
+            pending.push_back(carrier.getInitArgs()[n]);
+          continue;
+        }
         mlir::Operation *op = measurement.getDefiningOp();
         // One a branch yields: those its arms yield.
         if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(op)) {
