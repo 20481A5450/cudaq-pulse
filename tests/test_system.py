@@ -2318,12 +2318,13 @@ def _changed_in_a_measured_if(a, b, f: float):
 
 def test_lower_refuses_a_program_computed_at_run_time_too_long_to_tell(first_limit):
     _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
-    first_limit(5)
+    first_limit(0)
+    full = _kept_program(_changed_in_a_measured_if)
+    assert full._concrete().unknown_tone(False) == ("", -1, None)
     # The check plays such a program out without its length limit: too long
     # for the walk to tell its tones, it needs runtime_frame_update.
     with pytest.raises(ControllerLimitError, match="too many records to tell which tones"):
         _kept_program(_changed_in_a_measured_if, supports=_NO_TONE_CHANGES)
-    _kept_program(_changed_in_a_measured_if)
 
 
 def test_lower_leaves_a_program_too_long_to_tell_to_the_check(first_limit):
