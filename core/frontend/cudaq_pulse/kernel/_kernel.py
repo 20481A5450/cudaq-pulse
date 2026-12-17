@@ -559,7 +559,12 @@ class _Dispatcher:
             if not found:
                 raise _no_device(kernel.__name__)
             system = _one_captured(kernel.__name__, found)
-            self._capture = (tuple(path for _, path, _ in found), system)
+            # Each read once, though it holds many handles (a list of them).
+            paths: list[Any] = []
+            for _, path, _ in found:
+                if not paths or paths[-1] is not path:
+                    paths.append(path)
+            self._capture = (tuple(paths), system)
         return system
 
     def lookup(self, values: tuple[Any, ...]) -> _Entry:
