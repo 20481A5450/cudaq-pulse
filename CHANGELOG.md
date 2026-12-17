@@ -75,9 +75,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the last window by the new `Controller.acquisition_stop_dead_cycles`
   (default 0). `export_to_controller` refuses a program that acquires; a
   backend reads it with the new `ScheduledKernel.detail()`, typed records
-  of every pulse, wait and tone change, with each window's weights and
-  levels. A controller that states `detectors` refuses such a program for
-  now: the checks do not count a window's detector lease yet.
+  of every pulse, wait and tone change, with each window's weights,
+  levels and `detector` (a window whose offset or length is not yet
+  known has `None` for what it lacks; one the kernel's arguments place is
+  known once they are bound at load). On a controller that states `detectors`, the windows of a probe
+  are one acquisition on its qudit's detector: it is held from the first
+  window's start to the last window's end, gaps included, and
+  `detector_recovery_cycles` follows the last window. The controller check
+  refuses a readout or acquisition that starts while another holds the
+  same detector, naming both, and checks a window the kernel's arguments
+  place at its place once they are bound; a window on a qudit with a
+  detector whose offset or length only a measurement's outcome gives is
+  refused. A window the values place before the program's first cycle is
+  refused too, naming its probe's start and the offset (the scheduler and
+  `pulse-verify` see offsets that are constants only). A probe plays its
+  qudit's tone on a shared readout line as a readout does, so it counts
+  against the line's `max_concurrent_tones`. On a control system of several controllers,
+  a probe is its readout line's controller's, as a readout is: only that
+  controller's program and detector check hold it.
 - **An Example for `classical.random_index`.** Its docstring shows a kernel
   that drives a qudit when the index is 1, simulates it, and prints the two
   branches, each with probability 1/2, and the value each drew; with
@@ -3357,6 +3372,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   events written out pass 4,194,304. A program that computes at run time is
   written out whole, as before. A loop that syncs its lines every round
   stays one loop event at any number of rounds.
+- **`export_to_controller()` refuses a `version=` that is not 1 or 2 of type
+  `int`, and `controller.export()` refuses a program that is not a scheduled
+  kernel.** A bool or float `version=` was taken as the number it equals, a
+  string gave `InvalidValueError`, and an exported program or `None` passed to
+  `controller.export()` failed with an `AttributeError`. The two calls now
+  raise `InvalidTypeError` (#950).
+- **Lattice names explain invalid counts and topologies.** `transmon_lattice`
+  requires a positive count in ASCII digits without leading zeroes, explains
+  an empty topology, and rejects rings with fewer than three qudits before
+  constructing couplings, including calls through `systems.transmon_lattice` (#951).
 - **`pulse.simulate` rejects a negative `t_end` before scheduling.** `t_end=-5`
   and `t_end=-5 * pulse.ns` now raise `InvalidValueError: t_end must be a time
   of 0 or more, got -5 ns` instead of a late error that named a `t_start`
