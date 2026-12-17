@@ -10122,7 +10122,7 @@ private:
           return mlir::WalkResult::interrupt();
         std::optional<unsigned> group = carriedGroup(loop, value, groups);
         if (!group && !inner)
-          group = conditionGroup(loop, facts, groups);
+          group = conditionGroup(loop, branch, facts, groups);
         if (!group)
           return mlir::WalkResult::interrupt();
         // A value nothing takes, of a condition on measurements from before
@@ -10147,16 +10147,23 @@ private:
     return true;
   }
 
-  /// The group (of `groups`, forward) of the measurements a branch's
-  /// condition reads (`facts`), each from a timed op of `loop`'s body, or
-  /// kStill where each is from before the loop (they do not move); none
-  /// where they are of several, or of neither.
+  /// The group (of `groups`, forward) of the measurements `branch`'s
+  /// condition reads, each from a timed op of `loop`'s body, or kStill
+  /// where each is from before the loop (they do not move); none where they
+  /// are of several, or of neither. factsOf keeps them only where a backend
+  /// gave waits by line (`facts`); otherwise they are found here.
   static constexpr unsigned kStill = ~0u;
-  [[gnu::cold, gnu::noinline]] static std::optional<unsigned>
-  conditionGroup(mlir::scf::ForOp loop, const BranchFacts &facts,
-                 const LoopGroups &groups) {
+  [[gnu::cold, gnu::noinline]] std::optional<unsigned>
+  conditionGroup(mlir::scf::ForOp loop, mlir::scf::IfOp branch,
+                 const BranchFacts &facts, const LoopGroups &groups) {
+    llvm::SmallVector<mlir::Value> found;
+    if (!resultWaits)
+      found = conditionMeasurements(branch.getCondition(), false);
+    llvm::ArrayRef<mlir::Value> measurements =
+        resultWaits ? llvm::ArrayRef<mlir::Value>(facts.measurements)
+                    : llvm::ArrayRef<mlir::Value>(found);
     std::optional<unsigned> group;
-    for (mlir::Value measurement : facts.measurements) {
+    for (mlir::Value measurement : measurements) {
       unsigned of;
       if (!loop->isAncestor(measurement.getParentRegion()->getParentOp())) {
         of = kStill;
@@ -11255,8 +11262,8 @@ private:
       // out only where walking them places them so.
       if (roundCaps) [[unlikely]] {
         if (mixed) {
-          bool first = groups->outside ||
-                       (classical && readsAnswerBefore(loop));
+          bool first =
+              groups->outside || (classical && readsAnswerBefore(loop));
           if (!capsRetry.ask(count - 1 - k, [&] {
                 return groupCapsMove(loop, k, first ? k - 1 : k, true, *groups,
                                      *nowGroups);
