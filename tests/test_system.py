@@ -11,6 +11,7 @@ import json
 import math
 import os
 import pickle
+import random
 import re
 import tomllib
 import types
@@ -1870,6 +1871,224 @@ def test_rounds_held_to_one_reach_their_last_round_starts_at_keep_the_tone_known
     assert math.remainder(last["tones"][0]["phase_rad"] - one[-1]["phase_rad"], 2 * math.pi) == (
         pytest.approx(0, abs=1e-9)
     )
+
+
+def _tone_unknown_anywhere(lowered):
+    """Whether version=2 of *lowered* has a drive or readout at an unknown
+    phase."""
+    return any(
+        tone["phase_rad"] is None
+        for e in _plays(lowered.export_to_controller(version=2)["events"], [])
+        for tone in e["tones"]
+    )
+
+
+def _accepted_iff_known(kernel, values=(1e5,)):
+    """lower() accepts a controller without runtime_frame_update exactly
+    when version=2 for a full one knows every phase, and then knows them
+    for it too. Returns whether it accepted."""
+    full = _kept_program(kernel, values=values)
+    try:
+        lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES, values=values)
+    except ControllerLimitError:
+        assert _tone_unknown_anywhere(full)
+        return False
+    assert not _tone_unknown_anywhere(full)
+    assert not _tone_unknown_anywhere(lacking)
+    return True
+
+
+def _last_drives_as_version_1(kernel):
+    """lower() accepts a controller without runtime_frame_update, and
+    version=2 for it gives the drives after the loop the phases version=1
+    gives them."""
+    assert _accepted_iff_known(kernel)
+    one = [
+        e for e in _kept_program(kernel).export_to_controller()["events"] if e["kind"] == "drive"
+    ]
+    lacking = _kept_program(kernel, supports=_NO_TONE_CHANGES)
+    two = _plays(lacking.export_to_controller(version=2)["events"], [])
+    for got, want in zip(two[-3:], one[-3:], strict=True):
+        assert (got["line"], got["start_cycles"]) == (want["line"], want["start_cycles"])
+        assert math.remainder(got["tones"][0]["phase_rad"] - want["phase_rad"], 2 * math.pi) == (
+            pytest.approx(0, abs=1e-9)
+        )
+
+
+def _held_back_in_round_zero_of_few_rounds(a, b, f: float):
+    # da's drive on db's tone holds back round 0's phase shift of db's tone
+    # alone; the loop's 7 rounds are few enough for lower() to walk out.
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    shift_frequency(da.tone, f)
+    drive(db, square(4, 0.1))
+    drive(db, square(12, 0.1), tone=da.tone)
+    for _ in range(7):
+        wait(da, 3)
+        shift_phase(db.tone, 0.3)
+    shift_frequency(db.tone, f)
+    drive(da, square(16, 0.1))
+    drive(db, square(16, 0.1))
+    drive(da, square(4, 0.1), tone=db.tone)
+
+
+def _held_back_in_the_first_rounds_of_a_nest(a, b, f: float):
+    # A drive on da at db's tone holds back the phase shifts of da's tone in
+    # the first rounds of a nest of 64 rounds of 2.
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    shift_frequency(db.tone, f)
+    drive(da, square(12, 0.1))
+    drive(da, square(20, 0.1), tone=db.tone)
+    for _ in range(64):
+        shift_phase(da.tone, 0.3)
+        for _ in range(2):
+            shift_phase(da.tone, 0.1)
+            wait(db, 8)
+    shift_frequency(da.tone, f)
+    drive(da, square(16, 0.1))
+    drive(db, square(16, 0.1))
+    drive(da, square(4, 0.1), tone=db.tone)
+
+
+@pytest.mark.parametrize(
+    "kernel", [_held_back_in_round_zero_of_few_rounds, _held_back_in_the_first_rounds_of_a_nest]
+)
+def test_rounds_lower_walks_out_leave_version_2_knowing_the_tone(kernel):
+    # lower() walks these loops out and knows the tone after them; version=2
+    # left its phase null and so refused the controller lower() accepted.
+    _last_drives_as_version_1(kernel)
+
+
+def _phase_set_rounds_held_to_one_reach(a, b, f: float):
+    # Every round's changes of db's tone are held back to the end of db's
+    # drive, scheduled to end with the loop; the body sets a phase, so the
+    # export walks its rounds 0 to 2 before rolling it from round 0.
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    shift_frequency(da.tone, f)
+    drive(db, square(200, 0.1))
+    for _ in range(300):
+        shift_phase(db.tone, 0.3)
+        wait(da, 8)
+        shift_phase(db.tone, 0.3)
+        set_phase(db.tone, -1.1)
+    set_frequency(db.tone, 5.05e9)
+    drive(da, square(16, 0.1))
+    drive(db, square(16, 0.1))
+    drive(da, square(4, 0.1), tone=db.tone)
+
+
+def _phase_set_rounds_around_a_loop_held_in_its_first_rounds(a, b, f: float):
+    da = get_drive_line(a)
+    db = get_drive_line(b)
+    shift_frequency(db.tone, f)
+    drive(da, square(24, 0.1), tone=db.tone)
+    drive(db, square(16, 0.1), tone=da.tone)
+    for _ in range(100):
+        for _ in range(65):
+            shift_phase(da.tone, -0.7)
+        wait(da, 8)
+        set_phase(db.tone, -1.1)
+    shift_frequency(da.tone, f)
+    drive(da, square(16, 0.1))
+    drive(db, square(16, 0.1))
+    drive(da, square(4, 0.1), tone=db.tone)
+
+
+@pytest.mark.parametrize(
+    "kernel",
+    [_phase_set_rounds_held_to_one_reach, _phase_set_rounds_around_a_loop_held_in_its_first_rounds],
+)
+def test_rounds_rolled_from_round_one_or_back_from_it_keep_the_tone_known(kernel):
+    # A loop the export first rolls from round 1, then from round 0: the
+    # rounds it walked past round 1 count once, as lower()'s summary counts
+    # them, and the tone stays known.
+    _last_drives_as_version_1(kernel)
+
+
+def _held_back_loop_source(seed):
+    """A seeded kernel: drives that may hold back a loop's tone changes (on
+    their own line or another), a loop of few or many rounds of drives,
+    waits, changes and loops, then a change and a drive of each tone."""
+    r = random.Random(seed)
+    tones = ("da.tone", "db.tone")
+
+    def drive_line():
+        tone = r.choice(tones)
+        line = r.choice(["da", "db"])
+        on = "" if tone == f"{line}.tone" else f", tone={tone}"
+        return f"drive({line}, square({r.choice([4, 12, 16, 20, 24, 40, 88, 200])}, 0.1){on})"
+
+    def change():
+        tone = r.choice(tones)
+        return r.choice(
+            [
+                f"shift_phase({tone}, {r.choice([0.1, -0.7, 1.3])})",
+                f"shift_phase({tone}, 0.3)",
+                f"set_phase({tone}, {r.choice([0.2, -1.1])})",
+                f"shift_frequency({tone}, {r.choice([5e4, -2e4])!r})",
+                f"set_frequency({tone}, 5.05e9)",
+            ]
+        )
+
+    def body(depth):
+        out = []
+        for _ in range(r.randrange(1, 5)):
+            k = r.random()
+            if k < 0.35:
+                out.append(drive_line())
+            elif k < 0.75:
+                out.append(change())
+            elif k < 0.85 or depth >= 2:
+                out.append(f"wait({r.choice(['da', 'db'])}, {r.choice([3, 8, 13])})")
+            else:
+                out.append(f"for _ in range({r.choice([2, 3, 65, 70])}):")
+                out += ["    " + s for s in body(depth + 1)]
+        return out
+
+    after = [
+        "shift_frequency(da.tone, f)",
+        "set_phase(da.tone, 0.4)",
+        "shift_frequency(db.tone, f)",
+        "set_frequency(db.tone, 5.05e9)",
+    ]
+    lines = [
+        "def k(a, b, f: float):",
+        "    da = get_drive_line(a)",
+        "    db = get_drive_line(b)",
+        f"    shift_frequency({r.choice(tones)}, f)",
+    ]
+    lines += ["    " + drive_line() for _ in range(r.randrange(0, 3))]
+    lines.append(f"    for _ in range({r.choice([3, 7, 64, 65, 66, 100, 300])}):")
+    lines += ["        " + s for s in body(1)]
+    lines += [
+        "    " + r.choice(after),
+        "    drive(da, square(16, 0.1))",
+        "    drive(db, square(16, 0.1))",
+        "    drive(da, square(4, 0.1), tone=db.tone)",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+# Programs lower() walks every round of to know a tone its summary of a
+# long loop leaves only bounded (rounds 1 and 2 held back otherwise), where
+# version=2, which keeps the loop, bounds it as the summary does.
+_KNOWN_ONLY_TO_A_FULL_WALK = {1775}
+
+
+@pytest.mark.parametrize("part", range(8))
+def test_lower_accepts_a_loop_exactly_when_version_2_knows_every_phase(part):
+    # 2000 seeded programs, 250 per part (about 2 s each).
+    apart = set()
+    for seed in range(part * 250, part * 250 + 250):
+        scope = {}
+        exec(compile(_held_back_loop_source(seed), f"<seed {seed}>", "exec"), scope)
+        try:
+            _accepted_iff_known(scope["k"])
+        except (AssertionError, ControllerLimitError):
+            apart.add(seed)
+    assert apart == _KNOWN_ONLY_TO_A_FULL_WALK & set(range(part * 250, part * 250 + 250))
 
 
 def test_a_kept_loop_that_sets_a_phase_then_retunes_starts_from_round_2():
