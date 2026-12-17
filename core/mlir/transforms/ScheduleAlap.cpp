@@ -10491,14 +10491,16 @@ private:
           bool own = false;
           if (!jumpHeld(*jump, loop, previous, carried, kinds, ceilings,
                         ceilingsBefore, -1)) {
-            int64_t at = jumpSplitAt(*jump, previous, carried, kinds, -1, own);
-            // Only the loop's last round goes past its paces of its own:
-            // a round after one that stopped short is split where it
-            // did not hold.
-            if (!own || jump->shortOf) {
-              jumpSplit = Regroup{loop, at};
-              break;
-            }
+            // Backward, no round goes past its paces of its own: what is
+            // before the loop is placed after its first round. A round off
+            // them was caught up with in the rounds jumped over, also by a
+            // bound no carried value shows (a readout due at the earliest
+            // of its readers on two lines): the loop is split where that
+            // came, or, where that is not known, gone through again
+            // without jumps.
+            jumpSplit = Regroup{
+                loop, jumpSplitAt(*jump, previous, carried, kinds, -1, own)};
+            break;
           } else if (jump->shortOf && crossings < kMostCrossings) {
             ++crossings;
             ++jumpTries;
@@ -13385,8 +13387,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       // A line of a loop whose ops still move apart once its first round is
       // peeled off moves apart in every round: where the rounds read an
       // outcome (readsAnOutcome), twice as many are peeled each time it
-      // does so again, and the rest written out where that is no more than
-      // as many.
+      // does so again, while that leaves the loop a round.
       bool doubled = false;
       bool reads = readsAnOutcome(problem.loop);
       if (problem.line && reads) {
@@ -13394,10 +13395,11 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
             mismatchPeels.try_emplace(problem.loop, problem.line, 1);
         if (!fresh && it->second.first == problem.line) {
           int64_t trips = *pulse::constantTripCount(problem.loop);
-          it->second.second *= 2;
-          problem.peelFront = it->second.second;
-          if (problem.peelFront >= trips)
-            problem.peelFront = 0;
+          // Twice as many, while that leaves the loop a round.
+          if (2 * it->second.second < trips) {
+            it->second.second *= 2;
+            problem.peelFront = it->second.second;
+          }
         } else if (!fresh) {
           it->second = {problem.line, 1};
         }
@@ -13418,12 +13420,11 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                   roundOf(problem.op, problem.loop, root, scheduler.samples);
               round > 0 && carriesAnOutcome(problem.loop))
             want = (latency + round - 1) / round + 1;
-        problem.peelFront = std::max(problem.peelFront, want);
+        // Never so many that no round is left: the rest would be written
+        // out, a program as long as the trips. As many as told, then.
+        if (want + problem.peelBack < trips)
+          problem.peelFront = std::max(problem.peelFront, want);
         it->second = problem.peelFront;
-        if (problem.peelFront + problem.peelBack >= trips) {
-          problem.peelFront = problem.peelBack = 0;
-          frontPeels.erase(it);
-        }
         doubled = problem.peelFront > 1;
       }
       // Many iterations to peel off an end leave the loop in two; a few
