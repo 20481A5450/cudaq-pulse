@@ -1598,6 +1598,12 @@ def _refuse_unknown_tones(
     controller is the one compile() was given, not a whole system's."""
     if limits.supports is None or "runtime_frame_update" in limits.supports:
         return
+    raise _limit_error(lowered, [_unknown_tone_text(unknown, bare)])
+
+
+def _unknown_tone_text(unknown: tuple[str, int, int | None], bare: bool) -> str:
+    """What ``_refuse_unknown_tones`` says of the drive or readout
+    *unknown*, which lower() says too."""
     from ._system import _DESCRIBE
 
     kind, line, at = unknown
@@ -1606,16 +1612,41 @@ def _refuse_unknown_tones(
         where += f" at cycle {at}"
     needs = f"controllers[0]: {where} needs 'runtime_frame_update'"
     if bare:
-        text = (
+        return (
             f"{needs}, which the one Controller compile() was given does not support; write "
             f"that part of the program without 'runtime_frame_update', or {_DESCRIBE}"
         )
-    else:
-        text = (
-            f"{needs}, which the controller does not support; run that part of the program on "
-            "a controller that supports it, or write it without 'runtime_frame_update'"
-        )
-    raise _limit_error(lowered, [text])
+    return (
+        f"{needs}, which the controller does not support; run that part of the program on "
+        "a controller that supports it, or write it without 'runtime_frame_update'"
+    )
+
+
+def _structured_unknown_tone(lowered: ScheduledKernel) -> tuple[str, int, int | None] | None:
+    """The drive or readout that format /2 of *lowered* would write first
+    at a tone it does not know (as ``_walk_structured`` finds it), from the
+    walk the export makes and keeps for the module; None where it knows
+    every tone, or where format /2 is not written for the program, whose
+    export refuses it."""
+    if lowered.parameters or (lowered._role is not None and lowered._unbound()):
+        return None
+    generic = lowered._generic or lowered
+    clocks = generic.clocks
+    on_program_clock = clocks is None or (
+        clocks.owners is None and clocks.controllers[0].ratio == 1
+    )
+    if not on_program_clock or generic.fine_delays is not None:
+        return None
+    module = lowered._concrete()
+    try:
+        with lowered._lock:
+            found = module.unknown_tone(lowered.classical != ())
+    except (UnsupportedError, NotImplementedError, OverflowError):
+        return None
+    if found is None:
+        return None
+    kind, line, at = found
+    return kind, line, at
 
 
 def _check_at_export(
@@ -2786,12 +2817,18 @@ def _structured_symbols(
     on, as format /1 gives them; an event of a loop's body, those of any of
     its iterations. They come from the module the role compiled; a loop
     that rolls only at this call's values is ``UnsupportedError``."""
-    structured = role.structured
+    segments = lowered.classical != ()
+    # Whether the walk of this call's values walked again, splitting loops
+    # at phase changes they hold back otherwise: the module the role
+    # compiled, whose values are not known, walks as it did.
+    with lowered._lock:
+        again = lowered._concrete().rolled_again(segments)
+    structured = role.structured.get(again)
     if structured is None:
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies()
+            found = lowered._module.controller_rolled_dependencies(segments, again)
         named = _named_dependencies(role, [item for _, _, item in found])
-        structured = role.structured = [
+        structured = role.structured[again] = [
             (_KINDS.get(kind, kind), trips, symbols)
             for (kind, trips, _), symbols in zip(found, named, strict=True)
         ]

@@ -38,7 +38,10 @@
 #include <utility>
 #include <vector>
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallPtrSet.h"
 
 #include "ControllerExpressions.h"
@@ -167,6 +170,12 @@ struct ControllerWalk : ControllerExpressions {
     /// the earlier cycle, keeps the tone in 32 bytes: the walk copies its
     /// table of tones for every loop.
     bool earlier = false;
+    /// Whether `earlier` comes, on some path, from a loop that held back
+    /// phase changes of the tone otherwise from round to round, which left
+    /// it at a reach only known within bounds (heldBackReach, looseReaches):
+    /// a later timed change that reads it is noted (readLoose). Cleared with
+    /// `earlier`.
+    bool loose = false;
     /// A change of the tone at `start` cycles takes effect there, if that
     /// is later than `reach`: the tone runs at its old frequency until then.
     /// From `reach` on, it takes effect at its start on every path.
@@ -174,6 +183,7 @@ struct ControllerWalk : ControllerExpressions {
       if (start && *start >= reach) {
         reach = *start;
         earlier = false;
+        loose = false;
       }
     }
   };
@@ -735,6 +745,7 @@ struct ControllerWalk : ControllerExpressions {
         // depends on the arm (advanceTo): the earlier is kept.
         ours.earlier =
             ours.earlier || other.earlier || ours.reach != other.reach;
+        ours.loose = ours.loose || other.loose;
         ours.reach = std::max(ours.reach, other.reach);
       }
       if (!has)
@@ -881,19 +892,24 @@ struct ControllerWalk : ControllerExpressions {
     bool counts = true;
   };
   int32_t rolling = 0;
-  /// Tones whose phase changes alone, held back otherwise from round to
-  /// round, a loop left at a reach only known within bounds
-  /// (heldBackReach, looseReaches).
-  llvm::SmallPtrSet<mlir::Operation *, 4> looseBounded;
-  /// Of those, the tones a later timed change read at an unknown phase:
-  /// walked again with them in `promoted`, the export knows them (see
-  /// controller_program).
-  llvm::SmallPtrSet<mlir::Operation *, 4> readLoose;
-  /// Tones whose phase changes split a loop, or walk its rounds out, where
-  /// held back otherwise, as timed changes do (markTimedTones).
-  llvm::SmallPtrSet<mlir::Operation *, 4> promoted;
+  /// A loop and a tone.
+  using LoopTone = std::pair<mlir::Operation *, mlir::Operation *>;
+  /// For each tone a loop left `loose` (heldBackReach, looseReaches), the
+  /// loops that did; taken back with the rounds walked (State).
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *, 1>>
+      looseBy;
+  /// The loops (and the loops around them) that left a tone `loose` that a
+  /// later timed change read, with the tone: walked again with them in
+  /// `promoted`, the export may know the tone (see controller_program).
+  /// Taken back with the rounds walked (State).
+  std::vector<LoopTone> readLoose;
+  /// In each of these loops, the changes of its tone split the loop, or
+  /// walk its rounds out, where held back otherwise, as timed changes do
+  /// (markTimedTones).
+  llvm::DenseSet<LoopTone> promoted;
   /// The most records a walk with `promoted` tones makes: past it, it stops
-  /// (TooLong) and the walk without them stands.
+  /// (TooLong) and the walk without them stands. In records, as the export
+  /// writes them: a rolled loop counts its body once.
   size_t recordLimit = SIZE_MAX;
   struct TooLong {};
 
@@ -1521,6 +1537,7 @@ struct ControllerWalk : ControllerExpressions {
         if (start && duration) {
           frame.reach = *start + *duration;
           frame.earlier = false;
+          frame.loose = false;
         } else {
           frame = {kUnknown, kUnknown, frame.reach, kUnknownHeld};
         }
@@ -1913,9 +1930,8 @@ struct ControllerWalk : ControllerExpressions {
            tone.reach, start, true});
     if (!tone.earlier || !timed)
       return false;
-    if (mlir::Operation *root = toneRoots(op->getOperand(0));
-        looseBounded.contains(root)) [[unlikely]]
-      readLoose.insert(root);
+    if (tone.loose) [[unlikely]]
+      readLooseTone(toneRoots(op->getOperand(0)));
     // A change starts the count of phases, as the walk of any other does.
     phases();
     tone.held = kUnknownHeld;
@@ -2119,6 +2135,9 @@ struct ControllerWalk : ControllerExpressions {
     std::map<mlir::Operation *, FrameDependencies> frameDependencies;
     size_t boundaries = 0;
     SegmentWalk::Mark segments;
+    llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Operation *, 1>>
+        looseBy;
+    size_t readLoose = 0;
   };
 
   State save() const {
@@ -2138,6 +2157,9 @@ struct ControllerWalk : ControllerExpressions {
       state.boundaries = segments->boundaries.size();
       state.segments = segments->mark();
     }
+    if (!looseBy.empty()) [[unlikely]]
+      state.looseBy = looseBy;
+    state.readLoose = readLoose.size();
     return state;
   }
 
@@ -2164,6 +2186,9 @@ struct ControllerWalk : ControllerExpressions {
           state.segments.opened - static_cast<int64_t>(state.boundaries);
       segments->current = std::move(state.segments.current);
     }
+    looseBy = std::move(state.looseBy);
+    if (readLoose.size() > state.readLoose)
+      readLoose.resize(state.readLoose);
   }
 
   /// Whether two frame states have the same frequencies, so that the body
@@ -2420,8 +2445,8 @@ struct ControllerWalk : ControllerExpressions {
   /// `moved`: the tones of the changes moved (movedRoots); `heldLast`: the
   /// tones of the changes held back in the last round walked.
   LLVM_ATTRIBUTE_NOINLINE void
-  heldBackReach(mlir::Operation *root, Frame &tone, int64_t walked,
-                int64_t periods,
+  heldBackReach(mlir::Operation *loop, mlir::Operation *root, Frame &tone,
+                int64_t walked, int64_t periods,
                 const llvm::SmallPtrSetImpl<mlir::Operation *> &moved,
                 const llvm::SmallPtrSetImpl<mlir::Operation *> &heldLast) {
     if (!moved.contains(root))
@@ -2434,8 +2459,29 @@ struct ControllerWalk : ControllerExpressions {
     if (latest > tone.reach) {
       tone.earlier = true;
       tone.reach = latest;
-      looseBounded.insert(root);
+      leftLoose(loop, root, tone);
     }
+  }
+
+  /// `loop` left `tone` (of `root`) at a reach only known within bounds.
+  void leftLoose(mlir::Operation *loop, mlir::Operation *root, Frame &tone) {
+    tone.loose = true;
+    auto &loops = looseBy[root];
+    if (!llvm::is_contained(loops, loop))
+      loops.push_back(loop);
+  }
+
+  /// A timed change read the tone of `root` where a loop left it `loose`:
+  /// the loops that did, and those around them, which hold back the same
+  /// changes, are noted with it.
+  LLVM_ATTRIBUTE_NOINLINE void readLooseTone(mlir::Operation *root) {
+    auto found = looseBy.find(root);
+    if (found == looseBy.end())
+      return;
+    for (mlir::Operation *loop : found->second)
+      for (mlir::Operation *at = loop; at;
+           at = at->getParentOfType<mlir::scf::ForOp>())
+        readLoose.emplace_back(at, root);
   }
 
   /// The tones of loose changes noted since `mark` in a rolled loop (those
@@ -2561,10 +2607,8 @@ struct ControllerWalk : ControllerExpressions {
           if (__builtin_add_overflow(fromOne, period, &fromOne))
             throw overflowed();
           int64_t latest = std::max(fromTwo, fromOne);
-          if (latest > reach) {
+          if (latest > reach)
             loose = {latest, true};
-            looseBounded.insert(root);
-          }
         }
         out[root] = loose;
       }
@@ -2660,10 +2704,10 @@ struct ControllerWalk : ControllerExpressions {
   /// phase whenever it takes effect. Held back otherwise from round to
   /// round, it neither splits the loop nor walks its rounds out; the loop
   /// rolls, and the reach it leaves its tone at is only known to lie
-  /// between two bounds (heldBackReach); unless the tone is `promoted`: a
-  /// later timed change reads it, and its changes count as timed ones do.
-  /// Returns whether any counts.
-  bool markTimedTones(size_t mark) {
+  /// between two bounds (heldBackReach); unless `loop` is `promoted` with
+  /// the tone: a later timed change reads it, and its changes count in
+  /// `loop` as timed ones do. Returns whether any counts.
+  bool markTimedTones(size_t mark, mlir::Operation *loop) {
     llvm::SmallPtrSet<mlir::Operation *, 8> timedTones;
     for (size_t i = mark; i < heldBackTones.size(); ++i)
       if (heldBackTones[i].timed)
@@ -2671,8 +2715,8 @@ struct ControllerWalk : ControllerExpressions {
     bool any = false;
     for (size_t i = mark; i < heldBackTones.size(); ++i) {
       HeldBack &held = heldBackTones[i];
-      held.counts =
-          timedTones.contains(held.root) || promoted.contains(held.root);
+      held.counts = timedTones.contains(held.root) ||
+                    (!promoted.empty() && promoted.contains({loop, held.root}));
       any |= held.counts;
     }
     return any;
@@ -2996,7 +3040,7 @@ struct ControllerWalk : ControllerExpressions {
       // until none is are exported as walked, and the loop again from there.
       std::optional<int64_t> until;
       if (heldBackTones.size() > heldBackMark && next &&
-          markTimedTones(heldBackMark)) [[unlikely]] {
+          markTimedTones(heldBackMark, loop)) [[unlikely]] {
         until = heldBackUntil(heldBackMark, depth, iteration.back());
         if (!*splitsLeft)
           *splitsLeft = heldBackOps(heldBackMark) + 1;
@@ -3027,7 +3071,7 @@ struct ControllerWalk : ControllerExpressions {
     // its time.
     if (more > 0 && !everyRoundWalked && heldBackTones.size() > heldBackMark)
         [[unlikely]] {
-      markTimedTones(heldBackMark);
+      markTimedTones(heldBackMark, loop);
       size_t movedBefore = movedCount(heldBackMark);
       heldBackMoved(heldBackMark, depth, base + first, more);
       // A round whose change is held back otherwise than in the rounds
@@ -3113,8 +3157,10 @@ struct ControllerWalk : ControllerExpressions {
         if (auto found = loose.find(root); found != loose.end()) {
           frame.reach = found->second.reach;
           frame.earlier = frame.earlier || found->second.bound;
+          if (found->second.bound)
+            leftLoose(loop, root, frame);
         } else {
-          heldBackReach(root, frame, walked,
+          heldBackReach(loop, root, frame, walked,
                         more * std::max<int64_t>(*period, 0), movedTones,
                         heldLast);
         }

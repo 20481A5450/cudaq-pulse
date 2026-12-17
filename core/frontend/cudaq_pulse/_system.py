@@ -3393,7 +3393,39 @@ class ControlSystem:
                     need(index, "call" if kind == "submit" else "answer", event)
                 verb = "sends the measurements of" if kind == "submit" else "answers"
                 self._reach(lowered, event, callers, verb, found)
+        if unresolved is None and len(self.controllers) == 1:
+            self._unknown_in_export(lowered, events, lacked, found)
         return found
+
+    def _unknown_in_export(
+        self,
+        lowered: ScheduledKernel,
+        events: Sequence[Mapping[str, Any]],
+        lacked: set[str],
+        found: list[str],
+    ) -> None:
+        """A program the one controller plays without
+        ``runtime_frame_update`` needs it all the same where format /2
+        writes a tone it does not know: a loop that holds back the phase
+        changes of a tone otherwise from round to round, of more rounds
+        than the export walks out, leaves it so. Noted in *found* as the
+        export refuses it, from the walk the export makes and keeps."""
+        from .controller import _structured_unknown_tone, _unknown_tone_text
+
+        supports = self.controllers[0].supports
+        if supports is None or "runtime_frame_update" in supports:
+            return
+        if any("'runtime_frame_update'" in text for text in lacked):
+            return
+        if not any(event["kind"] in _PLAYED for event in events):
+            return
+        unknown = _structured_unknown_tone(lowered)
+        if unknown is None:
+            return
+        text = _unknown_tone_text(unknown, getattr(self._machine, "_bare", False))
+        if text not in lacked:
+            lacked.add(text)
+            found.append(text)
 
     def _parts(
         self, events: Sequence[Mapping[str, Any]], owners: Sequence[int | None]

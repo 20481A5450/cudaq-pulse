@@ -69,6 +69,8 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
@@ -6863,6 +6865,9 @@ public:
         pulse::createPulseLowerSelectsPass(runtime));
     programs_.clear();
     calls_ = {};
+    for (auto &byTrack : rolled_)
+      for (RolledWalk &kept : byTrack)
+        kept = RolledWalk();
     runPipeline(pm, *module_, "lowering selects failed");
     return keepsSelects();
   }
@@ -8488,31 +8493,16 @@ public:
   /// what it depends on, as controller_dependencies() gives it; an event of
   /// a rolled loop's body depends on what any of its iterations does. On
   /// the module of a call's values, the events match where loops roll alike.
+  /// `segments` as controller_program() takes it; `again`: whether the
+  /// module of the call's values walked again (rolled_again()), which this
+  /// module, whose values are not known, follows.
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
-  controller_rolled_dependencies() {
-    auto made = [&] {
-      auto walk = std::make_unique<ControllerWalk>(
-          *module_, ControllerWalk::Walk::Rolled);
-      walk->runTime = runTime_;
-      walk->track = true;
-      return walk;
-    };
-    std::unique_ptr<ControllerWalk> walked = made();
+  controller_rolled_dependencies(bool segments, bool again) {
     std::vector<ControllerLine> lines;
-    walkController(*walked, lines, nullptr);
-    // Walked again as controller_program() walks it, so the events match.
-    if (!walked->readLoose.empty()) [[unlikely]] {
-      std::unique_ptr<ControllerWalk> again = made();
-      again->promoted = walked->readLoose;
-      again->recordLimit = ControllerEventWalk::kMaxEvents;
-      std::vector<ControllerLine> linesAgain;
-      try {
-        walkController(*again, linesAgain, nullptr);
-        if (again->readLoose.size() < walked->readLoose.size())
-          walked = std::move(again);
-      } catch (const ControllerWalk::TooLong &) {
-      } catch (const std::exception &) {
-      }
+    std::unique_ptr<ControllerWalk> walked;
+    {
+      nb::gil_scoped_release release;
+      walked = rolledWalk(segments, true, lines, nullptr, nullptr, again);
     }
     ControllerWalk &walk = *walked;
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
@@ -8579,6 +8569,196 @@ public:
           waveforms->add(r.op, &walk.played);
   }
 
+  // What rolledWalk() chose, by track and segments (rolled_), at the version_
+  // and runTime_ it walked at (none before): the (loop, tone) pairs it walked
+  // with promoted, and the first drive or readout it left at an unknown
+  // tone (kind, line, start). lower_selects() rewrites without a new
+  // version: it drops them.
+  struct RolledWalk {
+    using Unknown = std::tuple<const char *, int64_t, std::optional<int64_t>>;
+    uint64_t version = UINT64_MAX;
+    bool runTime = false;
+    llvm::DenseSet<ControllerWalk::LoopTone> promoted;
+    std::optional<Unknown> unknown;
+  };
+
+  /// A walk of the module as controller_program() walks it: `kind`, with
+  /// `segments`, and with `track` as controller_rolled_dependencies() asks.
+  std::unique_ptr<ControllerWalk> madeWalk(ControllerWalk::Walk kind,
+                                           bool segments, bool track) {
+    auto walk = std::make_unique<ControllerWalk>(*module_, kind);
+    // detail() names the windows each branch reads (measurements).
+    walk->holdsProbe = holds_probes();
+    walk->runTime = runTime_;
+    walk->persistent = pulse::persistentFrames(*module_);
+    walk->track = track;
+    if (segments) {
+      walk->segments.emplace(*module_);
+      walk->followSegments();
+    }
+    return walk;
+  }
+
+  /// The drives and readouts `walk` leaves at a tone whose frequency or
+  /// phase it does not know (a loop's body once), as format /2 writes them
+  /// null; with `first`, the first of them in the order of the events.
+  static llvm::SmallPtrSet<mlir::Operation *, 8>
+  unknownPlays(const ControllerWalk &walk,
+               std::optional<RolledWalk::Unknown> *first = nullptr) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> ops;
+    for (const ControllerRecord &r : walk.result)
+      if (r.played() && (std::isnan(r.frequency) || std::isnan(r.phase)) &&
+          (isKind(r.kind, "drive") || isKind(r.kind, "readout"))) [[unlikely]] {
+        ops.insert(r.op);
+        if (first && !*first)
+          first->emplace(r.kind, r.line, r.start);
+      }
+    return ops;
+  }
+
+  /// The rolled walk of controller_program() (`track`: of
+  /// controller_rolled_dependencies()), its lines into `lines`, as
+  /// walkController() takes them. A loop that holds back the phase changes
+  /// of a tone otherwise from round to round leaves the tone at a reach only
+  /// known within bounds; where a later timed change reads it, the walk
+  /// goes again, with each such loop splitting, or walking its rounds out,
+  /// at those changes as at timed ones. The walk again stands where every
+  /// drive and readout it leaves at an unknown tone the first leaves so
+  /// too, and fewer; one that makes more records than kMaxEvents leaves the
+  /// first. What was chosen, and the first drive or readout at an unknown
+  /// tone, are kept for the module as it is (rolled_), so a later rolled
+  /// walk walks once. With `again`, the walk again stands where it is
+  /// `true` and is not made where `false`, whatever it knows, and nothing
+  /// is kept: as another module of the program chose (see
+  /// controller_rolled_dependencies).
+  std::unique_ptr<ControllerWalk>
+  rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
+             ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
+             std::optional<bool> again = std::nullopt) {
+    // Both walks and what is kept, as one.
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    RolledWalk &kept = rolled_[track][segments];
+    uint64_t version = version_.load();
+    bool fresh = !again && kept.version == version && kept.runTime == runTime_;
+    std::unique_ptr<ControllerWalk> walked =
+        madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+    if (fresh)
+      walked->promoted = kept.promoted;
+    ++rolledWalks_;
+    walkController(*walked, lines, waveforms, slots);
+    std::optional<RolledWalk::Unknown> first;
+    if (fresh)
+      return walked;
+    if (again) {
+      if (*again && !walked->readLoose.empty()) {
+        std::unique_ptr<ControllerWalk> second =
+            madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+        second->promoted.insert(walked->readLoose.begin(),
+                                walked->readLoose.end());
+        lines.clear();
+        ++rolledWalks_;
+        walkController(*second, lines, waveforms, slots);
+        walked = std::move(second);
+      }
+      return walked;
+    }
+    auto unknown = unknownPlays(*walked, &first);
+    if (!walked->readLoose.empty() && !unknown.empty()) [[unlikely]] {
+      std::unique_ptr<ControllerWalk> second =
+          madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+      second->promoted.insert(walked->readLoose.begin(),
+                              walked->readLoose.end());
+      second->recordLimit = recordLimit_;
+      std::vector<ControllerLine> linesAgain;
+      ControllerWaveforms waveformsAgain;
+      std::vector<int64_t> slotsAgain;
+      ++rolledWalks_;
+      try {
+        walkController(*second, linesAgain,
+                       waveforms ? &waveformsAgain : nullptr,
+                       slots ? &slotsAgain : nullptr);
+        std::optional<RolledWalk::Unknown> firstAgain;
+        auto unknownAgain = unknownPlays(*second, &firstAgain);
+        if (unknownAgain.size() < unknown.size() &&
+            llvm::all_of(unknownAgain, [&](mlir::Operation *op) {
+              return unknown.contains(op);
+            })) {
+          walked = std::move(second);
+          lines = std::move(linesAgain);
+          if (waveforms)
+            *waveforms = std::move(waveformsAgain);
+          if (slots)
+            *slots = std::move(slotsAgain);
+          first = firstAgain;
+        }
+      } catch (const ControllerWalk::TooLong &) {
+      }
+    }
+    kept.version = version;
+    kept.runTime = runTime_;
+    kept.promoted = walked->promoted;
+    kept.unknown = first;
+    return walked;
+  }
+
+  /// The first drive or readout the rolled walk of controller_program(),
+  /// with `segments`, leaves at a tone whose frequency or phase it does not
+  /// know, which format /2 writes null: (kind, line, start, None where not
+  /// known), or None. Kept from that walk where the module is as it was.
+  std::optional<std::tuple<std::string, int64_t, std::optional<int64_t>>>
+  unknown_tone(bool segments) {
+    std::optional<RolledWalk::Unknown> first;
+    {
+      nb::gil_scoped_release release;
+      std::lock_guard<std::recursive_mutex> guard(*lock_);
+      RolledWalk &kept = rolled_[false][segments];
+      if (kept.version != version_.load() || kept.runTime != runTime_) {
+        std::vector<ControllerLine> lines;
+        rolledWalk(segments, false, lines, nullptr, nullptr);
+      }
+      first = kept.unknown;
+    }
+    if (!first)
+      return std::nullopt;
+    return std::make_tuple(std::string(std::get<0>(*first)),
+                           std::get<1>(*first), std::get<2>(*first));
+  }
+
+  /// Whether the rolled walk of controller_program(), with `segments`, walked
+  /// again and kept that walk (rolledWalk). Kept from that walk where the
+  /// module is as it was.
+  bool rolled_again(bool segments) {
+    nb::gil_scoped_release release;
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    RolledWalk &kept = rolled_[false][segments];
+    if (kept.version != version_.load() || kept.runTime != runTime_) {
+      std::vector<ControllerLine> lines;
+      rolledWalk(segments, false, lines, nullptr, nullptr);
+    }
+    return !kept.promoted.empty();
+  }
+
+  /// The most records a rolled walk again makes (rolledWalk), at first
+  /// ControllerEventWalk::kMaxEvents; a non-negative `limit` sets it, and
+  /// what the walks kept is dropped.
+  int64_t rolled_record_limit(int64_t limit) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (limit >= 0) {
+      recordLimit_ = static_cast<size_t>(limit);
+      for (auto &byTrack : rolled_)
+        for (RolledWalk &kept : byTrack)
+          kept = RolledWalk();
+    }
+    return static_cast<int64_t>(recordLimit_);
+  }
+
+  /// How many rolled walks of controller_program() the module has made
+  /// (rolledWalk), each walk again counted too.
+  uint64_t rolled_walks() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return rolledWalks_;
+  }
+
   /// The lines and the events of the program as the dictionaries of the
   /// controller export: every timed op, sync and
   /// classical call once per loop iteration, or, with `rolled`, with each
@@ -8620,54 +8800,19 @@ public:
                                   "execution");
     if (exportable && takesMoveLine()) [[unlikely]]
       refuseMoves();
-    auto made = [&] {
-      auto walk = std::make_unique<ControllerWalk>(
-          *module_,
-          rolled ? ControllerWalk::Walk::Rolled : ControllerWalk::Walk::Every);
-      // detail() names the windows each branch reads (measurements).
-      walk->holdsProbe = holds_probes();
-      walk->runTime = runTime_;
-      walk->persistent = pulse::persistentFrames(*module_);
-      if (segments) {
-        walk->segments.emplace(*module_);
-        walk->followSegments();
-      }
-      return walk;
-    };
-    std::unique_ptr<ControllerWalk> walked = made();
+    std::unique_ptr<ControllerWalk> walked;
     std::vector<ControllerLine> lines;
     ControllerWaveforms waveforms;
     std::vector<OffGridEvent> offGrid;
     std::vector<int64_t> found;
     {
       nb::gil_scoped_release release;
-      walkController(*walked, lines, &waveforms,
-                     slots.is_none() ? nullptr : &found);
-      // A tone a loop left at a reach only bounded, which a later timed
-      // change read at an unknown phase: walked again, each loop that held
-      // back its phase changes otherwise splits or walks its rounds out as
-      // for a timed change, and the tone is known. The walk again stands
-      // where it leaves fewer such tones; one that makes more records than
-      // lower()'s check walks, or that fails, leaves the first.
-      if (rolled && !walked->readLoose.empty()) [[unlikely]] {
-        std::unique_ptr<ControllerWalk> again = made();
-        again->promoted = walked->readLoose;
-        again->recordLimit = ControllerEventWalk::kMaxEvents;
-        std::vector<ControllerLine> linesAgain;
-        ControllerWaveforms waveformsAgain;
-        std::vector<int64_t> foundAgain;
-        try {
-          walkController(*again, linesAgain, &waveformsAgain,
-                         slots.is_none() ? nullptr : &foundAgain);
-          if (again->readLoose.size() < walked->readLoose.size()) {
-            walked = std::move(again);
-            lines = std::move(linesAgain);
-            waveforms = std::move(waveformsAgain);
-            found = std::move(foundAgain);
-          }
-        } catch (const ControllerWalk::TooLong &) {
-        } catch (const std::exception &) {
-        }
+      std::vector<int64_t> *slotsOut = slots.is_none() ? nullptr : &found;
+      if (rolled) {
+        walked = rolledWalk(segments, false, lines, &waveforms, slotsOut);
+      } else {
+        walked = madeWalk(ControllerWalk::Walk::Every, segments, false);
+        walkController(*walked, lines, &waveforms, slotsOut);
       }
       if (own) {
         offGrid = ownCycles(walked->result, std::get<0>(*own),
@@ -12561,6 +12706,12 @@ private:
   std::shared_ptr<const RetiredAnswer> retired_;
   llvm::SmallVector<mlir::Operation *> windowOps_;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> windowRoots_;
+  // What rolledWalk() chose (RolledWalk), by track and segments.
+  RolledWalk rolled_[2][2];
+  // The rolled walks rolledWalk() made (rolled_walks()).
+  uint64_t rolledWalks_ = 0;
+  // The most records a rolled walk again makes (rolled_record_limit()).
+  size_t recordLimit_ = ControllerEventWalk::kMaxEvents;
   // Python threads may call into one module concurrently once the GIL is
   // released; MLIR does not allow concurrent mutation of one module.
   std::shared_ptr<std::recursive_mutex> lock_;
@@ -16720,8 +16871,23 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "repeats and line periods")
       .def("controller_rolled_dependencies",
            &PulseModule::controller_rolled_dependencies,
-           "For each event of controller_program() rolled: its kind, its "
-           "trips for a loop (else -1), and what it depends on")
+           "For each event of controller_program() rolled, with "
+           "`segments`, walked again as `again` says: its kind, its trips "
+           "for a loop (else -1), and what it depends on",
+           nb::arg("segments"), nb::arg("again"))
+      .def("rolled_again", &PulseModule::rolled_again, nb::arg("segments"),
+           "Whether controller_program() rolled, with `segments`, walked "
+           "again and kept that walk; kept from that walk")
+      .def("unknown_tone", &PulseModule::unknown_tone, nb::arg("segments"),
+           "The first drive or readout controller_program() rolled, with "
+           "`segments`, leaves at a tone whose frequency or phase it does "
+           "not know (kind, line, start), or None; kept from that walk")
+      .def("rolled_record_limit", &PulseModule::rolled_record_limit,
+           nb::arg("limit") = -1,
+           "The most records a rolled walk again makes; a non-negative "
+           "argument sets it and drops what the walks kept")
+      .def("rolled_walks", &PulseModule::rolled_walks,
+           "How many rolled walks of controller_program() the module made")
       .def("holds_probes", &PulseModule::holds_probes,
            "Whether the module plays a pulse.probe (the controller exports "
            "do not carry its acquisitions)")

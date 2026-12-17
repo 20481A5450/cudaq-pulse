@@ -3603,7 +3603,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   it lists its first two rounds before the loop, since round 1 reads the
   frequency round 0 started at. On a controller without
   `runtime_frame_update`, the `version=2` export now refuses a drive or
-  readout whose tone it does not know, as `version=1` does.
+  readout whose tone it does not know, as `version=1` does, and `lower`
+  refuses the program where that export would, with the same message; a
+  controller with `runtime_frame_update` accepts it as before.
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets
