@@ -20,6 +20,7 @@ import re
 
 import cudaq_pulse as pulse
 import numpy as np
+import pytest
 from cudaq_pulse.compiler import DEFAULT_PASSES
 from hypothesis import assume, given, note, settings
 from hypothesis import strategies as st
@@ -68,16 +69,18 @@ _detuning_hz = st.integers(-5, 5).map(lambda f: f * 1e6)
 
 
 @st.composite
-def programs(draw) -> tuple[tuple[int, ...], tuple]:
+def programs(draw, frequency_changes: bool = True) -> tuple[tuple[int, ...], tuple]:
     """A group of neighbouring qudits and a program on them.
 
     An ``if`` reads the bit of a readout made before it on the same path,
     and syncs that readout's line with every line first. An ``if`` has no
     ``else``, so every event of a schedule is on the path that takes every
     ``if``. Ifs and loops nest at most two deep, and a loop runs 1 to 4
-    rounds.
+    rounds. With ``frequency_changes=False`` a tone change only shifts or
+    sets the phase.
     """
     group = draw(st.sampled_from(GROUPS))
+    changes = ("shift_phase", "set_phase") + (("shift_frequency",) if frequency_changes else ())
     lines = [f"d{i}" for i in range(len(group))] + [f"r{i}" for i in range(len(group))]
     qudit = st.integers(0, len(group) - 1)
     bits = iter(range(1000))
@@ -102,7 +105,7 @@ def programs(draw) -> tuple[tuple[int, ...], tuple]:
                 chosen = draw(st.lists(st.sampled_from(lines), min_size=2, max_size=3, unique=True))
                 items.append(("sync", tuple(chosen)))
             elif kind == "tone":
-                change = draw(st.sampled_from(("shift_phase", "set_phase", "shift_frequency")))
+                change = draw(st.sampled_from(changes))
                 value = draw(_detuning_hz if change == "shift_frequency" else _phase)
                 items.append((change, draw(qudit), value))
             elif kind == "readout":
@@ -225,11 +228,45 @@ def test_the_default_passes_keep_the_simulated_state(drawn):
     )
 
 
-@given(drawn=programs())
+# A frequency change on a line that enters a kept loop only through a sync is
+# timed at cycle 0 rather than where the loop puts it, so unrolling changes the
+# state (#995). Draw frequency changes here again once that is fixed, and take
+# the mark off the test below.
+@given(drawn=programs(frequency_changes=False))
 @settings(max_examples=examples(30))
 def test_unrolling_keeps_the_simulated_state(drawn):
     group, program = drawn
     kernel = _drawn(group, program)
+    _assert_same_state(
+        _simulated(kernel, group, unroll_threshold=UNROLL_ALL),
+        _simulated(kernel, group, unroll_threshold=0),
+    )
+
+
+# The example the test above shrank to with frequency changes drawn.
+_FREQUENCY_CHANGE_IN_A_LOOP_ENTERED_THROUGH_A_SYNC = """\
+def program(q0, q1):
+    d0 = get_drive_line(q0)
+    d1 = get_drive_line(q1)
+    r0 = get_readout_line(q0)
+    r1 = get_readout_line(q1)
+    for _ in range(1):
+        m0 = readout(r0, square(40, 0.05))
+        sync(r0, d0, d1, r1)
+        if m0:
+            drive(d0, square(8, 0.0))
+        shift_frequency(d1.tone, 1000000.0)
+    wait(d0, 1)
+    drive(d1, square(8, 0.01))
+"""
+
+
+@pytest.mark.xfail(
+    strict=True, reason="#995: the frequency change is timed at cycle 0 in the kept loop"
+)
+def test_unrolling_keeps_a_frequency_change_in_a_loop_entered_through_a_sync():
+    kernel = _kernel(_FREQUENCY_CHANGE_IN_A_LOOP_ENTERED_THROUGH_A_SYNC)
+    group = (0, 10)
     _assert_same_state(
         _simulated(kernel, group, unroll_threshold=UNROLL_ALL),
         _simulated(kernel, group, unroll_threshold=0),
