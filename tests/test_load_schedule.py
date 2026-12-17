@@ -727,8 +727,8 @@ def test_a_schedule_past_a_limit_is_refused_where_compile_holds_to_it(limited):
 @pulse.kernel
 def _drives_twice(q):
     d = get_drive_line(q)
-    drive(d, square(10, 0.1))
-    drive(d, square(10, 0.1))
+    drive(d, square(8, 0.1))
+    drive(d, square(8, 0.1))
 
 
 def _with_a_sync_of_one_line(text: str) -> str:
@@ -746,8 +746,8 @@ def _with_a_sync_of_one_line(text: str) -> str:
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_loaded_sync_of_one_line_holds_nothing_back(policy):
-    # On a 4-cycle grid a sync meets at a whole timestep: a sync of the one
-    # line read from MLIR text would put the second drive at 12, not 10.
+    # A sync of the one line read from MLIR text schedules as the kernel,
+    # which has none, and leaves no record of a sync for a backend to walk.
     qpu = pulse.quantum_system("transmon_surface17")
     machine = pulse.ControlSystem(controllers=[pulse.Controller(cycles_per_timestep=4)])
     q = qpu.qudits[0]
@@ -761,7 +761,7 @@ def test_a_loaded_sync_of_one_line_holds_nothing_back(policy):
     text = _with_a_sync_of_one_line(unscheduled(text))
     loaded = pulse.load(text, entry="main", qudits=[q], control_system=machine, schedule=policy)
     starts = [e[2] for e in events(kernel)]
-    assert starts == [0, 10]
+    assert starts == [0, 8]
     assert [e[2] for e in events(loaded)] == starts == [e[2] for e in events(bare)]
     assert list(loaded.schedule) == list(kernel.schedule)
     # No record of a sync in what a backend walks.

@@ -4005,9 +4005,15 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours))
-        ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
-      else
+      if (!sameTone(other, ours)) {
+        // Arms that leave the frequency alike lose only the phase.
+        bool frequency = same(other.frequencyHz, ours.frequencyHz) &&
+                         same(other.frameFrequencyHz, ours.frameFrequencyHz);
+        ours = frequency ? Frame{ours.frequencyHz, ours.frameFrequencyHz,
+                                 pulse::Turns::unknown(), ours.cycles}
+                         : Frame{kUnknown, kUnknown, pulse::Turns::unknown(),
+                                 ours.cycles};
+      } else
         ours.cycles = std::max(ours.cycles, other.cycles);
       if (!has)
         return setFrame(theirs.root, ours);

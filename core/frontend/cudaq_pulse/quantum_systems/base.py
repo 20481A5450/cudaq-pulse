@@ -712,7 +712,14 @@ def _merged_calibrations(
     for key, value in changes.items():
         if value is None:
             gate, transition = key if key.__class__ is tuple else (key, _DEFAULT_TRANSITION)
-            dropped.add(_calibration_key(_gate_name(gate, allowed), _transition(transition)))
+            name = _gate_name(gate, allowed)
+            if name not in allowed:
+                where = "a coupling's" if name in _COUPLING_GATES else "a qudit's"
+                raise InvalidValueError(
+                    f"{_gate_label(name)} is {where} calibration, not one of {owner}; "
+                    f"{owner} has calibrations of {', '.join(map(_gate_label, allowed))}"
+                )
+            dropped.add(_calibration_key(name, _transition(transition)))
     given = _calibrations(
         {key: value for key, value in changes.items() if value is not None}, owner, allowed
     )
@@ -731,6 +738,7 @@ def _merged_calibrations(
 def _replaced_calibrations(thing: Any, values: dict[str, Any], changes: Mapping[str, Any]) -> None:
     if "calibrations" not in changes:
         return
+    allowed: Sequence[str]
     if isinstance(thing, PhysicalQudit):
         owner, allowed = f"qudit {thing.index}", _QUDIT_GATES
     else:

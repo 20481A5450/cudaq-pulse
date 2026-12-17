@@ -126,9 +126,6 @@ def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
 # A dedicated line's max_concurrent_tones (an int 1 is this object).
 _ONE_TONE = 1
 _NEEDS = MappingProxyType({"drive": "play", "readout": "readout", "wait": "wait"})
-# What a pulse whose tone has a frequency or a phase known only while the QPU
-# runs (None in its event) needs of its controller, by the event's field.
-_RUNTIME_TONE = (("frequency_hz", "runtime_frequency"), ("phase_rad", "runtime_phase"))
 # Capabilities a controller held before, by the ones that replace them.
 _REPLACED_CAPABILITIES = MappingProxyType(
     {"runtime_frame_update": ("runtime_frequency", "runtime_phase")}
@@ -1718,17 +1715,17 @@ class Controller:
 
             supported = []
             for given in self.supports:
-                replaced = _REPLACED_CAPABILITIES.get(str(given))
-                if replaced is not None:
-                    raise InvalidValueError(
-                        f"Controller.supports has {given!r}, which is two capabilities now: "
-                        f"{replaced[0]!r} (a tone's frequency set from a value computed while "
-                        f"the QPU runs) and {replaced[1]!r} (its phase likewise); list the "
-                        "ones the controller has"
-                    )
                 try:
                     supported.append(Capability(given))
                 except ValueError:
+                    replaced = _REPLACED_CAPABILITIES.get(str(given))
+                    if replaced is not None:
+                        raise InvalidValueError(
+                            f"Controller.supports has {given!r}, which is two capabilities "
+                            f"now: {replaced[0]!r} (a tone's frequency set from a value "
+                            f"computed while the QPU runs) and {replaced[1]!r} (its phase "
+                            "likewise); list the ones the controller has"
+                        ) from None
                     hint = _closest(str(given), [c.value for c in Capability])
                     raise InvalidValueError(
                         f"Controller.supports has an unknown capability {given!r}"
@@ -3405,15 +3402,17 @@ class ControlSystem:
                 if kind in _PLAYED and (
                     event["frequency_hz"] is None or event["phase_rad"] is None
                 ):
-                    # A tone's frequency or phase known only while the QPU
-                    # runs. Without a call's values, it may be a parameter's.
-                    for field, capability in _RUNTIME_TONE:
-                        if event[field] is not None:
-                            continue
-                        if unresolved is None:
-                            need(index, capability, event)
-                        elif capability not in (self.controllers[index].supports or ()):
-                            unresolved.append(f"line {event['line']}: {capability}")
+                    # A tone's frequency, or else its phase, known only while
+                    # the QPU runs: a frequency set then also moves the phase,
+                    # which a controller that sets it keeps. Without a call's
+                    # values, it may be a parameter's.
+                    capability = (
+                        "runtime_frequency" if event["frequency_hz"] is None else "runtime_phase"
+                    )
+                    if unresolved is None:
+                        need(index, capability, event)
+                    elif capability not in (self.controllers[index].supports or ()):
+                        unresolved.append(f"line {event['line']}: {capability}")
                 if event["conditions"]:
                     need(index, "branch", event)
                 for condition in event["conditions"]:
