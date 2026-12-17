@@ -7965,6 +7965,10 @@ public:
     auto walk =
         std::make_unique<ControllerWalk>(*module_, ControllerWalk::Walk::Every);
     walk->track = true;
+    // A walk that splits loops numbers what the export's walk numbers
+    // (Split::numbers), at run time alike.
+    if (!tied.is_none())
+      walk->runTime = runTime_;
     splitWith(*walk, tied);
     std::vector<ControllerLine> lines;
     walkController(*walk, lines, nullptr);
@@ -8126,8 +8130,33 @@ public:
   controller_program(nb::handle parameters, nb::handle amplitudes,
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
-                     nb::object slots, bool exportable, nb::object ids,
-                     nb::object split, nb::object tied) {
+                     nb::object slots, bool exportable, nb::object ids) {
+    return programWith(parameters, amplitudes, segments, rolled,
+                       std::move(waveform), own, std::move(slots), exportable,
+                       std::move(ids), nb::none(), nb::none());
+  }
+
+  /// controller_program() as an export walks it: a loop whose lines repeat
+  /// at different periods is walked one group of lines at a time (the
+  /// list `split` gets how many such loops), with `tied` the lines and
+  /// links that share hardware (splitWith). The checks call
+  /// controller_program(), which takes neither.
+  nb::tuple controller_program_split(
+      nb::handle parameters, nb::handle amplitudes, bool segments, bool rolled,
+      nb::object waveform,
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
+      nb::object slots, bool exportable, nb::object split, nb::object tied) {
+    return programWith(parameters, amplitudes, segments, rolled,
+                       std::move(waveform), own, std::move(slots), exportable,
+                       nb::none(), std::move(split), std::move(tied));
+  }
+
+  nb::tuple
+  programWith(nb::handle parameters, nb::handle amplitudes, bool segments,
+              bool rolled, nb::object waveform,
+              std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
+              nb::object slots, bool exportable, nb::object ids,
+              nb::object split, nb::object tied) {
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -15572,8 +15601,7 @@ PyObject *cudaq_pulse::coupledControllerProgram(
   runCoupled(failure, [&] {
     program = borrowed.held.controller_program(
         nb::handle(parameters), nb::handle(amplitudes), segments, rolled,
-        nb::none(), own, nb::none(), /*exportable=*/false, nb::none(),
-        /*split=*/nb::none(), /*tied=*/nb::none());
+        nb::none(), own, nb::none(), /*exportable=*/false, nb::none());
   });
   return program.release().ptr();
 }
@@ -16243,15 +16271,20 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("rolled") = false, nb::arg("waveform").none() = nb::none(),
            nb::arg("own") = nb::none(), nb::arg("slots").none() = nb::none(),
            nb::arg("exportable") = true, nb::arg("ids").none() = nb::none(),
-           nb::arg("split").none() = nb::none(),
-           nb::arg("tied").none() = nb::none(),
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
-           "each event's op number (with_holds); with a list `split`, a loop "
-           "whose lines repeat at different periods is walked one group of "
-           "lines at a time (an export's walk), and the list gets how many; "
-           "`tied`: (sets of lines, sets of links) that share hardware, "
-           "which a loop keeps in one group")
+           "each event's op number (with_holds)")
+      .def("controller_program_split", &PulseModule::controller_program_split,
+           nb::arg("parameters"), nb::arg("amplitudes"), nb::arg("segments"),
+           nb::arg("rolled") = false, nb::arg("waveform").none() = nb::none(),
+           nb::arg("own") = nb::none(), nb::arg("slots").none() = nb::none(),
+           nb::arg("exportable") = true, nb::arg("split").none() = nb::none(),
+           nb::arg("tied").none() = nb::none(),
+           "controller_program() as an export walks it: a loop whose lines "
+           "repeat at different periods is walked one group of lines at a "
+           "time, and the list `split` gets how many; `tied`: (sets of "
+           "lines, sets of links) that share hardware, which a loop keeps in "
+           "one group")
       .def("coupled_controller_events", &PulseModule::coupled_controller_events,
            nb::arg("parameters"), nb::arg("amplitudes"),
            nb::arg("slots").none() = nb::none(),

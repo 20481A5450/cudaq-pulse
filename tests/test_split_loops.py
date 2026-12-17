@@ -174,10 +174,14 @@ def _walk(lowered, split):
     splits loops, or one that walks every loop whole, as before."""
     from cudaq_pulse import controller
 
-    options = {"split": [], "tied": controller._tied(lowered)} if split else {}
+    tied = controller._tied(lowered) if split else None
     with lowered._lock:
-        _, events, tones = lowered._concrete().controller_program(
-            controller._PARAMETERS, controller._AMPLITUDES, lowered.classical != (), **options
+        _, events, tones = lowered._concrete().controller_program_split(
+            controller._PARAMETERS,
+            controller._AMPLITUDES,
+            lowered.classical != (),
+            split=[] if split else None,
+            tied=tied,
         )
     return events, tones
 
@@ -189,7 +193,7 @@ def walks_split(lowered) -> bool:
     split: list[int] = []
     tied = controller._tied(lowered)
     with lowered._lock:
-        lowered._concrete().controller_program(
+        lowered._concrete().controller_program_split(
             controller._PARAMETERS,
             controller._AMPLITUDES,
             lowered.classical != (),
@@ -494,7 +498,9 @@ def test_the_links_of_one_processor_are_tied():
         pulse.kernel(scope["k"], unroll_threshold=0), control_system=system, quantum_system=_TARGET
     ).lower(_TARGET.qudits[:2])
     machine = lowered.options.machine
-    assert controller._tied(lowered)[1] == [sorted([machine.link_id("a"), machine.link_id("b")])]
+    assert controller._tied(lowered)[1] == (
+        tuple(sorted([machine.link_id("a"), machine.link_id("b")])),
+    )
     # No call: the loop splits as on a system without processors.
     assert walks_split(lowered)
 
@@ -625,6 +631,95 @@ def test_symbols_land_on_the_events_whose_values_they_name():
         found = named(lowered.export_to_controller(controller=index))
         assert found
         assert all(names == (["f"] if kind == "drive" else None) for kind, names in found)
+
+
+def _role_readouts():
+    def k(a: Qudit, b: Qudit, f: float):
+        r = [get_readout_line(a), get_readout_line(b)]  # noqa: F821
+        set_frequency(r[0].tone, f)  # noqa: F821
+        for _ in range(2):
+            readout(r[0], square(10, 0.05))  # noqa: F821
+            wait(r[0], 20)  # noqa: F821
+            wait(r[1], 15)  # noqa: F821
+            readout(r[1], square(5, 0.05))  # noqa: F821
+            wait(r[1], 5)  # noqa: F821
+        sync(*r)  # noqa: F821
+
+    return pulse.kernel(k, unroll_threshold=0)
+
+
+def _symbols(program):
+    """Each event's kind, line and symbols."""
+    return [(e["kind"], e["line"], e.get("symbols")) for e in program["events"]]
+
+
+def test_placements_that_tie_their_lines_apart_name_their_own_symbols():
+    # Qudits 0 and 1 share a detector (one group: the loop is written out),
+    # qudits 2 and 3 do not (the loop is split): each placement's exports
+    # name the symbols they name when exported alone, whichever placement
+    # of the kernel is exported first.
+    from cudaq_pulse import controller
+
+    system = pulse.quantum_system(
+        "transmon_surface17",
+        layout=[0, 1, 2, 3],
+        control_system=pulse.ControlSystem(
+            controllers=[
+                pulse.Controller(readout_lines=[0, 1, 2, 3], detectors={0: 0, 1: 0, 2: 1, 3: 2})
+            ]
+        ),
+    )
+    q = system.qudits
+
+    def exports(kernel, a, b):
+        lowered = kernel.lower(q[a], q[b], 7.1e9)
+        flat = _symbols(lowered.export_to_controller())
+        structured = lowered.export_to_controller(version=2)
+        return lowered, flat, _symbols(unroll(structured)), len(_loops(structured["events"]))
+
+    alone = {(a, b): exports(_role_readouts(), a, b)[1:] for a, b in ((0, 1), (2, 3))}
+    for flat, _, _ in alone.values():
+        named = [symbols for kind, line, symbols in flat if kind == "readout"]
+        assert {s.get("qudit") for s in named} == {"s0", "s1"}
+        assert any(s.get("frequency_hz") == ["f"] for s in named)
+    for order in ([(0, 1), (2, 3)], [(2, 3), (0, 1)]):
+        kernel = _role_readouts()
+        for a, b in order:
+            lowered, flat, unrolled, loops = exports(kernel, a, b)
+            assert walks_split(lowered) == (a == 2)
+            assert loops == (2 if a == 2 else 0)
+            assert (flat, unrolled, loops) == alone[(a, b)], (order, a)
+            # The ties of a placement are found once, on its first export.
+            assert lowered._ties[1] is controller._tied(lowered)
+
+
+def test_the_ties_of_a_placement_are_found_once(monkeypatch):
+    from cudaq_pulse import controller
+
+    found = []
+    ties_of = controller._ties_of
+    monkeypatch.setattr(controller, "_ties_of", lambda *args: found.append(1) or ties_of(*args))
+    # Two readout lines on one detector: the system has ties to look for.
+    lowered = _on_detectors({0: 0, 1: 0})
+    lowered.export_to_controller()
+    lowered.export_to_controller(version=2)
+    lowered.export_to_controller()
+    assert found == [1]
+
+
+def test_a_tone_change_before_any_pulse_keeps_the_symbols():
+    # The 1-2 tone takes a phase and never plays: its change is an event on
+    # no line, which the walk of what events depend on lists on line -1.
+    def k(a: Qudit, f: float):
+        d = get_drive_line(a)  # noqa: F821
+        shift_phase(d.tones[(1, 2)], 0.3)  # noqa: F821
+        set_frequency(d.tone, f)  # noqa: F821
+        drive(d, square(16, 0.1))  # noqa: F821
+
+    one = _two_qudits([pulse.Controller(drive_lines=[0, 1])])
+    program = pulse.kernel(k).lower(one.qudits[0], 5.1e9).export_to_controller()
+    drives = [e for e in program["events"] if e["kind"] == "drive"]
+    assert drives and all(e.get("symbols", {}).get("frequency_hz") == ["f"] for e in drives)
 
 
 if __name__ == "__main__":

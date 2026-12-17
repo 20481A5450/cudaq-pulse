@@ -160,6 +160,26 @@ class _PlainView:
     def specialize(self, *args: Any, **kwargs: Any) -> _PlainView:
         return _PlainView(self._module.specialize(*args, **kwargs), self._owners)
 
+    def controller_program_split(
+        self,
+        parameters: Any,
+        amplitudes: Any,
+        segments: bool = False,
+        rolled: bool = False,
+        waveform: Any = None,
+        own: Any = None,
+        slots: list[int] | None = None,
+        exportable: bool = True,
+        split: list[int] | None = None,
+        tied: Any = None,
+    ) -> tuple[Any, ...]:
+        # The walk of a program that holds a coupling line splits no loop.
+        if split is not None:
+            split.append(0)
+        return self.controller_program(
+            parameters, amplitudes, segments, rolled, waveform, own, slots, exportable
+        )
+
     def controller_dependencies(self, tied: Any = None) -> Any:
         # As its walk, which splits no loop.
         return self._module.controller_dependencies(None)
@@ -182,12 +202,7 @@ class _PlainView:
         slots: list[int] | None = None,
         exportable: bool = True,
         ids: Any = None,
-        split: list[int] | None = None,
-        tied: Any = None,
     ) -> tuple[Any, ...]:
-        # The walk of a program that holds a coupling line splits no loop.
-        if split is not None:
-            split.append(0)
         if rolled or waveform is not None or ids is not None:
             raise UnsupportedError(
                 "the check of a program that holds a coupling line reads every execution of "

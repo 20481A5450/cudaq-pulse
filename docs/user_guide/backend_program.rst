@@ -511,7 +511,8 @@ length; for one on its own clock, or with line delays, export
     ``period_cycles``: they overlap in time, as two loops of the kernel on
     other lines can. ``/1`` lists each group's rounds in turn, as it lists
     two such loops; tones and branches keep the numbers the whole loop
-    gives them.
+    gives them. The lines of an ``UpdateBus`` do not tie groups: the bus
+    spaces their updates in whatever order the program gives them.
 ``waveforms``
     Each distinct waveform expression once; a play or readout gives the
     index of its own in ``waveform``. With ``sample_rate_ghz``, ``samples``
