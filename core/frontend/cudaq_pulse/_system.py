@@ -4417,7 +4417,9 @@ class _Reader:
                     self.rejected_qudit_indices.add(index)
                 continue
             index = fields["index"]
-            if isinstance(index, bool) or not isinstance(index, int) or index < 0:
+            # A negative int stays on the path main uses, which reports it only
+            # at the qudit; rejecting it here would also flag the layout entry.
+            if isinstance(index, bool) or not isinstance(index, int):
                 self.problem(
                     f"{where}.index",
                     f"{index!r} is not a qudit index, an int 0 or more",
