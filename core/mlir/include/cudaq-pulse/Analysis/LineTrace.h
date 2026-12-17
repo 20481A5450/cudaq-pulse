@@ -92,9 +92,14 @@ inline bool sameCouplingLine(mlir::Operation *a, mlir::Operation *b) {
 #endif
 
 inline bool isLinearPulseType(mlir::Type type) {
-  return mlir::isa<DriveLineType, ReadoutLineType, ToneType, MoveLineType,
-                   CouplingLineType>(type) ||
+  return mlir::isa<DriveLineType, ReadoutLineType, ToneType, MoveLineType>(
+             type) ||
+#if PULSE_COUPLED
+         isClassicalType(type) ||
+         (kCoupled && mlir::isa<CouplingLineType>(type));
+#else
          isClassicalType(type);
+#endif
 }
 
 /// Whether `user` reads a line without consuming it, so the version it reads
