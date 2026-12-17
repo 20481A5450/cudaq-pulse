@@ -24,9 +24,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   shaped as `records`, NaN where a shot did not measure, drawn when first
   read as a classical call's IQ points are drawn (at the level the shot's
   window started at, its relaxation in the window counted once), from a
-  stream of its own seeded by the simulation's
-  seed, so `records` and the state do not depend on reading it; a shot
-  that gave a call its IQ points has those. `result.iq_trace(m)` takes an
+  stream of its own seeded by the simulation's seed (a seed drawn and kept
+  by the simulation when none is given, so a copy or a pickle reads the
+  same points), so `records` and the state do not depend on reading it; a
+  shot that gave a call its IQ points has those. `result.iq_trace(m)` takes an
   index into `measurements` (or one of its entries) and gives, per shot,
   the demodulated signal of that measurement's window with its noise, one
   `complex64` sample per clock cycle, drawn given the shot's point so that
@@ -36,7 +37,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   pickled result reads the same ones. They need `pulse.simulate(...,
   shots_count=n, iq=True)`: without `iq=True` a result keeps nothing for
   them and pickles as before, and `result.iq` raises an error that says
-  to pass it.
+  to pass it. `iq=True` is refused before anything is simulated where no
+  points are kept: a model that simulates by trajectories (a register past
+  its dense size), a cat model whose buffer is eliminated, a program that
+  takes expectations, and a program that holds a coupling line.
 - **Kernel ops for the derivative, complex factors and acquisitions, and
   operators on waveforms.** `derivative(w)`, `probe(readout_line, w)` and
   `acquire(probe, offset, weights, levels)` trace to `pulse.derivative`,
@@ -2258,11 +2262,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   held 4. IQ points and readout crosstalk both follow it, and `Drift`
   moves it (a law on it left out starts from the derived value), as the
   line's attenuation drifts. `ReadoutPulse(photon_number=...)` is an
-  `InvalidTypeError` (a `TypeError`) that gives the conversion, a system file whose `READOUT` entry states `photon_number`
-  is refused with the conversion `photons_at_unit_amplitude =
-  photon_number / amplitude**2`, and a `Drift` law under a qudit's
-  `"calibrations"` is refused with a message that says what drifts
-  instead. A `ReadoutPulse` pickled before this release does not load.
+  `InvalidTypeError` (a `TypeError`) that gives the conversion, a system
+  file whose `READOUT` entry states `photon_number` is refused with the
+  conversion `photons_at_unit_amplitude = photon_number / amplitude**2`,
+  and a `Drift` law under a qudit's `"calibrations"` is refused with a
+  message that says what drifts instead. A `ReadoutPulse` pickled before this release does not load.
   To convert, move the number from the pulse to the qudit's readout:
   `ReadoutPulse(amplitude=a, photon_number=n, ...)` becomes
   `ReadoutPulse(amplitude=a, ...)` with

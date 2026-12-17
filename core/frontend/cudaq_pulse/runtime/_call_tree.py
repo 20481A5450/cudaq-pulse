@@ -71,6 +71,12 @@ class _Leaf:
     # The window of the program the path ended in: its module, the path's
     # entries in it and the number of readouts before it (``result.iq``).
     window: Any = None
+    # Per call of ``calls``, the window of the program it ended: its module,
+    # the path's entries in it and, for a call that took IQ points, each of
+    # its shots' points by measurement (else None). Kept beside the calls,
+    # not on them, so that a ``CallRecord`` is the same with or without
+    # ``iq=True``.
+    call_windows: list[Any] | None = None
 
 
 class ReadoutModel:
@@ -185,6 +191,15 @@ def simulate_tree(
     with_lists = {f.name for f in functions if not all(s.is_scalar for s in f.results)}
     seen: dict[tuple[int, tuple[int, ...]], Any] = {}
     leaves: list[_Leaf] = []
+    # With keep_iq, each call's window by id(record), the record held with it.
+    call_windows: dict[int, tuple[CallRecord, Any]] = {}
+
+    def record_of(window: Any, *fields: Any) -> CallRecord:
+        record = CallRecord(*fields)
+        if keep_iq:
+            call_windows[id(record)] = (record, window)
+        return record
+
     placeholder_cache: dict[int, Any] = {}
     end_cache: dict[int, tuple[Any, float]] = {}
     norm = engine.weight(state)
@@ -246,7 +261,7 @@ def simulate_tree(
                 _answer_values(function, answer)
             calls_here = [
                 *calls,
-                CallRecord(name, callee, start, inputs, answer, True, window),
+                record_of(window, name, callee, start, inputs, answer, True),
             ]
             later(
                 run,
@@ -272,7 +287,7 @@ def simulate_tree(
                 t,
                 count,
                 weight,
-                [*calls, CallRecord(name, callee, start, inputs, answer, True, window)],
+                [*calls, record_of(window, name, callee, start, inputs, answer, True)],
             )
             return
         p_ok = latency_in_time_probability(function, limit)
@@ -297,14 +312,14 @@ def simulate_tree(
                 weight * p,
                 [
                     *calls,
-                    CallRecord(
+                    record_of(
+                        window,
                         name,
                         callee,
                         start,
                         inputs,
                         answer if in_time else None,
                         in_time,
-                        window,
                     ),
                 ],
             )
@@ -415,14 +430,14 @@ def simulate_tree(
                     answer = invoke(callee, inputs, calls)
                 except _NotReadyError:
                     # A decoder with nothing to decode: its NOT_READY is late.
-                    record = CallRecord(
+                    record = record_of(
+                        (current, entries, None),
                         function.base_name,
                         callee,
                         start,
                         inputs,
                         None,
                         False,
-                        (current, entries, None) if keep_iq else None,
                     )
                     later(
                         run,
@@ -543,6 +558,7 @@ def simulate_tree(
                     max(t, end_here),
                     truth,
                     (current, entries, readouts) if keep_iq else None,
+                    [call_windows[id(r)][1] for r in calls] if keep_iq else None,
                 )
             )
             return

@@ -529,7 +529,13 @@ result. The qubit needs a resonator to read out through:
 
 ``iq=True`` asks the simulation to keep what the points are drawn from;
 without it a result keeps nothing for them, pickles as before, and
-``result.iq`` raises an error that says to pass it. ``result.iq`` is drawn
+``result.iq`` raises an error that says to pass it. Without a ``seed``,
+the simulation draws one and keeps it, so a copy or a pickle of the
+result reads the same points. ``iq=True`` is refused before anything is
+simulated where no points are kept: a model that simulates by
+trajectories (a register past its dense size), a cat model whose buffer
+is eliminated, a program that takes expectations, and a program that
+holds a coupling line. ``result.iq`` is drawn
 from the qudit's ``DispersiveReadout`` and the
 envelope its readout drove, as a classical call's IQ points are
 (:doc:`../user_guide/classical_calls`): at the level the shot's window

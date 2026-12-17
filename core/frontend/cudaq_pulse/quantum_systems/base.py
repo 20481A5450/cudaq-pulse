@@ -669,9 +669,15 @@ def _unit_photons(qudit: Any) -> float:
         return float(stated)
     pulse = qudit._calibrations.get("readout")
     amplitude = None if pulse is None else pulse._values[1]
-    if _finite(amplitude) and amplitude:
-        return 4.0 / float(amplitude) ** 2
-    return 4.0
+    if amplitude is None:
+        return 4.0
+    if not _finite(amplitude):
+        raise InvalidValueError(
+            f"qudit {qudit.index}'s READOUT amplitude sets the photons its readouts hold "
+            f"(4 / amplitude**2) and must be a finite real number, got {amplitude!r}; or "
+            "state DispersiveReadout(photons_at_unit_amplitude=...)"
+        )
+    return 4.0 / float(amplitude) ** 2 if amplitude else 4.0
 
 
 class FluxCZ(_Component):

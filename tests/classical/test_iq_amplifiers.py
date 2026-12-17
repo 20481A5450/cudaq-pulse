@@ -211,3 +211,20 @@ def test_a_numpy_readout_amplitude_sets_the_photons():
             calibrations={pulse.gates.READOUT: ReadoutPulse(amplitude=amplitude)},
         )
         assert _unit_photons(qudit) == pytest.approx(4.0 / 0.05**2, rel=1e-6)
+
+
+@pytest.mark.parametrize("amplitude", [0.05 + 0.01j, math.nan, "0.05"])
+def test_a_readout_amplitude_that_is_not_a_real_number_is_refused(amplitude):
+    from cudaq_pulse.quantum_systems.base import _unit_photons
+
+    qudit = PhysicalQudit(
+        index=0,
+        frequency_hz=5e9,
+        anharmonicity_hz=-2e8,
+        t1_us=0.0,
+        t2_star_us=0.0,
+        readout=DispersiveReadout(dispersive_shift_hz=-2e6, linewidth_hz=6.3e6),
+        calibrations={pulse.gates.READOUT: ReadoutPulse(amplitude=amplitude)},
+    )
+    with pytest.raises(pulse.InvalidValueError, match="READOUT amplitude sets the photons"):
+        _unit_photons(qudit)

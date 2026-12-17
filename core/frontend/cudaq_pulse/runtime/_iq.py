@@ -13,9 +13,11 @@ end and the populations there, from a generator of its own, seeded from
 the simulation's seed, so that reading the points changes nothing else of
 the result. A shot that fed a classical call IQ points has those points.
 
-A pickled result holds what the reads need as plain data
-(``resolved``): the shots of each path, its levels and populations, its
-readouts' signals and its shots' points.
+The result keeps them in an ``_IQSource`` (``simulate.py``) that holds,
+beside them, the result's measurements and records, so that it reads them
+without the result. It pickles as plain data (``resolved``): the shots of
+each path, its levels and populations, its readouts' signals and its
+shots' points.
 """
 
 from __future__ import annotations
@@ -38,15 +40,15 @@ _NO_DRIVE = (np.nan, np.nan, np.nan, None)
 
 
 def _rows_of(
-    result: SimulationResult, paths: list[tuple[tuple[int, ...], tuple[int, ...], int]]
+    held: _IQSource, paths: list[tuple[tuple[int, ...], tuple[int, ...], int]]
 ) -> list[Any]:
     """The rows of ``records`` each path's shots took, paths given as
     (reported levels, true levels, shots) in order: rows of the same levels
     are given out in row order, which the shuffle of the rows makes a fair
     draw of which path each took."""
-    records = result.records
+    records = held.records
     assert records is not None
-    true = result.true_records if result.true_records is not None else records
+    true = held.true_records if held.true_records is not None else records
     both = np.ascontiguousarray(np.concatenate([records, true], axis=1), dtype=np.int64)
     groups: dict[bytes, Any] = {}
     if len(both):
@@ -68,17 +70,17 @@ def _rows_of(
     return rows
 
 
-def resolved(result: SimulationResult) -> Any:
-    """What ``iq`` and ``iq_trace`` read of *result*, as plain data: the
+def resolved(held: _IQSource) -> Any:
+    """What ``iq`` and ``iq_trace`` read of *held*, as plain data: the
     target, whether relaxation is drawn, the seed, and per path its rows,
     its true level, signal, fed points and the populations at the window's
     end per measurement column."""
-    source = result.__dict__["_iq_source"].source
+    source = held.source
     if len(source) != 7:
         return source
     tree, target, decay, seed, leaves, column, module = source
     key_of = {c: key for key, c in column.items()}
-    width = len(result.measurements)
+    width = len(held.measurements)
     drives_cache: dict[tuple[int, Any], dict[Any, Any]] = {}
 
     # One signal object per distinct signal, however many paths read it.
@@ -107,10 +109,9 @@ def resolved(result: SimulationResult) -> Any:
         if tree:
             path, count, truth = leaf.path, leaf.count, leaf.truth or {}
             windows = []
-            for record in leaf.calls:
-                if record._window is not None:
-                    current, entries, _ = record._window
-                    windows.append((current, entries, current.window_bases()[0]))
+            for window in leaf.call_windows or ():
+                current, entries, _ = window
+                windows.append((current, entries, current.window_bases()[0]))
             if leaf.window is not None:
                 windows.append(leaf.window)
         else:
@@ -131,8 +132,8 @@ def resolved(result: SimulationResult) -> Any:
             signals.update(drives(current, entries, base))
         fed: dict[int, Any] = {}
         changes: dict[int, Any] = {}
-        for record in leaf.calls if tree else ():
-            points = None if record._window is None else record._window[2]
+        for window in (leaf.call_windows or ()) if tree else ():
+            points = window[2]
             if points is None or not count:
                 continue
             start = consumed.get(id(points), 0)
@@ -162,32 +163,21 @@ def resolved(result: SimulationResult) -> Any:
                 },
             )
         )
-    rows = _rows_of(result, paths)
+    rows = _rows_of(held, paths)
     return (target, decay, seed, [(r, *leaf) for r, leaf in zip(rows, per_leaf, strict=True)])
 
 
-def pickled(result: SimulationResult) -> Any:
-    """What a pickle of *result* keeps for ``iq`` and ``iq_trace``: its source
-    as plain data (``resolved``), or for a post-selected result its parent
-    cut to what the parent's points are drawn from (its measurements, records
-    and source), not the parent's state and branches."""
-    source = result.__dict__["_iq_source"].source
-    if len(source) == 7:
-        return resolved(result)
-    if len(source) == 2:
-        parent, chosen = source
-        kept = SimulationResult.__new__(SimulationResult)
-        for name in ("measurements", "records", "true_records"):
-            kept.__dict__[name] = parent.__dict__[name]
-        kept.__dict__["_iq_source"] = _IQSource(None, pickled(parent))
-        if "_iq" in parent.__dict__:
-            kept.__dict__["_iq"] = parent.__dict__["_iq"]
-        return (kept, chosen)
-    return source
+def pickled(held: _IQSource) -> Any:
+    """What a pickle of *held* keeps of its source: plain data
+    (``resolved``), or for a post-selected result its parent's
+    ``_IQSource``, which pickles as plain data in turn, and its rows."""
+    if len(held.source) == 7:
+        return resolved(held)
+    return held.source
 
 
-def _source(result: SimulationResult) -> Any:
-    held = result.__dict__.get("_iq_source")
+def _held(result: SimulationResult) -> _IQSource:
+    held: _IQSource | None = result.__dict__.get("_iq_source")
     if held is None:
         if result.records is None:
             raise InvalidValueError(
@@ -195,42 +185,45 @@ def _source(result: SimulationResult) -> Any:
             )
         raise UnsupportedError(
             "this result keeps no IQ points: pass iq=True to pulse.simulate to keep them "
-            "(a result merged from shot chunks, made from expectations, or post-selected "
-            "where its records could not be kept holds none either)"
+            "(a result made from expectations, or post-selected where its records could "
+            "not be kept, holds none either)"
         )
+    return held
+
+
+def _source(held: _IQSource) -> Any:
     if len(held.source) == 7:
-        held.source = resolved(result)
+        held.source = resolved(held)
     return held.source
 
 
-def _model(result: SimulationResult, source: Any) -> IQModel:
-    """The readout model of *result*'s measured qudits, made once (and not
+def _model(held: _IQSource, source: Any) -> IQModel:
+    """The readout model of *held*'s measured qudits, made once (and not
     pickled)."""
-    held: _IQSource = result.__dict__["_iq_source"]
     model: IQModel | None = held.model
     if model is None:
         target, decay = source[:2]
-        measured = sorted({m.qudit for m in result.measurements})
+        measured = sorted({m.qudit for m in held.measurements})
         model = held.model = IQModel(target, measured, decay=decay)
     return model
 
 
-def _drawn(result: SimulationResult) -> tuple[Any, Any]:
-    """The points of *result* and, by point, the levels it held and when it
+def _drawn(held: _IQSource) -> tuple[Any, Any]:
+    """The points of *held* and, by point, the levels it held and when it
     changed (rows of ``_calls._record``, NaN-padded), drawn once."""
-    found = result.__dict__.get("_iq")
+    found: tuple[Any, Any] | None = held.drawn
     if found is not None:
-        return found  # type: ignore[no-any-return]
-    source = _source(result)
-    records = result.records
+        return found
+    source = _source(held)
+    records = held.records
     assert records is not None
     if len(source) == 2:
         parent, chosen = source
         iq, changes = _drawn(parent)
-        found = result.__dict__["_iq"] = (iq[chosen], changes[chosen])
+        found = held.drawn = (iq[chosen], changes[chosen])
         return found
     target, decay, seed, leaves = source
-    model = _model(result, source)
+    model = _model(held, source)
     rng = np.random.default_rng(None if seed is None else [int(seed), _STREAM])
     iq = np.full(records.shape, np.nan, dtype=np.complex128)
     # Per point, the levels it held and when it changed (``_record`` rows,
@@ -240,7 +233,7 @@ def _drawn(result: SimulationResult) -> tuple[Any, Any]:
         if not len(rows):
             continue
         for c, (frequency, amplitude, start, signal) in signals.items():
-            m = result.measurements[c]
+            m = held.measurements[c]
             window = m.end_ns - m.start_ns
             response = model._response(m.qudit, frequency, amplitude, window, start, signal)
             ends = populations.get(c)
@@ -264,7 +257,7 @@ def _drawn(result: SimulationResult) -> tuple[Any, Any]:
     changes = np.full((*records.shape, width), np.nan)
     for rows, c, drawn in parts:
         changes[rows, c, : drawn.shape[1]] = drawn
-    found = result.__dict__["_iq"] = (iq, changes)
+    found = held.drawn = (iq, changes)
     return found
 
 
@@ -288,7 +281,7 @@ def iq(self: SimulationResult) -> Any:
     shot that gave a classical call its IQ points has those. It needs
     ``shots_count``, and each measured qudit's dispersive shift and
     linewidth."""
-    return _drawn(self)[0]
+    return _drawn(_held(self))[0]
 
 
 def iq_trace(self: SimulationResult, measurement: Any) -> Any:
@@ -317,20 +310,25 @@ def iq_trace(self: SimulationResult, measurement: Any) -> Any:
             "iq_trace() takes an index into result.measurements or one of its entries, "
             f"got {type(measurement).__name__}"
         )
-    iq_values, changes = _drawn(self)
-    source = _source(self)
+    return _trace(_held(self), m)
+
+
+def _trace(held: _IQSource, m: int) -> Any:
+    """``iq_trace`` of measurement *m* (an index) of *held*."""
+    iq_values, changes = _drawn(held)
+    source = _source(held)
     if len(source) == 2:
         parent, chosen = source
-        return iq_trace(parent, m)[chosen]
+        return _trace(parent, m)[chosen]
     _, _, seed, leaves = source
-    model = _model(self, source)
+    model = _model(held, source)
     rng = np.random.default_rng(None if seed is None else [int(seed), _STREAM, 1, m])
     parts = []
     for rows, levels, signals, _, _ in leaves:
         if not len(rows) or m not in signals:
             continue
         frequency, amplitude, start, signal = signals[m]
-        entry = measurements[m]
+        entry = held.measurements[m]
         response = model._response(
             entry.qudit, frequency, amplitude, entry.end_ns - entry.start_ns, start, signal
         )

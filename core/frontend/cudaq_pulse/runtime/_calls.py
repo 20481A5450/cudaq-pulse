@@ -17,7 +17,7 @@ import math
 import sys
 import types
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .._errors import InvalidTypeError, InvalidValueError, _hide
@@ -55,24 +55,6 @@ class CallRecord:
     answer: Any
     #: Whether the answer came within its timeout.
     in_time: bool
-    # The window of the program the call ended, for the drives of its
-    # readouts (``result.iq``): its module, the path's entries in it and,
-    # for a call that took IQ points, each of its shots' points by
-    # measurement (else None). Not pickled: a result resolves it first.
-    _window: Any = field(default=None, repr=False, compare=False)
-
-    def __reduce__(self) -> tuple[Any, ...]:
-        return (
-            CallRecord,
-            (
-                self.function,
-                self.compiled_name,
-                self.start_ns,
-                self.inputs,
-                self.answer,
-                self.in_time,
-            ),
-        )
 
 
 def latency_in_time_probability(function: ClassicalFunction[..., Any], timeout_ns: float) -> float:

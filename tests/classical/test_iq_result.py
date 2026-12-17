@@ -184,7 +184,7 @@ def test_a_fed_point_that_relaxed_rings_through_its_trace():
 
     result = _simulate(dev, fed, readout="model_with_decay", initial_state=[0, 1])
     trace = result.iq_trace(0).astype(np.complex128)
-    _, changes = result.__dict__["_iq"]
+    _, changes = result.__dict__["_iq_source"].drawn
     # Every shot started the window at |1>; the call's points keep the times
     # those that ended it at |0> relaxed at, and the others did not relax.
     in_zero = result.true_records[:, 0] == 0
@@ -241,7 +241,7 @@ def test_a_simulation_keeps_nothing_for_iq_points_unless_asked():
     assert asked.iq.shape == plain.records.shape
 
 
-def test_without_iq_no_call_keeps_the_programs_window():
+def test_a_call_record_keeps_no_window_of_the_program():
     dev = _device()
 
     @pulse.classical(max_latency_ns=0, name="record")
@@ -257,18 +257,30 @@ def test_without_iq_no_call_keeps_the_programs_window():
         m = readout(r, square(600, 0.05))
         record.submit(m).result()
 
-    plain = _simulate(dev, fed, iq=False)
-    calls = [call for branch in plain.branches for call in branch.calls]
-    assert calls and all(call._window is None for call in calls)
-    asked = _simulate(dev, fed)
-    assert all(call._window is not None for branch in asked.branches for call in branch.calls)
+    from cudaq_pulse.runtime._calls import CallRecord
+
+    # A call record holds its six fields, with or without iq=True, and
+    # pickles as one of them.
+    names = ("function", "compiled_name", "start_ns", "inputs", "answer", "in_time")
+    assert tuple(f.name for f in dataclasses.fields(CallRecord)) == names
+    for iq in (False, True):
+        result = _simulate(dev, fed, iq=iq)
+        calls = [call for branch in result.branches for call in branch.calls]
+        assert calls and all(set(vars(call)) == set(names) for call in calls)
+        back = pickle.loads(pickle.dumps(result))
+        assert [b.calls for b in back.branches] == [b.calls for b in result.branches]
+        assert set(vars(back)) == set(vars(result))
+    np.testing.assert_array_equal(back.iq, result.iq)
 
 
 def test_iq_is_refused_up_front_where_no_points_are_kept():
     from cudaq_pulse.quantum_systems.cat import CatModel
+    from cudaq_pulse.quantum_systems.neutral_atom import NeutralAtomModel
     from cudaq_pulse.runtime._trajectories import _TrajectoryOscillatorModel
 
     assert not CatModel(cats={0: 1}, photons=4.0, buffer="eliminated")._keeps_iq(None, None, {})
+    # Simulated by the dense stepper: not refused.
+    assert NeutralAtomModel(c6_hz_um6=5.42e12)._keeps_iq(None, None, {})
     dev = _device()
     sampled = pulse.quantum_system(
         name="sampled",
@@ -301,3 +313,20 @@ def test_points_drawn_without_a_seed_are_fixed_at_the_simulation():
     first = result.iq.copy()
     np.testing.assert_array_equal(pickle.loads(pickle.dumps(result)).iq, first)
     np.testing.assert_array_equal(copy.deepcopy(result).iq_trace(0), result.iq_trace(0))
+
+
+def test_a_copy_reads_and_pickles_its_points_once_the_original_is_gone():
+    import copy
+    import gc
+
+    result = _simulate(_device(), readout="model")
+    points = result.iq.copy()
+    result = _simulate(_device(), readout="model")
+    kept = copy.copy(result)
+    selected = result.postselect(lambda b: b.levels[0] == 1)
+    del result
+    gc.collect()
+    np.testing.assert_array_equal(pickle.loads(pickle.dumps(kept)).iq, points)
+    np.testing.assert_array_equal(kept.iq, points)
+    back = pickle.loads(pickle.dumps(selected))
+    np.testing.assert_array_equal(back.iq, points[kept.records[:, 0] == 1])

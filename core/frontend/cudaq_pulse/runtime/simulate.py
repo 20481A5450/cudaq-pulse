@@ -23,7 +23,6 @@ import math
 import numbers
 import operator
 import threading
-import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
@@ -243,8 +242,8 @@ class SimulationResult:
         and ``records`` is ``None``.
 
         A test that keeps no branch raises ``InvalidValueError``. A result
-        merged from the shot chunks of a quantum system with parameter drift
-        holds no state per branch, and raises ``UnsupportedError``.
+        that holds no state per branch, such as one simulated by
+        trajectories, raises ``UnsupportedError``.
 
         Example::
 
@@ -269,9 +268,8 @@ class SimulationResult:
         states = self._states
         if len(states) != len(branches):
             raise UnsupportedError(
-                "this result holds no state per branch to post-select (a simulation of a "
-                "quantum system with parameter drift merges its shot chunks); post-select its "
-                "records, or simulate a system without drift"
+                "this result holds no state per branch to post-select (a simulation by "
+                "trajectories keeps none); post-select its records instead"
             )
         kept = [bool(keep(branch)) for branch in branches]
         accepted = sum(b.probability for b, k in zip(branches, kept, strict=True) if k)
@@ -324,7 +322,12 @@ class SimulationResult:
             with_values(self, out, kept)
         if chosen is not None and "_iq_source" in self.__dict__:
             # The kept shots' points and traces, as this result draws them.
-            out.__dict__["_iq_source"] = _IQSource(out, (self, chosen))
+            out.__dict__["_iq_source"] = _IQSource(
+                (self.__dict__["_iq_source"], chosen),
+                out.measurements,
+                out.records,
+                out.true_records,
+            )
         return out
 
     if TYPE_CHECKING:
@@ -784,7 +787,13 @@ def simulate(
         ``shots_count``. By default a result keeps nothing for them, and
         reading ``result.iq`` raises an error that says to pass
         ``iq=True``. A classical call that takes IQ points gets them either
-        way.
+        way. The points are drawn from the simulation's ``seed``, or, when
+        it gives none, from a seed drawn and kept by the simulation, so a
+        copy or a pickle of the result reads the same points. It is
+        refused, before anything is simulated, where no points are kept: a
+        model that simulates by trajectories (a register past its dense
+        size), a cat model whose buffer is eliminated, a program that takes
+        expectations, and a program that holds a coupling line.
     """
     from ..compiler import ScheduledKernel
 
@@ -886,7 +895,7 @@ def _simulate_lowered(
     if quantum_system is None:
         target = compiled_for._description
         if compiled_for._drift:
-            # At a drift age: its true values play.
+            # At a drift age: its true values are simulated.
             quantum_system = compiled_for._true_system()
             target = _check_quantum_system(lowered, quantum_system)
     else:
@@ -1387,25 +1396,37 @@ class _IQSource:
     """What a result's ``iq`` and ``iq_trace`` draw from (``runtime._iq``),
     kept as ``vars(result)["_iq_source"]`` by a simulation with ``iq=True``:
     the program's paths and windows (a 7-tuple), the same as plain data
-    once read (a 4-tuple), or a post-selected result's parent and kept rows
-    (a pair); and the readout model, made when first read. It pickles as
-    plain data (``_iq.pickled``), without the model, so that a result
-    without it needs no hook of its own to pickle."""
+    once read (a 4-tuple), or a post-selected result's parent's
+    ``_IQSource`` and kept rows (a pair); beside it the result's
+    measurements and records, so that it reads them without the result;
+    the readout model, made when first read; and the points, once drawn.
+    It pickles as plain data (``_iq.pickled``), without the model, so that
+    a result without it needs no hook of its own to pickle."""
 
-    __slots__ = ("model", "owner", "source")
+    __slots__ = ("drawn", "measurements", "model", "records", "source", "true_records")
 
-    def __init__(self, owner: SimulationResult | None, source: tuple[Any, ...]) -> None:
-        self.owner = None if owner is None else weakref.ref(owner)
+    def __init__(
+        self,
+        source: tuple[Any, ...],
+        measurements: list[Measurement],
+        records: npt.NDArray[np.int64] | None,
+        true_records: npt.NDArray[np.int64] | None,
+        drawn: tuple[Any, Any] | None = None,
+    ) -> None:
         self.source = source
+        self.measurements = measurements
+        self.records = records
+        self.true_records = true_records
+        self.drawn = drawn
         self.model: Any = None
 
     def __reduce__(self) -> tuple[Any, ...]:
-        owner = None if self.owner is None else self.owner()
-        if owner is None:
-            return (_IQSource, (None, self.source))
         from ._iq import pickled
 
-        return (_IQSource, (None, pickled(owner)))
+        return (
+            _IQSource,
+            (pickled(self), self.measurements, self.records, self.true_records, self.drawn),
+        )
 
 
 class _ExpectationsHeldError(Exception):
@@ -1883,7 +1904,10 @@ def _simulate_compiled(
     )
     if iq:
         vars(result)["_iq_source"] = _IQSource(
-            result, (False, target, False, _iq_seed(seed), leaves, column, module)
+            (False, target, False, _iq_seed(seed), leaves, column, module),
+            result.measurements,
+            result.records,
+            result.true_records,
         )
     return result
 
@@ -2236,8 +2260,10 @@ def _simulate_tree(
     )
     if iq:
         vars(result)["_iq_source"] = _IQSource(
-            result,
             (True, target, readout == "model_with_decay", seed, leaves, column, module),
+            result.measurements,
+            result.records,
+            result.true_records,
         )
     return result
 
