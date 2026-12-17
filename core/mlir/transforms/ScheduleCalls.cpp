@@ -1746,6 +1746,8 @@ void syncsOnGrids(mlir::func::FuncOp function) {
     return;
   AllocationTracer trace;
   mlir::MLIRContext *context = function.getContext();
+  // The names set on each call's block, uniqued once, at the first.
+  mlir::StringAttr inOffset, outOffset, lengthCycles, callLength;
   function.walk([&](ScheduleBlockOp block) {
     if (!block->hasAttr(kCallProxyAttr))
       return;
@@ -1802,20 +1804,24 @@ void syncsOnGrids(mlir::func::FuncOp function) {
     }
     if (!changed)
       return;
-    block->setAttr("in_offset_cycles",
-                   mlir::DenseI64ArrayAttr::get(context, in));
-    block->setAttr("out_offset_cycles",
-                   mlir::DenseI64ArrayAttr::get(context, out));
+    if (!inOffset) {
+      inOffset = mlir::StringAttr::get(context, "in_offset_cycles");
+      outOffset = mlir::StringAttr::get(context, "out_offset_cycles");
+      lengthCycles = mlir::StringAttr::get(context, "length_cycles");
+      callLength = mlir::StringAttr::get(context, kCallLengthAttr);
+    }
+    block->setAttr(inOffset, mlir::DenseI64ArrayAttr::get(context, in));
+    block->setAttr(outOffset, mlir::DenseI64ArrayAttr::get(context, out));
     // A sync placed after the function's last operation ends the program no
     // earlier than its instant, as one written in place does; the call
     // itself lasts as long as its function.
-    auto length = block->getAttrOfType<mlir::IntegerAttr>("length_cycles");
+    auto length = block->getAttrOfType<mlir::IntegerAttr>(lengthCycles);
     int64_t until = length ? length.getInt() : 0;
     for (int64_t at : out)
       until = std::max(until, at);
     if (length && until > length.getInt()) {
-      block->setAttr(kCallLengthAttr, length);
-      block->setAttr("length_cycles",
+      block->setAttr(callLength, length);
+      block->setAttr(lengthCycles,
                      mlir::IntegerAttr::get(length.getType(), until));
     }
   });
@@ -1833,6 +1839,7 @@ void callLaneOwners(mlir::func::FuncOp function) {
   const Controllers controllers(module);
   AllocationTracer trace;
   mlir::MLIRContext *context = function.getContext();
+  mlir::StringAttr ownersName;
   function.walk([&](ScheduleBlockOp block) {
     if (!block->hasAttr(kCallProxyAttr))
       return;
@@ -1860,8 +1867,9 @@ void callLaneOwners(mlir::func::FuncOp function) {
       }
       owners.push_back(owner);
     }
-    block->setAttr(kCallOwnersAttr,
-                   mlir::DenseI64ArrayAttr::get(context, owners));
+    if (!ownersName)
+      ownersName = mlir::StringAttr::get(context, kCallOwnersAttr);
+    block->setAttr(ownersName, mlir::DenseI64ArrayAttr::get(context, owners));
   });
 }
 
