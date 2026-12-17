@@ -42,6 +42,7 @@
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/Support/CheckedArithmetic.h"
+#include "llvm/Support/ErrorHandling.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -6467,88 +6468,53 @@ private:
   /// place does. A tone the function only plays gains nothing from this:
   /// its first need is that of the line that plays it.
   ///
-  /// The tone is followed through the function: through pulses that hand
-  /// it on, loops, schedule blocks, branches and the functions of calls in
-  /// it. A call whose function is missing or has no body may change it, so
-  /// the answer for it is yes.
-  /// The functions of the calls placed now are of one block of no regions
-  /// and no calls (checkPlaceable in ScheduleCalls.cpp); the rest of the
-  /// walk keeps the answer right where that is widened.
+  /// The function of a placed call has a body of one block that holds no
+  /// op of regions and no call (checkPlaceable in ScheduleCalls.cpp), so
+  /// the tone is followed through the pulses that hand it on. A function
+  /// that breaks that contract stops the process here: the walk would have
+  /// to follow the tone into it to answer.
   bool changesTone(pulse::ScheduleBlockOp block, mlir::Value input,
                    unsigned index) {
     if (!mlir::isa<pulse::ToneType>(input.getType()))
       return false;
     mlir::Operation *call = &block.getBody().front().front();
+    auto unplaceable = [&](const llvm::Twine &what) {
+      llvm::report_fatal_error(
+          llvm::Twine("pulse schedule: a placed call runs a function that ") +
+          what + ", which checkPlaceable (ScheduleCalls.cpp) refuses");
+    };
     auto callee = call->getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
     if (!callee)
-      return true;
+      unplaceable("is not named");
     std::pair<mlir::Attribute, unsigned> key{callee.getAttr(), index};
     if (auto known = tonesChanged.find(key); known != tonesChanged.end())
       return known->second;
-    // The tone where the call passes the wrapper's input, in the function
-    // it runs.
+    auto function =
+        mlir::SymbolTable::lookupNearestSymbolFrom<mlir::func::FuncOp>(call,
+                                                                       callee);
+    if (!function || function.isExternal())
+      unplaceable("has no body");
+    // The tone in the function: its argument where the call passes the
+    // wrapper's input, and each tone a pulse given it hands on.
+    mlir::BlockArgument inner = block.getBody().front().getArgument(index);
     llvm::SmallVector<mlir::Value, 8> work;
-    llvm::SmallPtrSet<void *, 16> seen;
+    for (auto [place, operand] : llvm::enumerate(call->getOperands()))
+      if (operand == inner && place < function.getNumArguments())
+        work.push_back(function.getArgument(static_cast<unsigned>(place)));
     bool changed = false;
-    // The arguments of the function `at` calls where it passes `value`; a
-    // function that cannot be read changes it.
-    auto enter = [&](mlir::Operation *at, mlir::Value value) {
-      auto name = at->getAttrOfType<mlir::FlatSymbolRefAttr>("callee");
-      auto function =
-          name ? mlir::SymbolTable::lookupNearestSymbolFrom<mlir::func::FuncOp>(
-                     at, name)
-               : mlir::func::FuncOp();
-      // An external or declared-only function counts as a change.
-      if (!function || function.isExternal()) {
-        changed = true;
-        return;
-      }
-      for (auto [place, operand] : llvm::enumerate(at->getOperands()))
-        if (operand == value && place < function.getNumArguments())
-          work.push_back(function.getArgument(static_cast<unsigned>(place)));
-    };
-    enter(call, block.getBody().front().getArgument(index));
     while (!work.empty() && !changed) {
       mlir::Value tone = work.pop_back_val();
-      if (!seen.insert(tone.getAsOpaquePointer()).second)
-        continue;
-      for (mlir::OpOperand &use : tone.getUses()) {
-        mlir::Operation *user = use.getOwner();
-        unsigned at = use.getOperandNumber();
+      for (mlir::Operation *user : tone.getUsers()) {
         if (mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
                       pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(user)) {
           changed = true;
           break;
         }
-        if (user->getName().getStringRef() == "pulse.call") {
-          enter(user, tone);
-        } else if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
-          // An initial value: the loop's carried value, and what it yields.
-          if (at >= 3) {
-            work.push_back(loop.getRegionIterArgs()[at - 3]);
-            work.push_back(loop.getResult(at - 3));
-          }
-          continue;
-        } else if (auto inner = mlir::dyn_cast<pulse::ScheduleBlockOp>(user)) {
-          work.push_back(inner.getBody().front().getArgument(at));
-        } else if (mlir::isa<mlir::scf::YieldOp, pulse::YieldOp>(user)) {
-          mlir::Operation *parent = user->getParentOp();
-          if (at < parent->getNumResults())
-            work.push_back(parent->getResult(at));
-          // A loop's next round carries what it yields.
-          if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(parent))
-            work.push_back(loop.getRegionIterArgs()[at]);
-          continue;
-        } else if (mlir::isa<pulse::IQAcquireOp>(user)) {
-          // It reads the tone and hands nothing of it on.
-          continue;
-        } else if (user->getNumRegions() > 0) {
-          // Another op of regions (scf.while, scf.index_switch, ...) that
-          // takes the tone may change it in them: not followed, so yes.
-          changed = true;
-          break;
-        }
-        // A pulse or call hands the tone on in its results.
+        if (user->getNumRegions() > 0 ||
+            mlir::isa<mlir::func::CallOp, mlir::func::CallIndirectOp>(user) ||
+            user->getName().getStringRef() == "pulse.call")
+          unplaceable(llvm::Twine("holds a '") +
+                      user->getName().getStringRef() + "' the tone reaches");
         for (mlir::Value result : user->getResults())
           if (mlir::isa<pulse::ToneType>(result.getType()))
             work.push_back(result);
