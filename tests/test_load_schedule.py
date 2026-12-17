@@ -728,7 +728,7 @@ def test_a_schedule_past_a_limit_is_refused_where_compile_holds_to_it(limited):
 def _drives_twice(q):
     d = get_drive_line(q)
     drive(d, square(8, 0.1))
-    drive(d, square(8, 0.1))
+    drive(d, square(8, 0.2))
 
 
 def _with_a_sync_of_one_line(text: str) -> str:

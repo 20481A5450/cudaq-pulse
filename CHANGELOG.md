@@ -2100,12 +2100,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (`"runtime_frequency"`) is a tone's frequency set from a value computed
   while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
   its phase likewise; they replace the one capability that covered both. A
-  pulse whose tone's frequency is known only at run time needs the first
-  (the phase that frequency moves comes with it); one whose phase only is,
-  the second, so a controller that sets phases from outcomes but not
-  frequencies says so. Two arms of a branch that leave a tone's frequency
-  alike and its phase apart now leave the frequency known: the program's
-  events (`frequency_hz`) give it after the branch, where they gave `None`. The shipped reference controller
+  pulse whose tone's frequency is known only at run time needs the first,
+  one whose phase is, the second. A tone that two arms of a branch leave
+  apart has neither known after the branch, so a frequency or a phase that
+  an outcome chooses needs both. The shipped reference controller
   supports both. A controller or a system file that lists the old
   `"runtime_frame_update"` is refused with a message naming the two new
   values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do

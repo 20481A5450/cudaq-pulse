@@ -126,6 +126,9 @@ def _infinite_limits(given: dict[str, Any]) -> dict[str, Any]:
 # A dedicated line's max_concurrent_tones (an int 1 is this object).
 _ONE_TONE = 1
 _NEEDS = MappingProxyType({"drive": "play", "readout": "readout", "wait": "wait"})
+# What a pulse whose tone has a frequency or a phase known only while the QPU
+# runs (None in its event) needs of its controller, by the event's field.
+_RUNTIME_TONE = (("frequency_hz", "runtime_frequency"), ("phase_rad", "runtime_phase"))
 # Capabilities a controller held before, by the ones that replace them.
 _REPLACED_CAPABILITIES = MappingProxyType(
     {"runtime_frame_update": ("runtime_frequency", "runtime_phase")}
@@ -3402,17 +3405,16 @@ class ControlSystem:
                 if kind in _PLAYED and (
                     event["frequency_hz"] is None or event["phase_rad"] is None
                 ):
-                    # A tone's frequency, or else its phase, known only while
-                    # the QPU runs: a frequency set then also moves the phase,
-                    # which a controller that sets it keeps. Without a call's
-                    # values, it may be a parameter's.
-                    capability = (
-                        "runtime_frequency" if event["frequency_hz"] is None else "runtime_phase"
-                    )
-                    if unresolved is None:
-                        need(index, capability, event)
-                    elif capability not in (self.controllers[index].supports or ()):
-                        unresolved.append(f"line {event['line']}: {capability}")
+                    # A tone's frequency, its phase or both known only while
+                    # the QPU runs. Without a call's values, it may be a
+                    # parameter's.
+                    for field, capability in _RUNTIME_TONE:
+                        if event[field] is not None:
+                            continue
+                        if unresolved is None:
+                            need(index, capability, event)
+                        elif capability not in (self.controllers[index].supports or ()):
+                            unresolved.append(f"line {event['line']}: {capability}")
                 if event["conditions"]:
                     need(index, "branch", event)
                 for condition in event["conditions"]:

@@ -885,10 +885,15 @@ def test_a_controller_lacking_only_one_capability_rejects_what_needs_it(capabili
         pulse.compile(kernel, quantum_system=qpu).lower(*qudits)
 
 
-def test_a_phase_set_while_the_qpu_runs_needs_runtime_phase_only():
-    no_frequency = [c for c in pulse.Capability if c != pulse.Capability.RUNTIME_FREQUENCY]
-    qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=no_frequency))
-    assert pulse.compile(turns_by_an_outcome, quantum_system=qpu).lower(qpu.qudits[0])
+def test_a_tone_an_outcome_chooses_needs_both_run_time_tone_capabilities():
+    # Two arms that leave a tone apart leave its frequency and phase unknown
+    # in the program's events, so a phase an outcome chooses needs both.
+    for kernel in (turns_by_an_outcome, retunes_by_an_outcome):
+        for lacking in (pulse.Capability.RUNTIME_FREQUENCY, pulse.Capability.RUNTIME_PHASE):
+            others = [c for c in pulse.Capability if c != lacking]
+            qpu = _qpu(pulse.Controller(drive_lines=[0, 1], readout_lines=[0, 1], supports=others))
+            with pytest.raises(ControllerLimitError, match=f"needs '{lacking}'"):
+                pulse.compile(kernel, quantum_system=qpu).lower(qpu.qudits[0])
 
 
 def test_the_old_run_time_tone_capability_is_refused_naming_its_two_replacements():
