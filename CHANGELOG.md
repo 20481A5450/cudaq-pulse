@@ -3200,8 +3200,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
   `dt_ns=1.0` warned of it although the result differs from the default
   step's by 1.2e-11. The default step also leaves out the coupling of a
-  buffer that `CatModel(buffer="eliminated")` leaves out; a `dt_ns` given
-  there still warns of its rate. Where a pulse on a coupling line gives a
+  buffer that `CatModel(buffer="eliminated")` leaves out, and so does the
+  check of a `dt_ns` passed: the elimination bounds its own steps and takes
+  a given step only as a further bound. Where a pulse on a coupling line gives a
   term that turns, at baseband or as a pump's kept half, which turns at
   `|w| - f` and may be faster than the static term, the step where it plays
   keeps 20 steps per period of that term.
