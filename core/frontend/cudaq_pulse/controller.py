@@ -1467,7 +1467,7 @@ def _export(
     # In the controller's own cycles from here on.
     # A loop split by the walk is listed one group of lines at a time, as
     # format /2 writes it; the checks walk it whole.
-    split: list[int] | None = [] if system is None or system._one_box else None
+    split: list[int] | None = [] if system is None or len(system.controllers) == 1 else None
     lines, events, frames, off, problems = _walk(lowered, True, native, True, slots, split=split)
     walked = None if split and split[0] else (lines, events, frames, off, problems)
     if system is not None:
@@ -1475,8 +1475,9 @@ def _export(
             assert limits is not None
             _check_at_export(lowered, limits, clocks, walked)
         else:
+            whole = walked or _walk(lowered, True, native, True, None)
             violations = system._violations(
-                lowered, lines, events, clocks, off, problems, True, None, None
+                lowered, whole[0], whole[1], clocks, whole[3], whole[4], True, None, None
             )
             if violations:
                 raise _limit_error(lowered, violations)
