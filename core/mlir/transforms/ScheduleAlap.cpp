@@ -7724,7 +7724,7 @@ private:
 
   /// The group (of `groups`, forward) of the measurements a branch's
   /// condition reads (`facts`), each from a timed op of `loop`'s body (in
-  /// a loop of it or not), or
+  /// a loop of it or not; through the arms of a branch that yields it), or
   /// kStill where each is from before the loop (they do not move); none
   /// where they are of several, or of neither.
   static constexpr unsigned kStill = ~0u;
@@ -7732,12 +7732,28 @@ private:
   conditionGroup(mlir::scf::ForOp loop, const BranchFacts &facts,
                  const LoopGroups &groups) {
     std::optional<unsigned> group;
-    for (mlir::Value measurement : facts.measurements) {
+    int steps = 4096;
+    llvm::SmallVector<mlir::Value, 4> pending(facts.measurements.begin(),
+                                              facts.measurements.end());
+    while (!pending.empty()) {
+      mlir::Value measurement = pending.pop_back_val();
+      if (--steps < 0)
+        return std::nullopt;
       unsigned of;
       if (!loop->isAncestor(measurement.getParentRegion()->getParentOp())) {
         of = kStill;
       } else {
         mlir::Operation *op = measurement.getDefiningOp();
+        // One a branch yields: those its arms yield.
+        if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(op)) {
+          unsigned n =
+              mlir::cast<mlir::OpResult>(measurement).getResultNumber();
+          for (mlir::Region *arm :
+               {&branch.getThenRegion(), &branch.getElseRegion()})
+            if (!arm->empty())
+              pending.push_back(arm->front().getTerminator()->getOperand(n));
+          continue;
+        }
         if (!op || !groups.ofOp.contains(op))
           return std::nullopt;
         of = groups.groupOf(op, /*backward=*/false);
