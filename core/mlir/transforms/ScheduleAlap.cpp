@@ -184,6 +184,23 @@ constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 /// process: a function scheduled while it did not change holds none.
 static std::atomic<uint64_t> statedLoopsMet{0};
 
+/// Under CUDAQ_PULSE_TEST_JUMP_CHECKS (tests only), what became of the jumps
+/// over a loop's rounds whose check round failed (jumpHeld), in the function
+/// scheduled: how many failed (counted where the check is made), and how
+/// many times the rounds of the pass had the loop split or gone through
+/// again without jumps (counted where that is done). Written on the
+/// function as `pulse.test_jump_checks`; a failed check that was kept
+/// shows as the two apart.
+struct JumpCheckCounts {
+  int64_t failed = 0;
+  int64_t redone = 0;
+};
+static thread_local JumpCheckCounts jumpCheckCounts;
+static bool testJumpChecks() {
+  static const bool on = std::getenv("CUDAQ_PULSE_TEST_JUMP_CHECKS") != nullptr;
+  return on;
+}
+
 /// Each loop of the scheduled `function` that states its period keeps it
 /// (pulse::checkStatedPeriod): its ops repeat every period, and no round
 /// holds a line longer.
@@ -2430,6 +2447,9 @@ public:
   /// the round that checked went past its paces of its own (jumpSplitAt):
   /// one that does so again does it in its last round, which is split off.
   const llvm::DenseSet<mlir::Operation *> *splitAfterJump = nullptr;
+  /// Whether `jumpSplit` is such a split, after the round the jump started
+  /// from: the loop left by it goes into `splitAfterJump`.
+  bool splitAfterFailedJump = false;
   /// The loops regrouped on shifts of their own grids alone (regroupsOwned)
   /// that no round skipped since (`tentative`), and those whose regroup was
   /// undone (`refused`): scheduleRounds keeps them. A pass that goes
@@ -5932,6 +5952,9 @@ private:
   /// many more it gets back, one after each jump that stopped short of
   /// where two paces meet and held.
   static constexpr int64_t kJumpTries = 2;
+  /// How many times a loop tries to jump, over a pass, where the jump could
+  /// not be made (jumpRounds found none) before it stops trying.
+  static constexpr int64_t kMostFailedJumps = 4;
   static constexpr int64_t kMostCrossings = 16;
   /// The fewest rounds of a loop a jump fits in: the last one simulated,
   /// those jumped over and the one that checks. A loop of any more rounds
@@ -6064,6 +6087,21 @@ private:
     return true;
   }
 
+  /// Which values `loop` carries come from a measurement (carriesOutcome),
+  /// found once per loop of this pass.
+  const llvm::SmallBitVector &carriedOutcomes(mlir::scf::ForOp loop) {
+    auto [it, inserted] = carriedOutcomeFlags.try_emplace(loop);
+    if (inserted) {
+      unsigned n = loop.getNumRegionIterArgs();
+      it->second.resize(n);
+      for (unsigned i = 0; i < n; ++i)
+        if (carriesOutcome(loop, i))
+          it->second.set(i);
+    }
+    return it->second;
+  }
+  llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> carriedOutcomeFlags;
+
   /// Jump over the rounds of `loop` after round `k`, the last simulated,
   /// the way the pass runs (`sign`), to the one before the last the pass
   /// goes through, moving `carried` and `bounds` by `pace` and each op's
@@ -6075,38 +6113,8 @@ private:
                                  llvm::MutableArrayRef<int64_t> carried,
                                  llvm::MutableArrayRef<int64_t> bounds) {
     int64_t copies = sign * (last - k) - 1;
-    // A carried outcome closing on another value ahead of it, the way the
-    // pass runs, may be held back by it once it reaches it, and from then
-    // on keep that one's pace (an outcome due by a reader after the loop
-    // that the round's own reader catches up with, say). The jump stops
-    // short of the first round where the two meet, which is then
-    // simulated, and the loop may jump again past it. Two values neither
-    // of which carries an outcome, two lines say, hold nothing back: each
-    // keeps its own pace.
-    bool shortOf = false;
-    // Per carried value: 0 not asked yet, 1 an outcome, 2 not.
-    llvm::SmallVector<uint8_t, 16> outcome(carried.size(), 0);
-    auto isOutcome = [&](size_t index) {
-      if (outcome[index] == 0)
-        outcome[index] =
-            carriesOutcome(loop, static_cast<unsigned>(index)) ? 1 : 2;
-      return outcome[index] == 1;
-    };
-    for (auto [i, a] : llvm::enumerate(carried))
-      for (auto [j, b] : llvm::enumerate(carried)) {
-        if (i == j || a == kNever || b == kNever)
-          continue;
-        int64_t gap = sign * (b - a);
-        int64_t closing = sign * (pace.moves[i] - pace.moves[j]);
-        if (gap <= 0 || closing <= 0 || (!isOutcome(i) && !isOutcome(j)))
-          continue;
-        if (int64_t before = gap / closing - 1; before < copies) {
-          copies = before;
-          shortOf = true;
-        }
-      }
-    if (copies < 1)
-      return std::nullopt;
+    // What any round can show first: a loop inside rounds k - 1 or k
+    // skipped by a Cover, or ops that did not move by one period a line.
     size_t depth = iteration.size() - 1;
     auto outer = llvm::ArrayRef(iteration).take_front(depth);
     for (const Cover &cover : covers)
@@ -6118,6 +6126,32 @@ private:
         std::make_shared<llvm::DenseMap<mlir::Operation *, int64_t>>();
     if (!roundsMoved(loop, k - sign, k, periods.get(), nullptr, sign) ||
         periods->empty() || !onePeriodPerLine(*periods))
+      return std::nullopt;
+    // A carried outcome closing on another value ahead of it, the way the
+    // pass runs, may be held back by it once it reaches it, and from then
+    // on keep that one's pace (an outcome due by a reader after the loop
+    // that the round's own reader catches up with, say). The jump stops
+    // short of the first round where the two meet, which is then
+    // simulated, and the loop may jump again past it. Two values neither
+    // of which carries an outcome, two lines say, hold nothing back: each
+    // keeps its own pace.
+    bool shortOf = false;
+    const llvm::SmallBitVector &outcome = carriedOutcomes(loop);
+    for (auto [i, a] : llvm::enumerate(carried))
+      for (auto [j, b] : llvm::enumerate(carried)) {
+        if (i == j || a == kNever || b == kNever ||
+            (!outcome.test(i) && !outcome.test(j)))
+          continue;
+        int64_t gap = sign * (b - a);
+        int64_t closing = sign * (pace.moves[i] - pace.moves[j]);
+        if (gap <= 0 || closing <= 0)
+          continue;
+        if (int64_t before = gap / closing - 1; before < copies) {
+          copies = before;
+          shortOf = true;
+        }
+      }
+    if (copies < 1)
       return std::nullopt;
     // `time` moved on by `copies` times `move`, in `out`: false where that
     // is past 2**63 or reaches kNever either way. kNever stays as it is.
@@ -8752,7 +8786,7 @@ private:
                        !loopFacts.blocks;
     std::optional<RoundPace> lastPace;
     std::optional<Jump> jump;
-    int64_t jumpTries = kJumpTries, crossings = 0;
+    int64_t jumpTries = kJumpTries, crossings = 0, failedJumps = 0;
     bool jumped = false;
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
@@ -9005,12 +9039,14 @@ private:
             // jump started from, so that the rounds from there on are
             // simulated; a loop left by such a split that does so again
             // took over in its last round, which is split off.
+            ++jumpCheckCounts.failed;
             int64_t at = jumpSplitAt(*jump, previous, carried, 1, own);
             bool again =
                 own && splitAfterJump && splitAfterJump->contains(loop);
             if (own)
               at = again ? jump->check : jump->from + 1;
-            jumpSplit = Regroup{loop, at, own && !again};
+            jumpSplit = Regroup{loop, at};
+            splitAfterFailedJump = own && !again;
             break;
           } else if (jump->shortOf && crossings < kMostCrossings) {
             ++crossings;
@@ -9024,8 +9060,10 @@ private:
           jump.reset();
           lastPace.reset();
         } else if (!jump) {
+          // A round that moves every value alike is left to the steady
+          // test: only values that move apart are jumped over.
           std::optional<RoundPace> pace;
-          if (bounded && waitEnds == waitEndsBefore &&
+          if (!shifted && bounded && waitEnds == waitEndsBefore &&
               heldFloors == heldFloorsBefore && heldEnds == heldEndsBefore)
             pace = paceOf(previous, carried, kinds, floors, floorsBefore, 1);
           if (pace && lastPace && pace->moves == lastPace->moves &&
@@ -9041,6 +9079,9 @@ private:
               k = jump->check - 1;
               continue;
             }
+            // A loop whose jumps keep failing to be made stops trying.
+            if (++failedJumps >= kMostFailedJumps)
+              jumpTries = 0;
           }
           lastPace = std::move(pace);
         }
@@ -10362,7 +10403,7 @@ private:
         (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
     std::optional<RoundPace> lastPace;
     std::optional<Jump> jump;
-    int64_t jumpTries = kJumpTries, crossings = 0;
+    int64_t jumpTries = kJumpTries, crossings = 0, failedJumps = 0;
     bool jumped = false;
     for (int64_t k = count - 1; k >= 0; --k) {
       iteration.back() = k;
@@ -10693,6 +10734,7 @@ private:
             // of its readers on two lines): the loop is split where that
             // came, or, where that is not known, gone through again
             // without jumps.
+            ++jumpCheckCounts.failed;
             jumpSplit =
                 Regroup{loop, jumpSplitAt(*jump, previous, carried, -1, own)};
             break;
@@ -10709,7 +10751,7 @@ private:
           lastPace.reset();
         } else if (!jump) {
           std::optional<RoundPace> pace;
-          if (offsetsKept && pinned.empty() && tracks.empty() &&
+          if (!shifted && offsetsKept && pinned.empty() && tracks.empty() &&
               heldCeilings == heldCeilingsBefore)
             pace =
                 paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
@@ -10726,6 +10768,9 @@ private:
               k = jump->check + 1;
               continue;
             }
+            // A loop whose jumps keep failing to be made stops trying.
+            if (++failedJumps >= kMostFailedJumps)
+              jumpTries = 0;
           }
           lastPace = std::move(pace);
         }
@@ -13338,6 +13383,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         arithmeticCycles.drop();
       if (scheduler.jumpSplit) [[unlikely]] {
         ++jumpSplits;
+        ++jumpCheckCounts.redone;
         mlir::scf::ForOp loop = scheduler.jumpSplit->loop;
         int64_t at = scheduler.jumpSplit->iterations;
         if (at <= 0 || at >= *pulse::constantTripCount(loop)) {
@@ -13346,7 +13392,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         }
         dropOriginal(loop);
         splitFront(loop, at);
-        if (scheduler.jumpSplit->owned)
+        if (scheduler.splitAfterFailedJump)
           splitAfterJump.insert(loop);
         return true;
       }
@@ -14182,6 +14228,14 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   // A declaration has no body to schedule.
   if (function.isExternal())
     return mlir::success();
+  jumpCheckCounts = {};
+  auto writeJumpChecks = llvm::make_scope_exit([&] {
+    if (testJumpChecks()) [[unlikely]]
+      function->setAttr("pulse.test_jump_checks",
+                        mlir::DenseI64ArrayAttr::get(
+                            function.getContext(),
+                            {jumpCheckCounts.failed, jumpCheckCounts.redone}));
+  });
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is scheduled by the variant of this
   // file that knows its ops (Variant.h), its calls placed as here.

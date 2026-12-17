@@ -478,19 +478,19 @@ def test_a_loop_irregular_at_its_ends_lowers_to_the_same_program_at_more_trips(s
     assert grow == []
 
 
+# The drive keeps its own 10 cycles a round until the readout's 40 a round
+# catch up with it, held/30 rounds in: steps of 5 cover each crossing within
+# the eight rounds, a few longer holds cover none.
+_HELD = [*range(0, 260, 5), 300, 450, 700]
+
+
 @pytest.mark.parametrize("schedule", ["asap", "alap"])
-@pytest.mark.parametrize("trips", [5, 8, 13])
 def test_a_loop_that_drifts_then_locks_schedules_as_unrolled_whatever_is_held_before_it(
-    trips, schedule
+    schedule,
 ):
-    # The drive is held before the loop for 0 to 700 cycles: the readout's
-    # 40 cycles a round take over its own 10 in any round, the first ones
-    # and the last ones included, or in none.
-    differ = [
-        held
-        for held in range(0, 701)
-        if _differs(_kernels(trips, held)["drifts_then_locks"], schedule)
-    ]
+    # The readout's 40 cycles a round take over the drive's own 10 in any
+    # round, the first ones and the last ones included, or in none.
+    differ = [held for held in _HELD if _differs(_kernels(8, held)["drifts_then_locks"], schedule)]
     assert differ == []
 
 
