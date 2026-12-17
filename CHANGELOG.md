@@ -3227,6 +3227,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`UnitError` derives from `PulseError` and `TypeError`.** Arithmetic that
+  mixes a time with a bare number (such as `20 * pulse.ns + 3`) is now caught
+  by `except pulse.PulseError` as well as `except TypeError` (#781).
 - **A call in a loop in an arm of a branch on another controller's readout
   waits for the outcome on the controllers it plays on.** Under `alap`, a
   loaded function whose calls of a definition on lines of two controllers
