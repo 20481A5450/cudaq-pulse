@@ -1317,8 +1317,9 @@ def _tied(lowered: ScheduledKernel) -> tuple[list[list[int]], list[list[int]]] |
     several qudits is one output for all their handles (each handle of a
     qudit it reaches, if the qudit has other lines of the role too); the
     readout lines of one detector share it; the links of one processor
-    share it. ``None`` for none, as on a control system that has no line of
-    several qudits, no detectors and no processors (found once per system)."""
+    share it. ``None`` for none, as on a control system that has no line,
+    detector or processor that several of them share (found once per
+    system)."""
     machine = lowered.options.machine
     controllers = machine.__dict__.get("_tie_sources", _NO_TIE_SOURCES)
     if not controllers:
@@ -1381,8 +1382,8 @@ _NO_TIE_SOURCES: Any = object()
 
 def _tie_sources(machine: Any) -> tuple[Any, ...]:
     """The controllers of *machine* whose hardware some lines or links may
-    share (``_tied``): with a line of several qudits, detectors or
-    processors."""
+    share (``_tied``): with a line of several qudits, a detector of several
+    qudits or a processor of several links."""
     system = machine._system
     if system is not None:
         controllers: Sequence[Any] = system.controllers
@@ -1391,8 +1392,8 @@ def _tie_sources(machine: Any) -> tuple[Any, ...]:
     return tuple(
         c
         for c in controllers
-        if c.detectors
-        or c.processors
+        if len(set(c.detectors.values())) < len(c.detectors)
+        or any(len(p.links) > 1 for p in c.processors)
         or any(len(getattr(each, "qudits", ())) > 1 for each in (*c.drive_lines, *c.readout_lines))
     )
 
