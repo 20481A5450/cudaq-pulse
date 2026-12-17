@@ -2113,6 +2113,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`pulse.simulate_map` evolves its states together.** The L**2 states a
+  map is built from run through one run of the CPU stepper, stacked along a
+  batch axis, instead of one `simulate` each: the program is lowered and its
+  Hamiltonians formed once, and each RK4 step or kept map acts on all the
+  states at once. The map is the same to rounding. A program that measures,
+  calls functions or takes expectations, a model that simulates by
+  trajectories, and the GPU backend still run the states one at a time.
+
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
   driven stretches with RK4 on the state; each Lindbladian there is now
