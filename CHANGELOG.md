@@ -9,7 +9,7 @@ Each GitHub release takes its notes from the section for its version, so
 every change worth telling users about goes in the top section, the next
 release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
-## [0.1.1] - Unreleased
+## [0.2.0] - Unreleased
 
 ### Added
 
@@ -299,7 +299,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   format and its keys are unchanged.
 - **A shipped neutral-atom system, `atom_array:N`.**
   `pulse.quantum_system("atom_array:16")` (or `"atom_array:16:grid"`, and
-  `cudaq_pulse.quantum_systems.neutral_atom.atom_array(16)`) is an array of
+  `pulse.systems.atom_array(16)`) is an array of
   atoms 5 um apart under `NeutralAtomModel`, each with a 2 MHz Rabi rate at
   amplitude 1, a `FluorescenceReadout`, a Rydberg lifetime of 150 us and a
   ground-Rydberg T2* of 4 us. The values are illustrative, of the order the
@@ -1156,9 +1156,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   many levels as the model gives it, where `TransmonModel` refuses it above two
   levels. `OscillatorModel` is immutable, as `SimulationModel` and
   `TransmonModel` are. Systems, programs and results on `TransmonModel` are
-  unchanged. A system file names the models `transmon` and `generic` only, so
-  `QuantumSystem.as_dict()` refuses a system on `OscillatorModel`, as it
-  refuses any other model.
+  unchanged. A system file holds the model as
+  `{"kind": "oscillator", "levels": {...}}`, the form of the `transmon` and
+  `generic` models.
 - **A static pair term between named levels: `ResidualZZ(..., levels=(i, j))`.**
   `ResidualZZ((a, b), rate_hz=V, levels=(2, 2))` adds 2 pi V |2><2| (x)
   |2><2| to the simulated Hamiltonian: the pair state |2, 2> rises by h V
@@ -1593,13 +1593,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   The default, `None`, is no limit, it may not be below `min_pulse_cycles`,
   and the export lists it among the limits only when it is set, so existing
   programs and exports are unchanged.
-- **Reading calibrations.** `PhysicalQudit.calibrations` and
-  `Coupling.calibrations` give the calibrations a qudit or coupling
-  publishes, read-only and keyed as `calibrations=` takes them (by
-  `pulse.gates.Gate`, or `(gate, transition)`), so a calibration step can
-  change one and keep the rest: `q.replace(calibrations={**q.calibrations,
-  pulse.gates.X: tuned})`. `get_calibration` still derives what is not
-  published.
 - **Conventions page.** The user guide's Conventions page states the
   units, time bases and signs a program depends on: bare numbers are clock
   cycles and frequencies Hz, the drive axis of a complex amplitude,
@@ -2102,6 +2095,87 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Two capabilities for tones set while the QPU runs: `RUNTIME_FREQUENCY`
+  and `RUNTIME_PHASE`.** `Capability.RUNTIME_FREQUENCY`
+  (`"runtime_frequency"`) is a tone's frequency set from a value computed
+  while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
+  its phase likewise; they replace the one capability that covered both. A
+  pulse whose tone's frequency is known only at run time needs the first,
+  one whose phase is, the second. A tone that two arms of a branch leave
+  apart has neither known after the branch, so a frequency or a phase that
+  an outcome chooses needs both. The shipped reference controller
+  supports both. A controller or a system file that lists the old
+  `"runtime_frame_update"` is refused with a message naming the two new
+  values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do
+  not change: a controller that supports both lists them as the one word
+  `"runtime_frame_update"`, in the place of the first, and one that supports
+  only one of them is refused for export with an `UnsupportedError`, as the
+  frozen formats cannot say so.
+
+- **`QuantumSystemMismatchError` between two quantum systems of one name says
+  what differs.** A kernel compiled for `transmon_surface17` with a control
+  system and called with qudits of a `transmon_surface17` without one said
+  "compiled for quantum system 'transmon_surface17' and got qudits of
+  'transmon_surface17'". It now names the difference (their layouts, their
+  qudits, couplings or calibration, or their control systems, down to the
+  first field that differs) and the fix: take the qudits from the quantum
+  system the kernel is compiled for. `QuantumSystem.coupling` says the same
+  of a qudit of another system of its name. The check is as strict as before.
+
+- **`get_calibration(gate)` is the one way to read a calibration, and
+  `replace(calibrations=...)` changes only the gates it names.** A qudit,
+  a coupling and a drive line have no `calibrations` view: read a qudit's
+  or a coupling's with `get_calibration(gate)`, which gives what is
+  published and derives the rest (on `transmon_surface17` an `X` published
+  without an amplitude reads with the pi amplitude its drive gives), and a
+  line's in a kernel with `line.get_calibration(gate)`.
+  `q.replace(calibrations={pulse.gates.READOUT: r})` changes the readout
+  and keeps every other calibration exactly as stored (an unpublished
+  amplitude stays derived); a gate mapped to `None` is dropped, and
+  dropping one that is not published changes nothing. `Coupling.replace`
+  does the same. `replace(calibrations={})` therefore now changes nothing;
+  to clear a set, map each of its gates to `None`. A gate dropped and set
+  again goes back to its place, and what a calibration made of a qudit or
+  coupling (its tuning, its charge coupling) stays with the changed set.
+  The constructors' `calibrations=` is still the whole set, and system
+  files hold calibrations as before.
+
+- **`sync()` of one line does nothing.** A line is already in step with
+  itself, so `sync(d)`, `sync([d])` and generic code such as
+  `sync(*[get_drive_line(q) for q in qudits])` given one qudit compile and
+  emit no `pulse.sync`; before, they were a `CompilationError`. `sync()`
+  with no lines is still an error, and so is a line passed twice
+  (`sync(d, d)`). The `pulse.sync` verifier accepts one line too and
+  refuses only a sync of none; MLIR read from text or bytecode
+  (`pulse.load`, calibration definitions of a system file) has each
+  one-line sync erased as it is read, so it schedules and exports as the kernel does, with no
+  sync record.
+- **Trajectories on a small coupled register take one dense product per
+  step.** On a register of at most 128 levels whose mode-by-mode products
+  take at least `dim * dim` multiplications per column (two modes with a
+  coupling, such as a storage and a buffer), the trajectory stepper also
+  holds `H_eff` as dense matrices, forms it once per coefficient set of an
+  RK4 step and applies it in one matrix product wherever that, the forming
+  included, takes no more multiplications than the products mode by mode.
+  A detuned two-photon exchange of 8 x 3 levels takes one matrix product
+  per slope in place of nine; the results agree to rounding.
+- **`pulse.simulate_map` evolves its states together.** The L**2 states a
+  map is built from run through one run of the CPU stepper, stacked along a
+  batch axis, instead of one `simulate` each: the program is lowered and its
+  Hamiltonians formed once, and each RK4 step or kept map acts on all the
+  states at once. The map is the same to rounding. A program that measures,
+  calls functions or takes expectations, a model that simulates by
+  trajectories, and the GPU backend still run the states one at a time.
+
+- **RK4 on the density matrix takes fewer array operations a step.** A
+  register too large for a kept map (more than 4 levels in all) steps its
+  driven stretches with RK4 on the state; each Lindbladian there is now
+  `a r + r b` and one stacked sum over the jump operators, with `a` and `b`
+  formed for a block of steps at once, instead of a few products per jump.
+  A step costs about a third of the array operations it did, the same
+  arithmetic to rounding: a flux CZ of two transmons at three levels each
+  simulates in less time.
+
 - **The shipped quantum systems are functions in a new namespace,
   `pulse.systems`.** `pulse.systems.transmon_surface17(calibration=...)`,
   `pulse.systems.transmon_lattice(qudit_count, topology="linear")`,
@@ -2116,11 +2190,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   from: `transmon_surface17`, `transmon_lattice`, `available_quantum_systems`,
   `register_quantum_system` and `UnknownQuantumSystemError` left it, as
   `cat_chain` left `quantum_systems.cat` and `atom_array` left
-  `quantum_systems.neutral_atom`, with no aliases; reading one of them as an
-  attribute of its old module raises an `AttributeError` that names its place
-  in `pulse.systems` and its name form (a `from ... import` of it raises
-  Python's plain `ImportError`). `transmon_lattice` takes only the arguments its name
-  does: the keywords `base_frequency_hz`, `frequency_range_hz`,
+  `quantum_systems.neutral_atom`, with no aliases; looking one of the first
+  five up in `quantum_systems` raises an `AttributeError` that names its place
+  in `pulse.systems` and its name form, and `cat_chain` or `atom_array` read
+  from its old module raises Python's plain `AttributeError`.
+  `transmon_lattice` takes only the arguments its name does: the keywords `base_frequency_hz`, `frequency_range_hz`,
   `anharmonicity_hz`, `coupling_strength_hz`, `t1_us` and `t2_star_us` are
   gone (build a lattice of other values with
   `pulse.quantum_system(name=..., qudits=...)` or `qs.replace(...)`), and
@@ -3153,6 +3227,50 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A call in a loop in an arm of a branch on another controller's readout
+  waits for the outcome on the controllers it plays on.** Under `alap`, a
+  loaded function whose calls of a definition on lines of two controllers
+  sat in loops in such an arm fell back to the `asap` schedule: the loop's
+  rounds told the branch the call's start, not where it first needs each
+  controller's line. A readout after the branch then started where the
+  outcome arrived (66) instead of at the end of the program (244). A call
+  in an arm that changes a tone (an `rz` as a tone change alone, or a phase
+  shift before the pulse it turns) also changed the tone before the outcome
+  reached that tone's controller, in a loop or not; it now waits, as the
+  same change written in place does.
+
+- **A simulated readout counts the relaxation in its window once.** A
+  simulation takes a readout's true level at the end of its window,
+  relaxation in it included, and IQ points were drawn at that level: under
+  `readout="model"` a qubit that relaxed in the window gave the point of
+  `|0>`, and `"model_with_decay"` then relaxed the remaining `|1>` shots
+  again. With T1 = 3 us and a 300 ns readout the measured `|1>` mean (20,000
+  shots) sat 0.29 below the `|1>` point under `"model"` and 0.28 below one
+  decay under `"model_with_decay"`, out of a separation of 3.2. Points are
+  now drawn at the level the window starts at, inferred from the
+  populations of all simulated levels at its end and the qudit's T1 and
+  thermal population (or its T1 per transition): a qutrit that ended at
+  `|0>` may have started at `|2>` and cascaded through `|1>`. Under the
+  default `readout="ideal"` and under `"model"` the window has no
+  relaxation, so the points of a qudit that relaxed in it change too; under
+  `"model_with_decay"` a qudit that relaxed integrates each level's point
+  for the time it held it, so the mean is the single decay `IQModel`
+  documents. A point holds each level at most once in the window. That is
+  exact without thermal population; with one, a qudit that was excited and
+  relaxed again within the window is missed, which grows with the window
+  against T1: from `|0>` with a thermal population of 0.15, the mean point
+  is off by 0.005 of the separation of `|0>` and `|1>` at T1 = 3 us over a
+  2 us window and by 0.095 at T1 = 0.3 us over 2 us.
+  Reported levels under `"model_with_decay"` no longer add a second
+  relaxation (a `|1>` read as 0 with probability 1 - exp(-t / (2 T1)), t the
+  `READOUT` calibration's duration) on top of the true level, which already
+  holds the relaxation over the readout. `"model_with_decay"` now reports as
+  `"model"` does and differs only in IQ points; `true_records` are
+  unchanged, and the assignment errors of `transmon_surface17`, fitted under
+  `"model"`, keep their values. A seeded run draws other numbers from the
+  first call that takes IQ points on. A program whose IQ answers choose its
+  branches (a measured `if` on a discriminated point) follows the branches
+  the corrected points choose, and can follow more of them than before.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the

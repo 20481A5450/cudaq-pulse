@@ -92,6 +92,8 @@ build = [
 ]
 test = [
     "pytest>=8",
+    # ci.yml runs levels 0 to 2 of the push to main in worker processes (-n).
+    "pytest-xdist>=3.6",
     "hypothesis>=6",
     "lit>=18",
     # Pickles kernels as Ray and Dask do; its tests skip without it.
@@ -357,5 +359,7 @@ markers = [
     "level1: behaviour test, the level of a test without a level marker (--level 1)",
     "level2: exhaustive test: a sweep, a property test or a large program (--level 2)",
     "level3: fine detail or a long case (--level 3); not the nightly marker",
+    "pairwise: run the all-pairs combinations of the stacked parametrize decorators (tests/_pairwise.py)",
+    "each_value: run combinations of the stacked parametrize decorators that hold each value of each (tests/_pairwise.py)",
     "quarantine: brittle test that runs and is reported but never fails the run (tests/_run.py)",
 ]

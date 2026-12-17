@@ -542,6 +542,7 @@ _TIMING_CORPUS = [
 _UNFUSED = [p for p in DEFAULT_PASSES if p != Pass.FUSE_PULSES]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("threshold", [None, 0], ids=["default", "rolled"])
 @pytest.mark.parametrize(
     ("name", "kernel", "quantum_system"), _TIMING_CORPUS, ids=[n for n, _, _ in _TIMING_CORPUS]
@@ -721,6 +722,7 @@ def test_a_frame_update_in_an_arm_of_a_rolled_loop_waits_for_its_readout():
     assert updates == [(0, 200), (0, 400), (0, 600)]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize("machine", [None, _TWO_CONTROLLERS], ids=["one", "two"])
 @pytest.mark.parametrize(
