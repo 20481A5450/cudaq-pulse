@@ -302,19 +302,15 @@ jobs:
   # system Python, and the [cu12]/[cu13] extras must load without a GPU. The
   # 3.14t rows install the free-threaded wheel on the runner itself.
   install-test:
-    name: install-test (${{ matrix.os.platform }}, ${{ matrix.os.image || matrix.os.runner }}, part ${{ matrix.shard }})
+    name: install-test (${{ matrix.platform }}, ${{ matrix.image || matrix.runner }})
     needs: wheels
-    runs-on: ${{ matrix.os.runner }}
-    container: ${{ matrix.os.image }}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
-      # Every level of the CPU tests, in SHARDS parts of about equal time
-      # (tests/_shard.py), one job each: all of them take some 80 minutes on
-      # a Linux runner and 50 on a macOS one.
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8]
-        os:
+        include:
           - { platform: linux-x86_64, runner: ubuntu-24.04, image: "python:3.12-slim", python: python3 }
           - { platform: linux-x86_64, runner: ubuntu-24.04, image: "python:3.14-slim", python: python3 }
           - { platform: linux-x86_64, runner: ubuntu-24.04, image: "python:3.15-slim", python: python3 }
@@ -330,55 +326,51 @@ jobs:
           - { platform: macos-aarch64, runner: macos-15, image: "", python: python3, python-version: "3.12" }
           - { platform: macos-aarch64, runner: macos-15, image: "", python: python3, python-version: "3.14" }
           - { platform: macos-aarch64, runner: macos-15, image: "", python: python3.14t, python-version: "3.14t" }
-    env:
-      SHARDS: 8
     steps:
       # The package servers can be out of a runner's reach for minutes. With
       # the apt.conf.d line, every apt-get retries a failed download up to 5
       # times (3 by default).
       - name: Install Python (ubuntu:24.04)
-        if: matrix.os.image == 'ubuntu:24.04'
+        if: matrix.image == 'ubuntu:24.04'
         run: |
           echo 'Acquire::Retries "5";' > /etc/apt/apt.conf.d/80-retries
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             python3-pip python3-venv
       - name: Install Python (rockylinux:8)
-        if: matrix.os.image == 'rockylinux:8'
+        if: matrix.image == 'rockylinux:8'
         run: dnf install -y python3.12 python3.12-pip
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        if: matrix.os.python-version
+        if: matrix.python-version
         with:
-          python-version: ${{ matrix.os.python-version }}
+          python-version: ${{ matrix.python-version }}
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: intermediate-wheels-${{ matrix.os.platform }}-*
+          pattern: intermediate-wheels-${{ matrix.platform }}-*
           path: wheelhouse
           merge-multiple: true
 
+      # Level 0 of the CPU tests, as a pull request's CI runs them.
       - name: Install and test cudaq-pulse
-        env:
-          PYTHON: ${{ matrix.os.python }}
-          SHARD: ${{ matrix.shard }}
-        run: bash tools/ci/install-test.sh --python "$PYTHON" --shard "$SHARD/$SHARDS" base
+        run: bash tools/ci/install-test.sh --python "${{ matrix.python }}" --level 0 base
 
       # The pass plugin builds against the MLIR toolchain and a host compiler,
       # so only on the runners themselves.
       - uses: ./.github/actions/mlir-toolchain
-        if: matrix.os.image == '' && matrix.shard == 1
+        if: matrix.image == ''
         with:
           unpack: true
       - name: Load the example pass plugin into the installed cudaq-pulse-opt
-        if: matrix.os.image == '' && matrix.shard == 1
-        run: bash tools/ci/install-test.sh --python "${{ matrix.os.python }}" plugin
+        if: matrix.image == ''
+        run: bash tools/ci/install-test.sh --python "${{ matrix.python }}" plugin
 
       - name: Install the [cu12] and [cu13] extras without a GPU
-        if: runner.os == 'Linux' && matrix.shard == 1
-        run: bash tools/ci/install-test.sh --python "${{ matrix.os.python }}" extras
+        if: runner.os == 'Linux'
+        run: bash tools/ci/install-test.sh --python "${{ matrix.python }}" extras
 
   # The GPU tests from the wheels (gpu-tests.yml), once the GPU_RUNNERS
   # repository variable names the GPU runners: the quick rows on pushes to
