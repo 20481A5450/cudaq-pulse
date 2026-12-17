@@ -9704,15 +9704,6 @@ private:
   }
 
   void bound(mlir::Value value, int64_t time) {
-    if (std::getenv("CUDAQ_PULSE_TEST_TRACE_ROUNDS") && // TEMPORARY
-        mlir::isa<pulse::MeasurementType>(value.getType())) {
-      llvm::errs() << "  bd it=";
-      for (int64_t k : iteration)
-        llvm::errs() << k << ",";
-      llvm::errs() << " t=" << time << " v="
-                   << (reinterpret_cast<uintptr_t>(value.getAsOpaquePointer()) & 0xfff)
-                   << (mlir::isa<mlir::BlockArgument>(value) ? " arg" : "") << "\n";
-    }
     auto [it, inserted] = lateAt.try_emplace(value, time);
     if (!inserted)
       it->second = std::min(it->second, time);
