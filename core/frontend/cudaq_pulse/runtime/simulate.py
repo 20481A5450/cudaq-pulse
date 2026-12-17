@@ -681,7 +681,7 @@ def simulate(
         the cuDensityMat runtime.
     t_end:
         End of the simulation: a time (``40 * pulse.ns``) or a number of
-        ns; the end of the schedule by default.
+        ns, 0 or more; the end of the schedule by default.
     dt_ns:
         Integration step: a time or a number of ns. By default 0.05 ns, or
         shorter when the simulation holds a faster frequency: a coupling
@@ -885,6 +885,8 @@ def _simulate_lowered(
         # time NaN; an infinite end cannot be reached.
         if not math.isfinite(t_end):
             raise InvalidValueError(f"t_end must be a finite time, got {t_end}")
+        if t_end < 0:
+            raise InvalidValueError(f"t_end must be a time of 0 or more, got {t_end:g} ns")
     if lowered.parameters:
         raise InvalidValueError(
             "the module has float parameters "
