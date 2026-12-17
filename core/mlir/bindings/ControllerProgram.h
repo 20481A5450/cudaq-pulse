@@ -1931,8 +1931,9 @@ struct ControllerWalk : ControllerExpressions {
       call(op);
       return;
     }
-    if (name == "pulse.shift_phase" || name == "pulse.set_phase" ||
-        name == "pulse.shift_frequency" || name == "pulse.set_frequency") {
+    // By type: names compare byte by byte on every op of every round.
+    if (mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                  pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
       if (track)
         trackFrameChange(op, name);
       double value = number(op->getOperand(1));
@@ -1944,14 +1945,14 @@ struct ControllerWalk : ControllerExpressions {
       if (!(start && *start < frame.reach) ||
           !heldBack(op, frame, name, value, *start)) [[likely]] {
         frame.advanceTo(start);
-        if (name == "pulse.shift_phase") {
+        if (mlir::isa<pulse::ShiftPhaseOp>(op)) {
           shiftBy(frame, value);
-        } else if (name == "pulse.set_phase") {
+        } else if (mlir::isa<pulse::SetPhaseOp>(op)) {
           hold(frame, turns().value(value), frame.reach);
           ++phaseSets;
         } else {
           settle(frame);
-          if (name == "pulse.shift_frequency")
+          if (mlir::isa<pulse::ShiftFrequencyOp>(op))
             frame.frequencyHz += value;
           else
             frame.frequencyHz = value;

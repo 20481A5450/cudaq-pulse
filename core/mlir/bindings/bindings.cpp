@@ -4724,8 +4724,9 @@ struct ControllerEventWalk : ControllerExpressions {
       call<RunTime>(op);
       return;
     }
-    if (name == "pulse.shift_phase" || name == "pulse.set_phase" ||
-        name == "pulse.shift_frequency" || name == "pulse.set_frequency") {
+    // By type: names compare byte by byte on every op of every round.
+    if (mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                  pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
       if (track) {
         FrameDependencies &frame = frameDependenciesOf(op->getOperand(0));
         std::vector<int64_t> found;
@@ -4761,11 +4762,11 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       }
       advanceTo(frame, start);
-      if (name == "pulse.shift_phase")
+      if (mlir::isa<pulse::ShiftPhaseOp>(op))
         frame.phase = turns().plus(frame.phase, turns().value(value));
-      else if (name == "pulse.set_phase")
+      else if (mlir::isa<pulse::SetPhaseOp>(op))
         frame.phase = turns().value(value);
-      else if (name == "pulse.shift_frequency")
+      else if (mlir::isa<pulse::ShiftFrequencyOp>(op))
         frame.frequencyHz += value;
       else
         frame.frequencyHz = value;
@@ -7467,7 +7468,8 @@ public:
     LineTracer trace;
     std::optional<AttrNames> ownNames;
     const AttrNames &names = ContextStore::names(ctx_.get(), ownNames);
-    auto node = [&](mlir::Operation &op, std::string kind, int64_t line,
+    // `kind`: a str made from the op's name with no copy in between.
+    auto node = [&](mlir::Operation &op, auto kind, int64_t line,
                     int64_t qubit) {
       std::optional<int64_t> start =
           line_timing::scheduledStart(&op, iteration);
@@ -7496,8 +7498,9 @@ public:
               out.append(node(op, eventKind(op), line, qubit));
 #else
               int64_t qubit = allocation ? pulse::quditOf(allocation) : -1;
+              llvm::StringRef kind = op.getName().stripDialect();
               out.append(
-                  node(op, op.getName().stripDialect().str(), line, qubit));
+                  node(op, nb::str(kind.data(), kind.size()), line, qubit));
 #endif
             } else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op)) {
               out.append(node(
