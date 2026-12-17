@@ -8379,6 +8379,50 @@ private:
     return slots;
   }
 
+  /// Complete the pace of a round under resources or over links (`links`,
+  /// whose times were `linksBefore`): how it moved the lanes from
+  /// `lanesBefore`, the link times, and the margins from `lastMargins` to
+  /// `margins`. False where it has none.
+  LLVM_ATTRIBUTE_NOINLINE bool
+  addLanesAndLinks(RoundPace &pace, const LaneState *lanesBefore,
+                   const std::optional<llvm::SmallVector<int64_t>> &lastMargins,
+                   llvm::ArrayRef<int64_t> margins, const LoopLinks *links,
+                   llvm::ArrayRef<int64_t> linksBefore, int64_t sign) {
+    if (!lastMargins || lastMargins->size() != margins.size())
+      return false;
+    if (resources.enabled) {
+      auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
+      if (!lanes)
+        return false;
+      pace.laneMoves = std::move(*lanes);
+    }
+    if (links) {
+      auto moves = linkPaceOf(linksBefore, linkTimes(*links), sign);
+      if (!moves)
+        return false;
+      pace.linkMoves = std::move(*moves);
+      pace.linkSlots = linkSlotsOf(*links);
+    }
+    for (auto [was, now] : llvm::zip(*lastMargins, margins))
+      pace.marginMoves.push_back(was == kNever || now == kNever ? 0
+                                                                : now - was);
+    pace.margins.assign(margins.begin(), margins.end());
+    return true;
+  }
+
+  /// jumpRounds backward over a loop whose requests take slots of `links`,
+  /// the link times moved with the rest.
+  LLVM_ATTRIBUTE_NOINLINE std::optional<Jump>
+  jumpWithLinks(mlir::scf::ForOp loop, int64_t k, const RoundPace &pace,
+                llvm::MutableArrayRef<int64_t> carried,
+                llvm::MutableArrayRef<int64_t> bounds, const LoopLinks &links) {
+    llvm::SmallVector<int64_t> times = linkTimes(links);
+    auto made = jumpRounds(loop, k, 0, -1, pace, carried, bounds, times);
+    if (made)
+      setLinkTimes(links, times, -1);
+    return made;
+  }
+
   /// Set the links to `times`, in linkTimes order, the slots kept as the
   /// heap the pass runs them as (`sign`).
   void setLinkTimes(const LoopLinks &links, llvm::ArrayRef<int64_t> times,
@@ -9858,18 +9902,10 @@ private:
           if (!shifted && bounded && waitEnds == waitEndsBefore &&
               heldFloors == heldFloorsBefore && heldEnds == heldEndsBefore)
             pace = paceOf(previous, carried, kinds, floors, floorsBefore, 1);
-          if (pace && resources.enabled) {
-            auto lanes = jumpLanes ? lanePaceOf(*jumpLanes, 1) : std::nullopt;
-            if (lanes && lastMargins && lastMargins->size() == margins.size()) {
-              pace->laneMoves = std::move(*lanes);
-              for (auto [was, now] : llvm::zip(*lastMargins, margins))
-                pace->marginMoves.push_back(
-                    was == kNever || now == kNever ? 0 : now - was);
-              pace->margins = margins;
-            } else {
+          if (pace && resources.enabled) [[unlikely]]
+            if (!addLanesAndLinks(*pace, jumpLanes ? &*jumpLanes : nullptr,
+                                  lastMargins, margins, nullptr, {}, 1))
               pace.reset();
-            }
-          }
           if (pace && lastPace && *pace == *lastPace && jumpTries > 0) {
             if (auto made =
                     jumpRounds(loop, k, count - 1, 1, *pace, carried, floors)) {
@@ -11312,11 +11348,6 @@ private:
         facts.calls = true;
       else if (mlir::isa<pulse::ScheduleBlockOp>(inner))
         facts.blocks = true;
-      if (classical)
-        facts.runTime = facts.runTime || inner->hasAttr("classical.variable") ||
-                        inner->hasAttr("pulse.variable_wait") ||
-                        (mlir::isa<classical::WaitOp>(inner) &&
-                         inner->hasAttr("classical.blocking"));
       for (mlir::Value result : inner->getResults())
         bodyValues.push_back(result);
       for (mlir::Region &region : inner->getRegions())
@@ -11334,6 +11365,13 @@ private:
                   : mlir::isa<pulse::MeasurementType>(operand.getType()))))
           readsOutside = true;
     });
+    if (classical) [[unlikely]]
+      loop.getBody()->walk([&](mlir::Operation *inner) {
+        facts.runTime = facts.runTime || inner->hasAttr("classical.variable") ||
+                        inner->hasAttr("pulse.variable_wait") ||
+                        (mlir::isa<classical::WaitOp>(inner) &&
+                         inner->hasAttr("classical.blocking"));
+      });
     // The values carried from a measurement: each bounds the measurements
     // it is computed from, as a carried measurement bounds itself. Timed
     // round by round only where something reads it past a skip
@@ -11882,39 +11920,17 @@ private:
               heldCeilings == heldCeilingsBefore)
             pace =
                 paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
-          if (pace && (resources.enabled || jumpOverLinks)) {
-            std::optional<llvm::SmallVector<int64_t>> lanes;
-            if (resources.enabled)
-              lanes = jumpLanes ? lanePaceOf(*jumpLanes, -1) : std::nullopt;
-            std::optional<llvm::SmallVector<int64_t>> linkMoves;
-            if (jumpOverLinks)
-              linkMoves = linkPaceOf(jumpLinks, linkTimes(links), -1);
-            if ((lanes || !resources.enabled) &&
-                (linkMoves || !jumpOverLinks) && lastMargins &&
-                lastMargins->size() == margins.size()) {
-              if (lanes)
-                pace->laneMoves = std::move(*lanes);
-              if (linkMoves) {
-                pace->linkMoves = std::move(*linkMoves);
-                pace->linkSlots = linkSlotsOf(links);
-              }
-              for (auto [was, now] : llvm::zip(*lastMargins, margins))
-                pace->marginMoves.push_back(
-                    was == kNever || now == kNever ? 0 : now - was);
-              pace->margins = margins;
-            } else {
+          if (pace && (resources.enabled || jumpOverLinks)) [[unlikely]]
+            if (!addLanesAndLinks(
+                    *pace, jumpLanes ? &*jumpLanes : nullptr, lastMargins,
+                    margins, jumpOverLinks ? &links : nullptr, jumpLinks, -1))
               pace.reset();
-            }
-          }
-          llvm::SmallVector<int64_t> movedLinks;
-          if (pace && lastPace && *pace == *lastPace && jumpTries > 0 &&
-              jumpOverLinks)
-            movedLinks = linkTimes(links);
           if (pace && lastPace && *pace == *lastPace && jumpTries > 0) {
-            if (auto made = jumpRounds(loop, k, 0, -1, *pace, carried, ceilings,
-                                       movedLinks)) {
-              if (jumpOverLinks)
-                setLinkTimes(links, movedLinks, -1);
+            if (auto made = jumpOverLinks
+                                ? jumpWithLinks(loop, k, *pace, carried,
+                                                ceilings, links)
+                                : jumpRounds(loop, k, 0, -1, *pace, carried,
+                                             ceilings)) {
               --jumpTries;
               jump = std::move(made);
               jumped = true;
