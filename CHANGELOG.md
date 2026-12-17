@@ -1102,6 +1102,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the operations of every call, placed in the module or by the schedule,
   calls of the calibration database among them; a wait whose length an
   answer sets counts at its highest length.
+- **`detail()`'s records on the Compilation API page.** `Detail`, `Pulse`,
+  `Wait`, `ToneChange` and `Acquisition` can be imported from
+  `cudaq_pulse.compiler`, the API page documents them, and
+  `ScheduledKernel.detail()` has an Example (#966).
 - **`max_instructions` counts what the controller holds, and `compile`'s
   count changed.** `compile` counted the operations the kernel traced
   (line fetches and waveform constructors among them) and stopped tracing
