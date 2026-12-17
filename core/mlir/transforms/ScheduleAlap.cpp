@@ -6823,6 +6823,9 @@ private:
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
+    // No iteration: no tail of this round.
+    if (count <= 0) [[unlikely]]
+      moveBodyTails(loop, std::nullopt);
     // A round that regroups a loop on its own grids, or undoes such a
     // regroup (OwnedRegroups), is scheduled again: its loops after are not
     // gone through.
@@ -7108,6 +7111,7 @@ private:
           opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
         if (iterationTailsEnd > 0)
           tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
+        moveBodyTails(loop, distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -7136,6 +7140,7 @@ private:
         int64_t copies = cycle->skip();
         if (!skipCarried(*cycle, carried, previous, kinds, shift, false))
           return tooLong(loop);
+        moveBodyTails(loop, std::nullopt);
         {
           cycle->skipIterations();
           k += copies;
@@ -7199,6 +7204,8 @@ private:
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
+    if (count <= 0) [[unlikely]]
+      moveBodyTails(loop, std::nullopt);
     // As forwardLoop: a round that regroups a loop on its own grids, or
     // undoes such a regroup, is scheduled again. A loop that states its
     // period, or is in such a loop's round, is never regrouped so itself
@@ -7515,6 +7522,7 @@ private:
           opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
         if (iterationTailsEnd > 0)
           tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
+        moveBodyTails(loop, distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -7542,6 +7550,7 @@ private:
         int64_t copies = cycle->skip();
         if (!skipCarried(*cycle, carried, previous, kinds, shift, false))
           return tooLong(loop);
+        moveBodyTails(loop, std::nullopt);
         {
           cycle->skipIterations();
           k += copies;
@@ -7629,12 +7638,13 @@ private:
   /// simulated): the yield tails (noteYieldTails) its branches would have
   /// in the last one, as walking it notes them (`ends`). Each moves with
   /// the carried value it goes on to (carriedGroup), or else with the
-  /// measurements its branch's condition reads (conditionGroup); a branch
-  /// in a loop in the body, only with the carried value (each of its ops
-  /// moved with its group in every iteration of that loop: groupsSteady).
-  /// False, so the iterations are walked, where a tail is in neither, or
-  /// is past 2**63. Each tail's ready time becomes its end, as walking
-  /// leaves it for a loop around.
+  /// measurements its branch's condition reads (conditionGroup). A branch
+  /// in a loop in the body moves the same way: each op of that loop moved
+  /// with its group in every iteration of it (groupsSteady), and its
+  /// tails' ready times are those of its last iteration (bodyTails). False,
+  /// so the iterations are walked, where a tail is in neither, its ready
+  /// time is not known, or it is past 2**63. Each tail's ready time
+  /// becomes its end, as walking leaves it for a loop around.
   [[gnu::cold, gnu::noinline]] bool
   tailsMoved(mlir::scf::ForOp loop, const LoopGroups &groups,
              llvm::ArrayRef<int64_t> distances,
@@ -7646,14 +7656,13 @@ private:
       const BranchFacts &facts = factsOf(branch);
       if (!facts.yieldsAfterCondition || facts.tails.empty())
         return mlir::WalkResult::advance();
-      bool inner = branch->getParentOfType<mlir::scf::ForOp>() != loop;
       for (unsigned index : facts.tails) {
         mlir::Value value = branch->getResult(index);
         auto ready = readyAt.find(value);
         if (ready == readyAt.end())
           return mlir::WalkResult::interrupt();
         std::optional<unsigned> group = carriedGroup(loop, value, groups);
-        if (!group && !inner)
+        if (!group)
           group = conditionGroup(loop, facts, groups);
         if (!group)
           return mlir::WalkResult::interrupt();
@@ -7679,8 +7688,43 @@ private:
     return true;
   }
 
+  /// The yield tails of the measured branches in `loop`'s body, at any
+  /// depth: what tailsMoved of a loop around reads.
+  llvm::ArrayRef<mlir::Value> bodyTails(mlir::scf::ForOp loop) {
+    auto [it, inserted] = tailsInBody.try_emplace(loop);
+    if (inserted)
+      loop.getBody()->walk([&](mlir::scf::IfOp branch) {
+        const BranchFacts &facts = factsOf(branch);
+        if (facts.yieldsAfterCondition)
+          for (unsigned index : facts.tails)
+            it->second.push_back(branch->getResult(index));
+      });
+    return it->second;
+  }
+
+  /// Where `loop`, in a loop, leaves its last iterations out moved by
+  /// `distance` each, or by an amount no one tail reads (none): its tails'
+  /// ready times as its last iteration has them, or not known.
+  [[gnu::noinline]] void moveBodyTails(mlir::scf::ForOp loop,
+                                       std::optional<int64_t> distance) {
+    if (!loop->getParentOfType<mlir::scf::ForOp>())
+      return;
+    for (mlir::Value value : bodyTails(loop)) {
+      auto ready = readyAt.find(value);
+      if (ready == readyAt.end())
+        continue;
+      if (!distance) {
+        readyAt.erase(ready);
+        continue;
+      }
+      if (__builtin_add_overflow(ready->second, *distance, &ready->second))
+        readyAt.erase(ready);
+    }
+  }
+
   /// The group (of `groups`, forward) of the measurements a branch's
-  /// condition reads (`facts`), each from a timed op of `loop`'s body, or
+  /// condition reads (`facts`), each from a timed op of `loop`'s body (in
+  /// a loop of it or not), or
   /// kStill where each is from before the loop (they do not move); none
   /// where they are of several, or of neither.
   static constexpr unsigned kStill = ~0u;
@@ -7694,8 +7738,7 @@ private:
         of = kStill;
       } else {
         mlir::Operation *op = measurement.getDefiningOp();
-        if (!op || op->getParentOfType<mlir::scf::ForOp>() != loop ||
-            !groups.ofOp.contains(op))
+        if (!op || !groups.ofOp.contains(op))
           return std::nullopt;
         of = groups.groupOf(op, /*backward=*/false);
       }
@@ -9020,6 +9063,10 @@ private:
   llvm::DenseMap<mlir::Operation *, bool> answersBefore;
   /// What each branch asked reads on every round (factsOf).
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
+  /// Per loop, the yield tails of the measured branches in its body
+  /// (bodyTails).
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Value, 2>>
+      tailsInBody;
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;
