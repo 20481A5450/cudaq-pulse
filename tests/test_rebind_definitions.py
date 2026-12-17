@@ -484,16 +484,7 @@ class _Schedules(list):
 def schedules(monkeypatch) -> Iterator[list[int]]:
     """How many times load schedules a program: each time it places a
     function's calls it makes the builder's ``_NoTrace``, which a swap that
-    keeps every call where it was does not.
-
-    Loads take their contexts from a pool of their own, which
-    ``shared_context_stats`` does not count: one that the tests before
-    filled near its budget would retire inside the test, and a swap would
-    read its module again. Unless the run lowered the budget (which
-    ``swapped_by`` allows for), the test's loads keep to one context."""
-    if native.shared_context_budget()[0] >= DEFAULT_CONTEXT_MODULES:
-        monkeypatch.setenv("CUDAQ_PULSE_CONTEXT_MAX_MODULES", str(1 << 40))
-        monkeypatch.setenv("CUDAQ_PULSE_CONTEXT_MAX_WORDS", str(1 << 40))
+    keeps every call where it was does not."""
     made = _Schedules([0])
 
     class Counted(_load._NoTrace):
