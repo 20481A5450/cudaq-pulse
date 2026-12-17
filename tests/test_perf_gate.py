@@ -730,6 +730,44 @@ def test_the_gate_reports_a_large_gain_and_passes(fake_gate, monkeypatch):
     assert taken["cases"]["c"]["instructions"] == 806_300
 
 
+def test_the_anchor_fails_a_case_more_than_1_percent_above_it():
+    anchor = {"cases": {"c": {"instructions": 1_000_000}, "d": {"op_count": 3}}}
+    runs = {
+        "c": gate.Measured([1_010_001.0], [0.0]),
+        "d": gate.Measured([5.0], [0.0]),
+        "e": gate.Measured([7.0], [0.0]),
+    }
+    drift, errors = gate.anchor_errors(anchor, runs, "perf_gate.json")
+    # Only the cases the anchor counts are compared.
+    assert drift == ["c +1.00%"]
+    assert errors == [
+        "c: +1.00% instructions above the anchor perf_gate.json (limit +1%): main's runs "
+        "have added up to more than the anchor allows; find the cause, or take a new anchor "
+        "with a perf_baseline run (--help, the anchor)"
+    ]
+    # At the limit, or below it: reported, not failed.
+    for measured in (1_010_000.0, 995_000.0):
+        runs = {"c": gate.Measured([measured], [0.0])}
+        assert gate.anchor_errors(anchor, runs, "a.json")[1] == []
+    assert gate.anchor_errors(anchor, None, "a.json") == ([], [])
+
+
+def test_the_gate_fails_a_push_to_main_that_drifted_past_the_anchor(fake_gate, tmp_path):
+    anchor = tmp_path / "anchor.json"
+    # The baseline (main's last run) passes the case at +0.3%; the anchor,
+    # 1.5% lower, fails it.
+    anchor.write_text(json.dumps({"cases": {"c": {"instructions": 990_000}}}))
+    code, log, summary, _ = fake_gate(1_003_000, _WORK, args=("--anchor", str(anchor)))
+    assert code == 1
+    assert "c: +1.31% instructions above the anchor anchor.json (limit +1%)" in log
+    assert f"Against the anchor {anchor}: c +1.31%" in log
+    assert "Against the anchor `" in summary and "c +1.31%." in summary
+    # Within it, the run passes and still reports the drift.
+    anchor.write_text(json.dumps({"cases": {"c": {"instructions": 1_000_000}}}))
+    code, log, _, _ = fake_gate(1_003_000, _WORK, args=("--anchor", str(anchor)))
+    assert code == 0 and f"Against the anchor {anchor}: c +0.30%" in log
+
+
 def test_the_gate_fails_unlabelled_against_a_baseline_without_python_work(fake_gate):
     code, log, summary, taken = fake_gate(1_005_000, _WORK, baseline_work=None, form=1)
     assert code == 1

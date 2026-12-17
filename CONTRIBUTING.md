@@ -584,6 +584,14 @@ is the fallback (no such run, an artifact from another environment, or no
 access to the API) and is taken instead when it is newer than that run or
 when the change itself changes it: a baseline taken on purpose (below).
 
+**The anchor.** Each run on `main` may be up to a case's tolerance above
+the last, so a push to `main` also compares every case with the committed
+`benchmarks/baselines/perf_gate.json`, the anchor, and fails a case more
+than 1% above it; its log and summary list each case's change from the
+anchor. Only a baseline taken with a `perf_baseline` run and committed in a
+pull request (below) moves the anchor. A pull request's run is not
+compared with it.
+
 Without Valgrind (macOS, or Linux on another architecture), the tool
 compares and updates only the program sizes, and where `setarch -R` is
 refused it measures with address randomization on. Both pass at a desk. With

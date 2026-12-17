@@ -1062,3 +1062,24 @@ def test_the_perf_gate_step_reads_main_s_baseline_only_as_data():
     # gh with fixed arguments, never a shell; the zip is read in memory.
     assert "shell=True" not in source and ".extract" not in source and "exec(" not in source
     assert 'subprocess.run(["gh", "api", path]' in source
+
+
+def test_only_a_push_to_main_holds_the_cases_to_the_committed_anchor():
+    text = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
+    job = text[text.index("\n  perf-gate:\n") : text.index("\n  perf-gate-base:\n")]
+    step = job[job.index("- name: Perf gate\n") :]
+    script = step[step.index("run: |") : step.index("\n\n")]
+    lines = [line.strip() for line in script.splitlines()]
+    at = lines.index("anchor=")
+    assert lines[at : at + 4] == [
+        "anchor=",
+        'if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then',
+        "anchor=benchmarks/baselines/perf_gate.json",
+        "fi",
+    ]
+    # Set nowhere else, and passed to the gate only when set.
+    assert [line for line in lines if line.startswith("anchor=")] == [
+        "anchor=",
+        "anchor=benchmarks/baselines/perf_gate.json",
+    ]
+    assert script.count("--anchor") == 1 and '${anchor:+--anchor "$anchor"}' in script
