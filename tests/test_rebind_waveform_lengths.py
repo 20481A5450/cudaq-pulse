@@ -292,7 +292,8 @@ def _two(wait_length: bool, n: float | None = None):
     return two
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["asap-wait"])
 @pytest.mark.parametrize("wait_length", (False, True), ids=("waveform", "wait"))
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_call_past_a_limit_is_placed_by_the_limits_as_a_fresh_compile(policy, wait_length):

@@ -241,7 +241,8 @@ def idle():
     return k.lower(Q[0])
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["emulate-2.5-InvalidTypeError"])
 @pytest.mark.parametrize(
     ("shots_count", "error"),
     [

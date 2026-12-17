@@ -285,7 +285,8 @@ def test_every_loop_over_one_name_stays_rolled(name):
     assert large.metrics.op_count == small.metrics.op_count
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["calls-asap", "nested-asap"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("name", sorted(_FOR_LOOPS))
 def test_several_rolled_loops_schedule_and_simulate_as_unrolled(name, policy):

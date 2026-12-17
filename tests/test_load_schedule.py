@@ -107,7 +107,8 @@ def compiled_and_text(case, policy):
     return compiled, text, [qpu.qudits[i] for i in indices], machine, controllers
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["shared_link-asap"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("case", CASES, ids=lambda case: case.__name__.strip("_"))
 def test_a_module_scheduled_on_load_is_the_compiled_program(case, policy):

@@ -85,11 +85,10 @@ def test_each_value_starts_from_its_seeds():
     assert cover_values(rows, seeds=[1, 3]) == [1, 3, 4]
 
 
-def test_each_value_keeps_its_kept_cases_in_order():
+def test_each_value_keeps_its_kept_cases_beside_the_cover_in_order():
     cases = [f"{a}{b}" for a, b in itertools.product("abcd", "xyz")]
-    kept = each_value(cases, tuple, keep=["dz", "ay"])
-    assert kept == [case for case in cases if case in kept]
-    assert {"dz", "ay"} <= set(kept) and len(kept) == 4
+    assert each_value(cases, tuple) == ["ax", "by", "cz", "dx"]
+    assert each_value(cases, tuple, keep=["dz", "ay"]) == ["ax", "ay", "by", "cz", "dx", "dz"]
     with pytest.raises(ValueError, match="not among the cases"):
         each_value(cases, tuple, keep=["ew"])
 
@@ -169,12 +168,13 @@ def test_a_whole_product_is_cut_and_keeps_its_named_cases(project):
     assert len(ids) == 27
 
 
-def test_two_factors_are_cut_to_each_value_from_the_kept_case(project):
+def test_two_factors_are_cut_to_each_value_and_keep_their_kept_case(project):
     run, ids = _collect(project, "test_cut.py::test_two")
     assert run.returncode == 0, run.stdout + run.stderr
     assert ids == [
         "test_cut.py::test_two[x-1]",
-        "test_cut.py::test_two[x-2]",
+        "test_cut.py::test_two[x-3]",
+        "test_cut.py::test_two[y-2]",
         "test_cut.py::test_two[y-3]",
     ]
     _, ids = _collect(project, "--full-products", "test_cut.py::test_two")

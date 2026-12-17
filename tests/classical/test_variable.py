@@ -490,7 +490,8 @@ def _readout_1_delayed():
     )
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["tau_100-asap"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     "written, for_any, values",

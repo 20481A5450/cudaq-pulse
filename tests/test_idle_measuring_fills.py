@@ -910,7 +910,8 @@ def _decided(fill):
     )
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["measure_and_send-asap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [reset, measure, measure_and_send])
 def test_a_fill_that_reads_the_qudit_out_is_not_written_before_a_branch_on_it(schedule, fill):
@@ -928,7 +929,8 @@ def test_a_fill_that_reads_the_qudit_out_is_not_written_before_a_branch_on_it(sc
         assert [w.result for w in program.idle_windows] == [_decided(fill)]
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["timed_drive-asap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [timed_wait, timed_drive])
 def test_a_fill_that_reads_nothing_out_is_not_written_before_a_branch_on_its_qudit(schedule, fill):
@@ -1217,7 +1219,8 @@ def to_the_cycle(qudit, window):
     sync(line, readout_line)
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["to_the_cycle-asap", "to_the_cycle-rcp"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [measure, to_the_cycle])
 def test_a_fill_that_ends_in_a_sync_leaves_the_kernels_syncs_of_its_lines_ops(schedule, fill):
@@ -2417,7 +2420,8 @@ def held_from_the_round_before(a, b, n: int):
         wait(ra, 1000)
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["reset-asap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("fill", [measure, reset])
 def test_a_readout_line_held_from_the_round_before_leaves_the_window_alone(schedule, fill):
@@ -3212,7 +3216,8 @@ _USES = [
 ]
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["drive(LINE, square(40, f))-alap"])
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize("use", _USES)
 def test_a_reading_fill_is_not_written_before_an_operation_given_a_value_of_the_outcome(

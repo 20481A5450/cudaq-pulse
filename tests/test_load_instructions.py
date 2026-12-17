@@ -510,7 +510,8 @@ def test_a_coupled_program_counts_its_tone_changes_as_its_plain_twin_does():
     assert coupled == plain == 8
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["kept_loop-two_controllers", "measured_if-undelayed"])
 @pytest.mark.parametrize("machine", ("undelayed", "two_controllers"))
 @pytest.mark.parametrize("kernel", ("in_place", "measured_if", "kept_loop", "tones", "kept_1000"))
 def test_a_coupled_program_counts_the_events_of_its_full_walk(kernel, machine):

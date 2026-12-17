@@ -1142,7 +1142,8 @@ def test_a_helper_gives_the_same_program_rolled_and_written_out(case):
 
 
 @pytest.mark.level2
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["a bound method-nested"])
 @pytest.mark.parametrize("kernel", ["twice", "nested", "carried"])
 @pytest.mark.parametrize("case", _BASE, ids=_ids(_BASE))
 def test_a_helper_gives_the_same_program_in_other_loops(case, kernel):

@@ -713,7 +713,8 @@ def test_emulating_a_long_loop_of_calls_binds_each_answer_in_a_window(schedule, 
     assert largest[64] == largest[8] < 16, largest
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["asap-detuned"])
 @pytest.mark.parametrize("variant", ("variable", "blocking", "detuned"))
 @pytest.mark.parametrize("schedule", POLICIES)
 def test_a_long_loop_of_calls_emulates_as_when_the_whole_program_is_bound_each_time(

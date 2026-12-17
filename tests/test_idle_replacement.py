@@ -1163,7 +1163,15 @@ def test_a_window_before_waits_the_passes_merge_is_written_before_the_first():
     ]
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(
+    keep=[
+        "memory-args8-settings8-alap",
+        "tone_first-args11-settings11-alap",
+        "uneven-args12-settings12-alap",
+        "memory_then_gate-args10-settings10-alap",
+    ]
+)
 @pytest.mark.parametrize("schedule", _POLICIES)
 @pytest.mark.parametrize(
     ("kernel", "args", "settings"),

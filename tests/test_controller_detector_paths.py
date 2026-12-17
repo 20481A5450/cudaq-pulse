@@ -639,7 +639,8 @@ def test_a_readout_beside_a_loop_of_millions_is_checked_without_playing_it(monke
         ]
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["2020-3000000"])
 @pytest.mark.parametrize("trips", [100, 3_000_000])
 @pytest.mark.parametrize("offset", [20, 24, 2020, 2024])
 def test_two_rolled_loops_beside_each_other_are_held_iteration_against_iteration(

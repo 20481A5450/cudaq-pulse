@@ -546,7 +546,8 @@ def _fresh(kernel: Any) -> Any:
     )
 
 
-@pytest.mark.each_value
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["k12-asap"])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     ("kernel", "values"),

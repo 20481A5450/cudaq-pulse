@@ -22,7 +22,7 @@ A product of two factors gains nothing from all pairs: each of its
 combinations is a pair. ``@pytest.mark.each_value`` (two factors or more)
 and ``each_value(cases, key, keep)`` run only the combinations that
 ``cover_values`` picks: every value of every factor in at least one of
-them, the cases in *keep* among them first. A pair of factors whose
+them, and the cases in *keep* beside them. A pair of factors whose
 combinations the code reads together keeps its full product.
 
 ``pytest --full-products`` runs every combination, as before the cut.
@@ -136,16 +136,15 @@ def each_value[T](
     cases: Sequence[T], key: Callable[[T], Sequence[Hashable]], keep: Iterable[T] = ()
 ) -> list[T]:
     """The cases, in order, whose factors (``key(case)``) hold every value
-    each factor takes among *cases*, the cases in *keep* among them; all of
-    them under ``--full-products``."""
+    each factor takes among *cases*, and the cases in *keep*; all of them
+    under ``--full-products``."""
     kept = list(keep)
     if any(case not in cases for case in kept):
         raise ValueError("each_value(keep=...) names a case that is not among the cases")
     if FULL:
         return list(cases)
-    seeds = [index for index, case in enumerate(cases) if case in kept]
-    picked = set(cover_values([tuple(key(case)) for case in cases], seeds))
-    return [case for index, case in enumerate(cases) if index in picked]
+    picked = set(cover_values([tuple(key(case)) for case in cases]))
+    return [case for index, case in enumerate(cases) if index in picked or case in kept]
 
 
 def _factors(item: pytest.Item) -> list[tuple[tuple[str, ...], int | None]]:
@@ -225,10 +224,7 @@ def _pairwise(config: pytest.Config, items: list[pytest.Item]) -> list[pytest.It
         # A value is told by its place among the decorator's values: its id
         # there, which pytest makes unique within the decorator.
         rows = [tuple(items[index].callspec._idlist) for index in indices]
-        # The kept cases seed a cover of each value; all pairs stays as it
-        # was cut, its kept cases beside the pairs.
-        seeds = [n for n, id_ in enumerate(ids) if id_ in keep] if cut == "each_value" else []
-        picked = set(cover(rows, seeds))
+        picked = set(cover(rows))
         for n, index in enumerate(indices):
             nodeid = items[index].nodeid
             if (
