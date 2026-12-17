@@ -7453,8 +7453,10 @@ private:
       keepPlan(body, maker);
     }
     // The values carried from a readout: timed when the round's readouts
-    // reach it (roundOutcomeFlagsOf), else a tone's, keeping its time.
-    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    // reach it (roundOutcomeFlagsOf), else a tone's, keeping its time. A
+    // region that reads no readout carries none.
+    llvm::SmallBitVector flags =
+        readsOutcomes ? outcomeFlagsOf(loop) : llvm::SmallBitVector();
     llvm::SmallBitVector round =
         flags.any() ? roundOutcomeFlagsOf(loop) : llvm::SmallBitVector();
     auto yield =
@@ -9083,7 +9085,8 @@ private:
             if (++failedJumps >= kMostFailedJumps)
               jumpTries = 0;
           }
-          lastPace = std::move(pace);
+          if (pace || lastPace)
+            lastPace = std::move(pace);
         }
       }
       // Regrouping is for a loop that repeats only every few iterations:
@@ -10302,7 +10305,8 @@ private:
     // it is computed from, as a carried measurement bounds itself. Timed
     // round by round only where something reads it past a skip
     // (outcomesTimedBackward).
-    llvm::SmallBitVector flags = outcomeFlagsOf(loop);
+    llvm::SmallBitVector flags =
+        readsOutcomes ? outcomeFlagsOf(loop) : llvm::SmallBitVector();
     facts.anyOutcome = flags.any();
     bool outcomesTimed = flags.any() && (readsOutside || timedBackwardOf(loop));
     for (auto [index, arg, result] : llvm::enumerate(args, loop.getResults())) {
@@ -10310,7 +10314,8 @@ private:
       // A measurement the body reads is due by the next iteration's use of
       // it, so it moves with the loop, as a tone does, when that use moves.
       bool due = mlir::isa<pulse::MeasurementType>(type) && !arg.use_empty();
-      if (!isTimedType(type) && flags.test(static_cast<unsigned>(index))) {
+      if (facts.anyOutcome && !isTimedType(type) &&
+          flags.test(static_cast<unsigned>(index))) {
         facts.outcomes.push_back(static_cast<unsigned>(index));
         // One carried unchanged is due by every round's use, as a value
         // from before the loop: the first round's bound, which the first
@@ -10772,7 +10777,8 @@ private:
             if (++failedJumps >= kMostFailedJumps)
               jumpTries = 0;
           }
-          lastPace = std::move(pace);
+          if (pace || lastPace)
+            lastPace = std::move(pace);
         }
       }
       if (count - 1 - k >= 2 && !repeated && !groupsRepeated && mayRegroup &&
