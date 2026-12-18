@@ -683,3 +683,29 @@ def test_arms_that_shift_alike_leave_the_phase_known():
         (drive,) = [e for e in events if e["kind"] in ("drive", "play")]
         phase = drive["tones"][0]["phase_rad"] if version == 2 else drive["phase_rad"]
         assert phase == want, version
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+def test_quarter_turns_undone_one_by_one_come_back_to_zero(sign):
+    # Two quarter turns in a row fold into the next drive; in double they
+    # make a half turn exactly, but counted in 2**-128 turn a half turn is
+    # one count off two quarter turns. Undone one quarter at a time, the
+    # tone comes back to exactly 0, not +-2 pi * 2**-128.
+    quarter = repr(sign * math.pi / 2)
+    phases = _written(
+        [
+            f"shift_phase(d.tone, {quarter})",
+            "drive(d, square(16, 0.1))",
+            f"shift_phase(d.tone, {quarter})",
+            "drive(d, square(16, 0.1))",
+            f"shift_phase(d.tone, -({quarter}))",
+            f"shift_phase(d.tone, -({quarter}))",
+            "drive(d, square(16, 0.1))",
+            f"shift_phase(d.tone, {quarter})",
+            "drive(d, square(16, 0.1))",
+        ]
+    )
+    quarter_turn = sign * math.pi / 2
+    assert len(phases) == 4
+    assert phases[0] == phases[3] == quarter_turn
+    assert phases[2] == 0.0

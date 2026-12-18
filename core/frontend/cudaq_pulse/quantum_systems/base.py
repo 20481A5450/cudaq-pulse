@@ -811,7 +811,10 @@ class _Calibrations(dict[Any, Any]):
     def __init__(self, checked: Mapping[Any, Any]) -> None:
         dict.__init__(self, checked)
         # A gate's calibration has one type, so the values say what it is.
-        self._content = (tuple(self), tuple(map(_calibration_content, self.values())))
+        self._content = (
+            tuple(self),
+            tuple(tuple(map(_as_float, p._fingerprint)) for p in self.values()),
+        )
 
     def _read_only(self, *args: Any, **kwargs: Any) -> NoReturn:
         raise InvalidTypeError("calibrations are read-only; replace() makes a changed copy")
@@ -1801,9 +1804,11 @@ class ReadoutCrosstalk:
         object.__setattr__(self, "chi_hz", chi)
 
 
-# *value* as a float if it is a real number other than a bool or an Offset
-# (which the checks refuse as a shift), else itself.
+# Real-valued fields have one representation in the fingerprint. An Offset
+# carries a reference, and a bool must reach the value checks as a bool.
 def _as_float(value: Any) -> Any:
+    if value is None or value.__class__ is float:
+        return value
     if value.__class__ not in (bool, Offset) and isinstance(value, numbers.Real):
         return float(value)
     return value
