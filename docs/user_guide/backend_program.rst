@@ -519,12 +519,16 @@ length; for one on its own clock, or with line delays, export
     ``period_cycles`` apart, its ``start_cycles`` and ``duration_cycles``
     spanning them, and its ``body``, the events of its first iteration. An
     event in the body of loops starts ``start_cycles`` plus, for each loop
-    around it, the iterations since its first times its period. A first
-    iteration that differs from the rest is exported before its loop; a
-    loop that does not repeat is exported once per iteration, as in ``/1``.
+    around it, the iterations since its first times its period. The first
+    iterations that differ from the rest are exported before its loop; a
+    loop whose iterations differ from some iteration on is exported in
+    parts: a loop up to that iteration, then the rest as another loop from
+    its ``first_iteration`` (a few: once per iteration); a loop that does
+    not repeat is exported once per iteration, as in ``/1``.
     In a program that computes nothing at run time, the export raises
     ``ValueError`` rather than write out more than 4,194,304 events of such
-    a loop of more than 64 iterations, as the controller check bounds the
+    a loop of more than 64 iterations, or of the more than 64 iterations a
+    loop exported in parts writes out, as the controller check bounds the
     iterations it plays. A loop whose lines move by periods of their own
     is one such loop: syncing its lines every iteration keeps it one
     ``loop``.

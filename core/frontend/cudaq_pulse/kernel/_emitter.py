@@ -4370,7 +4370,8 @@ class PulseIREmitter:
                             raise no_broadcast_line(len(call_args))
                         from ._emit_errors import arity_error
 
-                        raise arity_error(fname, value_count, attr_names, len(call_args))
+                        # A waveform asked for by its area (kernel/_area.py) comes here.
+                        return arity_error(fname, value_count, attr_names, call_args, self)
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4815,10 +4816,10 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 from .._named_lines import LineKeywordError
 
                 raise LineKeywordError(fn.__name__, list(bound.args), keywords["line"])
-            raise CompilationError(
-                f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
-                code="wrong_argument",
-            )
+            # A waveform constructor's area=, tone= and qudit= (kernel/_area.py).
+            from ._area import keyword_only
+
+            return keyword_only(fn, bound)
         return list(bound.args) if tone is None else [*bound.args, tone]
     return list(bound.args)
 

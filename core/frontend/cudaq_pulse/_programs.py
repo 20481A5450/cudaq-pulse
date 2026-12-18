@@ -141,8 +141,11 @@ class _Role:
         self.modules: dict[tuple[tuple[int, ...], QuantumSystem], Any] = {}
         # What every export shares, built by the first (controller._export_plan).
         self.export_plan: Any = None
-        # The format /2 export's: each event's kind, trips and symbols.
-        self.structured: list[tuple[str, int, dict[str, list[str]]]] | None = None
+        # The format /2 export's: each event's kind, trips and symbols, by
+        # the loops its walk walked again with (controller._structured_symbols).
+        self.structured: dict[
+            tuple[tuple[int, str, int], ...], list[tuple[str, int, dict[str, list[str]]]]
+        ] = {}
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Without what its calls made, which holds native modules.

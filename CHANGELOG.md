@@ -36,6 +36,44 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `transmon/transmon_surface17_flux_cz_call.py`; the calibration guide has a
   section on it.
 
+- **A kernel takes its quantum system from the handles it reads.** A kernel
+  that reads qudit handles, or a quantum system, from a global or a closure
+  (`system.qudits[0]` with `system = pulse.systems.transmon_surface17()` a
+  global) runs on that quantum system when called without handles, as if the
+  handles had been passed: `rabi()`, `rabi.lower()` and `pulse.compile(rabi)`
+  no longer raise `NoQuantumSystemError`. The global is read at each call, so
+  bound to another quantum system (another drift age too), or to a helper
+  that reads another's handles, it moves the next call there, compiled once
+  for it; a call that finds every value it read before searches nothing. A call without handles to a kernel that reads handles of two
+  quantum systems raises `QuantumSystemMismatchError`, naming both and the
+  global or closure that holds each. A kernel that names a qudit by a handle
+  of a quantum system other than the one it compiles for (the passed
+  handles' or `quantum_system=`'s) raises `QuantumSystemMismatchError` too,
+  naming both, where it raised `CompilationError` before. A kernel that
+  passes handles as arguments compiles and runs as before, with no added
+  work.
+- **Ask for a rotation: `area=` on the waveform constructors.**
+  `gaussian`, `square`, `drag`, `cosine`, `tanh_ramp`, `gaussian_square`,
+  `custom` and `custom_samples` take `area=`, a rotation in radians on the
+  transition of `tone=` (`d.tone`, `d.tones[(1, 2)]`), and solve the numbers
+  not given from the qudit's Rabi rate: with a duration, the amplitude; with
+  an amplitude, the shortest whole-cycle length under it, the amplitude then
+  trimmed; with neither, the shortest pulse whose spectrum stays within 1% of
+  its area from the qudit's anharmonicity out, within the controller's
+  `max_amplitude`. `gaussian(40 * pulse.ns, area=math.pi, tone=d.tone)` on
+  `transmon_surface17` qudit 0 is its shipped X. The waveform holds the
+  solved numbers, so prints, exports (unchanged formats), arithmetic and
+  measured `if`s see an ordinary waveform; a float argument as the area is a
+  runtime value, and a sweep compiles once, its length too when solved
+  (rounded up to whole cycles in the module). Driven at another tone or on a
+  line of another rate of its qudit, the waveform is scaled to make the same
+  rotation there; driven on another qudit's line it is refused, and `qudit=`
+  picks the qudit on a broadcast line whose qudits' rates differ. `Drive.rabi_rate_rad_per_ns`
+  gives the rate a drive's amplitude makes, which the solver integrates
+  along the envelope, and `DragPulse(area_rad=...)` tunes a calibration to
+  its own rotation, a per-gate residual on top of the qudit's rate, which
+  system files write when it is set. See "Ask for a rotation" in the
+  operations guide.
 - **A simulation scaling benchmark, `benchmarks/simulation/simulate_scaling.py`.**
   It times `pulse.simulate` on the CPU backend against the number of qudits,
   the levels per qudit, the program's rounds and the shots, at one pinned
@@ -2164,6 +2202,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for was truncated to 12 cycles by the definition; it is now refused,
   naming the value, as a kernel's `call` refuses it. A `rebind` of such a
   value is checked the same way.
+- **The CPU backend adapts its step on large registers.** Without a
+  `dt_ns`, a register too large to keep its RK4 maps (more than 4 levels in
+  all) takes Dormand-Prince 5(4) steps where they cost less than the fixed
+  default step: each step is held to an error of at most 1e-12 plus 1e-10
+  times the state's largest entry, starts from the default step, and ends on
+  the edges of pulses and of the clock cycles they play in. Where the
+  adaptive steps cost more than fixed ones, over their last six, the
+  simulation goes back to fixed steps from the next point of their grid.
+  Small registers keep their kept maps, flat stretches their exact
+  propagators, and a given `dt_ns` its fixed steps; `simulate_map` keeps
+  the fixed default step for every state, so that its map is the same
+  whether its states run in batches or one at a time. Measured on CI
+  (Linux x86-64, py3.12) against main: a pumped `cat_chain:1` hold of
+  300 ns, 6.66 s to 0.25 s (error against a 0.01 ns reference 1.2e-11);
+  `examples/cat/stabilized_cat.py` 36.0 s to 1.76 s; the cat tab of the
+  simulation size tutorial at 80 levels 14.0 s to 0.32 s; the flux CZ
+  tutorial unchanged.
+
 - **A controller description reports every problem at once, each at its
   key and line.** A bad value stopped the reading at the first one, without
   its key or line, and only once every key was right, so a file with three
@@ -3924,6 +3980,57 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Before, it started before the outcome, except after a loop whose rounds
   the pass skipped.
 
+- **A drive in a measured if no longer makes a detuned tone unknown.** A
+  tone whose frequency a float parameter shifts (`shift_frequency(d.tone,
+  f)`), followed by a measured if whose arm drives that tone (a conditional
+  reset), lost its frequency and phase after the if. Each later drive on it
+  then needed `runtime_frequency` and `runtime_phase`, so `lower` and
+  `generic.bind` refused the program on a controller without them. A kept
+  loop of such rounds was also exported with its first round peeled off and
+  null tones. Both arms leave the tone at one frequency on one phase line: a
+  drive plays on its tone and changes nothing about it. The phase after the
+  if is now known, and a kept loop of conditional resets stays one loop with
+  each drive's phase and its step per round. Other kept loops whose phases
+  become known but do not step alike from round to round are written out in
+  the `version=2` export, so a controller with `runtime_frequency`,
+  `runtime_phase` and a `max_pulses` limit counts more pulses for them than
+  before. A tone change that starts while one arm may still be driving its
+  tone takes effect at a cycle that depends on the outcome, so its tone's
+  phase stays unknown (except after a phase shift, or a phase set on a tone
+  at its own frequency) while its frequency stays known, so it needs
+  `runtime_phase`; a tone change inside a measured if still needs
+  `runtime_phase`, and `runtime_frequency` too where it changes the
+  frequency. Arms that leave a tone at one frequency but at different phases
+  likewise keep its frequency, so a later phase set after both arms makes it
+  known again. This also applies to a tone at its own frequency, whose later
+  phase was listed for one outcome only. In the `version=2` export, a kept
+  loop moves every round on as its rounds the export walks do; where a tone
+  change in them takes effect after its start (round 0's change starts
+  inside a drive) unlike in the next round, the loop moved that tone on
+  wrongly. Such a loop is now split where its rounds start being held back
+  alike: a round held back alone is listed before the loop, and a loop whose
+  rounds are held back until their start passes a drive's end is listed in
+  two parts, the second from its `first_iteration` (a few rounds: one by
+  one). Each keeps its phases, at a cost that does not grow with the number
+  of rounds; the check `lower` runs splits such a loop the same way instead
+  of playing it out, so a loop of 10**8 rounds lowers and exports in
+  milliseconds. Each split ends the holding of one change, so a loop splits
+  at most once per change in its body, however many rounds it has. A loop
+  whose changes are held back otherwise is written out up to 4096 rounds,
+  and past that leaves the tone's phase null. A kept loop that sets a tone's
+  phase and then retunes it lists its first two rounds before the loop,
+  since round 1 reads the frequency round 0 started at. On a controller
+  without `runtime_frequency` and `runtime_phase`, the `version=2` export
+  now refuses a drive or readout whose tone it does not know, as `version=1`
+  does; a controller that lacks either is refused for export as before.
+  Where that export would write a tone's frequency or phase null, `lower`
+  and the check it runs ask for the capability of each null field the
+  controller lacks (`runtime_frequency` for a frequency, `runtime_phase` for
+  a phase), naming the first drive or readout that needs it, with the
+  message the export refuses it with; a controller with both accepts it as
+  before. A program that computes at run time and whose `version=2` walk
+  holds too many records to tell its tones is refused unless the controller
+  supports both.
 - **`pulse.load(..., values=...)` of a function that holds a coupling line,
   on a controller with limits.** Where the controller stated `supports` or
   `max_amplitude` and a value the function is given turns a tone (or sets
