@@ -651,9 +651,9 @@ def test_groups_in_a_round_of_10_9_iterations_schedule_in_bounded_time():
 def test_loops_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     # The nests below, each loop not in a loop taking 10**9 rounds: a pass
     # that walked them would not finish. Each is accepted where it is at its
-    # own few rounds, and refused where it is. Under rcp and alap_rcp a loop
-    # around one that states its period is walked, on main as here, so those
-    # policies are left out.
+    # own few rounds, and refused where it is. Under rcp and alap_rcp a few
+    # of them are still walked: tests/test_scheduler_1e9.py runs those
+    # policies, leaving those nests out.
     seeds = range(320, 360)
     found, _ = bounded([["huge", seed] for seed in seeds])
     few = [verdict(*case) for seed in seeds for case in programs([["huge-few", seed]])]

@@ -159,6 +159,20 @@ _HELD_DRIVE = """\
       scf.yield %x#0, %x#1, %b2, %tb2 : !d, !t, !d, !t
     } {pulse.period_cycles = 120 : i64}"""
 
+# Rounds of a drive of 100 cycles on d0, one of 12 on d2 and one of 40 on
+# d1, d0 and d2 on one controller, d1 on another, neither start uncertain: no
+# two of their starts differ, so under rcp the lanes are compared in order of
+# time while rounds are left to skip, and lane by lane in the last ones; the
+# drive lanes are not in order of time by index.
+_LANES_OUT_OF_ORDER = """\
+    %o:6 = scf.for %i = %c0 to %cn step %c1 iter_args(%a = %d0, %ta = %t0,
+        %b = %d1, %tb = %t1, %c = %d2, %tc = %t2) -> (!d, !t, !d, !t, !d, !t) {
+      %a2, %ta2 = pulse.drive %a, %w100, %ta : !d, !w, !t -> !d, !t
+      %c2, %tc2 = pulse.drive %c, %w12, %tc : !d, !w, !t -> !d, !t
+      %b2, %tb2 = pulse.drive %b, %w40, %tb : !d, !w, !t -> !d, !t
+      scf.yield %a2, %ta2, %b2, %tb2, %c2, %tc2 : !d, !t, !d, !t, !d, !t
+    }"""
+
 _SHAPES = {
     "around_stated": (
         _AROUND_STATED,
@@ -167,6 +181,12 @@ _SHAPES = {
         "#pulse.controller<grid_cycles = 4, start_uncertainty_cycles = 2>]",
     ),
     "measured_if_in_stated": (_MEASURED_IF_IN_STATED, (0, 0, 0), ""),
+    "lanes_out_of_order": (
+        _LANES_OUT_OF_ORDER,
+        (0, 1, 0),
+        ", controllers = [#pulse.controller<grid_cycles = 4, start_uncertainty_cycles = 0>, "
+        "#pulse.controller<grid_cycles = 4, start_uncertainty_cycles = 0>]",
+    ),
     "held_drive": (
         _HELD_DRIVE,
         (0, 0, 0),
@@ -261,17 +281,19 @@ def _bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> list[str]:
     return json.loads(_run(code, timeout=4 * cpu_s))
 
 
-def verdicts(spec: list) -> list[str]:
+def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
+    """pulse-verify's verdict on each case of `spec` (see _bounded) at
+    `rounds` rounds, or a seed's at its own (None)."""
     from tests.test_skip_walk_agree import program, verdict
 
     found = []
     for kind, arg, *only in spec:
         if kind == "shape":
-            cases = [(shape(arg, 10**9), policy, _limits(policy)) for policy in POLICIES]
+            cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
         else:
             # At scale, as tests/test_skip_walk_agree writes them: a measured
             # branch only in a loop not in a loop.
-            text, limits = program(arg, 10**9, at_scale=True)
+            text, limits = program(arg, rounds, at_scale=True)
             cases = [(text, policy, lim) for policy, lim in limits]
         found += [
             f"{kind} {arg} {policy}: {verdict(text, policy, lim)}"
@@ -287,9 +309,9 @@ def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():
 
 
 # Nests of tests/test_skip_walk_agree still walked at 10**9 rounds under
-# the rcp policies: lanes on two controllers that repeat every two rounds
-# backward (330), loops whose lines move by periods of their own while their
-# lanes do not (347, 349), and 357.
+# the rcp policies, left out below: lanes on two controllers that repeat
+# every two rounds backward (330), loops whose lines move by periods of their
+# own while their lanes do not (347, 349), and 357.
 _STILL_WALKED = {
     (330, "alap_rcp"),
     (347, "alap_rcp"),
@@ -308,8 +330,14 @@ def test_nests_of_10_9_rounds_schedule_in_bounded_time_and_memory_under_every_po
     # before it: walked under rcp once its lines were grouped.
     spec.append(["seed", 84, "rcp"])
     found = _bounded(spec)
-    refused = [line for line in found if not line.endswith(": accepted") and "loc(" not in line]
-    assert not refused, refused
+    # Each accepted where it is at its own few rounds, refused where it is.
+    few = verdicts(spec, None)
+    differ = [
+        (at_scale, own)
+        for at_scale, own in zip(found, few, strict=True)
+        if at_scale.endswith(": accepted") != own.endswith(": accepted")
+    ]
+    assert not differ, differ
 
 
 # A loop whose lines drift apart and then lock is two loops, the rounds
@@ -369,14 +397,43 @@ def k(qs):
 """
 
 
-def decoder_program(rounds: int, policy: str) -> str:
-    """The decoder loop of `rounds` rounds lowered under `policy`, printed."""
+# The decoder called in the inner loop, a branch on each answer there: the
+# inner loop's call joins the groups the branch relates.
+_DECODER_INNER = """
+import cudaq_pulse as pulse
+from cudaq_pulse.ops import *
+
+@pulse.classical(max_latency_ns=200)
+def decode(bits: pulse.Bits) -> bool:
+    return bool(sum(bits) % 2)
+
+def k(qs):
+    d = [get_drive_line(qs[i]) for i in range(3)]
+    r = get_readout_line(qs[0])
+    for _ in range(ROUNDS):
+        for _ in range(3):
+            wait(d[2], 7)
+            m = readout(r, square(10, 0.05))
+            x = decode.submit([m]).result()
+            if x:
+                drive(DECIDED, square(9, 0.1))
+        drive(d[1], square(5, 0.1))
+    sync(*d, r)
+    drive(d[0], square(4, 0.1))
+"""
+
+
+def decoder_program(rounds: int, policy: str, decided: str = "") -> str:
+    """The decoder loop of `rounds` rounds lowered under `policy`, printed:
+    with `decided` ("d[1]", "d[2]"), the one whose inner loop calls the
+    decoder, its answer deciding a drive on that line."""
     import cudaq_pulse as pulse
 
     from tests._handles import ladder_target
 
     scope: dict = {}
-    exec(_DECODER.replace("ROUNDS", str(rounds)), scope)
+    source = _DECODER_INNER.replace("DECIDED", decided) if decided else _DECODER
+    exec(source.replace("ROUNDS", str(rounds)), scope)
     target = ladder_target(3, clock_ghz=1.0)
     system = pulse.ControlSystem(
         controllers=[pulse.Controller(drive_lines=[0, 1, 2], readout_lines=[0, 1, 2])]
@@ -399,10 +456,21 @@ def test_a_loop_of_decoder_calls_lowers_alike_skipped_and_walked(policy):
     assert [decoder_program(*case) for case in cases] == walked
 
 
+@pytest.mark.parametrize("decided", ["d[1]", "d[2]"])
 @pytest.mark.parametrize("policy", POLICIES)
-def test_a_loop_of_decoder_calls_lowers_to_the_same_program_at_10_9_rounds(policy):
+def test_a_loop_of_decoder_calls_in_a_loop_lowers_alike_skipped_and_walked(policy, decided):
+    cases = [(rounds, policy, decided) for rounds in (3, 70)]
+    code = "import json\nfrom tests.test_scheduler_1e9 import decoder_program\n"
+    code += f"print(json.dumps([decoder_program(*case) for case in {cases!r}]))\n"
+    walked = json.loads(_run(code, {"CUDAQ_PULSE_TEST_WALK_LOOPS": "1"}))
+    assert [decoder_program(*case) for case in cases] == walked
+
+
+@pytest.mark.parametrize("decided", ["", "d[1]", "d[2]"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_of_decoder_calls_lowers_to_the_same_program_at_10_9_rounds(policy, decided):
     code = _child.limits(60, 600)
     code += "from tests.test_scheduler_1e9 import decoder_program\n"
-    sizes = f"decoder_program(n, {policy!r}).count('start_cycles')"
+    sizes = f"decoder_program(n, {policy!r}, {decided!r}).count('start_cycles')"
     code += f"print(len({{{sizes} for n in (250, 1000, 10**9)}}))\n"
     assert _run(code, timeout=240) == "1"
