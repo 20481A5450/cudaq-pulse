@@ -438,7 +438,7 @@ class PackedIRBuilder:
     definition_calls = False
     # The lines first fetched in arms of ifs (kernel/_arm_lines.py): a dict
     # from the first if on.
-    _arm_lines = None
+    _arm_lines: Any = None
 
     def __init__(
         self,
