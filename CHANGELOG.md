@@ -2174,6 +2174,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A kept loop whose lines repeat at different periods stays rolled in
+  format `/2`.** When nothing in a loop's body orders one group of its lines
+  against another (no sync, shared tone, or readout or value one reads from
+  the other), the groups share no hardware (one physical line, one
+  detector, the links of one processor) and they move by different periods
+  on a control system of one controller, format `/2` writes
+  one `loop` event per group, one after the other, each with its own
+  `period_cycles`, where it wrote every round out. Format `/1` lists each
+  group's rounds in turn, as it lists two loops written one after the other,
+  so `unroll()` still gives format `/1` exactly; each line's events, times
+  and phases are the same as before. A loop of 1e8 rounds whose drive line
+  drives every 30 cycles while another line idles every 25 wrote 3e8
+  events; it now exports a handful at once, on a controller without
+  `max_instructions` (one with it still counts every round of such a loop
+  when the program compiles and exports). Tones and branches keep the
+  numbers the whole loop gave them. A loop of one group, or whose groups
+  share a period, exports as before; one whose lines share hardware, or on
+  a system of several controllers, is written out as before, within the
+  bound of 4,194,304 events format /2 now sets.
 - **The CPU backend adapts its step on large registers.** Without a
   `dt_ns`, a register too large to keep its RK4 maps (more than 4 levels in
   all) takes Dormand-Prince 5(4) steps where they cost less than the fixed

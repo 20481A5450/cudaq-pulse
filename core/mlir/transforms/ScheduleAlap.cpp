@@ -1068,12 +1068,10 @@ static int64_t lineDelayOf(mlir::Operation *op, const Resources &resources,
 /// by the answer alone. A value a loop carries from a measurement
 /// (carriesOutcome), its argument or its result, is found as a carried
 /// measurement is.
-/// With `first`, it stops at the first one found.
-template <typename Seen>
 static void conditionMeasurements(mlir::Value value,
                                   llvm::SmallVectorImpl<mlir::Value> &found,
-                                  Seen &seen, bool throughAnswers,
-                                  bool first = false) {
+                                  llvm::DenseSet<mlir::Value> &seen,
+                                  bool throughAnswers) {
   // The values still to follow, the next one last: an operation's operands
   // in their order, each with all it is computed from before the next.
   llvm::SmallVector<mlir::Value, 16> todo{value};
@@ -1084,8 +1082,6 @@ static void conditionMeasurements(mlir::Value value,
       continue;
     if (mlir::isa<pulse::MeasurementType>(next.getType())) {
       found.push_back(next);
-      if (first)
-        return;
       continue;
     }
     mlir::Operation *def = next.getDefiningOp();
@@ -1094,11 +1090,8 @@ static void conditionMeasurements(mlir::Value value,
       auto loop =
           mlir::dyn_cast<mlir::scf::ForOp>(argument.getOwner()->getParentOp());
       if (loop && argument.getArgNumber() > 0 &&
-          carriesOutcome(loop, argument.getArgNumber() - 1)) {
+          carriesOutcome(loop, argument.getArgNumber() - 1))
         found.push_back(next);
-        if (first)
-          return;
-      }
       continue;
     }
     if (!throughAnswers && mlir::isa<classical::WaitOp>(def))
@@ -1107,8 +1100,6 @@ static void conditionMeasurements(mlir::Value value,
       if (carriesOutcome(loop,
                          mlir::cast<mlir::OpResult>(next).getResultNumber())) {
         found.push_back(next);
-        if (first)
-          return;
         continue;
       }
     // What a branch yields is computed from what each arm yields, as well
@@ -1130,15 +1121,6 @@ conditionMeasurements(mlir::Value cond, bool throughAnswers = true) {
   llvm::DenseSet<mlir::Value> seen;
   conditionMeasurements(cond, found, seen, throughAnswers);
   return found;
-}
-
-/// Whether a branch condition is computed from a measurement result
-/// (conditionMeasurements), found at the first.
-static bool fromMeasurement(mlir::Value cond) {
-  llvm::SmallVector<mlir::Value, 1> found;
-  llvm::SmallDenseSet<mlir::Value, 8> seen;
-  conditionMeasurements(cond, found, seen, true, /*first=*/true);
-  return !found.empty();
 }
 
 using TimelineAnalysis = TimelineAnalysisOf<TimelineMode::Schedule>;
@@ -5737,23 +5719,25 @@ private:
     return distances;
   }
 
-  /// Advance each carried value that moves by its group's distance; none,
-  /// leaving `carried` as it was, past 2**63.
+  /// Advance each carried value that moves by its group's distance; false
+  /// where one would pass kNever or 2**63, and the loop is refused.
   static bool extrapolateGroups(llvm::MutableArrayRef<int64_t> carried,
                                 llvm::ArrayRef<int64_t> previous,
                                 llvm::ArrayRef<Carried> kinds,
                                 const LoopGroups &groups, bool backward,
                                 llvm::ArrayRef<int64_t> distances) {
-    llvm::SmallVector<int64_t> moved(carried.begin(), carried.end());
-    for (auto [time, now, before, kind, group] :
-         llvm::zip(moved, carried, previous, kinds, groups.argGroups(backward)))
-      if (kind == Carried::Timed || (kind == Carried::Tone && now != before)) {
-        if (__builtin_add_overflow(now, distances[group], &time))
-          return false;
-        if (reachesNever(now, time))
-          return false;
-      }
-    llvm::copy(moved, carried.begin());
+    llvm::ArrayRef<unsigned> argGroups = groups.argGroups(backward);
+    for (size_t i = 0, e = carried.size(); i < e; ++i) {
+      int64_t now = carried[i];
+      if (kinds[i] != Carried::Timed &&
+          (kinds[i] != Carried::Tone || now == previous[i]))
+        continue;
+      int64_t time;
+      if (__builtin_add_overflow(now, distances[argGroups[i]], &time) ||
+          reachesNever(now, time)) [[unlikely]]
+        return false;
+      carried[i] = time;
+    }
     return true;
   }
 
@@ -6890,28 +6874,20 @@ private:
   }
 
   /// Advance the carried values that move with the loop by `distance`;
-  /// false, leaving them, where one would pass kNever (reachesNever).
+  /// false where one would pass kNever (reachesNever) or 2**63, and the
+  /// loop is refused (tooLong).
   [[nodiscard]] static bool extrapolate(llvm::MutableArrayRef<int64_t> carried,
                                         llvm::ArrayRef<int64_t> previous,
                                         llvm::ArrayRef<Carried> kinds,
                                         int64_t distance) {
-    // Checked first, moved after: a value that would pass kNever leaves
-    // them all as they were, with no copy made.
-    auto moves = [](int64_t now, int64_t before, Carried kind) {
-      return kind == Carried::Timed || (kind == Carried::Tone && now != before);
-    };
-    for (auto [now, before, kind] : llvm::zip(carried, previous, kinds)) {
-      if (!moves(now, before, kind))
-        continue;
-      int64_t time;
-      if (__builtin_add_overflow(now, distance, &time))
-        return false;
-      if (reachesNever(now, time))
-        return false;
-    }
-    for (auto [now, before, kind] : llvm::zip(carried, previous, kinds))
-      if (moves(now, before, kind))
-        now += distance;
+    for (auto [time, before, kind] : llvm::zip(carried, previous, kinds))
+      if (kind == Carried::Timed || (kind == Carried::Tone && time != before)) {
+        int64_t moved;
+        if (__builtin_add_overflow(time, distance, &moved) ||
+            reachesNever(time, moved)) [[unlikely]]
+          return false;
+        time = moved;
+      }
     return true;
   }
 
@@ -9592,6 +9568,9 @@ private:
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
+    // No iteration: no tail of this round.
+    if (count <= 0) [[unlikely]]
+      moveBodyTails(loop, std::nullopt);
     // A round that regroups a loop on its own grids, or undoes such a
     // regroup (OwnedRegroups), is scheduled again: its loops after are not
     // gone through.
@@ -9651,10 +9630,11 @@ private:
     // last round's paces, and the jump the next round checks.
     // Under resources, the lanes move by paces of their own too, in a loop
     // without calls (forward; backward, calls too).
-    bool mayJumpHere =
-        mayJump && !Gridded && (!resources.enabled || !loopFacts.calls) &&
-        !classical && links.empty() && count >= kFewestJumped &&
-        (!unjumped || !unjumped->contains(loop)) && !loopFacts.blocks;
+    bool mayJumpHere = mayJump && !walkAll && !Gridded &&
+                       (!resources.enabled || !loopFacts.calls) && !classical &&
+                       links.empty() && count >= kFewestJumped &&
+                       (!unjumped || !unjumped->contains(loop)) &&
+                       !loopFacts.blocks;
     std::optional<RoundPace> lastPace;
     std::optional<llvm::SmallVector<int64_t>> lastMargins;
     // Under resources, the paces of a jump that stopped short and held,
@@ -9833,10 +9813,10 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
-      if (!outcomes.empty())
-        offsets = std::move(nextOffsets);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
+      if (!outcomes.empty())
+        offsets = std::move(nextOffsets);
       if (mixed) [[unlikely]] {
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         if (!distances)
@@ -9927,6 +9907,7 @@ private:
           opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
         if (iterationTailsEnd > 0)
           tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
+        moveBodyTails(loop, distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -10054,6 +10035,7 @@ private:
         int64_t copies = cycle->skip();
         if (!skipCarried(*cycle, carried, previous, kinds, shift, false))
           return tooLong(loop);
+        moveBodyTails(loop, std::nullopt);
         {
           cycle->skipIterations();
           k += copies;
@@ -10119,6 +10101,8 @@ private:
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
+    if (count <= 0) [[unlikely]]
+      moveBodyTails(loop, std::nullopt);
     // As forwardLoop: a round that regroups a loop on its own grids, or
     // undoes such a regroup, is scheduled again. A loop that states its
     // period, or is in such a loop's round, is never regrouped so itself
@@ -10342,10 +10326,25 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
-      if (!outcomes.empty())
-        offsets = std::move(nextOffsets);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
+      // In a round of a loop that states its period, iterations are left
+      // out only where walking them places them so.
+      if (roundCaps) [[unlikely]] {
+        if (mixed && !capsRetry.ask(k, [&] {
+              return groupCapsMove(loop, k, count - 1 - k, false, *groups,
+                                   *lastGroups);
+            }))
+          mixed = false;
+        if (steady && k + 1 < count && !capsRetry.ask(k, [&] {
+              return capsMoveAsSkipped(
+                  loop, k, count - 1 - k, false,
+                  [&](mlir::Operation *) { return shift; });
+            }))
+          steady = false;
+      }
+      if (!outcomes.empty())
+        offsets = std::move(nextOffsets);
       // In a round of a loop that states its period, iterations are left
       // out only where walking them places them so.
       if (roundCaps) [[unlikely]] {
@@ -10457,6 +10456,7 @@ private:
           opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
         if (iterationTailsEnd > 0)
           tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
+        moveBodyTails(loop, distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -10485,6 +10485,7 @@ private:
         int64_t copies = cycle->skip();
         if (!skipCarried(*cycle, carried, previous, kinds, shift, false))
           return tooLong(loop);
+        moveBodyTails(loop, std::nullopt);
         {
           cycle->skipIterations();
           k += copies;
@@ -10532,6 +10533,14 @@ private:
     /// With lazyOutcomes, what the condition comes from (outcomeLeavesOf):
     /// in place of `condition` and `joined`.
     llvm::SmallVector<mlir::Value, 2> leaves;
+    /// Whether the forward pass waited for the condition before what the
+    /// branch yields, and noted its tails (noteYieldTails): what a loop
+    /// around that leaves rounds out places (tailsMoved, moveBodyTails).
+    mutable bool tailsNoted = false;
+    /// The ops whose regions hold the measurements the condition reads
+    /// (conditionMeasurements), once moveBodyTails asked (measuredKnown).
+    mutable llvm::SmallVector<mlir::Operation *, 2> measuredIn;
+    mutable bool measuredKnown = false;
   };
 
   const BranchFacts &factsOf(mlir::scf::IfOp branch) {
@@ -10598,12 +10607,13 @@ private:
   /// simulated): the yield tails (noteYieldTails) its branches would have
   /// in the last one, as walking it notes them (`ends`). Each moves with
   /// the carried value it goes on to (carriedGroup), or else with the
-  /// measurements its branch's condition reads (conditionGroup); a branch
-  /// in a loop in the body, only with the carried value (each of its ops
-  /// moved with its group in every iteration of that loop: groupsSteady).
-  /// False, so the iterations are walked, where a tail is in neither, or
-  /// is past 2**63. Each tail's ready time becomes its end, as walking
-  /// leaves it for a loop around.
+  /// measurements its branch's condition reads (conditionGroup). A branch
+  /// in a loop in the body moves the same way: each op of that loop moved
+  /// with its group in every iteration of it (groupsSteady), and its
+  /// tails' ready times are those of its last iteration (moveBodyTails). False,
+  /// so the iterations are walked, where a tail is in neither, its ready
+  /// time is not known, or it is past 2**63. Each tail's ready time
+  /// becomes its end, as walking leaves it for a loop around.
   [[gnu::cold, gnu::noinline]] bool
   tailsMoved(mlir::scf::ForOp loop, const LoopGroups &groups,
              llvm::ArrayRef<int64_t> distances,
@@ -10611,70 +10621,143 @@ private:
     if (mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
       return true;
     llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> moved;
-    auto walked = loop.getBody()->walk([&](mlir::scf::IfOp branch) {
+    for (mlir::scf::IfOp branch : notedBranches) {
+      if (!loop->isProperAncestor(branch))
+        continue;
       const BranchFacts &facts = factsOf(branch);
-      // What the branch yields is there only once its condition is: when
-      // the condition reads a measurement, or comes from a classical call.
-      if (facts.tails.empty() ||
-          !(classical || fromMeasurement(branch.getCondition())))
-        return mlir::WalkResult::advance();
-      bool inner = branch->getParentOfType<mlir::scf::ForOp>() != loop;
       for (unsigned index : facts.tails) {
         mlir::Value value = branch->getResult(index);
         auto ready = readyAt.find(value);
         if (ready == readyAt.end())
-          return mlir::WalkResult::interrupt();
+          return false;
         std::optional<unsigned> group = carriedGroup(loop, value, groups);
-        if (!group && !inner)
-          group = conditionGroup(loop, branch, facts, groups);
         if (!group)
-          return mlir::WalkResult::interrupt();
+          group = conditionGroup(
+              loop, conditionMeasurements(branch.getCondition(), false),
+              groups);
+        if (!group)
+          return false;
         // A value nothing takes, of a condition on measurements from before
         // the loop: it does not move, and the iteration simulated noted it.
         if (*group == kStill) {
           if (!value.use_empty())
-            return mlir::WalkResult::interrupt();
+            return false;
           continue;
         }
         int64_t end;
         if (__builtin_add_overflow(ready->second, distances[*group], &end))
-          return mlir::WalkResult::interrupt();
+          return false;
         ends.push_back(end);
         moved.emplace_back(value, end);
       }
-      return mlir::WalkResult::advance();
-    });
-    if (walked.wasInterrupted())
-      return false;
+    }
     for (auto [value, end] : moved)
       readyAt[value] = end;
     return true;
   }
 
-  /// The group (of `groups`, forward) of the measurements `branch`'s
-  /// condition reads, each from a timed op of `loop`'s body, or kStill
-  /// where each is from before the loop (they do not move); none where they
-  /// are of several, or of neither. factsOf keeps them only where a backend
-  /// gave waits by line (`facts`); otherwise they are found here.
+  /// The first time the forward pass waits for `branch`'s condition
+  /// before what it yields: its tails are read where a loop around leaves
+  /// rounds out (notedBranches).
+  [[gnu::cold, gnu::noinline]] void noteTailsWait(mlir::scf::IfOp branch,
+                                                  const BranchFacts &facts) {
+    facts.tailsNoted = true;
+    if (!facts.tails.empty())
+      notedBranches.push_back(branch);
+  }
+
+  /// Where `loop`, in a loop, leaves its last iterations out moved by
+  /// `distance` each, or by an amount no one tail reads (none): its tails'
+  /// ready times as its last iteration has them, or not known. A value
+  /// nothing takes, of a condition on measurements from before the loop,
+  /// keeps its time, as tailsMoved keeps it (kStill); one something takes
+  /// is not known.
+  [[gnu::noinline]] void moveBodyTails(mlir::scf::ForOp loop,
+                                       std::optional<int64_t> distance) {
+    if (notedBranches.empty() || !loop->getParentOfType<mlir::scf::ForOp>())
+      return;
+    for (mlir::scf::IfOp branch : notedBranches) {
+      if (!loop->isProperAncestor(branch))
+        continue;
+      const BranchFacts &facts = factsOf(branch);
+      if (!facts.measuredKnown) [[unlikely]] {
+        facts.measuredKnown = true;
+        for (mlir::Value m :
+             conditionMeasurements(branch.getCondition(), false))
+          facts.measuredIn.push_back(m.getParentRegion()->getParentOp());
+      }
+      bool still = !facts.measuredIn.empty() &&
+                   llvm::none_of(facts.measuredIn, [&](mlir::Operation *op) {
+                     return loop->isAncestor(op);
+                   });
+      for (unsigned index : facts.tails) {
+        mlir::Value value = branch->getResult(index);
+        auto ready = readyAt.find(value);
+        if (ready == readyAt.end())
+          continue;
+        if (still && value.use_empty())
+          continue;
+        if (!distance || still) {
+          readyAt.erase(ready);
+          continue;
+        }
+        if (__builtin_add_overflow(ready->second, *distance, &ready->second))
+          readyAt.erase(ready);
+      }
+    }
+  }
+
+  /// The group (of `groups`, forward) of the measurements a branch's
+  /// condition reads (`measurements`), each from a timed op of `loop`'s body
+  /// (in a loop of it or not; through the arms of a branch that yields it and
+  /// the yield and start of a loop in the body that carries it), or
+  /// kStill where each is from before the loop (they do not move); none
+  /// where they are of several, or of neither.
   static constexpr unsigned kStill = ~0u;
-  [[gnu::cold, gnu::noinline]] std::optional<unsigned>
-  conditionGroup(mlir::scf::ForOp loop, mlir::scf::IfOp branch,
-                 const BranchFacts &facts, const LoopGroups &groups) {
-    llvm::SmallVector<mlir::Value> found;
-    if (!resultWaits)
-      found = conditionMeasurements(branch.getCondition(), false);
-    llvm::ArrayRef<mlir::Value> measurements =
-        resultWaits ? llvm::ArrayRef<mlir::Value>(facts.measurements)
-                    : llvm::ArrayRef<mlir::Value>(found);
+  [[gnu::cold, gnu::noinline]] static std::optional<unsigned>
+  conditionGroup(mlir::scf::ForOp loop,
+                 llvm::ArrayRef<mlir::Value> measurements,
+                 const LoopGroups &groups) {
     std::optional<unsigned> group;
-    for (mlir::Value measurement : measurements) {
+    int steps = 4096;
+    llvm::SmallDenseSet<mlir::Value, 8> seen;
+    llvm::SmallVector<mlir::Value, 4> pending(measurements.begin(),
+                                              measurements.end());
+    while (!pending.empty()) {
+      mlir::Value measurement = pending.pop_back_val();
+      if (!seen.insert(measurement).second)
+        continue;
+      if (--steps < 0)
+        return std::nullopt;
       unsigned of;
       if (!loop->isAncestor(measurement.getParentRegion()->getParentOp())) {
         of = kStill;
       } else {
+        // One a loop in the body carries: what its body yields and what
+        // it starts from. (`loop` is not grouped where it carries one it
+        // reads: loopGroups.)
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(measurement)) {
+          auto carrier =
+              mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
+          if (!carrier || carrier == loop || arg.getArgNumber() == 0)
+            return std::nullopt;
+          unsigned n = arg.getArgNumber() - 1;
+          pending.push_back(carrier.getBody()->getTerminator()->getOperand(n));
+          pending.push_back(carrier.getInitArgs()[n]);
+          continue;
+        }
         mlir::Operation *op = measurement.getDefiningOp();
-        if (!op || op->getParentOfType<mlir::scf::ForOp>() != loop ||
-            !groups.ofOp.contains(op))
+        // One a branch yields: those its arms yield.
+        if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(op)) {
+          unsigned n =
+              mlir::cast<mlir::OpResult>(measurement).getResultNumber();
+          for (mlir::Region *arm :
+               {&branch.getThenRegion(), &branch.getElseRegion()})
+            if (!arm->empty())
+              pending.push_back(arm->front().getTerminator()->getOperand(n));
+          continue;
+        }
+        if (!op || !groups.ofOp.contains(op))
           return std::nullopt;
         of = groups.groupOf(op, /*backward=*/false);
       }
@@ -10833,6 +10916,8 @@ private:
       }
     }
     if (afterCondition) {
+      if (!facts.tailsNoted) [[unlikely]]
+        noteTailsWait(branch, facts);
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
@@ -11572,10 +11657,10 @@ private:
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
     // As forward (jumpRounds).
-    bool mayJumpHere = mayJump && !Gridded && !(classical && facts.runTime) &&
-                       !stated && count >= kFewestJumped &&
-                       (!unjumped || !unjumped->contains(loop)) &&
-                       !facts.blocks;
+    bool mayJumpHere =
+        mayJump && !walkAll && !Gridded && !(classical && facts.runTime) &&
+        !stated && count >= kFewestJumped &&
+        (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
     bool jumpOverLinks = mayJumpHere && !links.empty();
     std::optional<RoundPace> lastPace;
     std::optional<llvm::SmallVector<int64_t>> lastMargins;
@@ -12396,6 +12481,9 @@ private:
   llvm::SmallBitVector noOutcomes;
   /// What each branch asked reads on every round (factsOf).
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
+  /// The branches whose tails the forward pass noted after their
+  /// condition (noteTailsWait).
+  llvm::SmallVector<mlir::scf::IfOp, 4> notedBranches;
   /// forwardFactsOf of each loop.
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<ForwardLoopFacts>>
       forwardFacts;
