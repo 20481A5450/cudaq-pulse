@@ -63,6 +63,9 @@ _DIFFERED = {
     "tail_in_inner_loop": ("alap", {"readout_latency": 30}),
     "inner_branch_drives": ("alap", {"readout_latency": 30}),
     "inner_branch_nested": ("alap", {"readout_latency": 30}),
+    "inner_steady_still": ("alap", {"readout_latency": 30}),
+    "inner_steady_moved": ("alap", {"readout_latency": 30}),
+    "inner_carried_measurement": ("alap", {"readout_latency": 30}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -667,10 +670,18 @@ def test_loops_of_10_9_rounds_schedule_in_bounded_time_and_memory():
 
 # The programs of a measured branch whose tails the skipped loop has to place: each loop of
 # 1000 rounds in them. Not tail_carried_measurement: a loop that reads a measurement it
-# carries is not grouped (loopGroups), and is walked, on main as here. Nor, yet, those with
-# the branch in an inner loop: such a loop is grouped only once the steady test compares
-# each op of an inner loop at every iteration of it.
-_TAILS = ("unused_tail", "tail_untimed_use", "tail_inner_branch_measurement")
+# carries is not grouped (loopGroups), and is walked, on main as here.
+_TAILS = (
+    "unused_tail",
+    "tail_untimed_use",
+    "tail_inner_branch_measurement",
+    "tail_in_inner_loop",
+    "inner_branch_drives",
+    "inner_branch_nested",
+    "inner_steady_still",
+    "inner_steady_moved",
+    "inner_carried_measurement",
+)
 
 
 def test_branch_tails_of_10_9_rounds_schedule_in_bounded_time_and_memory():

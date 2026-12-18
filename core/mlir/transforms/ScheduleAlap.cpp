@@ -7904,33 +7904,51 @@ private:
     return true;
   }
 
+  /// A yield tail of a measured branch in a loop's body (bodyTails), and
+  /// whether each measurement its condition reads is from before the loop.
+  struct BodyTail {
+    mlir::Value value;
+    bool still;
+  };
+
   /// The yield tails of the measured branches in `loop`'s body, at any
   /// depth: what tailsMoved of a loop around reads.
-  llvm::ArrayRef<mlir::Value> bodyTails(mlir::scf::ForOp loop) {
+  llvm::ArrayRef<BodyTail> bodyTails(mlir::scf::ForOp loop) {
     auto found = tailsInBody.try_emplace(loop);
-    llvm::SmallVector<mlir::Value, 2> &tails = found.first->second;
+    llvm::SmallVector<BodyTail, 2> &tails = found.first->second;
     if (found.second)
       loop.getBody()->walk([&](mlir::scf::IfOp branch) {
         const BranchFacts &facts = factsOf(branch);
-        if (facts.yieldsAfterCondition)
-          for (unsigned index : facts.tails)
-            tails.push_back(branch->getResult(index));
+        if (!facts.yieldsAfterCondition)
+          return;
+        bool still =
+            !facts.measurements.empty() &&
+            llvm::none_of(facts.measurements, [&](mlir::Value m) {
+              return loop->isAncestor(m.getParentRegion()->getParentOp());
+            });
+        for (unsigned index : facts.tails)
+          tails.push_back({branch->getResult(index), still});
       });
     return tails;
   }
 
   /// Where `loop`, in a loop, leaves its last iterations out moved by
   /// `distance` each, or by an amount no one tail reads (none): its tails'
-  /// ready times as its last iteration has them, or not known.
+  /// ready times as its last iteration has them, or not known. A value
+  /// nothing takes, of a condition on measurements from before the loop,
+  /// keeps its time, as tailsMoved keeps it (kStill); one something takes
+  /// is not known.
   [[gnu::noinline]] void moveBodyTails(mlir::scf::ForOp loop,
                                        std::optional<int64_t> distance) {
     if (!loop->getParentOfType<mlir::scf::ForOp>())
       return;
-    for (mlir::Value value : bodyTails(loop)) {
+    for (auto [value, still] : bodyTails(loop)) {
       auto ready = readyAt.find(value);
       if (ready == readyAt.end())
         continue;
-      if (!distance) {
+      if (still && value.use_empty())
+        continue;
+      if (!distance || still) {
         readyAt.erase(ready);
         continue;
       }
@@ -7942,7 +7960,7 @@ private:
   /// The group (of `groups`, forward) of the measurements a branch's
   /// condition reads (`facts`), each from a timed op of `loop`'s body (in
   /// a loop of it or not; through the arms of a branch that yields it and
-  /// the yield of a loop that carries it), or
+  /// the yield and start of a loop in the body that carries it), or
   /// kStill where each is from before the loop (they do not move); none
   /// where they are of several, or of neither.
   static constexpr unsigned kStill = ~0u;
@@ -7964,17 +7982,17 @@ private:
       if (!loop->isAncestor(measurement.getParentRegion()->getParentOp())) {
         of = kStill;
       } else {
-        // One a loop carries: what its body yields, and for a loop in the
-        // body, what it starts from.
+        // One a loop in the body carries: what its body yields and what
+        // it starts from. (`loop` is not grouped where it carries one it
+        // reads: loopGroups.)
         if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(measurement)) {
           auto carrier =
               mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
-          if (!carrier || arg.getArgNumber() == 0)
+          if (!carrier || carrier == loop || arg.getArgNumber() == 0)
             return std::nullopt;
           unsigned n = arg.getArgNumber() - 1;
           pending.push_back(carrier.getBody()->getTerminator()->getOperand(n));
-          if (carrier != loop)
-            pending.push_back(carrier.getInitArgs()[n]);
+          pending.push_back(carrier.getInitArgs()[n]);
           continue;
         }
         mlir::Operation *op = measurement.getDefiningOp();
@@ -9344,8 +9362,7 @@ private:
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
   /// Per loop, the yield tails of the measured branches in its body
   /// (bodyTails).
-  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<mlir::Value, 2>>
-      tailsInBody;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<BodyTail, 2>> tailsInBody;
   /// The loops whose ops `record` notes the earliest start of, innermost
   /// last.
   llvm::SmallVector<Track *, 2> tracks;
