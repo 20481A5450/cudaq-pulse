@@ -24,7 +24,6 @@ from ._kernel import (
     _Dispatcher,
     _Entry,
     _execute,
-    _no_device,
     _passed_twice,
     _pin_mismatch,
     _QuditTwiceError,
@@ -109,7 +108,7 @@ class _Placing(_Dispatcher):
             return pin
         if found is not None:
             return found
-        raise _no_device(kernel.__name__)
+        return self._captured(kernel)
 
     def _key(self, target: QuantumSystem, values: tuple[Any, ...]) -> Any:
         kernel = self.kernel
@@ -145,6 +144,19 @@ class _Placing(_Dispatcher):
 
                     return _entry_for(entry, target)
                 return entry
+            if kernel._capture is not None:
+                # Only a kernel that read its quantum system pays for this.
+                settled = self._settle(kernel, values, target)
+                if settled is not target:
+                    target = settled
+                    key = self._key(target, values)
+                    entry = self._entries.get(key)
+                    if entry is not None and entry.guard.check():
+                        if target._drift:
+                            from ..quantum_systems.drift import _entry_for
+
+                            return _entry_for(entry, target)
+                        return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
             # Tracing may have made float parameters static.
