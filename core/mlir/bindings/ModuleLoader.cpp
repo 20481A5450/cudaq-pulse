@@ -956,10 +956,15 @@ public:
     // Only a call the loader writes out names the call a pulse came from
     // (pulse::expandCallsMarked): a pulse.from_call the module writes is
     // not read.
-    if ((*source)->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]]
-      main.walk([](pulse::DriveBasebandOp baseband) {
-        baseband->removeAttr(pulse::kFromCallAttr);
+    if ((*source)->hasAttr(pulse::kCouplingLinesAttr)) [[unlikely]] {
+      mlir::StringAttr fromCall;
+      main.walk([&](pulse::DriveBasebandOp baseband) {
+        if (!fromCall)
+          fromCall =
+              mlir::StringAttr::get(main.getContext(), pulse::kFromCallAttr);
+        baseband->removeAttr(fromCall);
       });
+    }
     // What the calls wrote starts a call's start later, each level adding
     // its own: it is held to the range again.
     bool keepsCalls = false, wrote = false, written = false;
@@ -997,6 +1002,7 @@ public:
     // function is known to be valid; nothing else makes one.
     llvm::SmallVector<mlir::Operation *> joins;
     mlir::Dialect *own = &controlSystem.getDialect();
+    mlir::StringAttr deviceName;
     main.walk([&](mlir::Operation *op) {
       mlir::Dialect *dialect = op->getDialect();
       if (dialect == own)
@@ -1026,7 +1032,9 @@ public:
               "load: " + entry + " gets link " +
               std::to_string(stated.getInt()) +
               ", which none of the module's classical functions travels on");
-        op->setAttr("device", builder_.getI64IntegerAttr(device->second));
+        if (!deviceName)
+          deviceName = builder_.getStringAttr("device");
+        op->setAttr(deviceName, builder_.getI64IntegerAttr(device->second));
       }
     });
     mlir::NamedAttrList kept;
@@ -1406,8 +1414,10 @@ public:
     if (wrote)
       foldLengths(main);
     refuseRunTimeLengths(main, entry);
-    if (!kept)
-      main.walk([](mlir::Operation *op) { op->removeAttr(kValueOfAttr); });
+    if (!kept) {
+      auto valueOf = mlir::StringAttr::get(main.getContext(), kValueOfAttr);
+      main.walk([&](mlir::Operation *op) { op->removeAttr(valueOf); });
+    }
   }
 
   /// The calls of `main`, and of the functions they run, kept beside it to

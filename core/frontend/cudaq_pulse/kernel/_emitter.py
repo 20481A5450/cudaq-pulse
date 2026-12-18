@@ -1192,24 +1192,14 @@ def _envelope_number(value: Any, t: float) -> complex:
     )
 
 
-# The error for unpacking *value*, which is not a tuple or list, into
-# *count* names.
-def _unpack_error(value: Any, count: int) -> str:
-    if value is None:
-        return (
-            f"cannot unpack None into {count} names: a call that returns nothing, such as "
-            "drive() or wait(), gives None; call it on its own line, not as "
-            "`a, b = drive(...)` (its arguments stay usable after it)"
-        )
-    if value.__class__ is IRValue and value.vtype in _LINE_TYPES:
-        return (
-            f"cannot unpack {_describe(value)} into {count} names: a line is one value, "
-            f"not a pair; write `line = get_{value.vtype}(q)` and use line.tone for its tone"
-        )
-    return (
-        f"cannot unpack {_describe(value)} into {count} names; "
-        "only a tuple or list known while tracing can be unpacked"
-    )
+# The items of *value*, which is not a tuple or list, unpacked into *count*
+# names, or the error: ``_unpack.unpack_iterable``, which takes this name's
+# place at a process's first such unpack.
+def _unpack_iterable(value: Any, count: int) -> list[Any]:
+    global _unpack_iterable
+    from ._unpack import unpack_iterable as _unpack_iterable
+
+    return _unpack_iterable(value, count)
 
 
 class _Chan:
@@ -2149,8 +2139,8 @@ class PulseIREmitter:
                 elif op is _unpack:
                     val = pop()
                     if not isinstance(val, (tuple, list)):
-                        raise CompilationError(_unpack_error(val, arg), code="python_error")
-                    if len(val) != arg:
+                        val = _unpack_iterable(val, arg)
+                    elif len(val) != arg:
                         raise CompilationError(
                             f"cannot unpack {len(val)} values into {arg} names; "
                             f"the {type(val).__name__} has {len(val)}",

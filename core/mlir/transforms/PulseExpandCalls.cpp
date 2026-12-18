@@ -176,6 +176,7 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
   auto firstId = stated ? mlir::dyn_cast_or_null<mlir::IntegerAttr>(
                               discardable.get("pulse.op_id"))
                         : mlir::IntegerAttr();
+  mlir::StringAttr fromCall;
   for (mlir::Operation &op : body.without_terminator()) {
     mlir::Operation *copy = builder.clone(op, mapping);
     copy->walk(shift);
@@ -206,7 +207,10 @@ static mlir::LogicalResult expandCall(pulse::CallOp call,
       });
     if (mark) [[unlikely]]
       copy->walk([&](pulse::DriveBasebandOp baseband) {
-        baseband->setAttr(pulse::kFromCallAttr, mark);
+        if (!fromCall)
+          fromCall = mlir::StringAttr::get(baseband->getContext(),
+                                           pulse::kFromCallAttr);
+        baseband->setAttr(fromCall, mark);
       });
   }
   llvm::SmallVector<mlir::Value> results;

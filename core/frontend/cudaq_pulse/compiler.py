@@ -1126,6 +1126,10 @@ class ScheduledKernel:
         self.scheduled = scheduled
         # The module a call's view shares; None for that module itself.
         self._generic: ScheduledKernel | None = None
+        # The checks of a call's values: of its variable lengths and the
+        # sigmas floats set, None without either. A module with such sigmas
+        # and no variable length has a _SigmaChecks, which is false: ask
+        # ``if waits`` whether it has variable lengths.
         self.waits = waits
         # The classical functions the program calls, in declaration order.
         self.classical: tuple[Any, ...] = ()
@@ -1141,7 +1145,8 @@ class ScheduledKernel:
         the parameters, and a wait length computed from the values that is not
         a non-negative number of cycles within the wait's bounds, or a
         waveform length that is not a whole number of cycles from 1 to 2**53,
-        an ``InvalidValueError``. A value that is not a real number (a bool, a numpy
+        or a sigma that is not positive and finite, an ``InvalidValueError``.
+        A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1277,7 +1282,7 @@ class ScheduledKernel:
         reading it does no work: a call's schedule is still computed when it
         is first read. Copies and pickles keep it.
         """
-        return not self.scheduled or (self.waits is not None and bool(self.arguments))
+        return not self.scheduled or bool(self.waits and self.arguments)
 
     @property
     def rescheduled_for_line_delays(self) -> bool:
@@ -2482,6 +2487,7 @@ def _build(
             1 if clocks is None else clocks.lcm,
             builder.wait_grids,
             module.program_length(),
+            sigmas=builder.sigmas,
         )
     if plain and role is None:
         lowered = ScheduledKernel(
@@ -2525,6 +2531,10 @@ def _build(
             from ._kept_lengths import keep
 
             lowered = keep(lowered)
+    elif builder.sigmas:
+        from ._waits import _SigmaChecks
+
+        lowered.waits = _SigmaChecks((), name, sigmas=builder.sigmas)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
@@ -3126,19 +3136,10 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
-    controllers = (limits,) if limits is not None else tuple(system.controllers)  # type: ignore[union-attr]
-    if any(c.detectors for c in controllers) and lowered._module.holds_probes():
-        from ._errors import UnsupportedError
-
-        raise UnsupportedError(
-            "this program acquires with pulse.probe and pulse.acquire on a controller that "
-            "states detectors, whose leases the checks do not count for acquisition "
-            "windows yet; give the controller no detectors, or read out with pulse.readout"
-        )
     exact = False
     # A float wait length places the ops after it per call: the schedule
     # without values is not one any call plays.
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         violations, exact = _compile_check(lowered, limits, system)
         if machine._counts_instructions:
             from .controller import _with_instructions
@@ -3178,7 +3179,7 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
 # controllers that states lanes: against them, as on one with controllers.
 def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
     exact = False
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         over, exact = _over_concurrency(lowered)
         if over:
             from .controller import _limit_error
