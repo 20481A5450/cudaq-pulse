@@ -55,14 +55,17 @@ from ..compiler import (
 )
 from ._captured import captured as _find_captured
 from ._captured import holds as _holds
-from ._captured import mutable as _mutable
+from ._captured import kept as _kept_uses
 from ._captured import same as _same_system
+from ._captured import tables as _helper_tables
+from ._captured import tables_kept as _helper_tables_kept
 from ._captured import unchanged as _unchanged
+from ._captured import uses as _uses
 from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
-    from ._captured import _Check, _Found, _Path
+    from ._captured import _Check, _Found, _Reads, _Tables, _Use
 from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
@@ -548,39 +551,27 @@ class _Dispatcher:
     # as Python reads globals at the call.
     def _captured(self, kernel: Kernel[...]) -> QuantumSystem:
         held = kernel._capture
-        if held is not None and _unchanged(held[0]) and (not held[3] or _holds(held[3], held[1])):
+        if held is not None and _unchanged(held[0]) and (not held[3] or _kept_uses(held[3])):
             return held[1]
         with self._lock:
             held = kernel._capture
-            if (
-                held is not None
-                and _unchanged(held[0])
-                and (not held[3] or _holds(held[3], held[1]))
-            ):
+            if held is not None and _unchanged(held[0]) and (not held[3] or _kept_uses(held[3])):
                 return held[1]
             return self._search(kernel)
 
     # Search *kernel*'s reads for its quantum system, under the lock.
     def _search(self, kernel: Kernel[...]) -> QuantumSystem:
-        found, checks = _find_captured(kernel.__pulse_kernel_fn__)
+        found, checks, reads = _find_captured(kernel.__pulse_kernel_fn__)
         if not found:
             raise _no_device(kernel.__name__)
         system = _one_captured(kernel.__name__, found)
-        # Each read once, though it holds many handles (a list of them).
-        paths: list[Any] = []
-        for _, path, _ in found:
-            if not paths or paths[-1] is not path:
-                paths.append(path)
         # Another drift age's handles in a list or dict pass the guard,
-        # which compares them equal: such a kernel checks them each call.
-        drifting = tuple(p for p in paths if _mutable(p)) if system._drift else ()
+        # which compares them equal: such a kernel checks, at each call,
+        # the handles each read through a list or dict finds, by identity.
+        drifting = _uses(reads) if system._drift else ()
         # A list or dict of helpers changed in place calls others, whose
-        # handles only a search finds.
-        tables = any(
-            isinstance(value, (list, dict)) and all(path is not p for p in paths)
-            for path, value in checks
-        )
-        kernel._capture = (checks, system, tuple(paths), drifting, tables)
+        # handles only a search finds: what each holds, by identity.
+        kernel._capture = (checks, system, reads, drifting, _helper_tables(checks, reads))
         return system
 
     # On a miss, under the lock: the quantum system to compile for. The
@@ -597,7 +588,7 @@ class _Dispatcher:
         for i in (*kernel._split[0], *kernel._slotted):
             if _systems(values[i], None, kernel, set()) is not None:
                 return target
-        if not held[4] and _holds(held[2], target):
+        if _helper_tables_kept(held[4]) and _holds(held[2], target):
             return target
         return self._search(kernel)
 
@@ -899,12 +890,12 @@ class Kernel[**P]:
         # system of the handles the kernel reads found, and that quantum
         # system (_Dispatcher._captured). The kernel's, not a dispatcher's:
         # a compile() makes a dispatcher, and the reads are the kernel's.
-        # The checks, the quantum system, the paths handles were read at,
-        # those of them a drift age's kernel checks at each call, and
-        # whether it read a list or dict of helpers.
+        # The checks, the quantum system, the reads handles were found at,
+        # the reads through a list or dict a drift age's kernel checks at
+        # each call (where, constant keys, the handles found), and the
+        # lists and dicts of helpers it read, with the helpers they held.
         self._capture: (
-            tuple[tuple[_Check, ...], QuantumSystem, tuple[_Path, ...], tuple[_Path, ...], bool]
-            | None
+            tuple[tuple[_Check, ...], QuantumSystem, _Reads, tuple[_Use, ...], _Tables] | None
         ) = None
         # The latest scheduled specializations with line delays of the
         # programs it traced, the last _TRACED_KEPT of them, which other line

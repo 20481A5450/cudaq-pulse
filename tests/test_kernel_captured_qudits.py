@@ -334,13 +334,30 @@ def test_one_global_of_two_systems_is_named_once():
 
     @pulse.kernel
     def reads_mixed():
-        drive(get_drive_line(mixed[0]), square(40, 0.1))
+        for qudit in mixed:
+            drive(get_drive_line(qudit), square(40, 0.1))
 
     with pytest.raises(
         pulse.QuantumSystemMismatchError,
         match=r"closure variable 'mixed' holds handles of both; read handles",
     ):
         reads_mixed.lower()
+
+
+def test_a_read_with_constant_keys_takes_the_handle_it_gets():
+    mixed = [SYSTEM.qudits[0], OTHER.qudits[0]]
+    nested = ({"a": [OTHER.qudits[1]]}, SYSTEM.qudits[0])
+
+    @pulse.kernel
+    def first():
+        drive(get_drive_line(mixed[0]), square(40, 0.1))
+
+    @pulse.kernel
+    def deep():
+        drive(get_drive_line(nested[0]["a"][0]), square(40, 0.1))
+
+    assert first.lower().quantum_system is SYSTEM
+    assert deep.lower().quantum_system is OTHER
 
 
 def test_subclasses_of_lists_and_dicts_hold_handles_too():
@@ -431,6 +448,89 @@ def test_a_drift_age_changed_in_a_list_in_place_is_the_one_played():
     assert excite.lower().quantum_system is old
     current[0] = young.qudits[0]
     assert excite.lower().quantum_system is young
+
+
+def _drift_ages():
+    from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck
+
+    drift = Drift({0: {"frequency_hz": OrnsteinUhlenbeck(200e3, 10 * pulse.s)}}, seed=5)
+    return drift(SYSTEM, 0 * pulse.s), drift(SYSTEM, 1 * pulse.s)
+
+
+def test_a_drift_age_changed_in_a_list_inside_a_tuple_is_the_one_played():
+    young, old = _drift_ages()
+    held = ([young.qudits[0]],)
+
+    @pulse.kernel
+    def excite():
+        drive(get_drive_line(held[0][0]), square(40, 0.1))
+
+    assert excite.lower().quantum_system is young
+    held[0][0] = old.qudits[0]
+    assert excite.lower().quantum_system is old
+
+
+def test_a_drift_age_changed_past_the_first_handle_of_a_nested_list_is_the_one_played():
+    young, old = _drift_ages()
+    rows = [[young.qudits[0], young.qudits[1]]]
+
+    @pulse.kernel
+    def excite_second():
+        drive(get_drive_line(rows[0][1]), square(40, 0.1))
+
+    assert excite_second.lower().quantum_system is young
+    rows[0][1] = old.qudits[1]
+    assert excite_second.lower().quantum_system is old
+
+
+def test_a_drift_kernel_checks_only_the_handle_it_reads(monkeypatch):
+    from cudaq_pulse.kernel import _captured
+
+    young, _ = _drift_ages()
+    many = [list(young.qudits) * 8]
+    seen = []
+    leaves = _captured._leaves
+
+    def counted(value, out, depth=0):
+        seen.append(value)
+        return leaves(value, out, depth)
+
+    @pulse.kernel
+    def excite():
+        drive(get_drive_line(many[0][3]), square(40, 0.1))
+
+    assert excite.lower().quantum_system is young
+    monkeypatch.setattr(_captured, "_leaves", counted)
+    excite.lower()
+    assert len(seen) == 1
+
+
+def test_a_miss_with_the_same_quantum_system_searches_once(searches):
+    held = [SYSTEM.qudits[0]]
+
+    @pulse.kernel
+    def excite():
+        drive(get_drive_line(held[0]), square(40, 0.1))
+
+    excite.lower()
+    assert len(searches) == 1
+    held[0] = SYSTEM.qudits[1]
+    excite.lower()
+    assert len(searches) == 1
+
+
+def test_a_dict_of_helpers_changed_in_place_is_searched_again(searches):
+    helpers = {"one": _on_system}
+
+    @pulse.kernel
+    def by_key():
+        drive(get_drive_line(helpers["one"]()), square(40, 0.1))
+
+    assert by_key.lower().quantum_system is SYSTEM
+    assert len(searches) == 1
+    helpers["one"] = _on_other
+    assert by_key.lower().quantum_system is OTHER
+    assert len(searches) == 2
 
 
 def test_quantum_systems_held_in_a_dict_or_list_are_read():

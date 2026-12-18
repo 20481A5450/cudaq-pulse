@@ -139,7 +139,8 @@ from another brings the handles it reads along. What counts is the value the
 kernel gets: a handle, a register, ``qs.qudits``, ``qs.qudit``, a list, tuple or
 dict of handles or quantum systems, or the quantum system; a value read off a
 quantum system that is none of these (``qs.name``, ``qs.qudit_freq``) gives no
-quantum system.
+quantum system. A read with constant keys gets the item at them: ``rows[0][1]``
+counts that one handle, not the rest of ``rows``.
 
 ``QuantumSystemMismatchError`` names both quantum systems when handles
 disagree: a call passes handles of two quantum systems; a call without
