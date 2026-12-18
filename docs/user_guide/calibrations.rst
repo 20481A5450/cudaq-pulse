@@ -271,7 +271,8 @@ after the call as a literal is. Two calls that give one name the same number sha
 different numbers are refused, naming both calls, and so is one name for
 two values (of other definitions, values or qudits). A number that sets a
 length (an ``i64`` value, or an ``f64`` one the definition waits or plays
-for) is a whole number of cycles from 1 to 2**53, put in when the kernel
+for) is a whole number of cycles up to 2**53, from 0 for a wait and from 1
+for a waveform's width, as ``pulse.load`` takes it, put in when the kernel
 compiles: a ``rebind`` of it, or of a ``float`` argument given as one,
 compiles the kernel again with the new number, as a fresh compile with it
 gives. A length may be given as a time (``width=28 * pulse.ns``), which is

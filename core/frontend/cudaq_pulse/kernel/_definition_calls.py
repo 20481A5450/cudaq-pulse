@@ -66,7 +66,8 @@ _WHERE = "call()"
 
 
 def _signature(name: str, text: str, lines: tuple[tuple[bool, bool], ...]) -> tuple[Any, ...]:
-    """(values as (name, type, sets a length), (passes drive, passes
+    """(values as (name, type, the length it sets: 0 none, 1 a wait's,
+    2 a waveform's), (passes drive, passes
     readout) per qudit, the places of the qudits each coupling line reaches,
     readouts, the readout of each measurement returned) of *name*."""
     key = (name, text, lines)
@@ -176,10 +177,12 @@ def _argument_named(value: Any) -> str | None:
 
 
 def _number(
-    value: Any, value_name: str, definition: str, kind: str, length: bool, clock_ghz: float
+    value: Any, value_name: str, definition: str, kind: str, length: int, clock_ghz: float
 ) -> int | float:
     """The literal *value* of a call as an ``int`` or a finite ``float``;
-    a length is a whole number of cycles from 1 to ``MAX_CYCLES``. A time
+    a length is a whole number of cycles up to ``MAX_CYCLES``, from 0 for
+    a wait (*length* 1) and from 1 for a waveform (*length* 2), as ``load``
+    takes them. A time
     (``40 * pulse.ns``) is taken for a length only, in cycles of the
     *clock_ghz* program clock; an ``i64`` takes a whole float, as a rebind
     gives it."""
@@ -235,10 +238,11 @@ def _number(
                 f"{_WHERE}: {value_name} of {definition} is {number}; a value is a finite number",
                 code="wrong_argument",
             )
-    if length and not (1 <= number <= MAX_CYCLES and float(number).is_integer()):
+    lowest = 1 if length == 2 else 0
+    if length and not (lowest <= number <= MAX_CYCLES and float(number).is_integer()):
         raise CompilationError(
             f"{_WHERE}: {value_name} of {definition} sets a length, a whole number of cycles "
-            f"from 1 to {MAX_CYCLES}, got {number!r}",
+            f"from {lowest} to {MAX_CYCLES}, got {number!r}",
             code="wrong_argument",
         )
     return number
@@ -421,7 +425,7 @@ def _value(
     locus: str | None,
     value_name: str,
     kind: str,
-    length: bool,
+    length: int,
     value: Any,
 ) -> int:
     """The id of the value *value_name* a call of the definition at *site*

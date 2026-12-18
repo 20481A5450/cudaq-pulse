@@ -82,8 +82,10 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
 
 /// Whether the number `value` (a function's argument) sets a length in
 /// `module`: a wait's, a waveform's, or one in a function a call passes it
-/// to, as load() puts such a number in.
-bool setsLength(mlir::Value value, mlir::ModuleOp module);
+/// to, as load() puts such a number in. With `widthOnly`, only a
+/// waveform's length counts: a wait takes 0 cycles, a waveform 1 or more.
+bool setsLength(mlir::Value value, mlir::ModuleOp module,
+                bool widthOnly = false);
 
 /// Each call of `module`'s main that passes a function numbers that set a
 /// length in it runs that function's copy with those numbers in, timed for

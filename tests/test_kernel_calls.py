@@ -1159,7 +1159,7 @@ def test_a_float_length_that_is_not_whole_is_refused_by_call_and_load(lengths):
         program.rebind({"g": 12.5})
     with pytest.raises(
         CompilationError,
-        match=r"the value g sets a length, a whole number of cycles from 0, got 12.5",
+        match=r"the value g sets a length, a whole number of cycles from 0 to 2\*\*53, got 12.5",
     ):
         pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 12.5})
     loaded = pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 12.0})
@@ -1992,6 +1992,50 @@ def test_a_call_that_changes_a_tone_after_a_wait_does_so_after_it(
     assert found[0] == found[1]
 
 
+@pulse.kernel
+def xz_then_in_an_arm_by_call(q0, q1):
+    call("xz", q0, q1, amp=0.2, p1=0.5)
+    m = call("mz", q0, amp=0.1)
+    if m:
+        call("xz", q0, q1, amp=0.2, p1=0.5)
+    drive(get_drive_line(q1), square(40, 0.1))
+
+
+@pulse.kernel
+def xz_then_in_an_arm_by_hand(q0, q1):
+    drive(get_drive_line(q0), square(40, 0.2))
+    shift_phase(get_drive_line(q1).tone, 0.5)
+    m = call("mz", q0, amp=0.1)
+    if m:
+        drive(get_drive_line(q0), square(40, 0.2))
+        shift_phase(get_drive_line(q1).tone, 0.5)
+    drive(get_drive_line(q1), square(40, 0.1))
+
+
+def _tone_changes(program):
+    """Each change of a tone the export makes, without its id or start."""
+    return sorted(
+        repr(sorted((k, v) for k, v in u.items() if k not in ("id", "start_cycles")))
+        for e in program.export_to_controller()["events"]
+        for u in e.get("frame_updates", ())
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_definition_called_in_and_out_of_an_arm_keeps_its_change_in_the_arm(plain, policy):
+    """xz is called once outside a branch, where its change of the second
+    qudit's tone is written in place, and once in an arm, where the call
+    stays a call: that call still makes the change."""
+    system = plain.replace(mlir_definitions={"xz": XZ, "mz": MZ})
+    q = system.qudits[:2]
+    ours, theirs = (
+        pulse.compile(kernel, schedule=policy).lower(*q)
+        for kernel in (xz_then_in_an_arm_by_call, xz_then_in_an_arm_by_hand)
+    )
+    assert len(_tone_changes(theirs)) >= 2
+    assert _tone_changes(ours) == _tone_changes(theirs)
+
+
 _TIMED_CALLEE = "pulse.schedule_state = #pulse.schedule_state<timed>"
 _AT = "<{duration_cycles = 0 : i64, start_cycles = 0 : i64}>"
 
@@ -2184,9 +2228,67 @@ def test_load_refuses_a_negative_wait(lengths):
     pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
     with pytest.raises(
         CompilationError,
-        match=r"the value g sets a length, a whole number of cycles from 0, got -8",
+        match=r"the value g sets a length, a whole number of cycles from 0 to 2\*\*53, got -8",
     ):
         pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": -8.0})
+
+
+# An i64 that sets a wait, and one that sets a waveform's width.
+IDLE_SHOT = (
+    _ALIASES
+    + """module attributes {pulse.param_names = ["idle", "width"]} {
+  func.func @shot(%idle: i64, %width: i64, %q: !pulse.qudit) {
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+    %amp = arith.constant 0.2 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %width, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t : !d, !pulse.waveform, !t -> !d, !t
+    %length = pulse.duration_from_int %idle : (i64) -> !pulse.duration
+    %d2 = pulse.wait %d1, %length : (!d, !pulse.duration) -> !d
+    %d3, %t3 = pulse.drive %d2, %w, %t1 : !d, !pulse.waveform, !t -> !d, !t
+    return
+  }
+}"""
+)
+
+
+def test_load_takes_an_i64_wait_of_0_and_refuses_a_width_below_1(lengths):
+    """A wait of no cycles is a length a program may have, an i64 one as an
+    f64 one; a waveform lasts a cycle at least."""
+    q = lengths.qudits[10]
+
+    def loaded(idle, width):
+        return pulse.load(
+            IDLE_SHOT,
+            entry="shot",
+            qudits=[q],
+            schedule="asap",
+            values={"idle": idle, "width": width},
+        )
+
+    starts = [(e.kind, e.start_cycles) for e in loaded(0, 16).schedule]
+    assert starts == [("drive", 0), ("drive", 16)]
+    with pytest.raises(
+        CompilationError,
+        match=r"the value width sets a length, a whole number of cycles from 1 to 2\*\*53, got 0",
+    ):
+        loaded(8, 0)
+
+
+@pytest.mark.parametrize("g", [math.inf, -math.inf, math.nan, 1e300, 2.0**53 + 2])
+def test_call_and_load_refuse_a_wait_that_is_not_finite_or_past_2_53(lengths, g):
+    q = lengths.qudits[10]
+    with pytest.raises((CompilationError, InvalidValueError)):
+        pulse.compile(gap_keyword).lower(q, g=g)
+    with pytest.raises(CompilationError, match=r"the value g sets a length"):
+        pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": g})
+
+
+def test_a_call_takes_a_wait_of_0_as_load_does(lengths):
+    q = lengths.qudits[10]
+    program = pulse.compile(gap_keyword).lower(q, g=0.0)
+    loaded = pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
+    assert events(program) == events(loaded)
 
 
 @pulse.kernel

@@ -967,7 +967,11 @@ nb::tuple definitionSignature(const std::string &name, const std::string &text,
       throw std::invalid_argument("the definition " + name +
                                   " does not name its value " +
                                   std::to_string(valueIndex + 1));
-    bool length = loader::setsLength(callee->getArgument(valueIndex), *into);
+    // 0: no length; 1: a wait's, from 0 cycles; 2: a waveform's, from 1.
+    mlir::Value taken = callee->getArgument(valueIndex);
+    int length = 0;
+    if (loader::setsLength(taken, *into))
+      length = loader::setsLength(taken, *into, /*widthOnly=*/true) ? 2 : 1;
     values.append(
         nb::make_tuple(valueName, type.isF64() ? "f64" : "i64", length));
     ++valueIndex;

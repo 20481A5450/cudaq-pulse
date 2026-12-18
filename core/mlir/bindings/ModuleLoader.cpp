@@ -1234,8 +1234,10 @@ private:
   }
   /// Whether `value` reaches a length: the length of a wait or of a
   /// waveform, through the numbers computed from it and the arguments of
-  /// the functions its calls run in `module`.
-  static bool setsLength(mlir::Value value, mlir::ModuleOp module) {
+  /// the functions its calls run in `module`. With `widthOnly`, only the
+  /// length of a waveform counts: not a wait's, nor a loop's trips.
+  static bool setsLength(mlir::Value value, mlir::ModuleOp module,
+                         bool widthOnly = false) {
     // A waveform's numbers after the first that set no length: as
     // PulseModule::parameter_roles reads them.
     static const llvm::StringMap<llvm::SmallVector<unsigned, 2>> amplitudes = {
@@ -1253,8 +1255,12 @@ private:
       for (mlir::OpOperand &use : next.getUses()) {
         mlir::Operation *user = use.getOwner();
         llvm::StringRef name = user->getName().getStringRef();
-        if (mlir::isa<pulse::WaitOp>(user) || name == "pulse.duration_from_int")
-          return true;
+        if (mlir::isa<pulse::WaitOp>(user) ||
+            name == "pulse.duration_from_int") {
+          if (!widthOnly)
+            return true;
+          continue;
+        }
         if (user->getNumResults() == 1 &&
             mlir::isa<pulse::WaveformType>(user->getResult(0).getType())) {
           // Its place among the operands that are numbers.
@@ -1284,8 +1290,11 @@ private:
         unsigned number = use.getOperandNumber();
         if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
           unsigned control = loop.getNumControlOperands();
-          if (number < control)
-            return true;
+          if (number < control) {
+            if (!widthOnly)
+              return true;
+            continue;
+          }
           open.push_back(loop.getRegionIterArgs()[number - control]);
           open.push_back(loop.getResult(number - control));
           continue;
@@ -1343,15 +1352,19 @@ private:
         kept.push_back(builder.getStringAttr(name));
         continue;
       }
-      // A length is a whole number of cycles: a wait's (f64) from 0, as
-      // load took it before; a waveform's width (i64) from 1.
+      // A length is a whole number of cycles up to 2**53, as a kernel's
+      // call takes it: a wait's from 0, as load took it before, and a
+      // waveform's width from 1. An f64 sets a wait; an i64 may set either,
+      // or a loop's trips, and is looked up only when out of a width's
+      // range.
+      constexpr double kMaxCycles = 9007199254740992.0; // 2**53
       const double number =
           whole ? static_cast<double>(value.whole) : value.number;
-      // Whether a whole value sets a width is looked up only for one below
-      // 1: every other passes.
-      const bool width = whole && number < 1 && setsLength(argument, module);
-      if ((!whole && (std::trunc(number) != number || number < 0)) || width)
-          [[unlikely]] {
+      const bool width = whole && (number < 1 || number > kMaxCycles) &&
+                         setsLength(argument, module, /*widthOnly=*/true);
+      if ((!whole && !(std::isfinite(number) && std::trunc(number) == number &&
+                       number >= 0 && number <= kMaxCycles)) ||
+          width) [[unlikely]] {
         llvm::SmallString<24> text;
         if (whole)
           text = std::to_string(value.whole);
@@ -1360,7 +1373,7 @@ private:
         throw std::invalid_argument("load: the value " + name +
                                     " sets a length, a whole number of "
                                     "cycles from " +
-                                    (width ? "1" : "0") + ", got " +
+                                    (width ? "1" : "0") + " to 2**53, got " +
                                     std::string(text.str()));
       }
       mlir::Value constant =
@@ -1417,8 +1430,9 @@ public:
   /// being the copy's arguments (restoreArguments), so a call written out
   /// reads what it passes, as the function as written would.
   /// setsLength, for a kernel's call of a definition (loader::setsLength).
-  static bool setsLengthOf(mlir::Value value, mlir::ModuleOp module) {
-    return setsLength(value, module);
+  static bool setsLengthOf(mlir::Value value, mlir::ModuleOp module,
+                           bool widthOnly) {
+    return setsLength(value, module, widthOnly);
   }
 
   [[gnu::cold, gnu::noinline]] static void
@@ -2543,8 +2557,8 @@ function(mlir::OwningOpRef<mlir::ModuleOp> module, PyObject *entry,
                                    copies);
 }
 
-bool setsLength(mlir::Value value, mlir::ModuleOp module) {
-  return Loader::setsLengthOf(value, module);
+bool setsLength(mlir::Value value, mlir::ModuleOp module, bool widthOnly) {
+  return Loader::setsLengthOf(value, module, widthOnly);
 }
 
 void retimeCalls(mlir::ModuleOp module) {
