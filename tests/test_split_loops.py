@@ -707,6 +707,47 @@ def test_the_ties_of_a_placement_are_found_once(monkeypatch):
     assert found == [1]
 
 
+def _retuned_pairs(rounds):
+    """Two drive lines, each moving its tone's frequency every round (so no
+    round repeats the one before), the first every 30 cycles and the second
+    every 25: two groups written out round by round."""
+    scope: dict = {}
+    source = "\n".join(
+        [
+            "def k(qs):",
+            "    d = [get_drive_line(qs[i]) for i in range(2)]",
+            f"    for _ in range({rounds}):",
+            "        shift_frequency(d[0].tone, 1e3)",
+            "        drive(d[0], square(30, 0.1))",
+            "        shift_frequency(d[1].tone, 2e3)",
+            "        drive(d[1], square(25, 0.1))",
+            "    sync(*d)",
+        ]
+    )
+    exec(source + "\n", scope)
+    # No controller: no check plays the loop first (a check bounds the
+    # rounds it plays, the whole loop's), so the export's own bound refuses.
+    return pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0), quantum_system=_TARGET
+    ).lower(_TARGET.qudits[:2])
+
+
+def test_the_bound_on_a_loop_written_out_counts_every_group():
+    # Split, a few rounds are written out group by group, one event a round
+    # each.
+    few = _retuned_pairs(100)
+    assert walks_split(few)
+    events = few.export_to_controller(version=2)["events"]
+    assert len(events) == 201 and not _loops(events)
+    # 2.5e6 rounds are under the bound one group at a time (2.5e6 events)
+    # and over it together (5e6): refused, as main refuses the whole loop.
+    with pytest.raises(ValueError, match=r"iterations do not repeat one period apart") as refused:
+        _retuned_pairs(2_500_000).export_to_controller(version=2)
+    assert re.search(r"this one's 2500000 iterations make more than 4194304", str(refused.value)), (
+        refused.value
+    )
+
+
 def test_a_tone_change_on_no_line_keeps_the_symbols():
     # A change of a tone of its own before it plays is on no line: -1 in the
     # walk of what events depend on, None in the export. It aligns, so the

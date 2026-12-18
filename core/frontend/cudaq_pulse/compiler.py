@@ -3046,6 +3046,9 @@ def _results_ready(
         kernel._text = None
         if hasattr(kernel, "_export_parts"):
             del kernel._export_parts
+        # The ties were found in the module replaced: kept, they keep it alive.
+        if hasattr(kernel, "_ties"):
+            del kernel._ties
 
     use(settled(kernel, module, schedule_args, use, asked))
 

@@ -580,6 +580,10 @@ struct ControllerWalk : ControllerExpressions {
     llvm::DenseMap<mlir::Operation *, Numbers> numbers;
     int64_t branchEnd = 0;
     uint64_t updateEnd = 0;
+    // For the export's bound (boundsWriteOut), counted over the whole loop:
+    // where its records start, and the fewest records a round made of each
+    // group written out so far.
+    size_t from = 0, fewest = 0;
   };
   GroupWalk *grouped = nullptr;
   // The segment of each event, when the program has classical calls. A loop
@@ -2083,13 +2087,18 @@ struct ControllerWalk : ControllerExpressions {
   }
 
   /// Every iteration of the group walked of a split `loop`; with
-  /// `fewest`, written out for the export as writeOut bounds a loop.
+  /// `fewest`, written out for the export as writeOut bounds a loop, the
+  /// whole loop's records counted: those of the groups walked before this
+  /// one, and the fewest a round of each makes, this one's included.
   void groupIterations(mlir::scf::ForOp loop, int64_t trips,
                        const size_t *fewest = nullptr) {
-    if (fewest && *fewest != 0 &&
-        static_cast<uint64_t>(trips) > kMostWrittenOut / *fewest)
-      refuseWrittenOut(trips);
-    size_t from = result.size();
+    size_t from = fewest ? grouped->from : result.size();
+    if (fewest) {
+      grouped->fewest += *fewest;
+      size_t sum = grouped->fewest;
+      if (sum != 0 && static_cast<uint64_t>(trips) > kMostWrittenOut / sum)
+        refuseWrittenOut(trips);
+    }
     iteration.push_back(0);
     for (int64_t k = 0; k < trips; ++k) {
       if (fewest && result.size() - from > kMostWrittenOut) [[unlikely]]
@@ -2159,6 +2168,7 @@ struct ControllerWalk : ControllerExpressions {
       return true;
     }
     ++loopsSplit;
+    g.from = result.size();
     GroupWalk *outer = grouped;
     grouped = &g;
     for (g.group = 0; g.group < split->groups; ++g.group)

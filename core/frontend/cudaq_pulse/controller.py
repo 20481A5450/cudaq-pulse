@@ -1218,11 +1218,12 @@ def _walk(
                 # share hardware together); a check's walks every loop whole.
                 # The ties are found before the lock is taken, which finding
                 # them takes; kept from the last export of this module.
+                kept: tuple[Any, Any] | None
                 try:
                     kept = lowered._ties
-                    tied = kept[1] if kept[0] is module else _tied(lowered)
                 except AttributeError:
-                    tied = _tied(lowered)
+                    kept = None
+                tied = kept[1] if kept is not None and kept[0] is module else _tied(lowered)
                 with lowered._lock:
                     if own is None:
                         # Positional: the export's walk passes every argument.
@@ -3046,8 +3047,12 @@ def _shape(events: Sequence[Mapping[str, Any]]) -> list[tuple[str, Any]]:
 def _cached_plan(role: Any, key: Any, events: Sequence[Mapping[str, Any]]) -> _ExportPlan | None:
     """The plan of *role* for walk *key*, if laid out as *events* are."""
     plan: _ExportPlan | None = role.export_plan.get(key)
-    if plan is None or len(plan[1]) != len(events) or plan[2] != _shape(events):
+    if plan is None or len(plan[1]) != len(events):
         return None
+    # Each event's kind and line, compared in place: nothing built per export.
+    for (kind, line), event in zip(plan[2], events, strict=True):
+        if kind != event["kind"] or line != event["line"]:
+            return None
     return plan
 
 
