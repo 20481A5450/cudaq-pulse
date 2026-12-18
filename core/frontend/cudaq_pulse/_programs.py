@@ -325,14 +325,13 @@ def _place(
         fits = False
     if not fits and lowered._generic is None:
         values = _bind_checked(lowered.parameters, values)
-    checks = lowered._bind_check
-    if checks is not None:
+    waits = lowered.waits
+    if waits is not None:
         try:
-            checks.check(values)
+            waits.check(values)
         except TypeError:
             _bind_checked(lowered.parameters, values)
             raise
-    waits = lowered.waits
     role = lowered._role
     assert role is not None
     view = _Placed.__new__(_Placed)
@@ -349,7 +348,6 @@ def _place(
     view.scheduled = lowered.scheduled
     view._generic = lowered
     view.waits = waits
-    view._bind_check = checks
     view.classical = lowered.classical
     view.runtime_selects = lowered.runtime_selects
     view._role = role
@@ -390,7 +388,6 @@ class _CheckedPerCall(ScheduledKernel):
             scheduled=lowered.scheduled,
             waits=lowered.waits,
         )
-        self._bind_check = lowered._bind_check
         self.classical = lowered.classical
         self.runtime_selects = lowered.runtime_selects
         self._reused_trace = lowered._reused_trace
@@ -572,7 +569,7 @@ def _checked(lowered: ScheduledKernel) -> _CheckedPerCall:
     module kept for its lengths (``_kept_lengths``)."""
     if lowered._role is not None:
         return _CheckedPlaced(lowered)
-    if lowered.waits is not None and lowered._module.keeps_lengths():
+    if lowered.waits and lowered._module.keeps_lengths():
         from ._kept_lengths import kept_checked
 
         return kept_checked(lowered)

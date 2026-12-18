@@ -1053,7 +1053,6 @@ class ScheduledKernel:
         "scheduled",
         "_generic",
         "waits",
-        "_bind_check",
         "classical",
         "runtime_selects",
         "_arity",
@@ -1127,12 +1126,11 @@ class ScheduledKernel:
         self.scheduled = scheduled
         # The module a call's view shares; None for that module itself.
         self._generic: ScheduledKernel | None = None
+        # The checks of a call's values: of its variable lengths and the
+        # sigmas floats set, None without either. A module with such sigmas
+        # and no variable length has a _SigmaChecks, which is false: ask
+        # ``if waits`` whether it has variable lengths.
         self.waits = waits
-        # What bind checks a call's values with: ``waits``, which also
-        # checks the sigmas float arguments set, or for a module with such
-        # sigmas and no variable length a check of them alone. None for a
-        # module without either, whose calls are not checked.
-        self._bind_check = waits
         # The classical functions the program calls, in declaration order.
         self.classical: tuple[Any, ...] = ()
         # Whether ops read values measurements select while the program runs.
@@ -1204,14 +1202,13 @@ class ScheduledKernel:
                 break
         # The view is made here as in _with_values: a call to it would be a
         # third of a bind.
-        waits = self._bind_check
+        waits = self.waits
         if waits is not None:
             try:
                 waits.check(arguments)
             except TypeError:
                 _bind_checked(self.parameters, arguments)
                 raise
-            waits = self.waits
         view = _View()
         view._module = self._module
         view._text = None
@@ -1234,10 +1231,9 @@ class ScheduledKernel:
     # none NaN, such as a kernel call's. Whether each is a finite float is
     # checked where the module uses them (``_concrete`` and simulation).
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
-        waits = self._bind_check
+        waits = self.waits
         if waits is not None:
             waits.check(values)
-            waits = self.waits
         view = _View()
         view._module = self._module
         view._text = None
@@ -1286,7 +1282,7 @@ class ScheduledKernel:
         reading it does no work: a call's schedule is still computed when it
         is first read. Copies and pickles keep it.
         """
-        return not self.scheduled or (self.waits is not None and bool(self.arguments))
+        return not self.scheduled or bool(self.waits and self.arguments)
 
     @property
     def rescheduled_for_line_delays(self) -> bool:
@@ -2468,9 +2464,7 @@ def _build(
             # is checked for where the qudits are over time, as the one above.
             from ._move_lines import checked_waits
 
-            lowered.waits = lowered._bind_check = checked_waits(
-                waits, lowered, vars(builder)["moves"]
-            )
+            lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
         elif plain and role is None and module.keeps_lengths():
             # A call with the last call's lengths takes the module kept for
             # them (_kept_lengths); a checked one, from _CheckedPerCall.
@@ -2478,9 +2472,9 @@ def _build(
 
             lowered = keep(lowered)
     elif builder.sigmas:
-        from ._waits import _WaitLengths
+        from ._waits import _SigmaChecks
 
-        lowered._bind_check = _WaitLengths((), name, sigmas=builder.sigmas)
+        lowered.waits = _SigmaChecks((), name, sigmas=builder.sigmas)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
@@ -3068,7 +3062,7 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
     exact = False
     # A float wait length places the ops after it per call: the schedule
     # without values is not one any call plays.
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         violations, exact = _compile_check(lowered, limits, system)
         if machine._counts_instructions:
             from .controller import _with_instructions
@@ -3108,7 +3102,7 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
 # controllers that states lanes: against them, as on one with controllers.
 def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
     exact = False
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         over, exact = _over_concurrency(lowered)
         if over:
             from .controller import _limit_error
@@ -3173,7 +3167,6 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
         options=options,
         waits=lowered.waits,
     )
-    result._bind_check = lowered._bind_check
     result.clocks = clocks
     result.fine_delays = fine_delays
     result.classical = lowered.classical

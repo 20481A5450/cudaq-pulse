@@ -263,7 +263,7 @@ class _KeptLowered(ScheduledKernel):
             last[4] += 1
             return _view_of(self, values, last[2])
         # kept() written in: a call with new lengths, its lengths checked.
-        self._bind_check.check(values)  # type: ignore[union-attr]
+        self.waits.check(values)  # type: ignore[union-attr]
         recurred = last is not None and last[4] > 1
         if last is not None and not recurred:
             # _let_go: freed before another is made.

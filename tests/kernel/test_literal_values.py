@@ -450,6 +450,23 @@ def test_a_sigma_a_measured_if_chooses_is_checked_for_each_value(scale):
             call.generic.bind([value])
 
 
+def test_a_float_sigma_alone_keeps_the_checks_of_a_module_without_variable_lengths():
+    """A module whose float sets only a sigma is scheduled once, as one
+    without variable lengths: its limits are checked when it compiles."""
+    from cudaq_pulse.controller import ControllerLimitError
+
+    @pulse.kernel
+    def k(q, s: float):
+        drive(get_drive_line(q), gaussian(40, 0.1, s * pulse.ns))
+
+    machine = pulse.ControlSystem(controllers=[pulse.Controller(max_amplitude=0.05)])
+    with pytest.raises(ControllerLimitError, match="max_amplitude"):
+        pulse.compile(k, control_system=machine).lower(Q[0], 2.0)
+    call = k.lower(Q[0], 2.0)
+    assert not call.generic.waits
+    assert not call.rescheduled
+
+
 def test_ten_thousand_sigmas_are_recorded_in_place():
     """Each sigma floats set is added to the builder's one list: a kernel
     with many of them records them in linear time, never copying them."""

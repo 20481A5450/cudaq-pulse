@@ -371,9 +371,9 @@ class _WaitLengths:
     of each call is checked. With them, its waveforms whose lengths floats
     set (``shapes``), each checked as ``WaveformLength.check`` says; the
     program's length counts none of them, and each call's schedule its
-    own. And the sigmas floats set (``sigmas``), each positive and finite;
-    a module with such sigmas and no variable length has one of these with
-    no waits, as its ``_bind_check`` only (its ``waits`` stays None)."""
+    own. And the sigmas floats set (``sigmas``), each positive and finite:
+    a module with such sigmas and no variable length has a
+    ``_SigmaChecks``."""
 
     __slots__ = ("length", "ok", "shapes", "sigmas", "waits")
 
@@ -515,6 +515,18 @@ class _WaitLengths:
                     f"{kernel}(): with these wait lengths the program lasts more than 2**60 "
                     "cycles, more than a schedule counts"
                 )
+
+
+class _SigmaChecks(_WaitLengths):
+    """The ``waits`` of a module with sigmas that floats set and no
+    variable length: bind checks the sigmas as it checks any waits, and it
+    is false, as a module without variable lengths is to each reader that
+    asks whether it has some (its calls are not scheduled again)."""
+
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
 
 
 class _GridWaitLengths(_WaitLengths):
