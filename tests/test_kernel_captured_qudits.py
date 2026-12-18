@@ -364,9 +364,23 @@ def test_subclasses_of_lists_and_dicts_hold_handles_too():
     assert from_a_list_subclass.lower().quantum_system is OTHER
 
 
-def test_a_call_with_the_global_unchanged_does_not_search_again(monkeypatch):
+@pytest.fixture
+def searches(monkeypatch):
+    """The functions searched for the quantum system they read, in order."""
     from cudaq_pulse.kernel import _kernel
 
+    found = []
+    find = _kernel._find_captured
+
+    def counted(fn):
+        found.append(fn)
+        return find(fn)
+
+    monkeypatch.setattr(_kernel, "_find_captured", counted)
+    return found
+
+
+def test_a_call_with_the_global_unchanged_does_not_search_again(searches):
     many = list(SYSTEM.qudits)
 
     @pulse.kernel
@@ -374,10 +388,72 @@ def test_a_call_with_the_global_unchanged_does_not_search_again(monkeypatch):
         drive(get_drive_line(many[0]), square(40, 0.1))
 
     first_of_many.lower()
-    searched = []
-    monkeypatch.setattr(
-        _kernel, "_find_captured", lambda fn: searched.append(fn) or _kernel._find_captured(fn)
-    )
+    assert len(searches) == 1
     for _ in range(5):
         first_of_many.lower()
-    assert searched == []
+    assert len(searches) == 1
+
+
+def test_a_handle_named_by_label_is_searched_for_once(searches):
+    system = pulse.systems.transmon_surface17()
+
+    @pulse.kernel
+    def by_label():
+        drive(get_drive_line(system.qudit("D1")), square(40, 0.1))
+
+    for _ in range(4):
+        assert by_label.lower().quantum_system is system
+    assert len(searches) == 1
+
+
+def test_a_compiled_kernel_shares_what_its_kernel_found(searches):
+    excite_first.cache_clear()
+    excite_first.lower()
+    assert len(searches) == 1
+    assert pulse.compile(excite_first).lower().quantum_system is SYSTEM
+    assert pulse.compile(excite_first)() is None
+    assert len(searches) == 1
+
+
+def test_a_drift_age_changed_in_a_list_in_place_is_the_one_played():
+    from cudaq_pulse.quantum_systems.drift import Drift, OrnsteinUhlenbeck
+
+    drift = Drift({0: {"frequency_hz": OrnsteinUhlenbeck(200e3, 10 * pulse.s)}}, seed=5)
+    young, old = drift(SYSTEM, 0 * pulse.s), drift(SYSTEM, 1 * pulse.s)
+    current = [young.qudits[0]]
+
+    @pulse.kernel
+    def excite():
+        drive(get_drive_line(current[0]), square(40, 0.1))
+
+    assert excite.lower().quantum_system is young
+    current[0] = old.qudits[0]
+    assert excite.lower().quantum_system is old
+    current[0] = young.qudits[0]
+    assert excite.lower().quantum_system is young
+
+
+def test_quantum_systems_held_in_a_dict_or_list_are_read():
+    systems = {"a": OTHER}
+    listed = [OTHER]
+
+    @pulse.kernel
+    def from_a_dict():
+        drive(get_drive_line(systems["a"].qudits[1]), square(40, 0.1))
+
+    @pulse.kernel
+    def from_a_list():
+        drive(get_drive_line(listed[0].qudits[1]), square(40, 0.1))
+
+    assert from_a_dict.lower().quantum_system is OTHER
+    assert from_a_list.lower().quantum_system is OTHER
+
+
+def test_a_dict_of_helpers_called_by_key_is_searched():
+    helpers = {"other": _on_other}
+
+    @pulse.kernel
+    def by_key():
+        drive(get_drive_line(helpers["other"]()), square(40, 0.1))
+
+    assert by_key.lower().quantum_system is OTHER

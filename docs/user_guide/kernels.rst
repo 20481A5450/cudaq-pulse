@@ -131,15 +131,15 @@ system of the qudit handles it uses. It gets them in one of three ways:
    rabi()                                    # one shot on system
    assert rabi.lower().quantum_system is system
 
-A global is read when the kernel is called, as Python reads it: bound to
-another quantum system (or a helper that reads another's handles), the next
-call runs there, compiled once for it, and bound back, the call finds the
-program compiled before ("Caching and Python
-semantics" in :doc:`compilation`). A kernel called from another brings the
-handles it reads along. What counts is the value the kernel gets: a handle, a register, ``qs.qudits``, ``qs.qudit``, a
-list, tuple or dict of handles, or the quantum system; a value read off a
-quantum system that is none of these (``qs.name``, ``qs.qudit_freq``) gives
-no quantum system.
+A global is read when the kernel is called, as Python reads it: bound to another
+quantum system (or a helper that reads another's handles), the next call runs
+there, compiled once for it, and bound back, the call finds the program compiled
+before ("Caching and Python semantics" in :doc:`compilation`). A kernel called
+from another brings the handles it reads along. What counts is the value the
+kernel gets: a handle, a register, ``qs.qudits``, ``qs.qudit``, a list, tuple or
+dict of handles or quantum systems, or the quantum system; a value read off a
+quantum system that is none of these (``qs.name``, ``qs.qudit_freq``) gives no
+quantum system.
 
 ``QuantumSystemMismatchError`` names both quantum systems when handles
 disagree: a call passes handles of two quantum systems; a call without

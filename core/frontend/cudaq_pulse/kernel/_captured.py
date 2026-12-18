@@ -3,24 +3,28 @@
 """The quantum systems a kernel reads from its globals and closure cells.
 
 A kernel that reads qudit handles (``qs.qudits[0]``, ``Q[2]``, a dict keyed
-by handles) or a quantum system itself from a global or a closure cell
-runs on that quantum system, as if the handles had been passed. The reads
-are the guard's (``_guard._reads``): each global or closure read with the
-attribute chain read off it (``system.qudits``), in the kernel and in every
-Python helper and kernel it reaches. What decides is the value at the end
-of the chain, the value the kernel gets: a quantum system, a handle, a
-register, ``qs.qudits``, a bound method of a quantum system
-(``qs.qudit``), or a list, tuple or dict of handles. A value read off a
-quantum system that is none of these (``qs.name``, ``qs.qudit_freq``) is
-not a captured system.
+by handles) or a quantum system itself from a global or a closure cell runs
+on that quantum system, as if the handles had been passed. The reads are the
+guard's (``_guard._reads``): each global or closure read with the attribute
+chain read off it (``system.qudits``), in the kernel and in every Python
+helper and kernel it reaches. What decides is the value at the end of the
+chain, the value the kernel gets: a quantum system, a handle, a register,
+``qs.qudits``, a bound method of a quantum system (``qs.qudit``), or a list,
+tuple or dict of handles or quantum systems. A value read off a quantum
+system that is none of these (``qs.name``, ``qs.qudit_freq``) is not a
+captured system.
 
 Globals are read when the kernel is called, as Python reads them: a
 global rebound to another quantum system's handles moves the next call to
 that quantum system. A call checks, by identity, each value the search
 read handles from or walked into (a helper, a kernel, a table of helpers),
-and searches again only when one of them is another object; a container
-changed in place is seen by the specialization's guard, whose miss
-searches again (``_Dispatcher._settle``).
+and searches again only when one of them is another object. A list or dict
+changed in place is seen by the specialization's guard, whose miss checks
+the handles it holds (``holds``) and searches again if they are another
+quantum system's (``_Dispatcher._settle``). Handles of another drift age
+compare equal, so the guard holds for them: a kernel whose quantum system
+is a drift age checks the handles of the lists and dicts it read at every
+call.
 """
 
 from __future__ import annotations
@@ -51,6 +55,8 @@ def _of_item(item: Any) -> QuantumSystem | None:
     if type(item) is Qudit:
         system: QuantumSystem = item.quantum_system
         return system
+    if isinstance(item, QuantumSystem):
+        return item
     if isinstance(item, (tuple, list, Register)):
         return _of_item(item[0]) if len(item) else None
     return None
@@ -59,9 +65,9 @@ def _of_item(item: Any) -> QuantumSystem | None:
 def systems_of(value: Any) -> Iterator[QuantumSystem]:
     """The quantum systems of the handles in *value*, a value a kernel read
     from a global or a closure: one for a handle, a register or a quantum
-    system; each of a list, tuple or dict of handles (subclasses too), read
-    up to the first item that is not one (a list of numbers is not looked
-    through)."""
+    system; each of a list, tuple or dict of handles or quantum systems
+    (subclasses too), read up to the first item that is not one (a list of
+    numbers is not looked through)."""
     if type(value) is Qudit:
         yield value.quantum_system
     elif isinstance(value, QuantumSystem):
@@ -150,9 +156,10 @@ def captured(fn: types.FunctionType) -> tuple[list[_Found], tuple[_Check, ...]]:
             if read < len(chain):
                 continue
             path: _Path = (holder, key, chain)
-            if indexed and isinstance(value, (list, tuple)):
-                # A table of helpers or kernels, called by index.
-                for item in value:
+            if indexed and isinstance(value, (list, tuple, dict)):
+                # A table of helpers or kernels, called by index or key:
+                # walked whole, as the search cannot tell which is called.
+                for item in value.values() if isinstance(value, dict) else value:
                     if walked(item, depth):
                         check(path, value)
             where = f"{what} {'.'.join((name, *chain))!r}{of}"
@@ -181,14 +188,49 @@ def captured(fn: types.FunctionType) -> tuple[list[_Found], tuple[_Check, ...]]:
 
 
 def unchanged(checks: tuple[_Check, ...]) -> bool:
-    """Whether each of *checks* still reads the very value it read."""
+    """Whether each of *checks* still reads the very value it read: a bound
+    method (``qs.qudit``), made anew at each read, is the same when it binds
+    the same function to the same object."""
     try:
         for path, value in checks:
-            if _read(path) is not value:
+            now = _read(path)
+            if now is not value and not (
+                type(now) is types.MethodType
+                and type(value) is types.MethodType
+                and now.__self__ is value.__self__
+                and now.__func__ is value.__func__
+            ):
                 return False
     except Exception:
         return False
     return True
+
+
+def holds(paths: tuple[_Path, ...], system: QuantumSystem) -> bool:
+    """Whether each of *paths*, where handles were read, still holds handles
+    of *system* alone (``same``): a list or dict changed in place may hold
+    another quantum system's, or another drift age's, which compare equal."""
+    for path in paths:
+        try:
+            value = _read(path)
+        except Exception:
+            return False
+        held = False
+        for other in systems_of(value):
+            if not same(other, system):
+                return False
+            held = True
+        if not held:
+            return False
+    return True
+
+
+def mutable(path: _Path) -> bool:
+    """Whether *path* reads a list or dict, which may change in place."""
+    try:
+        return isinstance(_read(path), (list, dict))
+    except Exception:
+        return False
 
 
 def same(a: QuantumSystem, b: QuantumSystem) -> bool:
