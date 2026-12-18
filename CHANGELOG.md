@@ -5321,6 +5321,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system's labels or, on a system whose qudits have no labels, says they have
   none. Every non-empty label finds its qudit or is refused as before.
 
+- **Locating a kernel error runs an installed helper only once.**
+  Finding the line of a rejected value could repeat a call to a package
+  installed under the standard library directory (#1061).
 - **A computation Python refuses while a kernel traces is a
   `CompilationError`.** An operator on values known while tracing that
   raised an `ArithmeticError` or a `ValueError`, or a subclass of one
