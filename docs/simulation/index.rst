@@ -147,7 +147,10 @@ What a map costs, and what it refuses:
   L**2 states, L the levels of its qudits multiplied together: 9
   simulations for one transmon at three levels, 81 for two. ``levels``,
   ``quantum_system``, ``backend``, ``dt_ns``, ``integrator`` and
-  ``dephasing`` mean what they mean for ``simulate``.
+  ``dephasing`` mean what they mean for ``simulate``. Without ``dt_ns``,
+  each state takes the fixed default step, where ``simulate`` of a register
+  of more than 4 levels in all adapts it to the state's error: a column of
+  the map may differ from ``simulate`` of its state by about 1e-10.
 - A measurement inside the program is kept unread: the map is that of the
   run averaged over its outcomes. Each of the simulations follows every
   path of outcomes, so the cost doubles with each measured round of a loop.
