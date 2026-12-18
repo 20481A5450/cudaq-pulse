@@ -681,7 +681,7 @@ def simulate(
         the cuDensityMat runtime.
     t_end:
         End of the simulation: a time (``40 * pulse.ns``) or a number of
-        ns; the end of the schedule by default.
+        ns, 0 or more; the end of the schedule by default.
     dt_ns:
         Integration step: a time or a number of ns. By default 0.05 ns, or
         shorter when the simulation holds a faster frequency: a coupling
@@ -885,6 +885,8 @@ def _simulate_lowered(
         # time NaN; an infinite end cannot be reached.
         if not math.isfinite(t_end):
             raise InvalidValueError(f"t_end must be a finite time, got {t_end}")
+        if t_end < 0:
+            raise InvalidValueError(f"t_end must be a time of 0 or more, got {t_end:g} ns")
     if lowered.parameters:
         raise InvalidValueError(
             "the module has float parameters "
@@ -1712,14 +1714,14 @@ def _simulate_compiled(
         )
         arguments = []
         lock = threading.RLock()
-    elif (values_put_in and compiled.waits is None and arguments) or (
+    elif (values_put_in and not compiled.waits and arguments) or (
         _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
     ):
         # A waveform value's samples are put in: the simulator reads a
         # waveform from its ops, not from an argument.
         module = _with_values(compiled, arguments)
         arguments = []
-    elif backend == "gpu" or compiled.waits is not None:
+    elif backend == "gpu" or compiled.waits:
         module = compiled._concrete()
     elif compiled.carriers:
         from .._programs import _placement

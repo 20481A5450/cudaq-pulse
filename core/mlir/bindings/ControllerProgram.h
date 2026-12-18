@@ -33,6 +33,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -365,6 +366,11 @@ struct ControllerWalk : ControllerExpressions {
   /// summarizing walk keeps it rolled from this many trips on.
   static constexpr int64_t kDeclineAfter = 64;
   bool declined = false;
+  /// Rolled, for the export: a long loop that does not repeat is written
+  /// out iteration by iteration only while its records stay at most
+  /// kMostWrittenOut (boundsWriteOut).
+  bool boundWrittenOut = false;
+  static constexpr size_t kMostWrittenOut = size_t(1) << 22;
   /// With `track`: see `dependencies`.
   bool track = false;
   /// Whether the module can compute something at run time (see "Run-time
@@ -700,9 +706,10 @@ struct ControllerWalk : ControllerExpressions {
     return left;
   }
 
-  /// After both arms of an scf.if: a frame both leave alike stays, and one
-  /// they leave apart is unknown from here on, a frame an arm has none of
-  /// being its initial frame; a line has reached the later of the two
+  /// After both arms of an scf.if: a tone both leave alike stays, and of
+  /// one they leave apart, what they leave apart is unknown from here on (a
+  /// phase alone, or the frequencies and the phase), a tone an arm has none
+  /// of being its initial one; a line has reached the later of the two
   /// times, or none if either arm leaves it none. Only what either arm
   /// changed can differ: `then` is what the then arm left of its changes,
   /// and the else arm's changes are noted from the marks on.
@@ -730,7 +737,8 @@ struct ControllerWalk : ControllerExpressions {
       Frame ours = has ? found->second : startTone(theirs.root);
       Frame other = theirs.had ? theirs.old : startTone(theirs.root);
       if (!same(ours.frameFrequencyHz, other.frameFrequencyHz)) {
-        ours = {kUnknown, kUnknown, ours.reach, kUnknownHeld};
+        ours = {kUnknown, kUnknown, std::max(ours.reach, other.reach),
+                kUnknownHeld};
       } else {
         // Arms that leave the tone at different frequencies leave its
         // frequency and phase unknown, at one frequency only its phase: the
@@ -2103,6 +2111,51 @@ struct ControllerWalk : ControllerExpressions {
 
   // ── Loops ────────────────────────────────────────────────────────────
 
+  /// For the export (boundWrittenOut), as the controller check bounds the
+  /// rounds it plays: a loop of more than kDeclineAfter `trips` that does
+  /// not repeat is refused before it is written out where even the fewest
+  /// records a walked round made (`fewest`), times its rounds, pass
+  /// kMostWrittenOut; and while it is written out, a round that starts with
+  /// the loop's own records past kMostWrittenOut stops it. Only the records
+  /// of this loop count, not those of rounds of loops around it walked to
+  /// be compared and then dropped. At run time the check plays every round,
+  /// and so does the export.
+  bool boundsWriteOut(int64_t trips) const {
+    return boundWrittenOut && !runTime && trips > kDeclineAfter;
+  }
+  [[noreturn]] void refuseWrittenOut(int64_t trips) const {
+    throw std::length_error(
+        "format /2 writes out a loop whose iterations do not repeat one "
+        "period apart once per iteration, and this one's " +
+        std::to_string(trips) + " iterations make more than " +
+        std::to_string(kMostWrittenOut) +
+        " events; give the loop fewer iterations, or sync its lines so that "
+        "every iteration plays alike");
+  }
+
+  /// A loop that does not repeat, written out for the export (see
+  /// boundsWriteOut) from round `from` on.
+  void writeOut(mlir::scf::ForOp loop, int64_t trips, size_t fewest,
+                int64_t from = 0) {
+    if (fewest != 0 &&
+        static_cast<uint64_t>(trips - from) > kMostWrittenOut / fewest)
+      refuseWrittenOut(trips);
+    size_t start = result.size();
+    iteration.push_back(0);
+    for (int64_t k = from; k < trips; ++k) {
+      if (result.size() - start > kMostWrittenOut) [[unlikely]]
+        refuseWrittenOut(trips);
+      iteration.back() = k;
+      block(*loop.getBody());
+      if (result.size() > recordLimit) [[unlikely]] {
+        if (stopsAtLimit)
+          throw TooLong{};
+        passedLimit = true;
+      }
+    }
+    iteration.pop_back();
+  }
+
   /// Walk rounds `from` to `trips` of `loop` one by one.
   void everyIteration(mlir::scf::ForOp loop, int64_t trips, int64_t from = 0) {
     iteration.push_back(0);
@@ -3062,12 +3115,17 @@ struct ControllerWalk : ControllerExpressions {
             **splitsLeft == 0)
           until.reset();
       }
+      // The records of the round walked that made the fewest.
+      size_t fewest = std::min(a1 - a0, a2 - a1);
       iteration.pop_back();
       restore(entry);
       --rolling;
       heldBackTones.resize(heldBackMark);
-      if (!until)
+      if (!until) {
+        if (boundsWriteOut(trips))
+          return writeOut(loop, trips, fewest, base);
         return everyIteration(loop, trips, base);
+      }
       --**splitsLeft;
       everyIteration(loop, *until, base);
       *next = *until;
@@ -3468,6 +3526,8 @@ struct ControllerLimitSpec {
   int64_t feedbackLatency = 0;
   bool answerTimeouts = true;
   std::set<std::string> timeoutFunctions;
+  /// Whether the program holds a pulse.probe: its windows are checked.
+  bool probes = false;
 };
 
 /// The key of `shape_key` in cudaq_pulse.controller: equal for waveforms
@@ -3569,13 +3629,96 @@ rootShape(const std::vector<ControllerWalk::WaveformNode> &nodes) {
   return "";
 }
 
-/// The readouts of `timed` among `records` that start while an earlier one
-/// holds their detector, appended to `found` (DetectorLeases.h, which is
-/// given what it reads of them).
+/// The cycles from the start of probe `r` to its first acquisition
+/// window's start and to its last one's end, which hold the detector of its
+/// qudit as one acquisition, and the number of windows; none for a probe
+/// without windows. `known` is false when a window's offset or length is
+/// not known once the program's values are bound (controller._lease).
+struct WindowSpan {
+  int64_t from;
+  int64_t to;
+  uint32_t windows;
+  bool known;
+};
+inline std::optional<WindowSpan> windowSpan(const ControllerRecord &r) {
+  std::optional<WindowSpan> span;
+  for (mlir::Operation *user :
+       mlir::cast<pulse::ProbeOp>(r.op).getProbe().getUsers())
+    if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+      auto [from, to] = ControllerExpressions::windowCycles(acquire);
+      if (!span)
+        span = WindowSpan{INT64_MAX, INT64_MIN, 0, true};
+      ++span->windows;
+      if (!from || !to) [[unlikely]] {
+        span->known = false;
+        continue;
+      }
+      span->from = std::min(span->from, *from);
+      span->to = std::max(span->to, *to);
+    }
+  return span;
+}
+
+/// The violation of a probe of qudit `qudit` at `start` with a window whose
+/// place is not known: a controller holds detectors for windows it knows.
+inline std::string unknownWindow(int64_t detector, int64_t qudit,
+                                 int64_t start) {
+  return "detector " + std::to_string(detector) +
+         ": the acquisition window of qudit " + std::to_string(qudit) +
+         " anchored at " + std::to_string(start) +
+         " has an offset or a length known only when the program runs; the "
+         "controller holds a detector only for windows whose place the "
+         "program's values give";
+}
+
+/// The violation of a window of a probe of qudit `qudit` at `probe` that
+/// starts `offset` cycles from it, before the program's first cycle.
+inline std::string earlyWindow(int64_t qudit, int64_t probe, int64_t offset) {
+  return "the acquisition window of qudit " + std::to_string(qudit) + " at " +
+         std::to_string(probe + offset) +
+         " starts before the program's first cycle: its probe starts at " +
+         std::to_string(probe) + " and the offset is " + std::to_string(offset);
+}
+
+/// The windows of the probes of `timed` among `records` that start before
+/// the program's first cycle, once the program's values place them (the
+/// scheduler and pulse-verify see offsets that are constants only),
+/// appended to `found`. With `unresolved`, a window whose offset the values
+/// give sets it instead; one placed only when the program runs says
+/// nothing here.
+[[gnu::noinline]] inline void
+earlyWindows(const std::vector<ControllerRecord> &records,
+             const std::vector<size_t> &timed, bool *unresolved,
+             std::vector<std::string> &found) {
+  for (size_t i : timed) {
+    const ControllerRecord &r = records[i];
+    auto probe = mlir::dyn_cast_if_present<pulse::ProbeOp>(r.op);
+    if (!probe)
+      continue;
+    for (mlir::Operation *user : probe.getProbe().getUsers())
+      if (auto acquire = mlir::dyn_cast<pulse::AcquireOp>(user)) {
+        std::optional<int64_t> from =
+            ControllerExpressions::windowCycles(acquire).first;
+        if (!from) {
+          if (unresolved && !ControllerWalk::fromRunTime(acquire.getOffset()))
+            *unresolved = true;
+          continue;
+        }
+        if (*r.start + *from < 0)
+          found.push_back(earlyWindow(r.qudit, *r.start, *from));
+      }
+  }
+}
+
+/// The readouts and acquisition windows of `timed` among `records` that
+/// start while an earlier one holds their detector, appended to `found`
+/// (DetectorLeases.h, which is given what it reads of them). The windows
+/// of one probe hold its qudit's detector from the first one's start to
+/// the last one's end.
 [[gnu::noinline]] inline void
 heldDetectors(const std::vector<ControllerRecord> &records,
               const std::vector<size_t> &timed,
-              const ControllerLimitSpec &limits,
+              const ControllerLimitSpec &limits, bool *unresolved,
               std::vector<std::string> &found) {
   std::vector<cudaq_pulse::DetectorReadout> readouts;
   std::vector<std::pair<int64_t, int64_t>> arms;
@@ -3583,16 +3726,33 @@ heldDetectors(const std::vector<ControllerRecord> &records,
   bool anySampled = false;
   for (size_t i : timed) {
     const ControllerRecord &r = records[i];
-    auto detector = limits.detectors.find(r.qudit);
-    if (!isKind(r.kind, "readout") || detector == limits.detectors.end())
+    bool readout = isKind(r.kind, "readout");
+    if (!readout && !isKind(r.kind, "probe"))
       continue;
+    auto detector = limits.detectors.find(r.qudit);
+    if (detector == limits.detectors.end())
+      continue;
+    // A timed probe holds the detector over its windows, if it has any.
+    std::optional<WindowSpan> span;
+    if (!readout && !(span = windowSpan(r)))
+      continue;
+    if (span && !span->known) [[unlikely]] {
+      // A window placed by values not bound yet is checked with them; one
+      // placed by what the program computes when it runs is refused.
+      if (unresolved)
+        *unresolved = true;
+      else
+        found.push_back(unknownWindow(detector->second, r.qudit, *r.start));
+      continue;
+    }
     anySampled |= !r.samples.empty();
     cudaq_pulse::DetectorReadout &seen = readouts.emplace_back();
     seen.index = i;
     seen.qudit = r.qudit;
     seen.detector = detector->second;
-    seen.start = *r.start;
-    seen.stop = *r.stop();
+    seen.windows = span ? span->windows : 0;
+    seen.start = span ? *r.start + span->from : *r.start;
+    seen.stop = span ? *r.start + span->to : *r.stop();
     seen.weight = r.weight;
     seen.depth = static_cast<uint32_t>(r.iteration.size());
     seen.arms = static_cast<uint32_t>(arms.size());
@@ -3607,6 +3767,11 @@ heldDetectors(const std::vector<ControllerRecord> &records,
     seen.op = r.op;
     seen.timed = r.start.has_value();
     seen.start = r.start.value_or(0);
+    // A probe's record starts where its windows do, so that a sampled
+    // loop's period is told from two of them.
+    if (seen.timed && isKind(r.kind, "probe")) [[unlikely]]
+      if (auto span = windowSpan(r); span && span->known)
+        seen.start += span->from;
     seen.weight = r.weight;
     seen.samples = &r.samples;
     return seen;
@@ -3622,7 +3787,8 @@ inline std::vector<std::string> checkControllerLimits(
     const std::vector<ControllerRecord> &records,
     const ControllerLimitSpec &limits, bool *unresolved = nullptr,
     const llvm::DenseMap<int64_t, llvm::SmallVector<mlir::Operation *, 2>>
-        *acquisitionsOfBranch = nullptr) {
+        *acquisitionsOfBranch = nullptr,
+    bool *windowsUnresolved = nullptr) {
   std::vector<std::string> found;
   std::vector<size_t> timed;
   int64_t played = 0;
@@ -3781,8 +3947,10 @@ inline std::vector<std::string> checkControllerLimits(
         *unresolved = true;
     }
   }
+  if (limits.probes) [[unlikely]]
+    earlyWindows(records, timed, windowsUnresolved, found);
   if (!limits.detectors.empty())
-    heldDetectors(records, timed, limits, found);
+    heldDetectors(records, timed, limits, windowsUnresolved, found);
   if (limits.feedbackLatency)
     for (size_t i : timed) {
       const ControllerRecord &event = records[i];
@@ -4367,8 +4535,7 @@ private:
     for (auto [measurement, acquire] : anchored) {
       nb::dict entry;
       put(entry, nb::str("index").ptr(), integer(measurement));
-      std::optional<int64_t> from = acquire.getWindowStartCycles();
-      std::optional<int64_t> to = acquire.getWindowEndCycles();
+      auto [from, to] = ControllerExpressions::windowCycles(acquire);
       put(entry, nb::str("offset_cycles").ptr(), optional(from));
       put(entry, nb::str("window_cycles").ptr(),
           from && to ? integer(*to - *from) : none());

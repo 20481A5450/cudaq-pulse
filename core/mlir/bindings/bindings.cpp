@@ -4013,9 +4013,10 @@ struct ControllerEventWalk : ControllerExpressions {
     return left;
   }
 
-  /// After both arms of an scf.if: a frame both leave alike stays, and one
-  /// they leave apart is unknown from here on, a frame an arm has none of
-  /// being its initial frame; a line has reached the later of the two
+  /// After both arms of an scf.if: a tone both leave alike stays, and of
+  /// one they leave apart, what they leave apart is unknown from here on (a
+  /// phase alone, or the frequencies and the phase), a tone an arm has none
+  /// of being its initial one; a line has reached the later of the two
   /// times, or none if either arm leaves it none. Only what either arm
   /// changed can differ: `then` is what the then arm left of its changes,
   /// and the else arm's changes are noted from the marks on.
@@ -4043,7 +4044,8 @@ struct ControllerEventWalk : ControllerExpressions {
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
       if (!same(ours.frameFrequencyHz, other.frameFrequencyHz)) {
-        ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
+        ours = {kUnknown, kUnknown, pulse::Turns::unknown(),
+                std::max(ours.cycles, other.cycles)};
       } else {
         // Arms that leave the tone at different frequencies leave its
         // frequency and phase unknown, at one frequency only its phase: the
@@ -6154,8 +6156,7 @@ private:
     for (auto [measurement, acquire] : anchored) {
       nb::object entry = dict();
       put(entry, key("index"), integer(measurement));
-      std::optional<int64_t> from = acquire.getWindowStartCycles();
-      std::optional<int64_t> to = acquire.getWindowEndCycles();
+      auto [from, to] = ControllerExpressions::windowCycles(acquire);
       put(entry, key("offset_cycles"), from ? integer(*from) : nb::none());
       put(entry, key("window_cycles"),
           from && to ? integer(*to - *from) : nb::none());
@@ -8690,16 +8691,19 @@ public:
   /// first walk past firstLimit_ stops (TooLong) and nothing is kept. With
   /// `given`, the walk is made once with those (loop, tone) pairs, as
   /// another module of the program chose (controller_rolled_dependencies),
-  /// and nothing is kept.
+  /// and nothing is kept. With `bounded`, for the export, a loop written
+  /// out past ControllerWalk::kMostWrittenOut records is refused
+  /// (boundWrittenOut); a walk again that would be leaves the first walk.
   std::unique_ptr<ControllerWalk>
   rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
              ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
              const llvm::DenseSet<ControllerWalk::LoopTone> *given = nullptr,
-             bool stop = false) {
+             bool stop = false, bool bounded = false) {
     // Both walks and what is kept, as one.
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::unique_ptr<ControllerWalk> walked =
         madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+    walked->boundWrittenOut = bounded;
     if (given) {
       walked->promoted = *given;
       ++rolledWalks_;
@@ -8732,6 +8736,7 @@ public:
           madeWalk(ControllerWalk::Walk::Rolled, segments, track);
       second->promoted.insert(walked->readLoose.begin(),
                               walked->readLoose.end());
+      second->boundWrittenOut = bounded;
       second->recordLimit = grownLimit(*walked);
       std::vector<ControllerLine> linesAgain;
       ControllerWaveforms waveformsAgain;
@@ -8758,8 +8763,10 @@ public:
           first = firstAgain;
         }
       } catch (const ControllerWalk::TooLong &) {
-        // The first walk stands, as where a walk again overflows.
+        // The first walk stands, as where a walk again overflows, or writes
+        // out a loop past the export's bound (boundWrittenOut).
       } catch (const std::overflow_error &) {
+      } catch (const std::length_error &) {
       }
     }
     kept.version = version;
@@ -8968,7 +8975,10 @@ public:
       nb::gil_scoped_release release;
       std::vector<int64_t> *slotsOut = slots.is_none() ? nullptr : &found;
       if (rolled) {
-        walked = rolledWalk(segments, false, lines, &waveforms, slotsOut);
+        // The export refuses a loop it would write out past a bound; a check
+        // walks every loop as it is.
+        walked = rolledWalk(segments, false, lines, &waveforms, slotsOut,
+                            nullptr, false, exportable);
       } else {
         walked = madeWalk(ControllerWalk::Walk::Every, segments, false);
         walkController(*walked, lines, &waveforms, slotsOut);
@@ -9159,17 +9169,21 @@ public:
   /// two iterations and its last. `memory` is (samples, granule, shared,
   /// scaling, synthesized shapes, hold). With `resolve`, a value not known
   /// counts only where every value exceeds the limit, and the second result
-  /// says whether some value might; else it is false. A long loop whose
+  /// names what some value might exceed ("tone frequencies or waveform
+  /// memory", "acquisition windows"); else it is empty. A long loop whose
   /// iterations repeat out of step is left to the summarizing walk
   /// (ControllerWalk::declined): the messages are then one saying so.
-  std::pair<std::vector<std::string>, bool> controller_check(
-      int64_t issue, int64_t gap, int64_t samplesNum, int64_t samplesDen,
-      const std::tuple<int64_t, int64_t, bool, bool, std::vector<std::string>,
-                       bool> &memory,
-      int64_t maxFrequenciesPerLine, int64_t maxEvents,
-      const std::map<int64_t, int64_t> &detectors, int64_t detectorRecovery,
-      int64_t feedbackLatency, bool answerTimeouts,
-      const std::vector<std::string> &timeoutFunctions, bool resolve) {
+  std::pair<std::vector<std::string>, std::vector<std::string>>
+  controller_check(int64_t issue, int64_t gap, int64_t samplesNum,
+                   int64_t samplesDen,
+                   const std::tuple<int64_t, int64_t, bool, bool,
+                                    std::vector<std::string>, bool> &memory,
+                   int64_t maxFrequenciesPerLine, int64_t maxEvents,
+                   const std::map<int64_t, int64_t> &detectors,
+                   int64_t detectorRecovery, int64_t feedbackLatency,
+                   bool answerTimeouts,
+                   const std::vector<std::string> &timeoutFunctions,
+                   bool resolve) {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Sampled);
     // A branch on a window waits for the window it reads (holdsProbe notes
     // which).
@@ -9179,8 +9193,9 @@ public:
     if (walk.declined)
       return {{"a long loop whose iterations repeat out of step is checked "
                "from its summarizing walk"},
-              false};
+              {}};
     ControllerLimitSpec limits;
+    limits.probes = walk.holdsProbe;
     limits.issue = issue;
     limits.gap = gap;
     limits.samplesNum = samplesNum;
@@ -9201,12 +9216,19 @@ public:
     limits.timeoutFunctions = {timeoutFunctions.begin(),
                                timeoutFunctions.end()};
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    bool unresolved = false;
+    bool unresolved = false, windows = false;
     auto found = checkControllerLimits(
         walk.result, limits, resolve ? &unresolved : nullptr,
         walk.acquisitionsOfBranch.empty() ? nullptr
-                                          : &walk.acquisitionsOfBranch);
-    return {std::move(found), unresolved};
+                                          : &walk.acquisitionsOfBranch,
+        resolve ? &windows : nullptr);
+    // What only some values would exceed, each under its own label.
+    std::vector<std::string> maybe;
+    if (unresolved)
+      maybe.push_back("tone frequencies or waveform memory");
+    if (windows)
+      maybe.push_back("acquisition windows");
+    return {std::move(found), std::move(maybe)};
   }
 
   /// What each float argument of `main` reaches, in argument order: a

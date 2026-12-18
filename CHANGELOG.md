@@ -75,9 +75,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the last window by the new `Controller.acquisition_stop_dead_cycles`
   (default 0). `export_to_controller` refuses a program that acquires; a
   backend reads it with the new `ScheduledKernel.detail()`, typed records
-  of every pulse, wait and tone change, with each window's weights and
-  levels. A controller that states `detectors` refuses such a program for
-  now: the checks do not count a window's detector lease yet.
+  of every pulse, wait and tone change, with each window's weights,
+  levels and `detector` (a window whose offset or length is not yet
+  known has `None` for what it lacks; one the kernel's arguments place is
+  known once they are bound at load). On a controller that states `detectors`, the windows of a probe
+  are one acquisition on its qudit's detector: it is held from the first
+  window's start to the last window's end, gaps included, and
+  `detector_recovery_cycles` follows the last window. The controller check
+  refuses a readout or acquisition that starts while another holds the
+  same detector, naming both, and checks a window the kernel's arguments
+  place at its place once they are bound; a window on a qudit with a
+  detector whose offset or length only a measurement's outcome gives is
+  refused. A window the values place before the program's first cycle is
+  refused too, naming its probe's start and the offset (the scheduler and
+  `pulse-verify` see offsets that are constants only). A probe plays its
+  qudit's tone on a shared readout line as a readout does, so it counts
+  against the line's `max_concurrent_tones`. On a control system of several controllers,
+  a probe is its readout line's controller's, as a readout is: only that
+  controller's program and detector check hold it.
 - **An Example for `classical.random_index`.** Its docstring shows a kernel
   that drives a qudit when the index is 1, simulates it, and prints the two
   branches, each with probability 1/2, and the value each drew; with
@@ -2140,16 +2155,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   while the QPU runs, and `Capability.RUNTIME_PHASE` (`"runtime_phase"`)
   its phase likewise; they replace the one capability that covered both. A
   pulse whose tone's frequency is known only at run time needs the first,
-  one whose phase is, the second. A tone that two arms of a branch leave
-  apart has neither known after the branch, so a frequency or a phase that
-  an outcome chooses needs both. The shipped reference controller
-  supports both. A controller or a system file that lists the old
+  one whose phase is, the second. A tone that two arms of a measured branch
+  leave apart is unknown after the branch only in what the arms change:
+  arms that differ only in the tone's phase (a `shift_phase` or `set_phase`
+  in one arm) need only `RUNTIME_PHASE` at a later drive. Arms that differ
+  in its frequency need both: the tone's phase turns at that frequency from
+  the branch on, so its phase is unknown too, and stays unknown when the
+  frequency is set again until the phase is set. The shipped reference
+  controller supports both. A controller or a system file that lists the old
   `"runtime_frame_update"` is refused with a message naming the two new
   values. The controller exports (`/1` and `cudaq-pulse.controller/2`) do
   not change: a controller that supports both lists them as the one word
   `"runtime_frame_update"`, in the place of the first, and one that supports
   only one of them is refused for export with an `UnsupportedError`, as the
-  frozen formats cannot say so.
+  frozen formats cannot say so. Their keys do not change, but one value
+  does: after a branch whose arms differ only in a tone's phase, a later
+  drive's `frequency_hz` is the frequency it plays at, where it was `null`.
+  For the same reason, `max_frequency_offset_hz` no longer refuses such a
+  drive as playing a tone whose frequency is not known before it runs.
 
 - **`QuantumSystemMismatchError` between two quantum systems of one name says
   what differs.** A kernel compiled for `transmon_surface17` with a control
@@ -3330,6 +3353,60 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kernel with its own `schedule=` in an arm of an `if` on another
+  controller's readout waits for the outcome to reach its controller.** Its
+  block started once the outcome reached the controller that made the
+  readout, leaving out the peer latency and the two controllers' start
+  uncertainty, so the control-system check refused the program under `asap`
+  and `alap`. It now starts as the same kernel without `schedule=` does.
+- **`pulse.schedule_block` refuses a coupling line or a probe taken from
+  outside the block.** The verifier, `pulse.call` and `AnyTimedType` each
+  kept their own list of the timed types, and the lists disagreed: a
+  captured drive line was refused and a captured coupling line or probe was
+  not. They now share one `pulse::isTimedValueType` (#961).
+
+- **A measured if in an inner loop schedules 1e8 rounds in the time of a
+  few, unless the loop also makes a classical call; and format /2 refuses
+  to write out more than 4,194,304 events of a long loop that does not
+  repeat.** A loop whose lines move by periods of their own (a drive line
+  that waits for each readout falls further behind the readout line every
+  round) and that holds another loop was scheduled round by round: in a
+  body with a loop of its own, a branch joined the readout line and the
+  drive line it holds back into one group, which moves by no one period,
+  and the steady test compared an op of the inner loop as if it were one of
+  the body. At 1e8 rounds the schedule ran out of memory. A branch on a
+  measurement now holds back in such a body as in one without, the steady
+  test compares each op of an inner loop at every iteration of it, and the
+  loop is steady after a few rounds, as one without an inner loop was. A
+  body that also makes a classical call (a decoder's `submit` and its
+  answer, or a call of a definition) still joins the groups a branch
+  relates, and such a loop is still scheduled round by round: at 1e8 rounds
+  it runs out of memory as before.
+  Format /2 keeps a loop rolled only where every event moves by one period,
+  and writes out any other once per iteration: `export_to_controller(version=2)`
+  of such a loop of 1e8 rounds ran out of memory (`std::bad_alloc`). For a
+  loop of more than 64 rounds in a program that computes nothing at run
+  time, as the controller check bounds the rounds it plays, it now raises
+  `ValueError` before the walk where the fewest events a round walked makes,
+  times the rounds, pass 4,194,304, and stops the walk where the loop's own
+  events written out pass 4,194,304. A program that computes at run time is
+  written out whole, as before. A loop that syncs its lines every round
+  stays one loop event at any number of rounds.
+- **`export_to_controller()` refuses a `version=` that is not 1 or 2 of type
+  `int`, and `controller.export()` refuses a program that is not a scheduled
+  kernel.** A bool or float `version=` was taken as the number it equals, a
+  string gave `InvalidValueError`, and an exported program or `None` passed to
+  `controller.export()` failed with an `AttributeError`. The two calls now
+  raise `InvalidTypeError` (#950).
+- **Lattice names explain invalid counts and topologies.** `transmon_lattice`
+  requires a positive count in ASCII digits without leading zeroes, explains
+  an empty topology, and rejects rings with fewer than three qudits before
+  constructing couplings, including calls through `systems.transmon_lattice` (#951).
+- **`pulse.simulate` rejects a negative `t_end` before scheduling.** `t_end=-5`
+  and `t_end=-5 * pulse.ns` now raise `InvalidValueError: t_end must be a time
+  of 0 or more, got -5 ns` instead of a late error that named a `t_start`
+  parameter `simulate` does not take. `t_end=0` still simulates (#956).
+
 - **`UnitError` derives from `PulseError` and `TypeError`.** Arithmetic that
   mixes a time with a bare number (such as `20 * pulse.ns + 3`) is now caught
   by `except pulse.PulseError` as well as `except TypeError` (#781).
@@ -3438,6 +3515,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is compared by its bytes, read in place, at any strides. Warm calls cost
   no more than they did: a container without a zero is still compared by
   `==`, one with some by the objects it holds, read natively (#676).
+- **A `with` statement in a kernel is refused before its expression runs.**
+  `with open(...)` and `with Settings():` used to run the expression while
+  tracing, so its side effects ran and its own error (such as
+  `FileNotFoundError`) was the one the user saw. They now raise the same
+  `CompilationError` as `try`, and the expression does not run (#962).
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
@@ -3513,6 +3596,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   now says the call "runs on the line's own tone" and "1 positional
   argument" (#776).
 
+- **A waveform's sigma is checked when its float arguments are bound.**
+  Zero could produce a NaN sample, and a negative sigma could turn a
+  `tanh_ramp` upside down. Both now raise `InvalidValueError` (#1067).
 - **A waveform called with the wrong arguments in a kernel names its
   parameters.** A wrong count gave only the counts (`gaussian: expected 3
   args, got 2`), and a misspelled keyword was reported as the missing
@@ -3561,6 +3647,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   longer it ran, and its cost grew with the square of its rounds. A call
   now costs the same at any number of rounds, and the calls, outcomes and
   ends are as before.
+- **Simulation takes a custom transmon model's anharmonicity from its levels.**
+  A drive at the model's 1–2 frequency could miss that transition in
+  simulation. Levels that a single anharmonicity cannot describe now
+  raise `UnsupportedError` (#1059).
 - **`simulate(levels={...})` takes a qudit handle and refuses a key that
   names no qudit.** A key of the dict that was not an int index of the
   quantum system was dropped without a word, so the qudit kept its default
@@ -3871,6 +3961,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidValueError` for text that is not a JSON array of objects, or an
   estimate with a field missing or one an `Estimate` does not have, naming
   its position (`estimate 0 has no "value"`).
+- **Editor setup preserves multiline mypy plugin lists in INI files.**
+  Adding the Pulse plugin could join its name to the next plugin's and
+  prevent mypy from loading either one (#1069).
 - **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
   always wrote "qudits", so a system file with one qudit read "with 1 qudits".
   It now uses the same singular as the process line. The module docstring also
@@ -3880,6 +3973,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the array on either side, the message names the time and the operation.
   `+` raised NumPy's "truth value of an array is ambiguous" `ValueError`,
   and `-` and `/` a `TypeError` that did not mention times.
+- **The mypy plugin keeps kernel operations defined after an import changes.**
+  Editing a helper module could make mypy report `drive` and other operations
+  as undefined in a kernel that imported it (#1055).
 - **`doctor --setup-editor` reads every way of writing a table's header.** A
   `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
   after it, or spaces inside the brackets, ended in a bare `AssertionError`;
@@ -5159,6 +5255,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in `frame_updates` at the start of the pulse it applies to, as in any
   kept loop; the copies written out listed it where the line stood before
   it waited for the answer.
+- **Plain assignment unpacks iterables known while tracing.**
+  A kernel can split a range, a zip or a generator expression into
+  individual names, as in `i, j = range(2)` (#1065).
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a
@@ -5292,6 +5391,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system's labels or, on a system whose qudits have no labels, says they have
   none. Every non-empty label finds its qudit or is refused as before.
 
+- **Locating a kernel error runs an installed helper only once.**
+  Finding the line of a rejected value could repeat a call to a package
+  installed under the standard library directory (#1061).
 - **A computation Python refuses while a kernel traces is a
   `CompilationError`.** An operator on values known while tracing that
   raised an `ArithmeticError` or a `ValueError`, or a subclass of one
@@ -5479,6 +5581,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
+- **The launcher looks for imports beside the script.**
+  `python -m cudaq_pulse` could load a different module of the same name
+  in the working directory. Python's safe path option still applies (#1071).
 - **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
   Passing a script path that is not a file or `-m MODULE` for a module that
   cannot be found now prints `python -m cudaq_pulse: error: cannot find the
@@ -5555,6 +5660,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `OverflowError`, and an infinite `dt_ns` warned about the step and then
   reported that the integrator diverged. Each now raises
   `InvalidValueError` that names the value.
+- **Kernel calls check whether a parameter takes one qudit or a register.**
+  Swapping the two now raises `InvalidTypeError` naming the argument.
+  A list or tuple of qudits still works for a register (#1063).
 - **`pulse.Register` checks what it holds and how it is indexed.**
   `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
   `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
@@ -5700,6 +5808,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **Systems built with NumPy scalar values survive a JSON round trip.**
+  Real-valued fields now give the same fingerprint as their Python float
+  equivalents. System files can also store float32 and int64 calibration
+  values (#1073).
 - **A quantum system checks each qudit's index against its key.**
   `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
   so was a negative index, a bool or a float. Each is now reported at
