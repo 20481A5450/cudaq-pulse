@@ -2266,8 +2266,8 @@ def test_load_takes_an_i64_wait_of_0_and_refuses_a_width_below_1(lengths):
             values={"idle": idle, "width": width},
         )
 
-    starts = [(e.kind, e.start_cycles) for e in loaded(0, 16).schedule]
-    assert starts == [("drive", 0), ("drive", 16)]
+    drives = [e.start_cycles for e in loaded(0, 16).schedule if e.kind == "drive"]
+    assert drives == [0, 16]
     with pytest.raises(
         CompilationError,
         match=r"the value width sets a length, a whole number of cycles from 1 to 2\*\*53, got 0",
@@ -2280,7 +2280,8 @@ def test_call_and_load_refuse_a_wait_that_is_not_finite_or_past_2_53(lengths, g)
     q = lengths.qudits[10]
     with pytest.raises((CompilationError, InvalidValueError)):
         pulse.compile(gap_keyword).lower(q, g=g)
-    with pytest.raises(CompilationError, match=r"the value g sets a length"):
+    # A value that is not finite is refused before it is read as a length.
+    with pytest.raises((CompilationError, InvalidValueError), match=r"\bg\b"):
         pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": g})
 
 

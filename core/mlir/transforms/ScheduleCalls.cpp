@@ -888,8 +888,8 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
     // changes a tone, which a change written in place does not. Either runs
     // its definition with every change, so no call of that definition
     // strips it: each call written in place runs a copy.
-    if (call.getStartCycles() ||
-        call->getParentOfType<mlir::scf::IfOp>()) [[unlikely]] {
+    if (call.getStartCycles() || call->getParentOfType<mlir::scf::IfOp>())
+        [[unlikely]] {
       disagree.insert(callee.getOperation());
       continue;
     }
