@@ -435,7 +435,7 @@ def k(qs):
 
 @pytest.mark.level3
 @pytest.mark.parametrize("name", sorted(_WRITTEN_OUT))
-def test_the_export_writes_out_what_main_writes_out(name):
+def test_the_export_writes_out_only_the_lines_that_do_not_repeat(name):
     import cudaq_pulse as pulse
 
     from tests._handles import ladder_target
@@ -461,8 +461,10 @@ def test_the_export_writes_out_what_main_writes_out(name):
     def count(items: list[dict[str, Any]]) -> int:
         return sum(1 + (count(e["body"]) if e["kind"] == "loop" else 0) for e in items)
 
-    # At run time 5 events a round, past the bound; nested, the inner loop's
-    # 3 events a round written out twice, in the outer round peeled off and
-    # in the outer loop's body, with a sync after each and the loop and the
-    # drive after it.
-    assert count(events) == (5 * 1_000_000 if name == "run_time" else 6 * 750_000 + 4)
+    # At run time, the readout line and the drive line its branch changes
+    # are written out, 3 events a round, past the bound, and line 1 (2
+    # events a round, another period) is a loop of its own. Nested, the
+    # inner loop's lines move by periods of their own: each line is a loop
+    # of its own, in the outer round peeled off and in the outer loop's
+    # body, so nothing is written out.
+    assert count(events) == (3 * 1_000_000 + 3 if name == "run_time" else 15)

@@ -1218,18 +1218,25 @@ def _walk(
                 # share hardware together); a check's walks every loop whole.
                 # The ties are found before the lock is taken, which finding
                 # them takes; kept from the last export of this module.
-                kept = getattr(lowered, "_ties", None)
-                tied = kept[1] if kept is not None and kept[0] is module else _tied(lowered)
+                try:
+                    kept = lowered._ties
+                    tied = kept[1] if kept[0] is module else _tied(lowered)
+                except AttributeError:
+                    tied = _tied(lowered)
                 with lowered._lock:
                     if own is None:
+                        # Positional: the export's walk passes every argument.
                         lines, events, frames = module.controller_program_split(
                             _PARAMETERS,
                             _AMPLITUDES,
                             lowered.classical != (),
-                            slots=slots,
-                            exportable=values,
-                            split=split,
-                            tied=tied,
+                            False,
+                            None,
+                            None,
+                            slots,
+                            values,
+                            split,
+                            tied,
                         )
                     else:
                         ratio = own.ratio
