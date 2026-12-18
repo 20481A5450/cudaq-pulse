@@ -2136,6 +2136,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The CPU backend adapts its step on large registers.** Without a
+  `dt_ns`, a register too large to keep its RK4 maps (more than 4 levels in
+  all) takes Dormand-Prince 5(4) steps where they cost less than the fixed
+  default step: each step is held to an error of at most 1e-12 plus 1e-10
+  times the state's largest entry, starts from the default step, and ends on
+  the edges of pulses and of the clock cycles they play in. Where the
+  adaptive steps cost more than fixed ones, over their last six, the
+  simulation goes back to fixed steps from the next point of their grid.
+  Small registers keep their kept maps, flat stretches their exact
+  propagators, and a given `dt_ns` its fixed steps; `simulate_map` keeps
+  the fixed default step for every state, so that its map is the same
+  whether its states run in batches or one at a time. Measured on CI
+  (Linux x86-64, py3.12) against main: a pumped `cat_chain:1` hold of
+  300 ns, 6.66 s to 0.25 s (error against a 0.01 ns reference 1.2e-11);
+  `examples/cat/stabilized_cat.py` 36.0 s to 1.76 s; the cat tab of the
+  simulation size tutorial at 80 levels 14.0 s to 0.32 s; the flux CZ
+  tutorial unchanged.
+
 - **A controller description reports every problem at once, each at its
   key and line.** A bad value stopped the reading at the first one, without
   its key or line, and only once every key was right, so a file with three
