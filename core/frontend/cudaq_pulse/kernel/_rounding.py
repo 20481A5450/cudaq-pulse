@@ -25,7 +25,12 @@ _NUM_MAX = 61
 def rounding_steps(b: Any, value: ParameterExpression) -> Generator[Any, int, int]:
     """The record of *value*, a ``ceil`` or a ``max``, in floats, its
     operands' ids asked of the builder's expression walk; else the error
-    of an operation the module cannot write."""
+    of an operation the module cannot write (``**`` among them)."""
+    if value.op == "pow":
+        raise CompilationError(
+            "symbolic exponentiation is not supported; specialize that value before compilation",
+            code="symbolic_parameter",
+        )
     if value.op != "ceil" and value.op != "max":
         raise CompilationError(
             f"unsupported symbolic operation {value.op!r}",

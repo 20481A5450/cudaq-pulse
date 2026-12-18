@@ -1444,12 +1444,6 @@ class PackedIRBuilder:
         dtype = "f64" if value.op == "div" else expected_dtype
         if value.op in ("floordiv", "mod"):
             dtype = "i64"
-        if value.op == "pow":
-            raise CompilationError(
-                "symbolic exponentiation is not supported; specialize "
-                "that value before compilation",
-                code="symbolic_parameter",
-            )
         if value.op == "neg":
             operand = yield value.lhs, dtype
             result = self._next_id
@@ -1458,6 +1452,7 @@ class PackedIRBuilder:
         else:
             opcode = _BINARY_OP.get(value.op)
             if opcode is None:
+                # ceil and max, or the refusal of another operation.
                 from ._rounding import rounding_steps
 
                 dtype = "f64"
