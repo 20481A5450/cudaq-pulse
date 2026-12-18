@@ -4800,14 +4800,14 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
     bound = _bound(fn, args, kwargs)
     if bound.kwargs:
         keywords = dict(bound.kwargs)
+        if getattr(fn, "__name__", None) in ("move", "get_move_line", "call"):
+            # Every keyword of call is a value of the definition, tone= too
+            # (kernel/_definition_calls.py); move takes no tone.
+            from ._moves import Keywords
+
+            return [*bound.args, Keywords(keywords)]
         tone = keywords.pop("tone", None)
         if keywords:
-            if getattr(fn, "__name__", None) in ("move", "get_move_line", "call"):
-                from ._moves import Keywords
-
-                # Every keyword of call is a value of the definition, tone=
-                # too (kernel/_definition_calls.py).
-                return [*bound.args, Keywords(bound.kwargs if fn.__name__ == "call" else keywords)]
             if "line" in keywords and getattr(fn, "__name__", None) in _ACQUIRES:
                 # line= where no line has a name, transition or Rabi scale
                 # (_named_lines takes line= before the call binds where one
@@ -4819,13 +4819,7 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
                 code="wrong_argument",
             )
-        if tone is None:
-            return list(bound.args)
-        if getattr(fn, "__name__", None) == "call":
-            from ._moves import Keywords
-
-            return [*bound.args, Keywords(bound.kwargs)]
-        return [*bound.args, tone]
+        return list(bound.args) if tone is None else [*bound.args, tone]
     return list(bound.args)
 
 

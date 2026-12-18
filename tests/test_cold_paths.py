@@ -753,7 +753,11 @@ _FIRST_COMPILE = {
     # not a tuple or list (a range, a zip, a generator) and the error for one
     # that cannot be are in kernel/_unpack.py, loaded there; the tracer keeps
     # the name its loop calls, which gives way to it at its first use.
-    "cudaq_pulse.kernel._emitter": 31_371,
+    # And 1 node (31,371 -> 31,372): "call" among the ops whose keywords are
+    # handed over as one argument, read wherever an op is called with
+    # keywords; the call's record and its checks are in
+    # kernel/_definition_calls.py, loaded there.
+    "cudaq_pulse.kernel._emitter": 31_372,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -786,7 +790,12 @@ _FIRST_COMPILE = {
     # test of its slot, the import and the call, only for a symbolic value;
     # the builder's sigmas (a class attribute, a list once it has one) and
     # their count in a checkpoint, which a rollback cuts them back to.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_011,
+    # And 8 nodes (12,011 -> 12,019): definition_calls, the class attribute
+    # every compile reads to tell a trace that called a definition by name,
+    # and the four nodes of its opcode, _CALL_DEFINITION, read from this
+    # module (tools/check-packed-schema.py); the code that writes the record
+    # is in kernel/_definition_calls.py.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_019,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
