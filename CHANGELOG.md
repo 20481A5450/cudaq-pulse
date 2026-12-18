@@ -3353,6 +3353,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kernel with its own `schedule=` in an arm of an `if` on another
+  controller's readout waits for the outcome to reach its controller.** Its
+  block started once the outcome reached the controller that made the
+  readout, leaving out the peer latency and the two controllers' start
+  uncertainty, so the control-system check refused the program under `asap`
+  and `alap`. It now starts as the same kernel without `schedule=` does.
 - **`pulse.schedule_block` refuses a coupling line or a probe taken from
   outside the block.** The verifier, `pulse.call` and `AnyTimedType` each
   kept their own list of the timed types, and the lists disagreed: a
@@ -5751,6 +5757,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **Systems built with NumPy scalar values survive a JSON round trip.**
+  Real-valued fields now give the same fingerprint as their Python float
+  equivalents. System files can also store float32 and int64 calibration
+  values (#1073).
 - **A quantum system checks each qudit's index against its key.**
   `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
   so was a negative index, a bool or a float. Each is now reported at
