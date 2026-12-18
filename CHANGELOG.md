@@ -3409,6 +3409,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop scheduled by leaving repeating iterations out gets the schedule,
+  or the refusal, that walking every iteration gets.** Programs with a loop
+  that states its period (`pulse.period_cycles`) could differ: under
+  `alap_rcp` most events of a round moved, a loop in such a round started 6
+  or 8 cycles late, and some programs were refused one way and accepted the
+  other. Ops in a loop inside a round are now held to the round's bound for
+  every iteration left out, a skip over several rounds is checked against
+  the periods it passes, and a branch's results at the end of a loop left
+  out end the schedule where walking ends it. A loop that states its period
+  inside one that states its own keeps both: it was refused unless its
+  rounds were back to back. Loops of 10^8 rounds still schedule in constant
+  time.
 - **Phases undone shift by shift come back to exactly 0 in the export.**
   Two constant phase shifts before one drive were folded into it as their
   sum in double. The export counts each phase value rounded once to 2^-128

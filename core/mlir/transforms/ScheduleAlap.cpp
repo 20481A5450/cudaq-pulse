@@ -177,6 +177,10 @@ namespace {
 
 constexpr int64_t kNever = std::numeric_limits<int64_t>::max() / 4;
 
+/// Test only (Scheduler::testWalk): read once, as the library loads.
+static const bool testWalkLoops =
+    std::getenv("CUDAQ_PULSE_TEST_WALK_LOOPS") != nullptr;
+
 /// The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 
@@ -233,6 +237,9 @@ struct StatedRounds {
   llvm::SmallVector<mlir::Operation *, 8> ops;
   /// How many loops hold it, in the iterations the passes simulate.
   size_t depth = 0;
+  /// The rounds of the loop that states its period around it, whose ops
+  /// in it are held a period apart too (roundCapOf); none at the top.
+  const StatedRounds *around = nullptr;
   /// Where each op started (forward) or ended (backward) in the round
   /// simulated last (`reference`). Of an op of a loop in the body, by the
   /// iterations of that loop the pass simulated, and how far each iteration
@@ -240,6 +247,7 @@ struct StatedRounds {
   struct Ends {
     bool inner = false;
     int64_t moved = kNever;
+    /// By iteration of the loop in the round (sorted), the op's place.
     llvm::SmallVector<std::pair<int64_t, int64_t>, 2> at;
   };
   llvm::DenseMap<mlir::Operation *, Ends> lastEnds;
@@ -257,12 +265,18 @@ struct StatedRounds {
 
 /// Where the rounds of loops that state their period are pinned, kept from
 /// one scheduling of a region to the next (StatedRounds): by op, and by
-/// the iterations it is simulated in, the earliest each op starts in the
-/// first round (forward), and the latest it ends in the last (backward).
+/// the iterations of the loops around it up to the round, the earliest each
+/// op starts in the first round (forward), and the latest it ends in the
+/// last (backward). Each pin is a round's places (StatedRounds::Ends) moved
+/// by whole periods, of an op of a loop in the round by that loop's
+/// iterations, as the round it was read from had them; an op is held to
+/// the latest (forward) or earliest (backward) of the pins of the tries.
 struct StatedPins {
   using Pins = llvm::DenseMap<
       mlir::Operation *,
-      llvm::SmallVector<std::pair<llvm::SmallVector<int64_t, 4>, int64_t>, 1>>;
+      llvm::SmallVector<std::pair<llvm::SmallVector<int64_t, 4>,
+                                  llvm::SmallVector<StatedRounds::Ends, 1>>,
+                        1>>;
   Pins starts, ends;
   /// The schedulings since the region last changed that the forward (0)
   /// and the backward (1) pass asked for.
@@ -2198,6 +2212,12 @@ public:
   static bool testForgetSkippedStarts() {
     return std::getenv("CUDAQ_PULSE_TEST_FORGET_SKIPPED_STARTS") != nullptr;
   }
+
+  /// Test only: with CUDAQ_PULSE_TEST_WALK_LOOPS set as the library loads,
+  /// the passes simulate every iteration of every loop: none is left out,
+  /// and no loop is regrouped or has iterations peeled for repeating. A
+  /// schedule is then compared with the one leaving iterations out gives.
+  [[gnu::always_inline]] static bool testWalk() { return testWalkLoops; }
 
   /// The end of the last operation of the forward schedule as it is
   /// written: of each timed op, its last iteration (forwardStartAt). The
@@ -4635,6 +4655,8 @@ private:
       return Scheduler::groupDistances(moves.shifts, copies);
     }
     const LoopGroups *groups() const { return moves.groups; }
+    /// For a loop of groups, how far each group moves per iteration.
+    const Shifts &groupShifts() const { return moves.shifts; }
 
     /// Move the lanes as the `copies` iterations after the last one
     /// simulated, to the loop's end, do.
@@ -5639,20 +5661,25 @@ private:
     return distances;
   }
 
-  /// Advance each carried value that moves by its group's distance; none,
-  /// leaving `carried` as it was, past 2**63.
+  /// Advance each carried value that moves by its group's distance; false
+  /// where one would pass kNever or 2**63, and the loop is refused.
   static bool extrapolateGroups(llvm::MutableArrayRef<int64_t> carried,
                                 llvm::ArrayRef<int64_t> previous,
                                 llvm::ArrayRef<Carried> kinds,
                                 const LoopGroups &groups, bool backward,
                                 llvm::ArrayRef<int64_t> distances) {
-    llvm::SmallVector<int64_t> moved(carried.begin(), carried.end());
-    for (auto [time, now, before, kind, group] :
-         llvm::zip(moved, carried, previous, kinds, groups.argGroups(backward)))
-      if (kind == Carried::Timed || (kind == Carried::Tone && now != before))
-        if (__builtin_add_overflow(now, distances[group], &time))
-          return false;
-    llvm::copy(moved, carried.begin());
+    llvm::ArrayRef<unsigned> argGroups = groups.argGroups(backward);
+    for (size_t i = 0, e = carried.size(); i < e; ++i) {
+      int64_t now = carried[i];
+      if (kinds[i] != Carried::Timed &&
+          (kinds[i] != Carried::Tone || now == previous[i]))
+        continue;
+      int64_t time;
+      if (__builtin_add_overflow(now, distances[argGroups[i]], &time) ||
+          reachesNever(now, time)) [[unlikely]]
+        return false;
+      carried[i] = time;
+    }
     return true;
   }
 
@@ -6354,6 +6381,8 @@ private:
   void noteRecent(RecentStates &recent, mlir::scf::ForOp loop,
                   llvm::ArrayRef<int64_t> state, llvm::ArrayRef<Carried> kinds,
                   int64_t left, int64_t sign, RecentLanes *lanes) {
+    if (testWalk()) [[unlikely]]
+      return;
     recent.push(state);
     if (lanes && lanes->started)
       noteLanes(loop, sign, *lanes);
@@ -6556,6 +6585,8 @@ private:
   /// be regrouped by that many.
   void noteRecentLanes(llvm::ArrayRef<LaneState> history, mlir::scf::ForOp loop,
                        int64_t shift, int64_t left) {
+    if (testWalk()) [[unlikely]]
+      return;
     int64_t most =
         std::min(mostRegrouped(loop), static_cast<int64_t>(history.size()));
     for (int64_t n = 2; n <= most; ++n) {
@@ -6568,13 +6599,39 @@ private:
     }
   }
 
-  /// Advance the carried values that move with the loop by `distance`.
-  static void extrapolate(llvm::MutableArrayRef<int64_t> carried,
-                          llvm::ArrayRef<int64_t> previous,
-                          llvm::ArrayRef<Carried> kinds, int64_t distance) {
+  /// Advance the carried values that move with the loop by `distance`;
+  /// false where one would pass kNever (reachesNever) or 2**63, and the
+  /// loop is refused (tooLong).
+  [[nodiscard]] static bool extrapolate(llvm::MutableArrayRef<int64_t> carried,
+                                        llvm::ArrayRef<int64_t> previous,
+                                        llvm::ArrayRef<Carried> kinds,
+                                        int64_t distance) {
     for (auto [time, before, kind] : llvm::zip(carried, previous, kinds))
-      if (kind == Carried::Timed || (kind == Carried::Tone && time != before))
-        time += distance;
+      if (kind == Carried::Timed || (kind == Carried::Tone && time != before)) {
+        int64_t moved;
+        if (__builtin_add_overflow(time, distance, &moved) ||
+            reachesNever(time, moved)) [[unlikely]]
+          return false;
+        time = moved;
+      }
+    return true;
+  }
+
+  /// Whether a time moved from `now` to `moved` reaches kNever, which no
+  /// time of a schedule does (a time already there is a bound, not one).
+  static bool reachesNever(int64_t now, int64_t moved) {
+    auto far = [](int64_t time) { return time >= kNever || time <= -kNever; };
+    return !far(now) && far(moved);
+  }
+
+  /// Refuses `loop`, whose iterations left out would end past kNever
+  /// cycles of the program clock.
+  [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
+  tooLong(mlir::scf::ForOp loop) {
+    return loop.emitError("this loop runs past ")
+           << kNever
+           << " cycles of the program clock; shorten it, its rounds or "
+              "their waits";
   }
 
   /// Move the carried values as the iterations `cycle` skips do, the way
@@ -6589,8 +6646,10 @@ private:
       return distances && extrapolateGroups(carried, previous, kinds, *groups,
                                             backward, *distances);
     }
-    extrapolate(carried, previous, kinds, cycle.skip() * shift);
-    return true;
+    int64_t distance;
+    if (__builtin_mul_overflow(cycle.skip(), shift, &distance))
+      return false;
+    return extrapolate(carried, previous, kinds, distance);
   }
 
   static Carried carriedKind(mlir::Type type, bool timed) {
@@ -6690,16 +6749,22 @@ private:
           break;
         int64_t index = below ? sample.iteration[now.size()] : 0;
         int64_t at = backward ? sample.start + durationOf(op) : sample.start;
-        auto known = llvm::find_if(
-            ends.at, [&](const auto &entry) { return entry.first == index; });
-        if (known == ends.at.end())
-          ends.at.push_back({index, at});
-        else
-          known->second = backward ? std::max(known->second, at)
-                                   : std::min(known->second, at);
+        ends.at.push_back({index, at});
       }
       if (ends.at.empty())
         continue;
+      // By iteration, one place each: the earliest start (forward) or the
+      // latest end (backward) of the op in it.
+      llvm::sort(ends.at, [&](const auto &a, const auto &b) {
+        return a.first != b.first ? a.first < b.first
+               : backward         ? a.second > b.second
+                                  : a.second < b.second;
+      });
+      ends.at.erase(std::unique(ends.at.begin(), ends.at.end(),
+                                [](const auto &a, const auto &b) {
+                                  return a.first == b.first;
+                                }),
+                    ends.at.end());
       if (below) {
         // How far the pass moved the op past the iterations it simulated.
         auto inner = op->getParentOfType<mlir::scf::ForOp>();
@@ -6711,53 +6776,115 @@ private:
       }
       marks[op] = std::move(ends);
     }
-    // Against the round before: a period apart, or more.
+    // Against the round read before, `since` rounds back (a LaneCycle may
+    // have skipped those between, each a period on): a period apart, or
+    // more.
+    int64_t since = std::abs(k - rounds.reference);
     for (const auto &[op, ends] : marks) {
       auto before = rounds.lastEnds.find(op);
       if (before == rounds.lastEnds.end())
         continue;
-      for (auto [index, at] : ends.at)
-        for (auto [was, then] : before->second.at)
-          if (was == index) {
-            int64_t apart = backward ? then - at : at - then;
-            rounds.need = std::max(rounds.need, apart);
-            rounds.slipped = rounds.slipped || apart != rounds.period;
-          }
+      // Both by iteration (sorted): the places of the iterations in both.
+      const auto *was = before->second.at.begin(),
+                 *wasEnd = before->second.at.end();
+      for (auto [index, at] : ends.at) {
+        while (was != wasEnd && was->first < index)
+          ++was;
+        if (was == wasEnd || was->first != index)
+          continue;
+        int64_t then = was->second;
+        // Rounds past 2**63 cycles apart: not one period apart.
+        int64_t periods;
+        if (__builtin_mul_overflow(since - 1, rounds.period, &periods)) {
+          rounds.slipped = true;
+          continue;
+        }
+        int64_t apart = (backward ? then - at : at - then) - periods;
+        rounds.need = std::max(rounds.need, apart);
+        rounds.slipped = rounds.slipped || apart != rounds.period;
+      }
     }
     rounds.lastEnds = std::move(marks);
     rounds.reference = k;
   }
 
   /// The earliest `op` starts (forward) or the latest it ends (backward) in
-  /// the round the pass simulates (roundCaps): a period from its place in
-  /// the round simulated before, or in the first round its pin (StatedPins);
-  /// kNever where neither holds it.
+  /// the round the pass simulates (roundCaps), of each loop that states its
+  /// period around it: the latest (forward) or earliest (backward) of
+  /// roundCapAt; kNever where none holds it.
   [[gnu::cold, gnu::noinline]] int64_t roundCapOf(mlir::Operation *op) const {
-    auto found = roundCaps->lastEnds.find(op);
-    if (found == roundCaps->lastEnds.end())
-      return pinOf(op);
-    const StatedRounds::Ends &ends = found->second;
-    bool inLoop = iteration.size() > roundCaps->depth + 1;
-    if (ends.inner != inLoop)
-      return kNever;
-    int64_t at = ends.at.front().second;
-    if (inLoop) {
-      // In the loop in the round: its iteration's place there, or, past the
-      // iterations simulated, the nearest moved as the pass moved them.
-      int64_t index = iteration[roundCaps->depth + 1];
-      const std::pair<int64_t, int64_t> *nearest = nullptr;
-      for (const auto &entry : ends.at)
-        if (!nearest ||
-            std::abs(entry.first - index) < std::abs(nearest->first - index))
-          nearest = &entry;
-      at = nearest->second;
-      if (nearest->first != index) {
-        if (ends.moved == kNever)
-          return kNever;
-        at += (index - nearest->first) * ends.moved;
-      }
+    int64_t cap = kNever;
+    for (const StatedRounds *rounds = roundCaps; rounds;
+         rounds = rounds->around) {
+      int64_t at = roundCapAt(*rounds, op);
+      if (at != kNever)
+        cap = cap == kNever      ? at
+              : roundsBefore < 0 ? std::max(cap, at)
+                                 : std::min(cap, at);
     }
-    return at - roundsBefore * roundCaps->period;
+    return cap;
+  }
+
+  /// roundCapOf for the loop of `rounds` alone: a period from the op's place
+  /// in the round simulated before, or in the first round its pin
+  /// (StatedPins); kNever where neither holds it.
+  int64_t roundCapAt(const StatedRounds &rounds, mlir::Operation *op) const {
+    auto found = rounds.lastEnds.find(op);
+    if (found == rounds.lastEnds.end())
+      return pinOf(op);
+    int64_t at = placeIn(found->second, rounds.depth);
+    if (at == kNever)
+      return kNever;
+    // A period from each round since the one read (LaneCycle may have
+    // skipped some between).
+    int64_t apart = std::abs(iteration[rounds.depth] - rounds.reference);
+    int64_t periods, cap;
+    if (__builtin_mul_overflow(roundsBefore * apart, rounds.period, &periods)) {
+      capsUnknown = true;
+      return kNever;
+    }
+    if (__builtin_sub_overflow(at, periods, &cap)) {
+      capsUnknown = true;
+      return kNever;
+    }
+    return cap;
+  }
+
+  /// The place of an op in a round (`ends`, of a loop whose round index is
+  /// iteration[depth]) for the iteration simulated: of an op of a loop in
+  /// the round, its iteration's place there, or, past the iterations
+  /// simulated, the nearest moved as the pass moved them; kNever where
+  /// neither holds it.
+  int64_t placeIn(const StatedRounds::Ends &ends, size_t depth) const {
+    bool inLoop = iteration.size() > depth + 1;
+    if (ends.inner != inLoop || ends.at.empty())
+      return kNever;
+    if (!inLoop)
+      return ends.at.front().second;
+    int64_t index = iteration[depth + 1];
+    // The nearest iteration read (the lower of two as near).
+    const auto *nearest =
+        llvm::lower_bound(ends.at, index, [](const auto &entry, int64_t i) {
+          return entry.first < i;
+        });
+    if (nearest == ends.at.end() ||
+        (nearest != ends.at.begin() &&
+         index - (nearest - 1)->first <= nearest->first - index))
+      --nearest;
+    if (nearest->first == index)
+      return nearest->second;
+    if (ends.moved == kNever)
+      return kNever;
+    int64_t moved, place;
+    if (__builtin_mul_overflow(index - nearest->first, ends.moved, &moved)) {
+      capsUnknown = true;
+      return kNever;
+    }
+    if (__builtin_add_overflow(nearest->second, moved, &place)) {
+      capsUnknown = true;
+      return kNever;
+    }
+    return place;
   }
 
   /// The pin of `op` in the iteration simulated (StatedPins), kNever where
@@ -6770,10 +6897,206 @@ private:
     auto found = held.find(op);
     if (found == held.end())
       return kNever;
-    for (const auto &[at, time] : found->second)
-      if (llvm::ArrayRef(at) == llvm::ArrayRef(iteration))
-        return time;
-    return kNever;
+    // The pins of each loop that states its period around the op, and of
+    // each try: the latest (forward) or earliest (backward).
+    int64_t pin = kNever;
+    for (const auto &[at, tries] : found->second) {
+      if (at.size() > iteration.size() ||
+          llvm::ArrayRef(at) != llvm::ArrayRef(iteration).take_front(at.size()))
+        continue;
+      for (const StatedRounds::Ends &ends : tries) {
+        int64_t place = placeIn(ends, at.size() - 1);
+        if (place != kNever)
+          pin = pin == kNever      ? place
+                : roundsBefore < 0 ? std::max(pin, place)
+                                   : std::min(pin, place);
+      }
+    }
+    return pin;
+  }
+
+  /// In a round of a loop that states its period (roundCaps): whether the
+  /// `copies` iterations of `loop` the pass is about to leave out after
+  /// iteration `k` (forward) or before it (backward), each op of the loop
+  /// `slopeOf(op)` cycles further on per iteration than in the one before
+  /// (kNever: not known), are placed as walking them places them. Each op
+  /// there is held to its bound in the round (roundCapOf), which moves from
+  /// iteration to iteration as the round it is read from (or a pin) had
+  /// it. Walking gives the places the pass moves them to where, for each
+  /// op, its bound keeps the same distance to it from `k` on (it moves as
+  /// the op does), or stays a grid step or more clear of it at `k` and at
+  /// every iteration left out (it never holds it). True outside a round.
+  [[gnu::cold, gnu::noinline]] bool
+  capsMoveAsSkipped(mlir::scf::ForOp loop, int64_t k, int64_t copies,
+                    bool backward,
+                    llvm::function_ref<int64_t(mlir::Operation *)> slopeOf) {
+    if (!roundCaps || copies <= 0)
+      return true;
+    capsUnknown = false;
+    int64_t step = 1;
+    for (const StatedRounds *rounds = roundCaps; rounds;
+         rounds = rounds->around)
+      step = std::lcm(step, rounds->grid);
+    int64_t first = backward ? k - copies : k + 1;
+    int64_t last = backward ? k - 1 : k + copies;
+    // Bounds read from more iterations than this are not followed: the
+    // iterations are walked.
+    constexpr size_t kMostPlaces = 32;
+    bool fits = true;
+    loop.getBody()->walk([&](mlir::Operation *op) {
+      if (!fits || op->getParentOfType<mlir::scf::ForOp>() != loop ||
+          (!isTimedOp(op) && !mlir::isa<pulse::ScheduleBlockOp>(op)))
+        return;
+      // The iterations its bound may turn at: where the rounds and pins it
+      // is read from have places, the one beside each and halfway between.
+      llvm::SmallVector<int64_t, 16> at{first, last};
+      size_t places = 0;
+      auto note = [&](const StatedRounds::Ends &ends) {
+        if (!ends.inner)
+          return;
+        places += ends.at.size();
+        if (places > kMostPlaces)
+          return;
+        int64_t previous = std::numeric_limits<int64_t>::min();
+        for (auto [index, place] : ends.at) {
+          for (int64_t j : {index - 1, index, index + 1})
+            at.push_back(j);
+          if (previous != std::numeric_limits<int64_t>::min() &&
+              index - previous > 1)
+            for (int64_t j :
+                 {(previous + index) / 2, (previous + index) / 2 + 1})
+              at.push_back(j);
+          previous = index;
+        }
+      };
+      for (const StatedRounds *rounds = roundCaps; rounds;
+           rounds = rounds->around)
+        if (auto found = rounds->lastEnds.find(op);
+            found != rounds->lastEnds.end())
+          note(found->second);
+      if (pins && *pins) {
+        const StatedPins::Pins &held =
+            backward ? (*pins)->ends : (*pins)->starts;
+        if (auto found = held.find(op); found != held.end())
+          for (const auto &[key, tries] : found->second)
+            for (const StatedRounds::Ends &ends : tries)
+              note(ends);
+      }
+      if (places > kMostPlaces) {
+        fits = false;
+        return;
+      }
+      // Each straight piece of the bound ends at one of these: the
+      // distance is checked at each and the iteration after.
+      llvm::SmallVector<int64_t, 32> checked;
+      for (int64_t j : at)
+        for (int64_t i : {j, j + 1})
+          if (i >= first && i <= last)
+            checked.push_back(i);
+      llvm::sort(checked);
+      checked.erase(std::unique(checked.begin(), checked.end()), checked.end());
+      int64_t index = iteration.back();
+      int64_t bound = roundCapOf(op);
+      bool held = bound != kNever;
+      llvm::SmallVector<std::pair<int64_t, int64_t>, 32> bounds;
+      for (int64_t j : checked) {
+        iteration.back() = j;
+        int64_t cap = roundCapOf(op);
+        held = held || cap != kNever;
+        bounds.push_back({j, cap});
+      }
+      iteration.back() = index;
+      if (!held)
+        return;
+      auto found = samples.find(op);
+      int64_t slope = slopeOf(op);
+      if (slope == kNever || found == samples.end() || found->second.empty() ||
+          llvm::ArrayRef(found->second.back().iteration) !=
+              llvm::ArrayRef(iteration)) {
+        fits = false;
+        return;
+      }
+      int64_t place =
+          found->second.back().start + (backward ? durationOf(op) : 0);
+      // How far the op is clear of its bound at iteration j (kNever: none).
+      // Past 2**63 it is not known (kNever, as a bound that holds).
+      bool known = true;
+      auto clear = [&](int64_t j, int64_t cap) {
+        int64_t moved, there, distance;
+        if (cap == kNever)
+          return kNever;
+        if (__builtin_mul_overflow(j - k, slope, &moved)) {
+          known = false;
+          return kNever;
+        }
+        if (__builtin_add_overflow(place, moved, &there)) {
+          known = false;
+          return kNever;
+        }
+        if (__builtin_sub_overflow(backward ? cap : there,
+                                   backward ? there : cap, &distance)) {
+          known = false;
+          return kNever;
+        }
+        return distance;
+      };
+      int64_t now = clear(k, bound);
+      bool same = true, apart = now >= step;
+      for (auto [j, cap] : bounds) {
+        int64_t distance = clear(j, cap);
+        same = same && distance == now;
+        apart = apart && distance >= step;
+      }
+      fits = known && (same || apart);
+    });
+    return fits && !capsUnknown;
+  }
+
+  /// When a loop in a round asks capsMoveAsSkipped again: after a refusal,
+  /// only once as many iterations again as it waited before, twice over,
+  /// have been simulated, so a round that walks N iterations asks it about
+  /// log N times (`progress`: iterations simulated in the loop).
+  struct CapsRetry {
+    int64_t next = 0, wait = 1;
+    template <typename Ask>
+    bool ask(int64_t progress, Ask &&fits) {
+      if (progress < next)
+        return false;
+      if (fits())
+        return true;
+      next = progress + wait;
+      wait = wait < (int64_t{1} << 40) ? wait * 2 : wait;
+      return false;
+    }
+  };
+
+  /// capsMoveAsSkipped where each group of lines moves by its own shift
+  /// (`shifts` of `groups`).
+  [[gnu::cold, gnu::noinline]] bool
+  groupCapsMove(mlir::scf::ForOp loop, int64_t k, int64_t copies, bool backward,
+                const LoopGroups &groups, const GroupShifts &shifts) {
+    auto periods = opPeriods(groups, shifts, backward ? -1 : 1);
+    return capsMoveAsSkipped(
+        loop, k, copies, backward, [&](mlir::Operation *op) {
+          auto found = periods->find(op);
+          return found == periods->end() ? kNever : found->second;
+        });
+  }
+
+  /// capsMoveAsSkipped for the iterations a LaneCycle leaves out (`cycle`,
+  /// its groups' shifts or `shift`), asked as `retry` allows.
+  [[gnu::cold, gnu::noinline]] bool
+  cycleCapsMove(const LaneCycle &cycle, mlir::scf::ForOp loop, int64_t k,
+                bool backward, CapsRetry &retry, int64_t progress,
+                int64_t shift) {
+    return retry.ask(progress, [&] {
+      if (const LoopGroups *groups = cycle.groups())
+        return groupCapsMove(loop, k, cycle.skip(), backward, *groups,
+                             cycle.groupShifts());
+      return capsMoveAsSkipped(
+          loop, k, cycle.skip(), backward,
+          [&](mlir::Operation *) { return backward ? -shift : shift; });
+    });
   }
 
   /// Forward, the earliest `op` starts in a round of a loop that states its
@@ -6803,21 +7126,18 @@ private:
     llvm::SmallVector<int64_t, 4> at(
         llvm::ArrayRef<int64_t>(iteration).take_front(rounds.depth));
     at.push_back(to);
-    for (const auto &[op, ends] : rounds.lastEnds)
-      for (auto [index, time] : ends.at) {
-        llvm::SmallVector<int64_t, 4> key = at;
-        if (ends.inner)
-          key.push_back(index);
-        auto &list = held[op];
-        auto known = llvm::find_if(
-            list, [&](const auto &entry) { return entry.first == key; });
-        int64_t pin = time + moved;
-        if (known == list.end())
-          list.push_back({std::move(key), pin});
-        else
-          known->second = backward ? std::min(known->second, pin)
-                                   : std::max(known->second, pin);
-      }
+    for (const auto &[op, ends] : rounds.lastEnds) {
+      StatedRounds::Ends pin = ends;
+      for (auto &entry : pin.at)
+        entry.second += moved;
+      auto &list = held[op];
+      auto known = llvm::find_if(
+          list, [&](const auto &entry) { return entry.first == at; });
+      if (known == list.end())
+        list.push_back({at, {std::move(pin)}});
+      else
+        known->second.push_back(std::move(pin));
+    }
     statedRetry = true;
     return true;
   }
@@ -8796,9 +9116,14 @@ private:
       return !statedOK     ? statedHere()
              : looseStated ? forwardLooseLoop(loop)
                            : forwardStatedLoop(loop);
+    // Test only: every iteration simulated (testWalk).
+    const bool walkAll = testWalk();
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
+    // No iteration: no tail of this round.
+    if (count <= 0) [[unlikely]]
+      moveBodyTails(loop, std::nullopt);
     // A round that regroups a loop on its own grids, or undoes such a
     // regroup (OwnedRegroups), is scheduled again: its loops after are not
     // gone through.
@@ -8854,7 +9179,7 @@ private:
     LoopLinks links = linksOf(loop);
     // Rounds that move each value by a pace of its own (jumpRounds): the
     // last round's paces, and the jump the next round checks.
-    bool mayJumpHere = mayJump && !Gridded && !resources.enabled &&
+    bool mayJumpHere = mayJump && !walkAll && !Gridded && !resources.enabled &&
                        !classical && links.empty() && count >= kFewestJumped &&
                        (!unjumped || !unjumped->contains(loop)) &&
                        !loopFacts.blocks;
@@ -9013,12 +9338,25 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
+      if (walkAll) [[unlikely]]
+        mixed = steady = false;
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
       if (mixed) [[unlikely]] {
         auto distances = groupDistances(*lastGroups, count - 1 - k);
-        if (distances && extrapolateGroups(carried, previous, kinds, *groups,
-                                           false, *distances)) {
+        if (!distances)
+          return tooLong(loop);
+        // The branches' yield tails in the last iteration, or none left out.
+        llvm::SmallVector<int64_t, 4> tailEnds;
+        if (tailsMoved(loop, *groups, *distances, tailEnds)) {
+          if (!extrapolateGroups(carried, previous, kinds, *groups, false,
+                                 *distances))
+            return tooLong(loop);
+          for (int64_t end : tailEnds) {
+            tailNoted = true;
+            tailsEnd = std::max(tailsEnd, end);
+            noteEnd(end, 0);
+          }
           if (cycleMixed)
             cycle->move(count - 1 - k);
           else
@@ -9053,8 +9391,11 @@ private:
       }
       if (steady && k + 1 < count) {
         int64_t remaining = count - 1 - k;
-        int64_t distance = remaining * shift;
-        extrapolate(carried, previous, kinds, distance);
+        int64_t distance;
+        if (__builtin_mul_overflow(remaining, shift, &distance))
+          return tooLong(loop);
+        if (!extrapolate(carried, previous, kinds, distance))
+          return tooLong(loop);
         moveSlots(links, false,
                   [&](llvm::ArrayRef<mlir::Operation *>) { return distance; });
         // What the iterations not simulated move: the ends and run-time
@@ -9091,6 +9432,7 @@ private:
           opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
         if (iterationTailsEnd > 0)
           tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
+        moveBodyTails(loop, distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -9182,9 +9524,12 @@ private:
       }
       // Iterations that play as this one moved, short of lanes the loop
       // has not reached (see LaneCycle).
-      if (cycle && cycle->skip() > 0) [[unlikely]] {
+      if (cycle && cycle->skip() > 0 && !walkAll) [[unlikely]] {
         int64_t copies = cycle->skip();
-        if (skipCarried(*cycle, carried, previous, kinds, shift, false)) {
+        if (!skipCarried(*cycle, carried, previous, kinds, shift, false))
+          return tooLong(loop);
+        moveBodyTails(loop, std::nullopt);
+        {
           cycle->skipIterations();
           k += copies;
         }
@@ -9238,6 +9583,10 @@ private:
   template <bool Stated, bool InRound = Stated>
   [[gnu::always_inline]] inline mlir::LogicalResult
   forwardLoopOf(mlir::scf::ForOp loop) {
+    // Test only: every iteration simulated (testWalk).
+    const bool walkAll = testWalk();
+    // One per question, so a refusal of one does not hold back the other.
+    CapsRetry capsRetry, cycleRetry;
     std::conditional_t<Stated, std::optional<StatedRounds>, NoRounds> stated;
     if constexpr (Stated)
       if (mlir::failed(statedRoundsOf(loop, stated.emplace())))
@@ -9245,6 +9594,8 @@ private:
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
+    if (count <= 0) [[unlikely]]
+      moveBodyTails(loop, std::nullopt);
     // As forwardLoop: a round that regroups a loop on its own grids, or
     // undoes such a regroup, is scheduled again. A loop that states its
     // period, or is in such a loop's round, is never regrouped so itself
@@ -9333,6 +9684,7 @@ private:
       [[maybe_unused]] const StatedRounds *capsBefore = roundCaps;
       [[maybe_unused]] int64_t roundsBeforeBefore = roundsBefore;
       if constexpr (Stated) {
+        stated->around = capsBefore;
         roundCaps = &*stated;
         roundsBefore = -1;
       }
@@ -9456,6 +9808,23 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
+      if (walkAll) [[unlikely]]
+        mixed = steady = false;
+      // In a round of a loop that states its period, iterations are left
+      // out only where walking them places them so.
+      if (roundCaps) [[unlikely]] {
+        if (mixed && !capsRetry.ask(k, [&] {
+              return groupCapsMove(loop, k, count - 1 - k, false, *groups,
+                                   *lastGroups);
+            }))
+          mixed = false;
+        if (steady && k + 1 < count && !capsRetry.ask(k, [&] {
+              return capsMoveAsSkipped(
+                  loop, k, count - 1 - k, false,
+                  [&](mlir::Operation *) { return shift; });
+            }))
+          steady = false;
+      }
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
       if (mixed) [[unlikely]] {
@@ -9464,8 +9833,19 @@ private:
             if (group)
               noteRoundShift(*stated, *group);
         auto distances = groupDistances(*lastGroups, count - 1 - k);
-        if (distances && extrapolateGroups(carried, previous, kinds, *groups,
-                                           false, *distances)) {
+        if (!distances)
+          return tooLong(loop);
+        // The branches' yield tails in the last iteration, or none left out.
+        llvm::SmallVector<int64_t, 4> tailEnds;
+        if (tailsMoved(loop, *groups, *distances, tailEnds)) {
+          if (!extrapolateGroups(carried, previous, kinds, *groups, false,
+                                 *distances))
+            return tooLong(loop);
+          for (int64_t end : tailEnds) {
+            tailNoted = true;
+            tailsEnd = std::max(tailsEnd, end);
+            noteEnd(end, 0);
+          }
           if (cycleMixed)
             cycle->move(count - 1 - k);
           else
@@ -9502,8 +9882,11 @@ private:
         if constexpr (Stated)
           noteRoundShift(*stated, shift);
         int64_t remaining = count - 1 - k;
-        int64_t distance = remaining * shift;
-        extrapolate(carried, previous, kinds, distance);
+        int64_t distance;
+        if (__builtin_mul_overflow(remaining, shift, &distance))
+          return tooLong(loop);
+        if (!extrapolate(carried, previous, kinds, distance))
+          return tooLong(loop);
         moveSlots(links, false,
                   [&](llvm::ArrayRef<mlir::Operation *>) { return distance; });
         // What the iterations not simulated move: the ends and run-time
@@ -9540,6 +9923,7 @@ private:
           opsEnd = std::max(opsEnd, iterationOpsEnd + distance);
         if (iterationTailsEnd > 0)
           tailsEnd = std::max(tailsEnd, iterationTailsEnd + distance);
+        moveBodyTails(loop, distance);
         extrapolations.push_back({loop, shift, nullptr});
         break;
       }
@@ -9561,9 +9945,14 @@ private:
       }
       // Iterations that play as this one moved, short of lanes the loop
       // has not reached (see LaneCycle).
-      if (cycle && cycle->skip() > 0) [[unlikely]] {
+      if (cycle && cycle->skip() > 0 && !walkAll &&
+          (!roundCaps || cycleCapsMove(*cycle, loop, k, false, cycleRetry, k,
+                                       shift))) [[unlikely]] {
         int64_t copies = cycle->skip();
-        if (skipCarried(*cycle, carried, previous, kinds, shift, false)) {
+        if (!skipCarried(*cycle, carried, previous, kinds, shift, false))
+          return tooLong(loop);
+        moveBodyTails(loop, std::nullopt);
+        {
           cycle->skipIterations();
           k += copies;
         }
@@ -9610,6 +9999,14 @@ private:
     /// With lazyOutcomes, what the condition comes from (outcomeLeavesOf):
     /// in place of `condition` and `joined`.
     llvm::SmallVector<mlir::Value, 2> leaves;
+    /// Whether the forward pass waited for the condition before what the
+    /// branch yields, and noted its tails (noteYieldTails): what a loop
+    /// around that leaves rounds out places (tailsMoved, moveBodyTails).
+    mutable bool tailsNoted = false;
+    /// The ops whose regions hold the measurements the condition reads
+    /// (conditionMeasurements), once moveBodyTails asked (measuredKnown).
+    mutable llvm::SmallVector<mlir::Operation *, 2> measuredIn;
+    mutable bool measuredKnown = false;
   };
 
   const BranchFacts &factsOf(mlir::scf::IfOp branch) {
@@ -9669,6 +10066,233 @@ private:
     tailNoted = true;
     tailsEnd = std::max(tailsEnd, latest);
     noteEnd(latest, 0);
+  }
+
+  /// Where a loop leaves its last iterations out group by group
+  /// (`distances`, by group of `groups`, from the iteration just
+  /// simulated): the yield tails (noteYieldTails) its branches would have
+  /// in the last one, as walking it notes them (`ends`). Each moves with
+  /// the carried value it goes on to (carriedGroup), or else with the
+  /// measurements its branch's condition reads (conditionGroup). A branch
+  /// in a loop in the body moves the same way: each op of that loop moved
+  /// with its group in every iteration of it (groupsSteady), and its
+  /// tails' ready times are those of its last iteration (moveBodyTails). False,
+  /// so the iterations are walked, where a tail is in neither, its ready
+  /// time is not known, or it is past 2**63. Each tail's ready time
+  /// becomes its end, as walking leaves it for a loop around.
+  [[gnu::cold, gnu::noinline]] bool
+  tailsMoved(mlir::scf::ForOp loop, const LoopGroups &groups,
+             llvm::ArrayRef<int64_t> distances,
+             llvm::SmallVectorImpl<int64_t> &ends) {
+    if (mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
+      return true;
+    llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> moved;
+    for (mlir::scf::IfOp branch : notedBranches) {
+      if (!loop->isProperAncestor(branch))
+        continue;
+      const BranchFacts &facts = factsOf(branch);
+      for (unsigned index : facts.tails) {
+        mlir::Value value = branch->getResult(index);
+        auto ready = readyAt.find(value);
+        if (ready == readyAt.end())
+          return false;
+        std::optional<unsigned> group = carriedGroup(loop, value, groups);
+        if (!group)
+          group = conditionGroup(
+              loop, conditionMeasurements(branch.getCondition(), false),
+              groups);
+        if (!group)
+          return false;
+        // A value nothing takes, of a condition on measurements from before
+        // the loop: it does not move, and the iteration simulated noted it.
+        if (*group == kStill) {
+          if (!value.use_empty())
+            return false;
+          continue;
+        }
+        int64_t end;
+        if (__builtin_add_overflow(ready->second, distances[*group], &end))
+          return false;
+        ends.push_back(end);
+        moved.emplace_back(value, end);
+      }
+    }
+    for (auto [value, end] : moved)
+      readyAt[value] = end;
+    return true;
+  }
+
+  /// The first time the forward pass waits for `branch`'s condition
+  /// before what it yields: its tails are read where a loop around leaves
+  /// rounds out (notedBranches).
+  [[gnu::cold, gnu::noinline]] void noteTailsWait(mlir::scf::IfOp branch,
+                                                  const BranchFacts &facts) {
+    facts.tailsNoted = true;
+    if (!facts.tails.empty())
+      notedBranches.push_back(branch);
+  }
+
+  /// Where `loop`, in a loop, leaves its last iterations out moved by
+  /// `distance` each, or by an amount no one tail reads (none): its tails'
+  /// ready times as its last iteration has them, or not known. A value
+  /// nothing takes, of a condition on measurements from before the loop,
+  /// keeps its time, as tailsMoved keeps it (kStill); one something takes
+  /// is not known.
+  [[gnu::noinline]] void moveBodyTails(mlir::scf::ForOp loop,
+                                       std::optional<int64_t> distance) {
+    if (notedBranches.empty() || !loop->getParentOfType<mlir::scf::ForOp>())
+      return;
+    for (mlir::scf::IfOp branch : notedBranches) {
+      if (!loop->isProperAncestor(branch))
+        continue;
+      const BranchFacts &facts = factsOf(branch);
+      if (!facts.measuredKnown) [[unlikely]] {
+        facts.measuredKnown = true;
+        for (mlir::Value m :
+             conditionMeasurements(branch.getCondition(), false))
+          facts.measuredIn.push_back(m.getParentRegion()->getParentOp());
+      }
+      bool still = !facts.measuredIn.empty() &&
+                   llvm::none_of(facts.measuredIn, [&](mlir::Operation *op) {
+                     return loop->isAncestor(op);
+                   });
+      for (unsigned index : facts.tails) {
+        mlir::Value value = branch->getResult(index);
+        auto ready = readyAt.find(value);
+        if (ready == readyAt.end())
+          continue;
+        if (still && value.use_empty())
+          continue;
+        if (!distance || still) {
+          readyAt.erase(ready);
+          continue;
+        }
+        if (__builtin_add_overflow(ready->second, *distance, &ready->second))
+          readyAt.erase(ready);
+      }
+    }
+  }
+
+  /// The group (of `groups`, forward) of the measurements a branch's
+  /// condition reads (`measurements`), each from a timed op of `loop`'s body
+  /// (in a loop of it or not; through the arms of a branch that yields it and
+  /// the yield and start of a loop in the body that carries it), or
+  /// kStill where each is from before the loop (they do not move); none
+  /// where they are of several, or of neither.
+  static constexpr unsigned kStill = ~0u;
+  [[gnu::cold, gnu::noinline]] static std::optional<unsigned>
+  conditionGroup(mlir::scf::ForOp loop,
+                 llvm::ArrayRef<mlir::Value> measurements,
+                 const LoopGroups &groups) {
+    std::optional<unsigned> group;
+    int steps = 4096;
+    llvm::SmallDenseSet<mlir::Value, 8> seen;
+    llvm::SmallVector<mlir::Value, 4> pending(measurements.begin(),
+                                              measurements.end());
+    while (!pending.empty()) {
+      mlir::Value measurement = pending.pop_back_val();
+      if (!seen.insert(measurement).second)
+        continue;
+      if (--steps < 0)
+        return std::nullopt;
+      unsigned of;
+      if (!loop->isAncestor(measurement.getParentRegion()->getParentOp())) {
+        of = kStill;
+      } else {
+        // One a loop in the body carries: what its body yields and what
+        // it starts from. (`loop` is not grouped where it carries one it
+        // reads: loopGroups.)
+        if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(measurement)) {
+          auto carrier =
+              mlir::dyn_cast<mlir::scf::ForOp>(arg.getOwner()->getParentOp());
+          if (!carrier || carrier == loop || arg.getArgNumber() == 0)
+            return std::nullopt;
+          unsigned n = arg.getArgNumber() - 1;
+          pending.push_back(carrier.getBody()->getTerminator()->getOperand(n));
+          pending.push_back(carrier.getInitArgs()[n]);
+          continue;
+        }
+        mlir::Operation *op = measurement.getDefiningOp();
+        // One a branch yields: those its arms yield.
+        if (auto branch = mlir::dyn_cast_or_null<mlir::scf::IfOp>(op)) {
+          unsigned n =
+              mlir::cast<mlir::OpResult>(measurement).getResultNumber();
+          for (mlir::Region *arm :
+               {&branch.getThenRegion(), &branch.getElseRegion()})
+            if (!arm->empty())
+              pending.push_back(arm->front().getTerminator()->getOperand(n));
+          continue;
+        }
+        if (!op || !groups.ofOp.contains(op))
+          return std::nullopt;
+        of = groups.groupOf(op, /*backward=*/false);
+      }
+      if (group && *group != of)
+        return std::nullopt;
+      group = of;
+    }
+    return group;
+  }
+
+  /// The group (of `groups`, forward) of the carried values of `loop` that
+  /// `value`, a line or tone in its body, goes on to: through the ops that
+  /// take it and give it on, and the branches and loops in the body that
+  /// yield it (a loop: as its result), each of its uses (one in each arm of
+  /// a branch after it). None where it goes on to none, or to carried
+  /// values of several groups.
+  [[gnu::cold, gnu::noinline]] static std::optional<unsigned>
+  carriedGroup(mlir::scf::ForOp loop, mlir::Value value,
+               const LoopGroups &groups) {
+    int steps = 4096;
+    std::optional<unsigned> found;
+    bool placed = true;
+    llvm::SmallVector<mlir::Value, 4> pending{value};
+    mlir::Operation *terminator = loop.getBody()->getTerminator();
+    while (placed && !pending.empty()) {
+      mlir::Value at = pending.pop_back_val();
+      if (at.use_empty() || --steps < 0) {
+        placed = false;
+        break;
+      }
+      for (mlir::OpOperand &use : at.getUses()) {
+        mlir::Operation *user = use.getOwner();
+        if (user == terminator) {
+          unsigned group = groups.ofArg[use.getOperandNumber()];
+          placed = !found || *found == group;
+          found = group;
+        } else if (auto yield = mlir::dyn_cast<mlir::scf::YieldOp>(user)) {
+          mlir::Operation *parent = yield->getParentOp();
+          placed = mlir::isa<mlir::scf::IfOp, mlir::scf::ForOp>(parent) &&
+                   loop->isProperAncestor(parent);
+          if (placed)
+            pending.push_back(parent->getResult(use.getOperandNumber()));
+        } else {
+          // The n-th operand of a type an op takes goes on as its n-th
+          // result of that type (a drive's line and tone, a sync's lines in
+          // order, a loop's carried values).
+          mlir::Type type = at.getType();
+          unsigned nth = 0;
+          for (mlir::OpOperand &operand : user->getOpOperands()) {
+            if (&operand == &use)
+              break;
+            if (operand.get().getType() == type)
+              ++nth;
+          }
+          mlir::Value next;
+          for (mlir::Value result : user->getResults())
+            if (result.getType() == type && nth-- == 0) {
+              next = result;
+              break;
+            }
+          placed = static_cast<bool>(next);
+          if (placed)
+            pending.push_back(next);
+        }
+        if (!placed)
+          break;
+      }
+    }
+    return placed ? found : std::nullopt;
   }
 
   /// noteYieldTails where each timeline ends apart: the latest time of the
@@ -9758,6 +10382,8 @@ private:
       }
     }
     if (afterCondition) {
+      if (!facts.tailsNoted) [[unlikely]]
+        noteTailsWait(branch, facts);
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
@@ -10416,6 +11042,10 @@ private:
   }
 
   mlir::LogicalResult backwardLoop(mlir::scf::ForOp loop) {
+    // Test only: every iteration simulated (testWalk).
+    const bool walkAll = testWalk();
+    // One per question, so a refusal of one does not hold back the other.
+    CapsRetry capsRetry, cycleRetry;
     int64_t count;
     if (mlir::failed(tripCount(loop, count)))
       return mlir::failure();
@@ -10477,7 +11107,7 @@ private:
     LoopLinks links = linksOf(loop);
     // As forward (jumpRounds).
     bool mayJumpHere =
-        mayJump && !Gridded && !resources.enabled && !classical &&
+        mayJump && !walkAll && !Gridded && !resources.enabled && !classical &&
         links.empty() && !stated && count >= kFewestJumped &&
         (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
     std::optional<RoundPace> lastPace;
@@ -10542,6 +11172,7 @@ private:
       const StatedRounds *capsBefore = roundCaps;
       int64_t roundsBeforeBefore = roundsBefore;
       if (stated) [[unlikely]] {
+        stated->around = capsBefore;
         roundCaps = &*stated;
         roundsBefore = 1;
       }
@@ -10669,6 +11300,28 @@ private:
         cycleMixed = mixed = cycle->steadyGroups(
             k, *groups, others ? &*nowGroups : nullptr, true);
       }
+      if (walkAll) [[unlikely]]
+        mixed = steady = false;
+      // In a round of a loop that states its period, iterations are left
+      // out only where walking them places them so.
+      if (roundCaps) [[unlikely]] {
+        if (mixed) {
+          bool first =
+              groups->outside || (classical && readsAnswerBefore(loop));
+          if (!capsRetry.ask(count - 1 - k, [&] {
+                return groupCapsMove(loop, k, first ? k - 1 : k, true, *groups,
+                                     *nowGroups);
+              }))
+            mixed = false;
+        }
+        if (steady && k > (readsOutside ? 1 : 0) &&
+            !capsRetry.ask(count - 1 - k, [&] {
+              return capsMoveAsSkipped(
+                  loop, k, readsOutside ? k - 1 : k, true,
+                  [&](mlir::Operation *) { return -shift; });
+            }))
+          steady = false;
+      }
       if (mixed && k > 0 && !pinned.empty()) {
         const GroupShifts &shifts = *nowGroups;
         int64_t head = pinnedHead(loop, k, [&](mlir::Operation *op) {
@@ -10701,8 +11354,12 @@ private:
         bool first = groups->outside || (classical && readsAnswerBefore(loop));
         int64_t copies = first ? k - 1 : k;
         auto distances = groupDistances(*lastGroups, copies);
-        if (distances && extrapolateGroups(carried, previous, kinds, *groups,
-                                           true, *distances)) {
+        if (!distances)
+          return tooLong(loop);
+        if (!extrapolateGroups(carried, previous, kinds, *groups, true,
+                               *distances))
+          return tooLong(loop);
+        {
           if (cycleMixed)
             cycle->move(copies);
           else
@@ -10759,7 +11416,9 @@ private:
       if (steady && k > (readsOutside ? 1 : 0)) {
         if (stated) [[unlikely]]
           noteRoundShift(*stated, -shift);
-        int64_t distance = (readsOutside ? k - 1 : k) * shift;
+        int64_t distance;
+        if (__builtin_mul_overflow(readsOutside ? k - 1 : k, shift, &distance))
+          return tooLong(loop);
         // The first iteration skipped starts the arm earliest.
         lowerArmStart(armStart, iterationArmStart, distance);
         // And the groups of a loop around that tracks them.
@@ -10773,7 +11432,8 @@ private:
           if (start != kNever)
             noteArmStart(c, start);
         }
-        extrapolate(carried, previous, kinds, distance);
+        if (!extrapolate(carried, previous, kinds, distance))
+          return tooLong(loop);
         moveSlots(links, true,
                   [&](llvm::ArrayRef<mlir::Operation *>) { return distance; });
         for (auto [now, before] : llvm::zip(ceilings, ceilingsBefore))
@@ -10872,9 +11532,13 @@ private:
       }
       // Iterations that play as this one moved, short of lanes the loop
       // has not reached (see LaneCycle).
-      if (cycle && cycle->skip() > 0) [[unlikely]] {
+      if (cycle && cycle->skip() > 0 && !walkAll &&
+          (!roundCaps || cycleCapsMove(*cycle, loop, k, true, cycleRetry,
+                                       count - 1 - k, shift))) [[unlikely]] {
         int64_t copies = cycle->skip();
-        if (skipCarried(*cycle, carried, previous, kinds, shift, true)) {
+        if (!skipCarried(*cycle, carried, previous, kinds, shift, true))
+          return tooLong(loop);
+        {
           cycle->skipIterations();
           k -= copies;
         }
@@ -11145,6 +11809,9 @@ private:
   /// (forward, -1) this one (roundCapOf).
   const StatedRounds *roundCaps = nullptr;
   int64_t roundsBefore = 0;
+  /// Set where a bound in a round (roundCapOf) is past 2**63: not known,
+  /// so capsMoveAsSkipped leaves no iteration out.
+  mutable bool capsUnknown = false;
   // Classical calls.
   bool classical = false;
   /// The lines' timelines, when there is more than one.
@@ -11193,6 +11860,9 @@ private:
   llvm::SmallBitVector noOutcomes;
   /// What each branch asked reads on every round (factsOf).
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<BranchFacts>> branchFacts;
+  /// The branches whose tails the forward pass noted after their
+  /// condition (noteTailsWait).
+  llvm::SmallVector<mlir::scf::IfOp, 4> notedBranches;
   /// forwardFactsOf of each loop.
   llvm::DenseMap<mlir::Operation *, std::unique_ptr<ForwardLoopFacts>>
       forwardFacts;
