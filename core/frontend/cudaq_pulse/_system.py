@@ -4047,7 +4047,9 @@ def _calibration_data(calibrations: Mapping[Any, Any]) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {"gate": str.__str__(gate)}
         if transition is not None:
             entry["transition"] = list(transition)
-        entry.update(zip(pulse._fields, map(_json_number, pulse._values), strict=True))
+        # A DragPulse without area_rad holds no value for it: written as
+        # before the field.
+        entry.update(zip(pulse._fields, map(_json_number, pulse._values), strict=False))
         data.append(entry)
     return data
 

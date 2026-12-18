@@ -2037,6 +2037,8 @@ constexpr int kOpWfDerivative = 55;
 constexpr int kOpWfScaleComplex = 56;
 constexpr int kOpProbe = 57;
 constexpr int kOpAcquire = 58;
+constexpr int kOpNumCeil = 60;
+constexpr int kOpNumMax = 61;
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
@@ -14765,6 +14767,60 @@ public:
         } else {
           throw std::invalid_argument("packed: invalid negation type");
         }
+        break;
+      }
+
+      case kOpNumCeil: {
+        // [result id, f64 operand]: the least whole number at least the
+        // operand, a length area= solves, in arith ops. The operand is first
+        // clamped to +-2**54 (NaN to 2**54), so the truncation never sees a
+        // value out of range; past 2**53 the call's length check refuses it.
+        // Then truncated, and one more where that is below it; +0.0 for
+        // (-1, 0], as ir_builder.rounded_up computes it.
+        requirePayload(2);
+        mlir::Value given = look(p[1]);
+        if (!given.getType().isF64())
+          throw std::invalid_argument(
+              "packed: ceil of a value that is not f64");
+        mlir::Value bound = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(18014398509481984.0));
+        mlir::Value lowest = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(-18014398509481984.0));
+        mlir::Value under = mlir::arith::SelectOp::create(
+            *builder_, loc,
+            mlir::arith::CmpFOp::create(
+                *builder_, loc, mlir::arith::CmpFPredicate::OLT, given, bound),
+            given, bound);
+        mlir::Value x = mlir::arith::SelectOp::create(
+            *builder_, loc,
+            mlir::arith::CmpFOp::create(
+                *builder_, loc, mlir::arith::CmpFPredicate::OGT, under, lowest),
+            under, lowest);
+        mlir::Value cut = mlir::arith::SIToFPOp::create(
+            *builder_, loc, f64Ty,
+            mlir::arith::FPToSIOp::create(*builder_, loc, i64Ty, x));
+        mlir::Value below = mlir::arith::CmpFOp::create(
+            *builder_, loc, mlir::arith::CmpFPredicate::OLT, cut, x);
+        mlir::Value one = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(1.0));
+        bind(p[0],
+             mlir::arith::SelectOp::create(
+                 *builder_, loc, below,
+                 mlir::arith::AddFOp::create(*builder_, loc, cut, one), cut));
+        break;
+      }
+
+      case kOpNumMax: {
+        // [result id, f64 lhs, f64 rhs]: lhs where it is at least rhs, else
+        // rhs (NaN in lhs gives rhs).
+        requirePayload(3);
+        mlir::Value lhs = look(p[1]), rhs = look(p[2]);
+        if (!lhs.getType().isF64() || !rhs.getType().isF64())
+          throw std::invalid_argument("packed: max of values that are not f64");
+        mlir::Value atLeast = mlir::arith::CmpFOp::create(
+            *builder_, loc, mlir::arith::CmpFPredicate::OGE, lhs, rhs);
+        bind(p[0],
+             mlir::arith::SelectOp::create(*builder_, loc, atLeast, lhs, rhs));
         break;
       }
 
