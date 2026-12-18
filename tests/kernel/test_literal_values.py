@@ -363,6 +363,93 @@ def test_a_computed_sigma_is_checked_even_when_the_length_is_reused():
         k.lower(Q[0], 40.0, 1.0)
 
 
+def _sigma_and_amplitude():
+    @pulse.kernel
+    def k(q, length: float, amp: float, s: float):
+        drive(get_drive_line(q), gaussian(length * pulse.ns, amp, s * pulse.ns))
+
+    return k
+
+
+@pytest.mark.parametrize("way", ["lower", "call"])
+def test_a_sigma_is_checked_whatever_infinite_value_it_does_not_read(way):
+    """An infinite value the sigma does not read gives no reason to pass
+    it: the call is refused for its sigma, and so is the next call with its
+    lengths, which would take the module kept for them."""
+    k = _sigma_and_amplitude()
+    run = k.lower if way == "lower" else k
+    k.lower(Q[0], 40.0, 0.5, 2.0)
+    for amp in (INF, 0.5):
+        with pytest.raises(pulse.InvalidValueError, match="gaussian sigma.*positive"):
+            run(Q[0], 40.0, amp, 0.0)
+
+
+def _kept_sweep_counts(system, monkeypatch):
+    from cudaq_pulse import _programs
+
+    accepted = []
+    accept = _programs._CheckedPerCall._accept
+
+    def counted(self, view, placement=b""):
+        accepted.append(view.arguments)
+        return accept(self, view, placement)
+
+    monkeypatch.setattr(_programs._CheckedPerCall, "_accept", counted)
+    compiled = pulse.compile(_sigma_and_amplitude(), control_system=system)
+    kept = []
+    for s in (2.0, 3.0, 4.0, 5.0, 6.0, 7.0):
+        call = compiled.lower(Q[0], 40.0, 0.5, s)
+        kept.append(call._module is not call.generic._module)
+    return kept, len(accepted)
+
+
+def test_a_sigma_sweep_at_one_length_takes_the_kept_module_after_one_checked_call(monkeypatch):
+    """On a control system whose limits read no value, calls are accepted
+    by their lengths: one checked call, and every later call of the sweep
+    takes the module kept for its length."""
+    system = pulse.ControlSystem(
+        controllers=[pulse.Controller(max_program_duration=100_000 * pulse.ns)]
+    )
+    kept, checked = _kept_sweep_counts(system, monkeypatch)
+    assert kept == [False, True, True, True, True, True]
+    assert checked == 1
+
+
+def test_a_sigma_sweep_under_a_limit_that_reads_values_is_counted_by_its_lengths(monkeypatch):
+    """Under a limit that reads the values, the calls with one length are
+    counted together whatever their sigma, and the module kept for it is
+    taken once three were checked."""
+    system = pulse.ControlSystem(controllers=[pulse.Controller(max_amplitude=0.9)])
+    kept, _ = _kept_sweep_counts(system, monkeypatch)
+    assert kept == [False, False, False, True, True, True]
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_a_sigma_a_measured_if_chooses_is_checked_for_each_value(scale):
+    """A sigma that a measured if chooses may be either value when the
+    program runs: a call is refused when the one set by a float is not
+    positive."""
+
+    @pulse.kernel
+    def k(q, s: float):
+        d = get_drive_line(q)
+        r = get_readout_line(q)
+        m = readout(r, square(80, 0.05))
+        sync(r, d)
+        if m:
+            sg = s
+        else:
+            sg = 2.0
+        drive(d, gaussian(40, 0.1, sg * scale))
+
+    call = k.lower(Q[0], 2.0)
+    for value in (0.0, -1.0):
+        with pytest.raises(pulse.InvalidValueError, match="gaussian sigma.*positive"):
+            k.lower(Q[0], value)
+        with pytest.raises(pulse.InvalidValueError, match="gaussian sigma.*positive"):
+            call.generic.bind([value])
+
+
 def _host_counter(calls):
     calls.append(1)
     return 0.1

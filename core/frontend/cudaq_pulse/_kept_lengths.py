@@ -190,12 +190,17 @@ def keep_module(lowered: _KeptLowered | _KeptChecked) -> None:
     lowered._module.keep_schedule(*_schedule_args(lowered.options, lowered.clocks))
     lowered._kept_last = None
     if isinstance(lowered, _KeptChecked):
-        positions = _key_positions(lowered)
+        positions = lowered._module.length_positions()
         # A module with no lengths to keep a module for (none: kept_checked
         # makes one for a module with them) has each call checked.
-        get: Any = itemgetter(*positions) if positions else _no_lengths
+        lengths: Any = itemgetter(*positions) if positions else _no_lengths
+        # The getter of the last call's key (_remember): the lengths, and
+        # the values its sigmas read where it has some. Calls are counted
+        # and accepted by their lengths alone (the last entry).
+        key = _key_positions(lowered)
+        get: Any = lengths if tuple(key) == tuple(positions) else itemgetter(*key)
         counts: dict[Any, int] | None = {} if lowered._values_read else None
-        lowered._kept_last = [get, _NONE, None, -1, 0, counts]
+        lowered._kept_last = [get, _NONE, None, -1, 0, counts, lengths]
 
 
 def _key_positions(generic: ScheduledKernel) -> Sequence[int]:
@@ -258,7 +263,7 @@ class _KeptLowered(ScheduledKernel):
             last[4] += 1
             return _view_of(self, values, last[2])
         # kept() written in: a call with new lengths, its lengths checked.
-        self.waits.check(values)  # type: ignore[union-attr]
+        self._bind_check.check(values)  # type: ignore[union-attr]
         recurred = last is not None and last[4] > 1
         if last is not None and not recurred:
             # _let_go: freed before another is made.
@@ -408,9 +413,10 @@ class _KeptChecked(_CheckedPerCall):
     # the limits whatever the other values, needs no check.
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
         last = self._kept_last
-        lengths = last[0](values)
-        if lengths == last[1] and last[2].limits_hold:
+        key = last[0](values)
+        if key == last[1] and last[2].limits_hold:
             return _view_of(self, values, last[2])
+        lengths = key if last[6] is last[0] else last[6](values)
         # _accept's first call with some lengths, written in.
         accepted = self._accepted
         if lengths in accepted:
@@ -428,7 +434,7 @@ class _KeptChecked(_CheckedPerCall):
         last = self._kept_last
         accepted = self._accepted
         try:
-            lengths = last[0](view.arguments)
+            lengths = last[6](view.arguments)
             within = lengths in accepted
         except (IndexError, TypeError):
             return _CheckedPerCall._accept(self, view, placement)
@@ -484,7 +490,7 @@ class _KeptValuesChecked(_KeptChecked):
 
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
         last = self._kept_last
-        lengths = last[0](values)
+        lengths = last[6](values)
         counts = last[5]
         seen = counts.get(lengths, 0)
         if seen < _VALUES_AFTER:
@@ -503,7 +509,7 @@ class _KeptValuesChecked(_KeptChecked):
             return _CheckedPerCall._accept(self, view, placement)
         last = self._kept_last
         try:
-            lengths = last[0](view.arguments)
+            lengths = last[6](view.arguments)
             seen = last[5].get(lengths, 0)
         except (IndexError, TypeError):
             return _CheckedPerCall._accept(self, view, placement)

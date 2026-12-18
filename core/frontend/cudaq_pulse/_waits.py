@@ -57,32 +57,37 @@ def _computed(source: str) -> Any:
 
 def note_sigma(builder: Any, name: str, value: Any) -> None:
     """Note on *builder* the sigma *value* of a *name* waveform, which float
-    arguments set: each call checks that it is positive and finite. One
-    that is not ``+ - * /`` of them specializes on them, as before."""
-    from .kernel.ir_builder import is_arithmetic
+    arguments set: each call checks that it is positive and finite. A value
+    a measured if chose is each of its values, any of which a run may take.
+    One that is not ``+ - * /`` of them specializes on them, as before."""
+    from .kernel.ir_builder import Selection, is_arithmetic, is_symbolic
 
-    if is_arithmetic(value):
+    if isinstance(value, Selection):
+        note_sigma(builder, name, value.then)
+        note_sigma(builder, name, value.other)
+    elif is_symbolic(value) and is_arithmetic(value):
         builder.sigmas = (*builder.sigmas, (name, value))
 
 
-def _sigma_tests(kernel: str, sigmas: Sequence[tuple[str, Any]]) -> tuple[tuple[str, ...], ...]:
-    """(kernel, waveform, text, source) of each of *sigmas*, once."""
+def _sigma_tests(kernel: str, sigmas: Sequence[tuple[str, Any]]) -> tuple[tuple[Any, ...], ...]:
+    """(kernel, waveform, text, source, the positions of the arguments it
+    reads) of each of *sigmas*, once."""
     from .kernel.ir_builder import arithmetic_source, arithmetic_text
 
+    tests = dict.fromkeys(
+        (kernel, name, arithmetic_text(value), str(arithmetic_source(value)))
+        for name, value in sigmas
+    )
     return tuple(
-        dict.fromkeys(
-            (kernel, name, arithmetic_text(value), str(arithmetic_source(value)))
-            for name, value in sigmas
-        )
+        (*test, tuple(sorted({int(i) for i in re.findall(r"a\[(\d+)\]", test[3])})))
+        for test in tests
     )
 
 
 def sigma_positions(checks: Any) -> tuple[int, ...]:
     """The positions of the float arguments the sigmas of *checks* (a
     ``_WaitLengths``) are computed from."""
-    return tuple(
-        sorted({int(i) for *_, source in checks.sigmas for i in re.findall(r"a\[(\d+)\]", source)})
-    )
+    return tuple(sorted({i for *_, positions in checks.sigmas for i in positions}))
 
 
 class _WaitLength:
@@ -432,7 +437,7 @@ class _WaitLengths:
             tests.append(f"{lasts} <= {most}")
         tests.extend(shape.test() for shape in self.shapes)
         # 1e400 is infinity; NaN fails the test.
-        tests.extend(f"0 < ({source}) < 1e400" for *_, source in self.sigmas)
+        tests.extend(f"0 < ({sigma[3]}) < 1e400" for sigma in self.sigmas)
         # Each test once, where it first comes: waits of one length and
         # bounds pass or fail it together, so the others add nothing.
         self.ok = _computed(" and ".join(dict.fromkeys(tests)) or "True")
@@ -462,13 +467,14 @@ class _WaitLengths:
             shape.check(values)
         for wait in self.waits:
             wait.check(values)
-        for kernel, name, text, source in self.sigmas:
+        for kernel, name, text, source, positions in self.sigmas:
             try:
                 sigma = _computed(source)(values)
             except ZeroDivisionError:
                 sigma = math.nan
-            # An infinite argument is reported by name where the module is used.
-            if not 0 < sigma < math.inf and not any(map(math.isinf, values)):
+            # An infinite argument it reads is reported by name where the
+            # module is used; any other gives no reason to pass it.
+            if not 0 < sigma < math.inf and not any(math.isinf(values[i]) for i in positions):
                 raise InvalidValueError(
                     f"{kernel}(): {name} sigma must be positive and finite, got {text} = {sigma}"
                 )
