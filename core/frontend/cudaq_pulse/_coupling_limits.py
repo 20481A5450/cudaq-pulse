@@ -184,8 +184,10 @@ class _PlainView:
         # As its walk, which splits no loop.
         return self._module.controller_dependencies(None)
 
-    def controller_rolled_dependencies(self, tied: Any = None) -> Any:
-        return self._module.controller_rolled_dependencies(None)
+    def controller_rolled_dependencies(
+        self, segments: bool, promoted: Any, tied: Any = None
+    ) -> Any:
+        return self._module.controller_rolled_dependencies(segments, promoted, None)
 
     def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], list[str]]:
         # Sends the check to its walk, which reads this view's events.

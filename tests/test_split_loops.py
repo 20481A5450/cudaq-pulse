@@ -748,6 +748,33 @@ def test_the_bound_on_a_loop_written_out_counts_every_group():
     )
 
 
+def test_a_tone_that_plays_on_another_line_ties_that_line():
+    # Line 0's tone plays on line 1 before the loop, and takes a phase in
+    # it: the pulses on line 1 hold the tone, so the loop is not split
+    # though line 0 moves every 21 cycles and line 1 every 3.
+    scope: dict = {}
+    source = "\n".join(
+        [
+            "def k(qs):",
+            "    d = [get_drive_line(qs[i]) for i in range(2)]",
+            "    drive(d[1], square(12, 0.1), tone=d[0].tone)",
+            "    for _ in range(300):",
+            "        wait(d[0], 13)",
+            "        wait(d[1], 3)",
+            "        wait(d[0], 8)",
+            "        shift_phase(d[0].tone, -0.7)",
+            "    sync(*d)",
+            "    drive(d[0], square(16, 0.1))",
+        ]
+    )
+    exec(source + "\n", scope)
+    lowered = pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0), control_system=_SYSTEM, quantum_system=_TARGET
+    ).lower(_TARGET.qudits[:2])
+    assert _split(lowered)
+    assert not walks_split(lowered)
+
+
 def test_a_tone_change_on_no_line_keeps_the_symbols():
     # A change of a tone of its own before it plays is on no line: -1 in the
     # walk of what events depend on, None in the export. It aligns, so the

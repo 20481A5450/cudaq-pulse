@@ -282,10 +282,13 @@ def test_a_loop_whose_lines_move_apart_schedules_1e8_rounds_as_1e3(name):
     big = runs[2]
     if name == "measured_if":
         # Format /2 writes this loop out once per round, and refuses to write
-        # 1e8 rounds out, at once; its first round is peeled off or not.
+        # 1e8 rounds out, at once. It counts the rounds it would write out:
+        # all but those before, which the export lists one by one where a
+        # change in them is held back (at most 4096).
         assert "refused" in big, big.get("events", [])[:3]
         assert "iterations do not repeat one period apart" in big["refused"]
-        assert re.search(r"this one's (100000000|99999999) iterations", big["refused"])
+        found = re.search(r"this one's (\d+) iterations", big["refused"])
+        assert found and 10**8 - 4096 <= int(found.group(1)) <= 10**8, big["refused"]
     elif name.startswith("self_held"):
         # Line 0 drives every 30 cycles and line 1 waits every 25: format /2
         # writes one loop per line, each of every round but the first that
@@ -302,8 +305,11 @@ def test_a_loop_synced_every_round_exports_1e8_rounds_as_1e3(name):
     runs = _same_but_rounds(name, synced=True)
     assert all("events" in run for run in runs), [run.get("refused") for run in runs]
     _events_same_but_rounds(runs)
-    (loop,) = [e for e in runs[2]["events"] if e["kind"] == "loop"]
-    assert loop["trips"] in (10**8, 10**8 - 1)
+    # A loop whose rounds stop holding back a change is exported in parts
+    # (once per change, at most 4096 rounds before the last): the last is
+    # the rest of the 1e8 rounds.
+    *_, loop = [e for e in runs[2]["events"] if e["kind"] == "loop"]
+    assert 10**8 - 4096 <= loop["trips"] <= 10**8
 
 
 def test_the_export_writes_out_a_loop_of_a_few_rounds_whose_lines_move_apart():

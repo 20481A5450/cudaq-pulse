@@ -144,9 +144,13 @@ class _Role:
         # By the walk of an export, what every export walked so shares, built
         # by the first (controller._export_plan).
         self.export_plan: dict[Any, Any] = {}
-        # By the walk of an export, the format /2 export's: each event's
-        # kind, trips and symbols.
-        self.structured: dict[Any, list[tuple[str, int, dict[str, list[str]]]]] = {}
+        # The format /2 export's: each event's kind, trips and symbols, by
+        # the loops its walk walked again with and the walk of an export
+        # (controller._structured_symbols).
+        self.structured: dict[
+            tuple[tuple[tuple[int, str, int], ...], Any],
+            list[tuple[str, int, dict[str, list[str]]]],
+        ] = {}
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Without what its calls made, which holds native modules.
