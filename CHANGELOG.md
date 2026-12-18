@@ -3409,6 +3409,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
+  are run-time arguments.** They said a kernel is specialized on every
+  parameter not annotated `float`. Parameters annotated `list[float]`,
+  `Qudit` or `Register`, and `*qudits: Qudit`, are function arguments of the
+  module too, compiled once for each length of a list or register, as
+  `Kernel.runtime_parameters` and the compilation guide say (#1120).
+
 - **Phases undone shift by shift come back to exactly 0 in the export.**
   Two constant phase shifts before one drive were folded into it as their
   sum in double. The export counts each phase value rounded once to 2^-128
