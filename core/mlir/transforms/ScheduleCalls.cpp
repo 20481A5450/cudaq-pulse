@@ -61,6 +61,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/PassManager.h"
@@ -97,6 +98,7 @@
 
 #include "cudaq-pulse/Analysis/CallTiming.h"
 #include "cudaq-pulse/Analysis/Controllers.h"
+#include "cudaq-pulse/Analysis/Durations.h"
 #include "cudaq-pulse/Analysis/LineDelay.h"
 #include "cudaq-pulse/Analysis/LineGrid.h"
 #include "cudaq-pulse/Analysis/LineTrace.h"
@@ -146,6 +148,11 @@ llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module) {
 }
 
 namespace {
+
+/// Marks the ops a copy's scratch program adds to the definition's own
+/// (scheduledFor): they hold lines and round waits, and are no op of the
+/// copy.
+constexpr llvm::StringLiteral kCopyFloor = "pulse.copy_floor";
 
 bool isLine(mlir::Type type) {
   return mlir::isa<DriveLineType, ReadoutLineType, MoveLineType,
@@ -1810,6 +1817,14 @@ bool fitsGrids(mlir::func::FuncOp callee, llvm::ArrayRef<int64_t> grids) {
     int64_t grid = gridOfLine(callee, ranks, grids, op.getOperand(0));
     if (!start || grid == 0 || *start % grid != 0)
       return false;
+    // A wait lasts whole timesteps of its line (the schedule passes round
+    // one up): a shorter one is scheduled again.
+    if (auto wait = mlir::dyn_cast<WaitOp>(op))
+      if (std::optional<int64_t> length = waitCycles(wait);
+          length && *length % grid != 0 &&
+          !wait->hasAttr("classical.variable") &&
+          !wait->hasAttr("pulse.variable_wait"))
+        return false;
   }
   if (!synced)
     return true;
@@ -1877,6 +1892,64 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
     }
   }
 
+  // The argument each line value continues, found in one pass forward.
+  llvm::DenseMap<mlir::Value, int> roots;
+  auto rootOf = [&](mlir::Value value) {
+    llvm::SmallVector<mlir::Value, 4> chain;
+    int root = -1;
+    for (;;) {
+      if (auto found = roots.find(value); found != roots.end()) {
+        root = found->second;
+        break;
+      }
+      chain.push_back(value);
+      mlir::Value before = linearPredecessor(value);
+      if (!before) {
+        auto argument = mlir::dyn_cast<mlir::BlockArgument>(value);
+        if (argument && argument.getOwner() == &body)
+          root = static_cast<int>(argument.getArgNumber());
+        break;
+      }
+      value = before;
+    }
+    for (mlir::Value link : chain)
+      roots[link] = root;
+    return root;
+  };
+
+  // Where a timed definition first uses each line: an operation may start
+  // there past cycle 0 with nothing before it to say so. The copy starts
+  // each line no earlier than that, held until the written start. A gap
+  // between two operations of a line with no wait in it may close, as it
+  // does where the definition's operations are written out in place. (A
+  // definition a copy is made of holds no region: checkPlaceable refuses
+  // loops and branches in it.)
+  llvm::DenseMap<mlir::Operation *,
+                 llvm::SmallVector<std::pair<int, int64_t>, 2>>
+      floors;
+  {
+    llvm::SmallVector<bool, 8> seen(count, false);
+    for (mlir::Operation &op : body.without_terminator()) {
+      std::optional<int64_t> start;
+      if (!mlir::isa<SyncOp>(op)) {
+        if (auto call = mlir::dyn_cast<CallOp>(op))
+          start = call.getStartCycles();
+        else
+          start = calls::startCycles(&op);
+      }
+      for (mlir::Value operand : op.getOperands()) {
+        if (!isLine(operand.getType()))
+          continue;
+        int line = rootOf(operand);
+        if (line < 0 || seen[line])
+          continue;
+        seen[line] = true;
+        if (start && *start > 0)
+          floors[&op].push_back({line, *start});
+      }
+    }
+  }
+
   // A program of its own: the definition's operations on lines it
   // acquires, each line on a controller of its own with its grid.
   mlir::OwningOpRef<mlir::ModuleOp> scratch(mlir::ModuleOp::create(loc));
@@ -1921,6 +1994,9 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
   unsigned number = 0;
   bool coupledLines = false;
   size_t lineIndex = 0;
+  // The controller of each line argument, -1 where none is listed: a line
+  // held until its first operation waits on a line of the same controller.
+  llvm::SmallVector<int64_t, 8> ownerOf(count, -1);
   for (auto [index, parameter] : llvm::enumerate(body.getArguments())) {
     mlir::Type type = parameter.getType();
     if (!isLineOrTone(type)) {
@@ -1955,6 +2031,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
       mlir::OperationState fetch(loc, GetCouplingLineOp::getOperationName());
       fetch.addOperands({builder.create(qudit)->getResult(0)});
       fetch.addTypes({type});
+      ownerOf[index] = owner;
       if (owner >= 0)
         fetch.addAttribute("controller", mlir::IntegerAttr::get(i64, owner));
       if (grid > 1)
@@ -1970,6 +2047,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
       // A line of no listed controller stays unlisted: on every grid, and
       // as far from every controller as in place.
       int64_t owner = lanes->owners[rank++];
+      ownerOf[index] = owner;
       if (owner >= 0)
         lines.push_back(LineAttr::get(
             context, drive ? LineKind::Drive : LineKind::Readout, reached,
@@ -1977,6 +2055,7 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
             /*fine_cycles=*/0));
     } else {
       auto place = static_cast<int64_t>(controllers.size());
+      ownerOf[index] = place;
       lines.push_back(LineAttr::get(
           context, drive ? LineKind::Drive : LineKind::Readout, reached,
           /*max_concurrent_tones=*/1, /*delay_cycles=*/0, /*controller=*/place,
@@ -1999,19 +2078,63 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
       mapping.map(
           parameter,
           acquire(/*drive=*/true, DriveLineType::get(context))->getResult(1));
+  size_t prelude = entry->getOperations().size();
+  // The version of each line argument the definition has reached.
+  llvm::SmallVector<mlir::Value, 8> current(body.getArguments().begin(),
+                                            body.getArguments().end());
+  auto marked = [&](mlir::Operation *op) {
+    op->setAttr(kCopyFloor, builder.getUnitAttr());
+    return op;
+  };
+  for (mlir::Operation &op : body.without_terminator()) {
+    if (auto found = floors.find(&op); found != floors.end())
+      for (auto [line, cycles] : found->second) {
+        // A line of its own on the held line's controller, so on its grid,
+        // that waits `cycles` from cycle 0, synced with the held line: the
+        // held line goes on no earlier than `cycles`, rounded up to its
+        // grid.
+        if (ownerOf[line] >= 0) {
+          const int64_t reached[] = {qudits};
+          lines.push_back(LineAttr::get(
+              context, LineKind::Drive, reached, /*max_concurrent_tones=*/1,
+              /*delay_cycles=*/0, ownerOf[line], /*fine_cycles=*/0));
+        }
+        mlir::Operation *clock =
+            marked(acquire(/*drive=*/true, DriveLineType::get(context)));
+        marked(clock->getOperand(0).getDefiningOp());
+        mlir::Value length =
+            marked(DurationFromIntOp::create(
+                       builder, loc, DurationType::get(context),
+                       marked(mlir::arith::ConstantIntOp::create(builder, loc,
+                                                                 cycles, 64))
+                           ->getResult(0)))
+                ->getResult(0);
+        mlir::Value waited =
+            marked(WaitOp::create(builder, loc, clock->getResult(0).getType(),
+                                  clock->getResult(0), length))
+                ->getResult(0);
+        mlir::Value held = mapping.lookup(current[line]);
+        mlir::OperationState sync(loc, SyncOp::getOperationName());
+        sync.addOperands({waited, held});
+        sync.addTypes({waited.getType(), held.getType()});
+        mapping.map(current[line], marked(builder.create(sync))->getResult(1));
+      }
+    mlir::Operation *made = builder.clone(op, mapping);
+    made->removeAttr("pulse.unconsumed");
+    calls::setTiming(made, std::nullopt, std::nullopt, {});
+    if (!floors.empty())
+      for (mlir::Value result : op.getResults())
+        if (isLine(result.getType()))
+          if (int line = rootOf(result); line >= 0)
+            current[line] = result;
+  }
+  mlir::func::ReturnOp::create(builder, loc);
   scratch->getOperation()->setAttr(
       kControlSystemAttr,
       ControlSystemAttr::get(
           context, system ? system.getClockPeriodFsNumerator() : 1000000,
           system ? system.getClockPeriodFsDenominator() : 1, lines,
           controllers));
-  size_t prelude = entry->getOperations().size();
-  for (mlir::Operation &op : body.without_terminator()) {
-    mlir::Operation *made = builder.clone(op, mapping);
-    made->removeAttr("pulse.unconsumed");
-    calls::setTiming(made, std::nullopt, std::nullopt, {});
-  }
-  mlir::func::ReturnOp::create(builder, loc);
   if (coupledLines) [[unlikely]]
     scratch->getOperation()->setAttr(kCouplingLinesAttr,
                                      mlir::UnitAttr::get(context));
@@ -2033,7 +2156,14 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
   made.setPrivate();
   auto from = std::next(entry->begin(), static_cast<ptrdiff_t>(prelude));
   int64_t end = 0;
+  llvm::SmallVector<std::pair<WaitOp, int64_t>> lengthened;
   for (mlir::Operation &op : made.getBody().front().without_terminator()) {
+    // The ops the passes or the floors above added: no op of the copy.
+    while (from != entry->end() &&
+           (from->hasAttr(kCopyFloor) ||
+            (from->getName() != op.getName() &&
+             mlir::isa<mlir::arith::ConstantOp, DurationFromIntOp>(*from))))
+      ++from;
     if (from == entry->end() || from->getName() != op.getName()) {
       made->destroy();
       return {};
@@ -2042,11 +2172,20 @@ mlir::func::FuncOp scheduledFor(mlir::func::FuncOp callee,
     // copy from: copyProperties would read through a null pointer.
     if (op.getPropertiesStorageSize() != 0)
       op.copyProperties(from->getPropertiesStorage());
+    // A wait the passes rounded up to its line's grid states that length,
+    // as the scheduled wait does.
+    if (auto wait = mlir::dyn_cast<WaitOp>(op))
+      if (std::optional<int64_t> length = waitCycles(mlir::cast<WaitOp>(*from));
+          length && waitCycles(wait) != length)
+        lengthened.push_back({wait, *length});
+
     op.setDiscardableAttrs(from->getDiscardableAttrDictionary());
     if (std::optional<int64_t> start = calls::startCycles(&op))
       end = std::max(end, *start + calls::durationCycles(&op).value_or(0));
     ++from;
   }
+  for (auto [wait, length] : lengthened)
+    setWaitCycles(wait, length);
   made->setAttr(kLengthCyclesAttr, mlir::IntegerAttr::get(i64, end));
   made->setAttr(kScheduleStateAttr, host->getAttr(kScheduleStateAttr));
   made->setAttr(kScheduledFromAttr,
@@ -2094,6 +2233,8 @@ void syncsOnGrids(mlir::func::FuncOp function) {
     return;
   AllocationTracer trace;
   mlir::MLIRContext *context = function.getContext();
+  // The names set on each call's block, uniqued once, at the first.
+  mlir::StringAttr inOffset, outOffset, lengthCycles, callLength;
   function.walk([&](ScheduleBlockOp block) {
     if (!block->hasAttr(kCallProxyAttr))
       return;
@@ -2150,20 +2291,24 @@ void syncsOnGrids(mlir::func::FuncOp function) {
     }
     if (!changed)
       return;
-    block->setAttr("in_offset_cycles",
-                   mlir::DenseI64ArrayAttr::get(context, in));
-    block->setAttr("out_offset_cycles",
-                   mlir::DenseI64ArrayAttr::get(context, out));
+    if (!inOffset) {
+      inOffset = mlir::StringAttr::get(context, "in_offset_cycles");
+      outOffset = mlir::StringAttr::get(context, "out_offset_cycles");
+      lengthCycles = mlir::StringAttr::get(context, "length_cycles");
+      callLength = mlir::StringAttr::get(context, kCallLengthAttr);
+    }
+    block->setAttr(inOffset, mlir::DenseI64ArrayAttr::get(context, in));
+    block->setAttr(outOffset, mlir::DenseI64ArrayAttr::get(context, out));
     // A sync placed after the function's last operation ends the program no
     // earlier than its instant, as one written in place does; the call
     // itself lasts as long as its function.
-    auto length = block->getAttrOfType<mlir::IntegerAttr>("length_cycles");
+    auto length = block->getAttrOfType<mlir::IntegerAttr>(lengthCycles);
     int64_t until = length ? length.getInt() : 0;
     for (int64_t at : out)
       until = std::max(until, at);
     if (length && until > length.getInt()) {
-      block->setAttr(kCallLengthAttr, length);
-      block->setAttr("length_cycles",
+      block->setAttr(callLength, length);
+      block->setAttr(lengthCycles,
                      mlir::IntegerAttr::get(length.getType(), until));
     }
   });
@@ -2181,6 +2326,7 @@ void callLaneOwners(mlir::func::FuncOp function) {
   const Controllers controllers(module);
   AllocationTracer trace;
   mlir::MLIRContext *context = function.getContext();
+  mlir::StringAttr ownersName;
   function.walk([&](ScheduleBlockOp block) {
     if (!block->hasAttr(kCallProxyAttr))
       return;
@@ -2208,8 +2354,9 @@ void callLaneOwners(mlir::func::FuncOp function) {
       }
       owners.push_back(owner);
     }
-    block->setAttr(kCallOwnersAttr,
-                   mlir::DenseI64ArrayAttr::get(context, owners));
+    if (!ownersName)
+      ownersName = mlir::StringAttr::get(context, kCallOwnersAttr);
+    block->setAttr(ownersName, mlir::DenseI64ArrayAttr::get(context, owners));
   });
 }
 
