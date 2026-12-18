@@ -790,12 +790,11 @@ _FIRST_COMPILE = {
     # test of its slot, the import and the call, only for a symbolic value;
     # the builder's sigmas (a class attribute, a list once it has one) and
     # their count in a checkpoint, which a rollback cuts them back to.
-    # And 8 nodes (12,011 -> 12,019): definition_calls, the class attribute
-    # every compile reads to tell a trace that called a definition by name,
-    # and the four nodes of its opcode, _CALL_DEFINITION, read from this
-    # module (tools/check-packed-schema.py); the code that writes the record
-    # is in kernel/_definition_calls.py.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_019,
+    # And 4 nodes (12,011 -> 12,015): definition_calls, the class attribute
+    # every compile reads to tell a trace that called a definition by name;
+    # the record's opcode and the code that writes it are in
+    # kernel/_definition_calls.py.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_015,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

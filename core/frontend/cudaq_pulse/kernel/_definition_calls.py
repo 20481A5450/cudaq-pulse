@@ -64,6 +64,11 @@ _LENGTHS: ContextVar[dict[str, int | float] | None] = ContextVar("call_lengths",
 
 _WHERE = "call()"
 
+# OpCodes
+# A call of a definition by name: [name length, values, lines, measurements,
+# readouts, value ids, (line, result) id pairs, measurement ids, name words].
+_CALL_DEFINITION = 59
+
 
 def _signature(name: str, text: str, lines: tuple[tuple[bool, bool], ...]) -> tuple[Any, ...]:
     """(values as (name, type, the length it sets: 0 none, 1 a wait's,
@@ -274,8 +279,6 @@ def _record_call(
     version of each line and tone, then *measurements* measurements. The
     definition makes *readouts* readouts, numbered among the kernel's."""
     import struct
-
-    from .packed_ir_builder import _CALL_DEFINITION
 
     vid = b._next_id
     count = len(lines)
