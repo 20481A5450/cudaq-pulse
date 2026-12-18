@@ -425,7 +425,7 @@ class PackedIRBuilder:
     locate_structural: frozenset[str] = frozenset()
     # (waveform, value) of each sigma that float arguments set, checked on
     # every call (_waits.note_sigma): a list once the first is added.
-    sigmas: list[tuple[str, Any]] | tuple[()] = ()
+    sigmas: Any = ()
     structural_at: dict[str, list[tuple[Any, int]]]
     # Whether the trace emitted a select: lowering then chooses per target
     # how each op that reads one runs.
@@ -1278,7 +1278,7 @@ class PackedIRBuilder:
         self._regions = regions
         del self.variable_waits[waits:]
         if len(self.sigmas) > sigmas:
-            del self.sigmas[sigmas:]  # type: ignore[union-attr]
+            del self.sigmas[sigmas:]
         if self.wait_grids is not None:
             del self.wait_grids[waits:]
         del self._block_marks[blocks:]
