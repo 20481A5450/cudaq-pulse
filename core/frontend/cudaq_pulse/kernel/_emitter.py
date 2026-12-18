@@ -34,10 +34,10 @@ import operator
 import sys
 import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from itertools import compress, count
+from itertools import compress, count, islice
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from .._errors import NotFoundError, PulseError
+from .._errors import NotFoundError, PulseError, _hide
 from ..classical import ClassicalFunction
 from . import _bytecode_normalize as bc
 from ._bytecode_normalize import (
@@ -84,6 +84,9 @@ from .ir_builder import (
     same_number,
 )
 from .packed_ir_builder import MAX_CUSTOM_SAMPLES
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The module's variables' types, for type checkers: annotations at module
 # level would cost each process's import.
@@ -423,15 +426,15 @@ class _NotMeasurement(_UndecidableComparisons):
             fix="use it directly as an if condition",
         )
 
-    def __eq__(self, other: object) -> UndecidableComparison:  # type: ignore[override]
-        from ._conditions import negated
+    def __eq__(self, other: object) -> Any:
+        from ._conditions import not_compared
 
-        return UndecidableComparison(negated(self), "==", other)
+        return not_compared(self, "==", other)
 
-    def __ne__(self, other: object) -> UndecidableComparison:  # type: ignore[override]
-        from ._conditions import negated
+    def __ne__(self, other: object) -> Any:
+        from ._conditions import not_compared
 
-        return UndecidableComparison(negated(self), "!=", other)
+        return not_compared(self, "!=", other)
 
     def __repr__(self) -> str:
         return f"(not {self.value!r})"
@@ -1084,13 +1087,7 @@ def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
         add(value, f"argument {i + 1}")
     if not lines:
         raise CompilationError(
-            f"{fname}() got no lines; it aligns two or more lines, as in {fname}(d, r)",
-            code="wrong_argument",
-        )
-    if len(lines) == 1:
-        raise CompilationError(
-            f"{fname}() got one line, which has no other line to align with; pass two "
-            f"or more lines, as in {fname}(d, r), or remove the call",
+            f"{fname}() got no lines; it aligns one or more lines, as in {fname}(d, r)",
             code="wrong_argument",
         )
     if len({id(v) for v in lines}) != len(lines):
@@ -1195,8 +1192,23 @@ def _envelope_number(value: Any, t: float) -> complex:
     )
 
 
-# The error for unpacking *value*, which is not a tuple or list, into
-# *count* names.
+def _unpack_iterable(value: Any, count: int) -> list[Any]:
+    """Take one extra item to detect too many, even from an endless iterator."""
+    if isinstance(value, IRValue) or is_symbolic(value):
+        raise CompilationError(_unpack_error(value, count), code="python_error")
+    try:
+        items = list(islice(value, count + 1))
+    except TypeError:
+        raise CompilationError(_unpack_error(value, count), code="python_error") from None
+    if len(items) > count:
+        raise CompilationError(f"too many values to unpack (expected {count})", code="python_error")
+    if len(items) < count:
+        raise CompilationError(
+            f"not enough values to unpack (expected {count}, got {len(items)})", code="python_error"
+        )
+    return items
+
+
 def _unpack_error(value: Any, count: int) -> str:
     if value is None:
         return (
@@ -1211,7 +1223,7 @@ def _unpack_error(value: Any, count: int) -> str:
         )
     return (
         f"cannot unpack {_describe(value)} into {count} names; "
-        "only a tuple or list known while tracing can be unpacked"
+        "only an iterable known while tracing can be unpacked"
     )
 
 
@@ -2152,8 +2164,8 @@ class PulseIREmitter:
                 elif op is _unpack:
                     val = pop()
                     if not isinstance(val, (tuple, list)):
-                        raise CompilationError(_unpack_error(val, arg), code="python_error")
-                    if len(val) != arg:
+                        val = _unpack_iterable(val, arg)
+                    elif len(val) != arg:
                         raise CompilationError(
                             f"cannot unpack {len(val)} values into {arg} names; "
                             f"the {type(val).__name__} has {len(val)}",
@@ -2801,7 +2813,7 @@ class PulseIREmitter:
                             lines.join_name(
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
-                    elif a.vtype == b.vtype and a.vtype != "qref":
+                    elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         results.append((name, a, b))
                     else:
@@ -3788,6 +3800,10 @@ class PulseIREmitter:
                     or _uses_pulse_ops(call, owner=callable_val, strict=True)
                 )
             ):
+                if call.__module__ == "cudaq_pulse.kernel._kernel":
+                    from ._emit_errors import compiled_kernel_call
+
+                    raise compiled_kernel_call(callable_val)
                 if self._dict_items is not None:
                     self._dict_items.setdefault(call, call)
                 self._inline_helper(call, [callable_val, *call_args], kwargs)
@@ -4348,6 +4364,9 @@ class PulseIREmitter:
 
         if value_count == -1:
             call_args = _sync_lines(fname, call_args)
+            if len(call_args) == 1:
+                # One line is already in step with itself: nothing to emit.
+                return ()
             operands = tuple(call_args)
             attrs: dict[str, Any] = {}
             out_types = tuple(v.vtype for v in operands) if rtypes is None else rtypes

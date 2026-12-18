@@ -226,6 +226,7 @@ def test_two_schedules_compare_with_plain_python():
 # -- The figures against a count over every execution -------------------------
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("kernel", [three_lines, three_lines_fetched_backwards])
 def test_the_figures_of_a_flat_program_equal_a_count_of_its_schedule(kernel, policy):
@@ -233,6 +234,7 @@ def test_the_figures_of_a_flat_program_equal_a_count_of_its_schedule(kernel, pol
     assert summarized(summary(program)) == counted(program)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("trips", [1, 2, 7, 300])
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("per_controller", [False, True])
@@ -606,8 +608,10 @@ def test_a_violated_limit_of_a_controller_is_an_entry(controller, expected):
     assert again.exceeded == error.exceeded
 
 
-def test_a_call_refused_for_its_values_is_summarized():
+def test_a_call_refused_for_its_values_is_summarized(monkeypatch):
     # The amplitude is a value of the call: checked when lower() binds it.
+    # full: lower() would leave bind's lines, which this test reads, out.
+    monkeypatch.setenv("CUDAQ_PULSE_TRACEBACK", "full")
     system = pulse.ControlSystem(controllers=[pulse.Controller(max_amplitude=0.05)])
     compiled = pulse.compile(one_line, quantum_system=QS, control_system=system)
     error = _refused(compiled, Q[0], 0.1, 16, 0)
@@ -1284,6 +1288,14 @@ WRITTEN_OUT = pulse.kernel(unroll_threshold=100_000)(_round)
 _SHARED_DETECTOR = dict(detectors={Q[0].index: 0, Q[1].index: 0}, detector_recovery_cycles=30)
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(
+    keep=[
+        "limits3-min_idle_cycles-1000",
+        "limits0-min_pulse_cycles-1000",
+        "limits4-detector_recovery_cycles-1000",
+    ]
+)
 @pytest.mark.parametrize("trips", [2, 40, 1000])
 @pytest.mark.parametrize(
     ("limits", "limit"),

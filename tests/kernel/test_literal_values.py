@@ -247,6 +247,7 @@ def test_a_nan_float_argument_fails_where_it_is_bound(body):
             use()
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("body", _FLOAT_USES)
 @pytest.mark.parametrize("value", [INF, -INF])
 def test_a_float_argument_that_is_not_finite_fails_where_the_program_is_used(body, value):
@@ -358,6 +359,26 @@ def test_finding_the_line_runs_no_host_code_again_and_names_the_last_line_before
     assert calls == [1]
     assert next(counter) == 1
     assert printed == ["tracing"]
+
+
+@pytest.mark.parametrize("directory", ["site-packages", "dist-packages"])
+def test_finding_the_line_does_not_repeat_an_installed_helper(directory, monkeypatch):
+    import sysconfig
+    from pathlib import Path
+
+    filename = Path(sysconfig.get_path("platstdlib")) / directory / "calibration.py"
+    code = _host_counter.__code__.replace(co_filename=str(filename))
+    monkeypatch.setattr(_host_counter, "__code__", code)
+    calls = []
+
+    @pulse.kernel
+    def k(q):
+        drive(get_drive_line(q), gaussian(40, _host_counter(calls), 0.0))
+
+    with pytest.raises(CompilationError, match="gaussian sigma must be positive") as info:
+        k.lower(Q[0])
+    assert _note(info.value).startswith(AT_HOST_CODE)
+    assert calls == [1]
 
 
 def test_the_builtin_print_and_a_generator_are_host_code(capsys):

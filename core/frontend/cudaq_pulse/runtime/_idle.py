@@ -43,8 +43,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .._errors import _hide
 from .._native._cudaq_pulse_native import evaluate_callback
 from . import _propagate
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     import numpy.typing as npt
@@ -394,6 +398,9 @@ class Idle:
         """*state* at *t*, a density matrix or (without collapse operators)
         a vector, evolved over the idle stretch of *duration_ns* that
         starts there."""
+        if state.ndim == 3:
+            # A batch of states (simulate_map): one at a time.
+            return np.stack([self.advance(one, t, duration_ns) for one in state])
         end = t + duration_ns
         if state.ndim == 1:
             psi = np.exp(-1j * self.phases * t) * state

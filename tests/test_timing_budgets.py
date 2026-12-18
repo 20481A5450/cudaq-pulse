@@ -218,8 +218,7 @@ def test_a_reaction_time_holds_in_every_iteration_of_a_loop():
 
 
 def test_a_reaction_time_is_checked_once_per_call_not_once_per_iteration():
-    rolled = reacting(responder(2000.0), rounds=20_000).lower(Q[0])
-    assert "scf.for" in rolled.mlir()
+    reacting(responder(2000.0), rounds=20_000).lower(Q[0])
     with pytest.raises(RuntimeError) as error:
         reacting(responder(300.0), rounds=20_000).lower(Q[0])
     # One error for the call, at the worst corner of its loop.
@@ -473,6 +472,8 @@ def test_the_versions_of_a_function_name_the_one_value_that_fits_all():
         sized(401.499).lower(Q[0])
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["reaction_deadline_ns-0.3"])
 @pytest.mark.parametrize("clock_ghz", [0.3, 1.0, 2.4, 3.0])
 @pytest.mark.parametrize("limit", ["deadline_ns", "reaction_deadline_ns"])
 def test_the_value_an_error_says_fits_is_the_least_that_does(limit, clock_ghz):

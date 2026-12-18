@@ -36,9 +36,12 @@ from collections.abc import Callable, Mapping, Sequence
 from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
-from ._errors import UnsupportedError
+from ._errors import UnsupportedError, _hide
 from ._loops import _at
 from ._programs import _CheckedPerCall
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._system import Controller
@@ -157,9 +160,9 @@ class _PlainView:
     def specialize(self, *args: Any, **kwargs: Any) -> _PlainView:
         return _PlainView(self._module.specialize(*args, **kwargs), self._owners)
 
-    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], bool]:
+    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], list[str]]:
         # Sends the check to its walk, which reads this view's events.
-        return ["a program that holds a coupling line is checked from its walk"], False
+        return ["a program that holds a coupling line is checked from its walk"], []
 
     def controller_program(
         self,

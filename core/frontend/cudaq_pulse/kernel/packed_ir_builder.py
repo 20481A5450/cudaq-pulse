@@ -16,6 +16,7 @@ from array import array
 from collections.abc import Callable, Generator
 from typing import Any
 
+from .._errors import _hide
 from ..classical import _LIST_NAME, _RESERVED_KEYS, _unsized_names
 from ._unroll import MAX_TRACED_OPERATIONS as _MAX_TRACED_OPERATIONS
 from .ir_builder import (
@@ -34,6 +35,9 @@ from .ir_builder import (
     parameter_names,
     without_answers,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 _pack_d = struct.Struct("=d")
 _unpack_q = struct.Struct("=q")
@@ -1751,7 +1755,7 @@ class _Stop(BaseException):
 # Code from these directories is the compiler's own or the standard
 # library's, which the trace may run again; any other is the kernel's host
 # code, which it must not.
-_TRUSTED_DIRS: tuple[str, ...] | None = None
+_TRUSTED_DIRS: tuple[tuple[str, ...], tuple[str, ...]] | None = None
 # Builtins whose call from a kernel acts on the world outside the trace, by
 # id: next() advances an iterator the kernel may not own.
 _ACTING_BUILTINS = frozenset(
@@ -1759,19 +1763,22 @@ _ACTING_BUILTINS = frozenset(
 )
 
 
-def _trusted_dirs() -> tuple[str, ...]:
+def _trusted_dirs() -> tuple[tuple[str, ...], tuple[str, ...]]:
     global _TRUSTED_DIRS
     if _TRUSTED_DIRS is None:
         import os
         import sysconfig
 
+        def prefixes(paths: list[str]) -> tuple[str, ...]:
+            dirs = {f(d) for d in paths for f in (os.path.abspath, os.path.realpath)}
+            return tuple(os.path.join(d, "") for d in dirs)
+
         paths = sysconfig.get_paths()
-        found = [os.path.dirname(os.path.dirname(__file__)), paths["stdlib"], paths["platstdlib"]]
+        packages = [os.path.dirname(os.path.dirname(__file__))]
         numpy = sys.modules.get("numpy")
         if numpy is not None and numpy.__file__:
-            found.append(os.path.dirname(numpy.__file__))
-        dirs = {f(d) for d in found for f in (os.path.abspath, os.path.realpath)}
-        _TRUSTED_DIRS = tuple(os.path.join(d, "") for d in dirs)
+            packages.append(os.path.dirname(numpy.__file__))
+        _TRUSTED_DIRS = prefixes(packages), prefixes([paths["stdlib"], paths["platstdlib"]])
     return _TRUSTED_DIRS
 
 
@@ -1781,9 +1788,16 @@ def _trusted(code: Any, seen: dict[Any, bool]) -> bool:
         import os
 
         name = code.co_filename
-        trusted = name.startswith(("<frozen ", "<string>")) or os.path.abspath(name).startswith(
-            _trusted_dirs()
-        )
+        trusted = name.startswith(("<frozen ", "<string>"))
+        if not trusted:
+            packages, stdlib = _trusted_dirs()
+            path = os.path.abspath(name)
+            # A virtual environment can put installed packages under platstdlib.
+            trusted = path.startswith(packages) or (
+                path.startswith(stdlib)
+                and f"{os.sep}site-packages{os.sep}" not in path
+                and f"{os.sep}dist-packages{os.sep}" not in path
+            )
         seen[code] = trusted
     return trusted
 

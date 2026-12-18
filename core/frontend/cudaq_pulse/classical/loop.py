@@ -17,7 +17,7 @@ register), and a variable wait takes its length from the answer::
     @pulse.kernel
     def probe(q, amplitude: float):
         ...
-        wait(d, read_wait.submit().result(), bounds=(0, 80000))
+        wait(d, read_wait.submit().result() * pulse.ns, bounds=(0, 40 * pulse.us))
 
     log = EstimateLog()
     compiled = pulse.compile(probe, quantum_system=qs)
@@ -41,8 +41,11 @@ from collections.abc import Iterable, Mapping
 from dataclasses import MISSING, asdict, dataclass, fields
 from typing import TYPE_CHECKING, Any
 
-from .._errors import InvalidTypeError, InvalidValueError, NotFoundError
+from .._errors import InvalidTypeError, InvalidValueError, NotFoundError, _hide
 from . import ClassicalFunction
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from .._units import Time

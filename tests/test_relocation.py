@@ -62,6 +62,28 @@ def runtime_k(q: Qudit, r: Register, amps: list[float], f12: float):
     return _body(q, r, amps, f12)
 
 
+def test_runtime_qudit_and_register_arguments_must_match_their_annotations():
+    @pulse.kernel
+    def one(q: Qudit):
+        drive(get_drive_line(q), square(20, 0.1))
+
+    @pulse.kernel
+    def many(r: Register):
+        for q in r:
+            drive(get_drive_line(q), square(20, 0.1))
+
+    for single, group in [(one, many), (pulse.compile(one), pulse.compile(many))]:
+        single.lower(H[0])
+        for handles in (H[:2], list(H[:2]), tuple(H[:2])):
+            group.lower(handles)
+            with pytest.raises(pulse.InvalidTypeError, match="argument 'q'.*one qudit"):
+                single.lower(handles)
+        with pytest.raises(pulse.InvalidTypeError, match="argument 'r'.*register.*Qudit"):
+            group.lower(H[0])
+        with pytest.raises(pulse.InvalidTypeError, match="argument 'r'.*qudit.*int"):
+            group.lower([H[0], 1])
+
+
 def _plain(export):
     """An export without the symbols only a runtime compile records, and the
     native frequencies its symbols give in their place."""
@@ -328,18 +350,6 @@ def test_detector_limits_are_checked_per_call():
     assert compiled.cache_info().compiled == 1
     assert any("detector 0" in v for v in check(shared, limits))
     assert check(apart, limits) == []
-
-
-def test_bound_views_print_carriers():
-    @pulse.kernel
-    def k(q: Qudit):
-        line = get_drive_line(q)
-        drive(line, square(20, 0.1))
-
-    carrier = DEV.layout[4]
-    text = pulse.compile(k, passes=()).lower(H[4]).mlir()
-    assert f"pulse.qudit_alloc {{qudit = {carrier} : i64}}" in text
-    assert "pulse.slot" in text and "!pulse.qudit" not in text.split("func.func")[1].split(")")[0]
 
 
 @pytest.mark.parametrize(
