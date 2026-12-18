@@ -144,18 +144,19 @@ class _Placing(_Dispatcher):
 
                     return _entry_for(entry, target)
                 return entry
-            # Only a kernel that read its quantum system pays for this.
-            settled = target if self._capture is None else self._settle(kernel, values, target)
-            if settled is not target:
-                target = settled
-                key = self._key(target, values)
-                entry = self._entries.get(key)
-                if entry is not None and entry.guard.check():
-                    if target._drift:
-                        from ..quantum_systems.drift import _entry_for
+            if kernel._capture is not None:
+                # Only a kernel that read its quantum system pays for this.
+                settled = self._settle(kernel, values, target)
+                if settled is not target:
+                    target = settled
+                    key = self._key(target, values)
+                    entry = self._entries.get(key)
+                    if entry is not None and entry.guard.check():
+                        if target._drift:
+                            from ..quantum_systems.drift import _entry_for
 
-                        return _entry_for(entry, target)
-                    return entry
+                            return _entry_for(entry, target)
+                        return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
             # Tracing may have made float parameters static.

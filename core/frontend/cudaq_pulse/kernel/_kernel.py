@@ -85,7 +85,7 @@ def _release_compiled_modules() -> None:
     for dispatcher in list(_dispatchers):
         dispatcher._entries.clear()
         dispatcher.general = None
-        dispatcher._capture = None
+        dispatcher.kernel._capture = None
         dispatcher.kernel._traced.clear()
 
 
@@ -511,10 +511,6 @@ class _Dispatcher:
         self.misses = 0
         self.evictions = 0
         self.pin: QuantumSystem | None = None
-        # For calls without handles: the values the search for the quantum
-        # system of the handles the kernel reads found, and that quantum
-        # system (_captured).
-        self._capture: tuple[tuple[_Check, ...], QuantumSystem] | None = None
         # The specialization a pinned all-float kernel is built with.
         self.general: ScheduledKernel | None = None
         # Set here, not later, for the reason ``Kernel.__init__`` gives: the
@@ -549,11 +545,11 @@ class _Dispatcher:
     # value the search read handles from, or walked into, is another object,
     # as Python reads globals at the call.
     def _captured(self, kernel: Kernel[...]) -> QuantumSystem:
-        held = self._capture
+        held = kernel._capture
         if held is not None and _unchanged(held[0]):
             return held[1]
         with self._lock:
-            held = self._capture
+            held = kernel._capture
             if held is not None and _unchanged(held[0]):
                 return held[1]
             return self._search(kernel)
@@ -564,7 +560,7 @@ class _Dispatcher:
         if not found:
             raise _no_device(kernel.__name__)
         system = _one_captured(kernel.__name__, found)
-        self._capture = (checks, system)
+        kernel._capture = (checks, system)
         return system
 
     # On a miss, under the lock: the quantum system to compile for. One the
@@ -574,7 +570,7 @@ class _Dispatcher:
     def _settle(
         self, kernel: Kernel[...], values: tuple[Any, ...], target: QuantumSystem
     ) -> QuantumSystem:
-        held = self._capture
+        held = kernel._capture
         if held is None or held[1] is not target or self.pin is not None:
             return target
         for i in (*kernel._split[0], *kernel._slotted):
@@ -605,18 +601,19 @@ class _Dispatcher:
 
                     return _entry_for(entry, target)
                 return entry
-            # Only a kernel that read its quantum system pays for this.
-            settled = target if self._capture is None else self._settle(kernel, values, target)
-            if settled is not target:
-                target = settled
-                key = (target._identity, static, *[_static_key(values[i]) for i in static])
-                entry = self._entries.get(key)
-                if entry is not None and entry.guard.check():
-                    if target._drift:
-                        from ..quantum_systems.drift import _entry_for
+            if kernel._capture is not None:
+                # Only a kernel that read its quantum system pays for this.
+                settled = self._settle(kernel, values, target)
+                if settled is not target:
+                    target = settled
+                    key = (target._identity, static, *[_static_key(values[i]) for i in static])
+                    entry = self._entries.get(key)
+                    if entry is not None and entry.guard.check():
+                        if target._drift:
+                            from ..quantum_systems.drift import _entry_for
 
-                        return _entry_for(entry, target)
-                    return entry
+                            return _entry_for(entry, target)
+                        return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
             # Tracing may have made float parameters static.
@@ -660,7 +657,7 @@ class _Dispatcher:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
-            self._capture = None
+            self.kernel._capture = None
         twins = self._twins
         if twins is not None:
             for made in twins.values():
@@ -875,6 +872,11 @@ class Kernel[**P]:
         self._loop_exit_twins: dict[str, Any] | None = None
         self._pickle_token: str | None = None
         self._pickled_fn: types.FunctionType | None = None
+        # For calls without handles: the values the search for the quantum
+        # system of the handles the kernel reads found, and that quantum
+        # system (_Dispatcher._captured). The kernel's, not a dispatcher's:
+        # a compile() makes a dispatcher, and the reads are the kernel's.
+        self._capture: tuple[tuple[_Check, ...], QuantumSystem] | None = None
         # The latest scheduled specializations with line delays of the
         # programs it traced, the last _TRACED_KEPT of them, which other line
         # delays schedule again without tracing.
