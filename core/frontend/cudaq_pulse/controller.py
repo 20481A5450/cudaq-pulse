@@ -1214,13 +1214,34 @@ def _walk(
         else:
             # A check (without *values*) needs no value the export cannot name.
             if split is not None:
-                # The walk of an export splits loops; a check's walks every
-                # loop whole.
-                lines, events, frames, off_grid = _split_walk(
-                    lowered, module, own, slots, values, split
-                )
-                if own is not None:
-                    ratio = own.ratio
+                # The walk of an export splits loops (keeping the lines that
+                # share hardware together); a check's walks every loop whole.
+                # The ties are found before the lock is taken, which finding
+                # them takes.
+                tied = _tied(lowered)
+                with lowered._lock:
+                    if own is None:
+                        lines, events, frames = module.controller_program_split(
+                            _PARAMETERS,
+                            _AMPLITUDES,
+                            lowered.classical != (),
+                            slots=slots,
+                            exportable=values,
+                            split=split,
+                            tied=tied,
+                        )
+                    else:
+                        ratio = own.ratio
+                        lines, events, frames, off_grid = module.controller_program_split(
+                            _PARAMETERS,
+                            _AMPLITUDES,
+                            lowered.classical != (),
+                            own=(ratio.numerator, ratio.denominator, own.grid),
+                            slots=slots,
+                            exportable=values,
+                            split=split,
+                            tied=tied,
+                        )
             else:
                 with lowered._lock:
                     if own is None:
@@ -1268,45 +1289,6 @@ def _walk(
         for line in lines:
             line["fine_delay_ns"] = fine.get((line["role"], line["qudit"]), 0.0)
     return lines, events, frames, off_grid, problems
-
-
-def _split_walk(
-    lowered: ScheduledKernel,
-    module: Any,
-    own: Any,
-    slots: list[int] | None,
-    values: bool,
-    split: list[int],
-) -> tuple[Any, Any, Any, Any]:
-    """The walk of ``_walk`` for an export: a loop whose lines repeat at
-    different periods is walked one group of lines at a time, and *split*
-    gets how many such loops; (lines, events, frames, events off the grid
-    of *own*)."""
-    tied = _tied(lowered)
-    with lowered._lock:
-        if own is None:
-            lines, events, frames = module.controller_program_split(
-                _PARAMETERS,
-                _AMPLITUDES,
-                lowered.classical != (),
-                slots=slots,
-                exportable=values,
-                split=split,
-                tied=tied,
-            )
-            return lines, events, frames, ()
-        ratio = own.ratio
-        found: tuple[Any, Any, Any, Any] = module.controller_program_split(
-            _PARAMETERS,
-            _AMPLITUDES,
-            lowered.classical != (),
-            own=(ratio.numerator, ratio.denominator, own.grid),
-            slots=slots,
-            exportable=values,
-            split=split,
-            tied=tied,
-        )
-        return found
 
 
 def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any], list[Any]]:

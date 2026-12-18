@@ -361,6 +361,11 @@ def _flat(name: str, unroll: int, schedule: str) -> list[tuple[Any, ...]]:
 _SCHEDULES = ["asap", "alap", "rcp", "alap_rcp"]
 
 
+def _by_line(events: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """*events* (``_flat``), each line's in their order."""
+    return sorted(events, key=lambda event: -1 if event[1] is None else event[1])
+
+
 @pytest.mark.parametrize("schedule", _SCHEDULES)
 @pytest.mark.parametrize("name", ["measured_if", "self_held", "self_held_sp"])
 def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule):
@@ -369,10 +374,12 @@ def test_a_loop_whose_lines_move_apart_kept_schedules_as_unrolled(name, schedule
     # phase too up to the sync after the loop. (After it a tone the loop set
     # a phase on while a drive held it plays another phase kept than
     # unrolled, on main as here: the tone timing work's.)
+    # The kept loop of self_held and self_held_sp is split: format /1 lists
+    # each line's rounds in turn, so each line's events are compared.
     kept = _flat(name, 0, schedule)
     unrolled = _flat(name, 10**6, schedule)
     after = max(i for i, event in enumerate(kept) if event[0] == "sync")
-    assert kept[:after] == unrolled[:after]
+    assert _by_line(kept[:after]) == _by_line(unrolled[:after])
     assert [e[:5] for e in kept[after:]] == [e[:5] for e in unrolled[after:]]
 
 
