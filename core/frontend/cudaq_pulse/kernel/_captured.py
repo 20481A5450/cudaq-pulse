@@ -236,6 +236,6 @@ def mutable(path: _Path) -> bool:
 def same(a: QuantumSystem, b: QuantumSystem) -> bool:
     """Whether a kernel that reads handles of *a* and of *b* runs on one
     quantum system: the same, or an equal one made apart (two
-    ``pulse.quantum_system()`` calls). Two drift ages of one system play
+    ``pulse.quantum_system()`` calls). Two drift ages of one system hold
     different true values, so they are two."""
     return a is b or (a == b and not a._drift and not b._drift)

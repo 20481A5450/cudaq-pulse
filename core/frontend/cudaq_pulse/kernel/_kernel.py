@@ -750,7 +750,7 @@ def _two_captured(
 ) -> str:
     (a_where, a), (b_where, b) = first, second
     if a == b:
-        why = f"two drift ages of quantum system {a.name!r}, which play different true values"
+        why = f"two drift ages of quantum system {a.name!r}, which hold different true values"
     elif a.name == b.name:
         differences = _differences(a, b, "one", "the other")
         why = f"two different quantum systems, both named {a.name!r}: {'; '.join(differences)}"
