@@ -343,11 +343,11 @@ class _Walk:
             self.advance(b, at)
             a.reach = b.reach = max(a.reach, b.reach)
         turns = (a.turns - b.turns) * 2 * math.pi + (a.values - b.values)
-        if a.hertz != b.hertz or a.units != b.units or a.pending != b.pending:
-            a.hertz = a.units = None
-            a.known = False
-        elif (
-            not (a.known and b.known)
+        if (
+            a.hertz != b.hertz
+            or a.units != b.units
+            or a.pending != b.pending
+            or not (a.known and b.known)
             or a.at != b.at
             or a.reach != b.reach
             or abs(math.remainder(float(turns), 2 * math.pi)) > 1e-12

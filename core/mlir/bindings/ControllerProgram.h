@@ -25,6 +25,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -371,6 +372,9 @@ struct ControllerWalk : ControllerExpressions {
   /// kMostWrittenOut (boundsWriteOut).
   bool boundWrittenOut = false;
   static constexpr size_t kMostWrittenOut = size_t(1) << 22;
+  /// The bound in use, for every walk: kMostWrittenOut, or what a test sets
+  /// (PulseModule::rolled_write_out_limit).
+  static inline std::atomic<size_t> mostWrittenOut{kMostWrittenOut};
   /// With `track`: see `dependencies`.
   bool track = false;
   /// Whether the module can compute something at run time (see "Run-time
@@ -2123,28 +2127,28 @@ struct ControllerWalk : ControllerExpressions {
   bool boundsWriteOut(int64_t trips) const {
     return boundWrittenOut && !runTime && trips > kDeclineAfter;
   }
-  [[noreturn]] void refuseWrittenOut(int64_t trips) const {
+  [[noreturn]] void refuseWrittenOut(int64_t trips, size_t most) const {
     throw std::length_error(
         "format /2 writes out a loop whose iterations do not repeat one "
         "period apart once per iteration, and this one's " +
         std::to_string(trips) + " iterations make more than " +
-        std::to_string(kMostWrittenOut) +
+        std::to_string(most) +
         " events; give the loop fewer iterations, or sync its lines so that "
         "every iteration plays alike");
   }
 
   /// A loop that does not repeat, written out for the export (see
-  /// boundsWriteOut) from round `from` on.
+  /// boundsWriteOut) from round `from` to `trips`.
   void writeOut(mlir::scf::ForOp loop, int64_t trips, size_t fewest,
                 int64_t from = 0) {
-    if (fewest != 0 &&
-        static_cast<uint64_t>(trips - from) > kMostWrittenOut / fewest)
-      refuseWrittenOut(trips);
+    size_t most = mostWrittenOut.load(std::memory_order_relaxed);
+    if (fewest != 0 && static_cast<uint64_t>(trips - from) > most / fewest)
+      refuseWrittenOut(trips - from, most);
     size_t start = result.size();
     iteration.push_back(0);
     for (int64_t k = from; k < trips; ++k) {
-      if (result.size() - start > kMostWrittenOut) [[unlikely]]
-        refuseWrittenOut(trips);
+      if (result.size() - start > most) [[unlikely]]
+        refuseWrittenOut(trips - from, most);
       iteration.back() = k;
       block(*loop.getBody());
       if (result.size() > recordLimit) [[unlikely]] {
@@ -2154,6 +2158,14 @@ struct ControllerWalk : ControllerExpressions {
       }
     }
     iteration.pop_back();
+  }
+
+  /// Walk rounds `from` to `trips` of `loop` one by one; for the export,
+  /// bounded as a loop that does not repeat is (boundsWriteOut).
+  void walkOut(mlir::scf::ForOp loop, int64_t trips, int64_t from) {
+    if (boundsWriteOut(trips - from))
+      return writeOut(loop, trips, 0, from);
+    everyIteration(loop, trips, from);
   }
 
   /// Walk rounds `from` to `trips` of `loop` one by one.
@@ -3124,10 +3136,10 @@ struct ControllerWalk : ControllerExpressions {
       if (!until) {
         if (boundsWriteOut(trips))
           return writeOut(loop, trips, fewest, base);
-        return everyIteration(loop, trips, base);
+        return walkOut(loop, trips, base);
       }
       --**splitsLeft;
-      everyIteration(loop, *until, base);
+      walkOut(loop, *until, base);
       *next = *until;
       return;
     }
@@ -3174,10 +3186,10 @@ struct ControllerWalk : ControllerExpressions {
           restore(entry);
           heldBackTones.resize(heldBackMark);
           if (!split)
-            return everyIteration(loop, trips, base);
+            return walkOut(loop, trips, base);
           --**splitsLeft;
           if (walk || *changes == base + first + 1)
-            everyIteration(loop, *changes, base);
+            walkOut(loop, *changes, base);
           else
             rolledFrom(loop, *changes, base, nullptr, nullptr);
           *next = *changes;

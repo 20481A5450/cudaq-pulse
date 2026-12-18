@@ -527,7 +527,8 @@ length; for one on its own clock, or with line delays, export
     not repeat is exported once per iteration, as in ``/1``.
     In a program that computes nothing at run time, the export raises
     ``ValueError`` rather than write out more than 4,194,304 events of such
-    a loop of more than 64 iterations, as the controller check bounds the
+    a loop of more than 64 iterations, or of the more than 64 iterations a
+    loop exported in parts writes out, as the controller check bounds the
     iterations it plays. A loop whose lines move by periods of their own
     is one such loop: syncing its lines every iteration keeps it one
     ``loop``.

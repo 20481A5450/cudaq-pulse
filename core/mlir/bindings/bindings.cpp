@@ -8613,6 +8613,9 @@ public:
     // firstLimit_ it was walked with: too long to tell (unknown_tone()).
     bool tooLong = false;
     size_t firstLimit = 0;
+    // The write-out bound its walk again was made with
+    // (ControllerWalk::mostWrittenOut).
+    size_t writeOutLimit = 0;
     // unknown_tone()'s walk stopped too long at this version_, runTime_
     // and firstLimit_, before any walk was kept.
     uint64_t stopped = UINT64_MAX;
@@ -8692,8 +8695,9 @@ public:
   /// `given`, the walk is made once with those (loop, tone) pairs, as
   /// another module of the program chose (controller_rolled_dependencies),
   /// and nothing is kept. With `bounded`, for the export, a loop written
-  /// out past ControllerWalk::kMostWrittenOut records is refused
-  /// (boundWrittenOut); a walk again that would be leaves the first walk.
+  /// out past ControllerWalk::mostWrittenOut records is refused
+  /// (boundWrittenOut). A walk again is always so bounded, whatever walks
+  /// first, and one that would be refused leaves the first walk.
   std::unique_ptr<ControllerWalk>
   rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
              ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
@@ -8713,6 +8717,7 @@ public:
     RolledWalk &kept = keptWalk(track, segments);
     uint64_t version = version_.load();
     size_t firstLimit = firstLimit_.load();
+    size_t writeOutLimit = ControllerWalk::mostWrittenOut.load();
     if (keptFresh(kept)) {
       walked->promoted = kept.promoted;
       ++rolledWalks_;
@@ -8736,7 +8741,9 @@ public:
           madeWalk(ControllerWalk::Walk::Rolled, segments, track);
       second->promoted.insert(walked->readLoose.begin(),
                               walked->readLoose.end());
-      second->boundWrittenOut = bounded;
+      // Bounded as the export's is, whichever walk comes first: what is
+      // kept is the export's choice.
+      second->boundWrittenOut = true;
       second->recordLimit = grownLimit(*walked);
       std::vector<ControllerLine> linesAgain;
       ControllerWaveforms waveformsAgain;
@@ -8772,6 +8779,7 @@ public:
     kept.version = version;
     kept.runTime = runTime_;
     kept.firstLimit = firstLimit;
+    kept.writeOutLimit = writeOutLimit;
     kept.promoted = walked->promoted;
     kept.unknown = first;
     kept.tooLong = tooLong;
@@ -8781,7 +8789,8 @@ public:
   /// Whether `kept` is of the module as it is.
   bool keptFresh(const RolledWalk &kept) const {
     return kept.version == version_.load() && kept.runTime == runTime_ &&
-           kept.firstLimit == firstLimit_.load();
+           kept.firstLimit == firstLimit_.load() &&
+           kept.writeOutLimit == ControllerWalk::mostWrittenOut.load();
   }
 
   /// The decision of the rolled walk with `segments`, made where none is
@@ -8904,6 +8913,15 @@ public:
     if (limit >= 0)
       firstLimit_.store(static_cast<size_t>(limit));
     return static_cast<int64_t>(firstLimit_.load());
+  }
+
+  /// The most records a loop written out for the export holds
+  /// (ControllerWalk::mostWrittenOut, at first kMostWrittenOut), for every
+  /// module; a non-negative `limit` sets it.
+  int64_t rolled_write_out_limit(int64_t limit) {
+    if (limit >= 0)
+      ControllerWalk::mostWrittenOut.store(static_cast<size_t>(limit));
+    return static_cast<int64_t>(ControllerWalk::mostWrittenOut.load());
   }
 
   /// The most records a rolled walk again (rolledWalk) holds more than the
@@ -17133,6 +17151,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("limit") = -1,
            "The records a first rolled walk holds before it is too long to "
            "tell, for every module; a non-negative argument sets it")
+      .def("rolled_write_out_limit", &PulseModule::rolled_write_out_limit,
+           nb::arg("limit") = -1,
+           "The most records a loop written out for the export holds, for "
+           "every module; a non-negative argument sets it")
       .def("rolled_record_limit", &PulseModule::rolled_record_limit,
            nb::arg("limit") = -1,
            "The most records a rolled walk again makes; a non-negative "

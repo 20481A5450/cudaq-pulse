@@ -2662,6 +2662,49 @@ def first_limit():
     module.rolled_first_limit(kept)
 
 
+@pytest.fixture
+def write_out_limit():
+    """Sets the most records a loop written out for the export holds, for
+    every module, restored afterwards."""
+    module = _kept_program(_split_once)._concrete()
+    kept = module.rolled_write_out_limit()
+    yield module.rolled_write_out_limit
+    module.rolled_write_out_limit(kept)
+
+
+def _exported_after(lowered, check_first):
+    """export_to_controller(version=2) of *lowered*, what the module kept
+    dropped first, with the check's walk (unknown_tone) before it where
+    *check_first*: its events or its refusal, and whether it walked again."""
+    module = lowered._concrete()
+    module.rolled_record_limit(module.rolled_record_limit())
+    if check_first:
+        module.unknown_tone(False)
+    try:
+        events = lowered.export_to_controller(version=2)["events"]
+    except ValueError as refused:
+        return str(refused), module.rolled_again(False)
+    return events, module.rolled_again(False)
+
+
+def test_the_export_walks_alike_whether_or_not_a_check_walked_first(write_out_limit):
+    # A walk again that writes a loop out past the export's bound leaves the
+    # first walk, whichever of the export and the check's walk
+    # (unknown_tone) comes first: the export then exports what it would
+    # alone. At 5000 rounds the walk again writes the outer loop out.
+    default = write_out_limit()
+    turned_away = 0
+    for seed in (1775, 5769):
+        write_out_limit(default)
+        lowered = _kept_program(_with_outer_rounds(seed, 5000))
+        walked_again = lowered._concrete().rolled_again(False)
+        write_out_limit(100)
+        alone = _exported_after(lowered, False)
+        assert _exported_after(lowered, True) == alone
+        turned_away += walked_again and not alone[1]
+    assert turned_away
+
+
 def _changed_in_a_measured_if(a, b, f: float):
     # A tone's phase shifted in an arm of a measured if (computed at run
     # time), then set: every drive's tone is known.
