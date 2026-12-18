@@ -461,7 +461,7 @@ def test_calibrations_and_metadata_round_trip_through_a_system_file():
          "amplitude": 0.2, "beta_ns": 0.0, "phase_rad": 0.0},
         {"gate": "t", "phase_rad": 0.8},
         {"gate": "readout", "duration_ns": 300.0, "amplitude": None, "sigma_ns": 10.0,
-         "integration_ns": 400.0, "photon_number": 4.0},
+         "integration_ns": 400.0},
     ]  # fmt: skip
     assert qudit["metadata"] == {"fridge": "B"}
     assert "calibrations" in data["couplings"][0]

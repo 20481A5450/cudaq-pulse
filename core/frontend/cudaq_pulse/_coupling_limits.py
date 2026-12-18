@@ -96,8 +96,8 @@ def _quiet(run: Any, *args: Any) -> Any:
 # execution: the rest of its check (``_PlainView``), or its coupling lines'
 # own (``_source``).
 _OTHER_LINES = (
-    "where the check of its other limits walks every execution (as the slew check of a "
-    "drive line does for a loop that changes a tone)"
+    "where the check of its other limits walks every execution (as for a controller that "
+    "blocks on calls, or a slew check that cannot read a loop from a few of its rounds)"
 )
 _OWN_ROUNDS = (
     "where the check of its coupling lines cannot read a loop from a few of its rounds (as "
@@ -160,9 +160,9 @@ class _PlainView:
     def specialize(self, *args: Any, **kwargs: Any) -> _PlainView:
         return _PlainView(self._module.specialize(*args, **kwargs), self._owners)
 
-    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], bool]:
+    def controller_check(self, *args: Any, **kwargs: Any) -> tuple[list[str], list[str]]:
         # Sends the check to its walk, which reads this view's events.
-        return ["a program that holds a coupling line is checked from its walk"], False
+        return ["a program that holds a coupling line is checked from its walk"], []
 
     def controller_program(
         self,
@@ -327,7 +327,7 @@ def _checked(lowered: ScheduledKernel) -> ScheduledKernel:
     _refuse_unsupported(lowered)
     machine = lowered.options.machine
     exact = False
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         violations: Sequence[str] = []
         exact = True
         if machine.controller is not None or machine._system is not None:

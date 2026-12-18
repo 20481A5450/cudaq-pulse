@@ -6,6 +6,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/complex.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/pair.h>
@@ -127,6 +128,7 @@
 #include "cudaq-pulse/Analysis/Timing.h"
 #include "cudaq-pulse/Analysis/ToneChanges.h"
 #include "cudaq-pulse/Analysis/Turns.h"
+#include "cudaq-pulse/Dialect/Pulse/Measurements.h"
 
 // This file is compiled twice (BindingsCoupled.h): as the extension's
 // bindings, and, by bindingsCoupled.cpp, as the decoder and the event walks
@@ -3978,9 +3980,10 @@ struct ControllerEventWalk : ControllerExpressions {
     return left;
   }
 
-  /// After both arms of an scf.if: a frame both leave alike stays, and one
-  /// they leave apart is unknown from here on, a frame an arm has none of
-  /// being its initial frame; a line has reached the later of the two
+  /// After both arms of an scf.if: a tone both leave alike stays, and of
+  /// one they leave apart, what they leave apart is unknown from here on (a
+  /// phase alone, or the frequencies and the phase), a tone an arm has none
+  /// of being its initial one; a line has reached the later of the two
   /// times, or none if either arm leaves it none. Only what either arm
   /// changed can differ: `then` is what the then arm left of its changes,
   /// and the else arm's changes are noted from the marks on.
@@ -4007,10 +4010,25 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours))
-        ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
-      else
+      if (!sameTone(other, ours)) {
+        // Arms that leave its frequencies alike leave only its phase
+        // unknown. Arms that leave its frequency apart leave the phase
+        // unknown too, as it turns at that frequency from there on; the
+        // frequency its phase is counted from stays, so that a later
+        // frequency and phase set make the tone known again.
+        if (same(other.frequencyHz, ours.frequencyHz) &&
+            same(other.frameFrequencyHz, ours.frameFrequencyHz))
+          ours = {ours.frequencyHz, ours.frameFrequencyHz,
+                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
+        else
+          ours = {kUnknown,
+                  same(other.frameFrequencyHz, ours.frameFrequencyHz)
+                      ? ours.frameFrequencyHz
+                      : kUnknown,
+                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
+      } else {
         ours.cycles = std::max(ours.cycles, other.cycles);
+      }
       if (!has)
         return setFrame(theirs.root, ours);
       if (ifDepth > 0)
@@ -5658,8 +5676,7 @@ private:
     for (auto [measurement, acquire] : anchored) {
       nb::object entry = dict();
       put(entry, key("index"), integer(measurement));
-      std::optional<int64_t> from = acquire.getWindowStartCycles();
-      std::optional<int64_t> to = acquire.getWindowEndCycles();
+      auto [from, to] = ControllerExpressions::windowCycles(acquire);
       put(entry, key("offset_cycles"), from ? integer(*from) : nb::none());
       put(entry, key("window_cycles"),
           from && to ? integer(*to - *from) : nb::none());
@@ -7457,11 +7474,12 @@ public:
   void strip_sites() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     mlir::Location unknown = mlir::UnknownLoc::get(ctx_.get());
+    auto written = mlir::StringAttr::get(ctx_.get(), "pulse.written");
     auto strip = [&](mlir::ModuleOp module) {
       module.walk([&](mlir::Operation *op) {
         if (siteOf(op))
           op->setLoc(unknown);
-        op->removeAttr("pulse.written");
+        op->removeAttr(written);
       });
     };
     strip(*module_);
@@ -8114,6 +8132,9 @@ public:
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
     walk.persistent = pulse::persistentFrames(*module_);
+    // The export refuses a loop it would write out past a bound; a check
+    // walks every loop as it is.
+    walk.boundWrittenOut = rolled && exportable;
     if (segments) {
       walk.segments.emplace(*module_);
       walk.followSegments();
@@ -8295,17 +8316,21 @@ public:
   /// two iterations and its last. `memory` is (samples, granule, shared,
   /// scaling, synthesized shapes, hold). With `resolve`, a value not known
   /// counts only where every value exceeds the limit, and the second result
-  /// says whether some value might; else it is false. A long loop whose
+  /// names what some value might exceed ("tone frequencies or waveform
+  /// memory", "acquisition windows"); else it is empty. A long loop whose
   /// iterations repeat out of step is left to the summarizing walk
   /// (ControllerWalk::declined): the messages are then one saying so.
-  std::pair<std::vector<std::string>, bool> controller_check(
-      int64_t issue, int64_t gap, int64_t samplesNum, int64_t samplesDen,
-      const std::tuple<int64_t, int64_t, bool, bool, std::vector<std::string>,
-                       bool> &memory,
-      int64_t maxFrequenciesPerLine, int64_t maxEvents,
-      const std::map<int64_t, int64_t> &detectors, int64_t detectorRecovery,
-      int64_t feedbackLatency, bool answerTimeouts,
-      const std::vector<std::string> &timeoutFunctions, bool resolve) {
+  std::pair<std::vector<std::string>, std::vector<std::string>>
+  controller_check(int64_t issue, int64_t gap, int64_t samplesNum,
+                   int64_t samplesDen,
+                   const std::tuple<int64_t, int64_t, bool, bool,
+                                    std::vector<std::string>, bool> &memory,
+                   int64_t maxFrequenciesPerLine, int64_t maxEvents,
+                   const std::map<int64_t, int64_t> &detectors,
+                   int64_t detectorRecovery, int64_t feedbackLatency,
+                   bool answerTimeouts,
+                   const std::vector<std::string> &timeoutFunctions,
+                   bool resolve) {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Sampled);
     // A branch on a window waits for the window it reads (holdsProbe notes
     // which).
@@ -8315,8 +8340,9 @@ public:
     if (walk.declined)
       return {{"a long loop whose iterations repeat out of step is checked "
                "from its summarizing walk"},
-              false};
+              {}};
     ControllerLimitSpec limits;
+    limits.probes = walk.holdsProbe;
     limits.issue = issue;
     limits.gap = gap;
     limits.samplesNum = samplesNum;
@@ -8337,12 +8363,19 @@ public:
     limits.timeoutFunctions = {timeoutFunctions.begin(),
                                timeoutFunctions.end()};
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    bool unresolved = false;
+    bool unresolved = false, windows = false;
     auto found = checkControllerLimits(
         walk.result, limits, resolve ? &unresolved : nullptr,
         walk.acquisitionsOfBranch.empty() ? nullptr
-                                          : &walk.acquisitionsOfBranch);
-    return {std::move(found), unresolved};
+                                          : &walk.acquisitionsOfBranch,
+        resolve ? &windows : nullptr);
+    // What only some values would exceed, each under its own label.
+    std::vector<std::string> maybe;
+    if (unresolved)
+      maybe.push_back("tone frequencies or waveform memory");
+    if (windows)
+      maybe.push_back("acquisition windows");
+    return {std::move(found), std::move(maybe)};
   }
 
   /// What each float argument of `main` reaches, in argument order: a
@@ -8765,6 +8798,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
+    auto holdCycles = mlir::StringAttr::get(ctx_.get(), "pulse.hold_cycles");
     int64_t next = 0;
     copy->walk([&](mlir::Operation *op) {
       if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
@@ -8772,13 +8807,12 @@ public:
                           pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op))
         return;
       int64_t id = next++;
-      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
       auto hold = holds.find(id);
       if (hold != holds.end() && hold->second > 0)
-        op->setAttr("pulse.hold_cycles",
-                    mlir::IntegerAttr::get(i64, hold->second));
+        op->setAttr(holdCycles, mlir::IntegerAttr::get(i64, hold->second));
       else
-        op->removeAttr("pulse.hold_cycles");
+        op->removeAttr(holdCycles);
     });
     bool ahead = cudaq_pulse::waitAfterHeld(*copy, holds);
     PulseModule result(ctx_, std::move(copy));
@@ -8836,6 +8870,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
+    mlir::StringAttr resultWaits;
     int64_t next = 0;
     bool any = false;
     copy->walk([&](mlir::Operation *op) {
@@ -8844,20 +8880,22 @@ public:
                      pulse::SetFrequencyOp>(op))
         return;
       int64_t id = next++;
-      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
       if (!mlir::isa<pulse::ReadoutOp>(op))
         return;
+      if (!resultWaits)
+        resultWaits = mlir::StringAttr::get(ctx_.get(), "pulse.result_waits");
       auto found = waits.find(id);
       if (found != waits.end() && !found->second.empty()) {
         if (found->second.size() % 3 != 0)
           throw std::invalid_argument(
               "with_result_waits: each readout's waits are (kind, qudit, "
               "cycles) triples");
-        op->setAttr("pulse.result_waits",
+        op->setAttr(resultWaits,
                     mlir::DenseI64ArrayAttr::get(ctx_.get(), found->second));
         any = true;
       } else {
-        op->removeAttr("pulse.result_waits");
+        op->removeAttr(resultWaits);
       }
     });
     if (any) {
@@ -9331,19 +9369,44 @@ public:
   }
 
   using ReadoutDrive =
-      std::tuple<int64_t, std::vector<int64_t>, double, double, double>;
+      std::tuple<int64_t, std::vector<int64_t>, double, double, double,
+                 std::vector<std::complex<double>>, int64_t, int64_t,
+                 std::vector<std::complex<double>>, bool>;
 
   /// Every readout on `path` as (readout index, iteration, tone frequency in
-  /// Hz, peak amplitude of its pulse, the frequency in Hz its line's tone
-  /// started the program at); NaN where a value is not a number.
+  /// Hz, peak amplitude of the pulse that drives its resonator, the
+  /// frequency in Hz its line's tone started the program at, that pulse's
+  /// complex envelope per cycle, the start of its window in cycles from the
+  /// pulse's start, the window's length in cycles, its weights per cycle,
+  /// whether it is an acquisition); NaN where a value is not a number. The
+  /// pulse of an acquisition is its probe's. The envelope is empty where a
+  /// sample is not a number, and the weights are empty for a readout (a flat
+  /// window) or where a weight is not a number.
   std::vector<ReadoutDrive>
   readout_drives(const std::vector<std::vector<int64_t>> &path) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto readouts = readoutOps();
     pulse::Path chosen = toPath(path, readouts);
     std::vector<ReadoutDrive> result;
-    pulse::ExecutionWalker walker(clock(), chosen);
+    double clockGHz = clock();
+    pulse::ExecutionWalker walker(clockGHz, chosen);
     walker.readoutTones = true;
+    // Each waveform's samples over a length, sampled once per walk: a
+    // readout in a loop drives the same envelope every round.
+    std::map<std::pair<const void *, int64_t>,
+             std::optional<std::vector<std::complex<double>>>>
+        sampled;
+    auto samples = [&](mlir::Value waveform, int64_t cycles)
+        -> const std::optional<std::vector<std::complex<double>>> & {
+      auto key = std::make_pair(waveform.getAsOpaquePointer(), cycles);
+      auto found = sampled.find(key);
+      if (found == sampled.end())
+        found =
+            sampled
+                .emplace(key, pulse::sampleEnvelope(waveform, cycles, clockGHz))
+                .first;
+      return found->second;
+    };
     walker.onReadout = [&](const pulse::Occurrence &occurrence,
                            const pulse::MeasurementKey &key) {
       int64_t index =
@@ -9352,10 +9415,32 @@ public:
         return value.isConstant() ? value.evaluate({})
                                   : std::numeric_limits<double>::quiet_NaN();
       };
-      result.emplace_back(index, key.iteration,
-                          number(occurrence.tone.frequencyHz),
-                          peakAmplitude(occurrence.op->getOperand(1)),
-                          number(occurrence.tone.frameFrequencyHz));
+      mlir::Operation *driver = pulse::measurementAnchor(occurrence.op);
+      bool acquired = driver != occurrence.op;
+      int64_t offset = 0, cycles = occurrence.durationCycles,
+              window = occurrence.durationCycles;
+      std::vector<std::complex<double>> weights;
+      if (acquired) {
+        auto placed = walker.probes.find(driver);
+        if (placed != walker.probes.end()) {
+          offset = occurrence.startCycles - placed->second.startCycles;
+          cycles = placed->second.durationCycles;
+        }
+        auto acquire = mlir::cast<pulse::AcquireOp>(occurrence.op);
+        if (const auto &found = samples(acquire.getWeights(), window))
+          weights = *found;
+      }
+      mlir::Value waveform = driver ? driver->getOperand(1) : mlir::Value();
+      std::vector<std::complex<double>> envelope;
+      if (waveform)
+        if (const auto &found = samples(waveform, cycles))
+          envelope = *found;
+      result.emplace_back(
+          index, key.iteration, number(occurrence.tone.frequencyHz),
+          waveform ? peakAmplitude(waveform)
+                   : std::numeric_limits<double>::quiet_NaN(),
+          number(occurrence.tone.frameFrequencyHz), std::move(envelope), offset,
+          window, std::move(weights), acquired);
       return false;
     };
     auto function = getFuncOp();
@@ -11579,11 +11664,14 @@ private:
     // The answers bound so far, on the calls in the window.
     int64_t call = program.submitsBefore[head];
     bool fits = true;
+    mlir::StringAttr boundName;
     main.walk([&](classical::SubmitOp submit) {
       auto found = answers.find(call++);
       if (found == answers.end())
         return;
-      submit->setAttr("classical.bound", mlir::UnitAttr::get(ctx_.get()));
+      if (!boundName)
+        boundName = mlir::StringAttr::get(ctx_.get(), "classical.bound");
+      submit->setAttr(boundName, mlir::UnitAttr::get(ctx_.get()));
       for (classical::WaitOp wait : classical::waitsOf(submit)) {
         if (wait.getValues().size() != found->second.size())
           fits = false;
@@ -15369,6 +15457,7 @@ public:
     if (pumps.empty())
       return {};
     std::string refused;
+    mlir::StringAttr followed;
     main.walk([&](mlir::Operation *op) {
       if (!refused.empty())
         return;
@@ -15386,8 +15475,11 @@ public:
         // Marked for the passes that place it (pulse-fold-phases leaves it,
         // the tone changes pass places it where its line is): one lookup
         // each, not a walk of the module.
-        if (follower(op->getOperand(0)) >= 0)
-          op->setAttr(kFollowedAttr, mlir::UnitAttr::get(op->getContext()));
+        if (follower(op->getOperand(0)) >= 0) {
+          if (!followed)
+            followed = mlir::StringAttr::get(main.getContext(), kFollowedAttr);
+          op->setAttr(followed, mlir::UnitAttr::get(op->getContext()));
+        }
         return;
       }
       bool phase = mlir::isa<pulse::SetPhaseOp>(op);
@@ -16371,7 +16463,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("readout_drives", &PulseModule::readout_drives, nb::arg("path"),
            nb::call_guard<nb::gil_scoped_release>(),
            "Every readout on a path: (index, iteration, frequency Hz, "
-           "amplitude, the frequency Hz its line's tone started at)")
+           "amplitude, the frequency Hz its line's tone started at, the "
+           "envelope per cycle of the pulse that drives its resonator, its "
+           "window's start and length in cycles from that pulse's start, its "
+           "weights per cycle, whether it is an acquisition)")
       .def("drive_frames", &PulseModule::drive_frames, nb::arg("path"),
            nb::arg("outcome") = -1, nb::arg("unknown_tones") = false,
            nb::call_guard<nb::gil_scoped_release>(),
