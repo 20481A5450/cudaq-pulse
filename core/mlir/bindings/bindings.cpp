@@ -8636,25 +8636,75 @@ public:
     walk.block<RunTime>(*module_->getBody());
   }
 
+  /// An export's walk splits loops (ControllerWalk::splitOf), with `tied`
+  /// the lines and the links that share hardware: (sets of line indices,
+  /// sets of link ids). None: the walk splits no loop.
+  static void splitWith(ControllerWalk &walk, nb::handle tied) {
+    splitWith(walk, tiesOf(tied));
+  }
+
+  /// What splitWith() reads of `tied`, read while the GIL is held: whether
+  /// the walk splits loops (`split`, or `tied` given), and the sets.
+  struct Ties {
+    bool split = false;
+    std::vector<std::vector<int64_t>> lines, links;
+  };
+  static Ties tiesOf(nb::handle tied, bool split = false) {
+    Ties ties;
+    ties.split = split || !tied.is_none();
+    if (!tied.is_none())
+      std::tie(ties.lines, ties.links) =
+          nb::cast<std::pair<std::vector<std::vector<int64_t>>,
+                             std::vector<std::vector<int64_t>>>>(tied);
+    return ties;
+  }
+  static void splitWith(ControllerWalk &walk, const Ties &ties) {
+    if (!ties.split)
+      return;
+    walk.splitLoops = true;
+    for (size_t set = 0; set < ties.lines.size(); ++set)
+      for (int64_t line : ties.lines[set])
+        walk.lineTies[line] = static_cast<int64_t>(set);
+    for (size_t set = 0; set < ties.links.size(); ++set)
+      for (int64_t link : ties.links[set])
+        walk.linkTies[link] = static_cast<int64_t>(set);
+  }
+
   /// The walk of every execution with what each record depends on (see
-  /// ControllerWalk::track).
-  std::unique_ptr<ControllerWalk> trackedWalk() {
+  /// ControllerWalk::track); with `tied`, an export's walk (splitWith).
+  std::unique_ptr<ControllerWalk> trackedWalk(nb::handle tied = nb::none()) {
     auto walk =
         std::make_unique<ControllerWalk>(*module_, ControllerWalk::Walk::Every);
     walk->track = true;
+    // A walk that splits loops numbers what the export's walk numbers
+    // (Split::numbers), at run time alike.
+    if (!tied.is_none())
+      walk->runTime = runTime_;
+    splitWith(*walk, tied);
     std::vector<ControllerLine> lines;
     walkController(*walk, lines, nullptr);
     return walk;
   }
 
-  /// For each event of controller_program(), not rolled, in the same order,
-  /// the arguments of `main` its tone frequency, frame phase and waveform
-  /// are computed from; a qref argument stands for its qudit's native
-  /// frequency (see nativeOffset).
-  std::vector<ControllerWalk::Dependencies> controller_dependencies() {
+  /// For each event of controller_program(), not rolled, in the same order
+  /// (with `tied`, as an export's walk given it: splitWith), its kind, its
+  /// line (-1: none) and the arguments of `main` its tone frequency, frame
+  /// phase and waveform are computed from; a qref argument stands for its
+  /// qudit's native frequency (see nativeOffset).
+  std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+  controller_dependencies(nb::object tied) {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    return withCallsInlined(
-        [&] { return std::move(trackedWalk()->dependencies); });
+    return withCallsInlined([&] {
+      std::unique_ptr<ControllerWalk> walk = trackedWalk(tied);
+      std::vector<
+          std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+          out;
+      out.reserve(walk->result.size());
+      for (size_t i = 0; i < walk->result.size(); ++i)
+        out.emplace_back(walk->result[i].kind, walk->result[i].line,
+                         std::move(walk->dependencies[i]));
+      return out;
+    });
   }
 
   /// `walk()` on this module, or, for a kernel's module whose calls are not
@@ -8748,15 +8798,18 @@ public:
   /// `segments` as controller_program() takes it; `promoted`: the (loop,
   /// tone) pairs the module of the call's values walked again with
   /// (rolled_promoted()), which this module, whose values are not known,
-  /// walks with too.
+  /// walks with too; with `tied`, an export's walk that splits loops
+  /// (splitWith).
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   controller_rolled_dependencies(
       bool segments,
-      const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted) {
+      const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted,
+      nb::handle tied) {
+    Ties ties = tiesOf(tied);
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     return withCallsInlined(
-        [&] { return rolledDependencies(segments, promoted); });
+        [&] { return rolledDependencies(segments, promoted, ties); });
   }
 
   /// controller_rolled_dependencies() on module_ as it is; the caller holds
@@ -8764,7 +8817,8 @@ public:
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
   rolledDependencies(
       bool segments,
-      const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted) {
+      const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted,
+      const Ties &ties) {
     std::vector<ControllerLine> lines;
     llvm::DenseSet<ControllerWalk::LoopTone> given;
     if (!promoted.empty()) {
@@ -8786,7 +8840,8 @@ public:
       }
     }
     std::unique_ptr<ControllerWalk> walked =
-        rolledWalk(segments, true, lines, nullptr, nullptr, &given);
+        rolledWalk(segments, true, lines, nullptr, nullptr, &given, false,
+                   false, ties.split ? &ties : nullptr);
     ControllerWalk &walk = *walked;
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
         out;
@@ -8873,6 +8928,9 @@ public:
     // The write-out bound its walk again was made with
     // (ControllerWalk::mostWrittenOut).
     size_t writeOutLimit = 0;
+    // Whether its walk was an export's (Ties::split) that found a loop to
+    // split: a walk of the other kind (keptWalk) then chooses anew.
+    bool grouped = false;
     // unknown_tone()'s walk stopped too long at this version_, runTime_
     // and firstLimit_, before any walk was kept.
     uint64_t stopped = UINT64_MAX;
@@ -8887,20 +8945,53 @@ public:
     return held > SIZE_MAX - recordLimit_ ? SIZE_MAX : held + recordLimit_;
   }
 
-  /// What rolledWalk() chose, by `track` and `segments` (rolled_, made on
-  /// first use: a module that is never walked rolled, as most specialized
-  /// ones, carries one pointer).
-  RolledWalk &keptWalk(bool track, bool segments) {
+  /// What rolledWalk() chose, by `track`, `segments` and whether its walk
+  /// was an export's that may split loops (`split`, Ties::split) (rolled_,
+  /// made on first use: a module that is never walked rolled, as most
+  /// specialized ones, carries one pointer). Where no loop splits, the two
+  /// walks are one walk: either kind's choice is the other's. Keyed by
+  /// whether the walk splits, not by its ties: an export's ties (_tied())
+  /// are fixed for the module, so every export's walk splits alike.
+  RolledWalk &keptWalk(bool track, bool segments, bool split = false) {
     if (!rolled_)
-      rolled_ = std::make_unique<RolledWalk[]>(4);
-    return rolled_[2 * track + segments];
+      rolled_ = std::make_unique<RolledWalk[]>(8);
+    return rolled_[4 * split + 2 * track + segments];
+  }
+
+  /// The choice kept of a check's rolled walk with `segments` where it is
+  /// of the module as it is: its own, or an export's whose walk split no
+  /// loop, taken as its own; else null.
+  RolledWalk *checkKept(bool segments) {
+    RolledWalk &kept = keptWalk(false, segments);
+    if (keptFresh(kept))
+      return &kept;
+    const RolledWalk &other = keptWalk(false, segments, true);
+    if (!keptFresh(other) || other.grouped)
+      return nullptr;
+    takeChoice(kept, other);
+    return &kept;
+  }
+
+  /// `kept` takes what `other`'s walk chose.
+  static void takeChoice(RolledWalk &kept, const RolledWalk &other) {
+    kept.version = other.version;
+    kept.runTime = other.runTime;
+    kept.firstLimit = other.firstLimit;
+    kept.writeOutLimit = other.writeOutLimit;
+    kept.promoted = other.promoted;
+    kept.unknown = other.unknown;
+    kept.tooLong = other.tooLong;
+    kept.grouped = false;
   }
 
   /// A walk of the module as controller_program() walks it: `kind`, with
   /// `segments`, and with `track` as controller_rolled_dependencies() asks.
   std::unique_ptr<ControllerWalk> madeWalk(ControllerWalk::Walk kind,
-                                           bool segments, bool track) {
+                                           bool segments, bool track,
+                                           const Ties *ties = nullptr) {
     auto walk = std::make_unique<ControllerWalk>(*module_, kind);
+    if (ties) [[unlikely]]
+      splitWith(*walk, *ties);
     // detail() names the windows each branch reads (measurements).
     walk->holdsProbe = holds_probes();
     walk->runTime = runTime_;
@@ -8959,11 +9050,12 @@ public:
   rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
              ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
              const llvm::DenseSet<ControllerWalk::LoopTone> *given = nullptr,
-             bool stop = false, bool bounded = false) {
+             bool stop = false, bool bounded = false,
+             const Ties *ties = nullptr) {
     // Both walks and what is kept, as one.
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     std::unique_ptr<ControllerWalk> walked =
-        madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+        madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
     walked->boundWrittenOut = bounded;
     if (given) {
       walked->promoted = *given;
@@ -8971,7 +9063,8 @@ public:
       walkController(*walked, lines, waveforms, slots);
       return walked;
     }
-    RolledWalk &kept = keptWalk(track, segments);
+    bool split = ties && ties->split;
+    RolledWalk &kept = keptWalk(track, segments, split);
     uint64_t version = version_.load();
     size_t firstLimit = firstLimit_.load();
     size_t writeOutLimit = ControllerWalk::mostWrittenOut.load();
@@ -8980,6 +9073,29 @@ public:
       ++rolledWalks_;
       walkController(*walked, lines, waveforms, slots);
       return walked;
+    }
+    // The other kind's choice, where the walks are one: a check's taken by
+    // an export's walk that splits no loop (one that does stops, Splits,
+    // and chooses anew), an export's that split none by a check's.
+    if (const RolledWalk &other = keptWalk(track, segments, !split);
+        keptFresh(other) && !other.grouped) {
+      walked->promoted = other.promoted;
+      walked->stopsAtSplit = split;
+      ++rolledWalks_;
+      try {
+        walkController(*walked, lines, waveforms, slots);
+        walked->stopsAtSplit = false;
+        takeChoice(kept, other);
+        return walked;
+      } catch (const ControllerWalk::Splits &) {
+        walked = madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
+        walked->boundWrittenOut = bounded;
+        lines.clear();
+        if (waveforms)
+          *waveforms = ControllerWaveforms();
+        if (slots)
+          slots->clear();
+      }
     }
     walked->recordLimit = firstLimit;
     walked->stopsAtLimit = stop;
@@ -8995,7 +9111,7 @@ public:
     auto unknown = unknownPulses(*walked, &first);
     if (!walked->readLoose.empty() && !unknown.empty()) [[unlikely]] {
       std::unique_ptr<ControllerWalk> second =
-          madeWalk(ControllerWalk::Walk::Rolled, segments, track);
+          madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
       second->promoted.insert(walked->readLoose.begin(),
                               walked->readLoose.end());
       // Bounded as the export's is, whichever walk comes first: what is
@@ -9040,6 +9156,7 @@ public:
     kept.promoted = walked->promoted;
     kept.unknown = first;
     kept.tooLong = tooLong;
+    kept.grouped = walked->splitFound;
     return walked;
   }
 
@@ -9053,9 +9170,9 @@ public:
   /// The decision of the rolled walk with `segments`, made where none is
   /// kept; whether the walk was too long to tell (see unknown_tone()).
   bool decided(bool segments) {
+    if (const RolledWalk *fresh = checkKept(segments))
+      return fresh->tooLong;
     RolledWalk &kept = keptWalk(false, segments);
-    if (keptFresh(kept))
-      return kept.tooLong;
     uint64_t version = version_.load();
     size_t firstLimit = firstLimit_.load();
     if (kept.stopped == version && kept.stoppedRunTime == runTime_ &&
@@ -9126,28 +9243,33 @@ public:
   bool rolled_again(bool segments) {
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = keptWalk(false, segments);
-    if (!keptFresh(kept)) {
+    if (!checkKept(segments)) {
       std::vector<ControllerLine> lines;
       rolledWalk(segments, false, lines, nullptr, nullptr);
     }
-    return !kept.promoted.empty();
+    return !keptWalk(false, segments).promoted.empty();
   }
 
   /// The (loop, tone) pairs the rolled walk of controller_program(), with
   /// `segments`, walked again with (rolled_again()), each op named by its
   /// place among the ops of its name in the module, in walk order: (place
-  /// of the loop, the tone's op name, its place), sorted. Another module of
-  /// the program finds the same ops by these (controller_rolled_dependencies).
+  /// of the loop, the tone's op name, its place), sorted; with `tied`, of
+  /// an export's walk (splitWith). Another module of the program finds the
+  /// same ops by these (controller_rolled_dependencies).
   std::vector<std::tuple<int64_t, std::string, int64_t>>
-  rolled_promoted(bool segments) {
+  rolled_promoted(bool segments, nb::handle tied) {
     std::vector<std::tuple<int64_t, std::string, int64_t>> out;
+    Ties ties = tiesOf(tied);
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = keptWalk(false, segments);
-    if (!keptFresh(kept)) {
+    const RolledWalk *fresh = ties.split ? nullptr : checkKept(segments);
+    RolledWalk &kept = keptWalk(false, segments, ties.split);
+    if (ties.split && keptFresh(kept))
+      fresh = &kept;
+    if (!fresh) {
       std::vector<ControllerLine> lines;
-      rolledWalk(segments, false, lines, nullptr, nullptr);
+      rolledWalk(segments, false, lines, nullptr, nullptr, nullptr, false,
+                 false, ties.split ? &ties : nullptr);
     }
     if (kept.promoted.empty())
       return out;
@@ -9234,6 +9356,32 @@ public:
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
                      nb::object slots, bool exportable, nb::object ids) {
+    return programWith(parameters, amplitudes, segments, rolled,
+                       std::move(waveform), own, std::move(slots), exportable,
+                       std::move(ids), nb::none(), nb::none());
+  }
+
+  /// controller_program() as an export walks it: a loop whose lines repeat
+  /// at different periods is walked one group of lines at a time (the
+  /// list `split` gets how many such loops), with `tied` the lines and
+  /// links that share hardware (splitWith). The checks call
+  /// controller_program(), which takes neither.
+  nb::tuple controller_program_split(
+      nb::handle parameters, nb::handle amplitudes, bool segments, bool rolled,
+      nb::object waveform,
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
+      nb::object slots, bool exportable, nb::object split, nb::object tied) {
+    return programWith(parameters, amplitudes, segments, rolled,
+                       std::move(waveform), own, std::move(slots), exportable,
+                       nb::none(), std::move(split), std::move(tied));
+  }
+
+  nb::tuple
+  programWith(nb::handle parameters, nb::handle amplitudes, bool segments,
+              bool rolled, nb::object waveform,
+              std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
+              nb::object slots, bool exportable, nb::object ids,
+              nb::object split, nb::object tied) {
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -9241,6 +9389,10 @@ public:
                                   "execution");
     if (exportable && takesMoveLine()) [[unlikely]]
       refuseMoves();
+    // Read before the walk, which runs without the GIL.
+    Ties ties =
+        tiesOf(split.is_none() ? nb::handle(nb::none()) : nb::handle(tied),
+               !split.is_none());
     std::unique_ptr<ControllerWalk> walked;
     std::vector<ControllerLine> lines;
     ControllerWaveforms waveforms;
@@ -9252,10 +9404,12 @@ public:
       if (rolled) {
         // The export refuses a loop it would write out past a bound; a check
         // walks every loop as it is.
-        walked = rolledWalk(segments, false, lines, &waveforms, slotsOut,
-                            nullptr, false, exportable);
+        walked =
+            rolledWalk(segments, false, lines, &waveforms, slotsOut, nullptr,
+                       false, exportable, ties.split ? &ties : nullptr);
       } else {
-        walked = madeWalk(ControllerWalk::Walk::Every, segments, false);
+        walked = madeWalk(ControllerWalk::Walk::Every, segments, false,
+                          ties.split ? &ties : nullptr);
         walkController(*walked, lines, &waveforms, slotsOut);
       }
       if (own) {
@@ -9267,6 +9421,8 @@ public:
     ControllerWalk &walk = *walked;
     if (exportable && (*module_)->hasAttr(pulse::kTransitionTonesAttr))
       refuseTransitionTones(walk);
+    if (!split.is_none())
+      nb::borrow<nb::list>(split).append(walk.loopsSplit);
     if (!slots.is_none()) {
       auto out = nb::borrow<nb::list>(slots);
       for (int64_t slot : found)
@@ -17895,7 +18051,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
           "Whether the module takes a move line (pulse.moves): its moves are "
           "read from site_tree(), as no event lists them")
       .def("controller_dependencies", &PulseModule::controller_dependencies,
-           "For each event of controller_program(), not rolled: the "
+           nb::arg("tied").none() = nb::none(),
+           "For each event of controller_program(), not rolled (with `tied`, "
+           "an export's walk that splits loops): its kind, its line and the "
            "arguments its tone frequency, frame phase and waveform depend on")
       .def("place_carriers", &PulseModule::place_carriers, nb::arg("carriers"),
            nb::arg("frequencies"),
@@ -17948,9 +18106,11 @@ NB_MODULE(_cudaq_pulse_native, m) {
       .def("controller_rolled_dependencies",
            &PulseModule::controller_rolled_dependencies,
            "For each event of controller_program() rolled, with "
-           "`segments`, walked again with the call's `promoted` pairs: its "
-           "kind, its trips for a loop (else -1), and what it depends on",
-           nb::arg("segments"), nb::arg("promoted"))
+           "`segments`, walked again with the call's `promoted` pairs (with "
+           "`tied`, an export's walk that splits loops): its kind, its trips "
+           "for a loop (else -1), and what it depends on",
+           nb::arg("segments"), nb::arg("promoted"),
+           nb::arg("tied").none() = nb::none())
       .def("rolled_again", &PulseModule::rolled_again, nb::arg("segments"),
            "Whether controller_program() rolled, with `segments`, walked "
            "again and kept that walk; kept from that walk")
@@ -17960,10 +18120,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "some drive or readout: the capability it needs and the first "
            "such (capability, kind, line, start); kept from that walk")
       .def("rolled_promoted", &PulseModule::rolled_promoted,
-           nb::arg("segments"),
+           nb::arg("segments"), nb::arg("tied").none() = nb::none(),
            "The (loop, tone) pairs controller_program() rolled, with "
            "`segments`, walked again with, by place among the ops of their "
-           "name: (loop, tone op name, tone)")
+           "name: (loop, tone op name, tone); with `tied`, an export's walk")
       .def("rolled_first_limit", &PulseModule::rolled_first_limit,
            nb::arg("limit") = -1,
            "The records a first rolled walk holds before it is too long to "
@@ -18015,6 +18175,17 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
            "each event's op number (with_holds)")
+      .def("controller_program_split", &PulseModule::controller_program_split,
+           nb::arg("parameters"), nb::arg("amplitudes"), nb::arg("segments"),
+           nb::arg("rolled") = false, nb::arg("waveform").none() = nb::none(),
+           nb::arg("own") = nb::none(), nb::arg("slots").none() = nb::none(),
+           nb::arg("exportable") = true, nb::arg("split").none() = nb::none(),
+           nb::arg("tied").none() = nb::none(),
+           "controller_program() as an export walks it: a loop whose lines "
+           "repeat at different periods is walked one group of lines at a "
+           "time, and the list `split` gets how many; `tied`: (sets of "
+           "lines, sets of links) that share hardware, which a loop keeps in "
+           "one group")
       .def("coupled_controller_events", &PulseModule::coupled_controller_events,
            nb::arg("parameters"), nb::arg("amplitudes"),
            nb::arg("slots").none() = nb::none(),

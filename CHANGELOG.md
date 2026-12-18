@@ -2202,6 +2202,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   for was truncated to 12 cycles by the definition; it is now refused,
   naming the value, as a kernel's `call` refuses it. A `rebind` of such a
   value is checked the same way.
+- **A kept loop whose lines repeat at different periods stays rolled in
+  format `/2`.** When nothing in a loop's body orders one group of its lines
+  against another (no sync, shared tone, or readout or value one reads from
+  the other), the groups share no hardware (one physical line, one
+  detector, the links of one processor) and they move by different periods
+  on a control system of one controller, format `/2` writes
+  one `loop` event per group, one after the other, each with its own
+  `period_cycles`, where it wrote every round out. Format `/1` lists each
+  group's rounds in turn, as it lists two loops written one after the other,
+  so `unroll()` still gives format `/1` exactly; each line's events, times
+  and phases are the same as before. A loop of 1e8 rounds whose drive line
+  drives every 30 cycles while another line idles every 25 wrote 3e8
+  events; it now exports a handful at once, on a controller without
+  `max_instructions` (one with it still counts every round of such a loop
+  when the program compiles and exports). Tones and branches keep the
+  numbers the whole loop gave them. A loop of one group, or whose groups
+  share a period, exports as before; one whose lines share hardware, or on
+  a system of several controllers, is written out as before, within the
+  bound of 4,194,304 events format /2 now sets.
 - **The CPU backend adapts its step on large registers.** Without a
   `dt_ns`, a register too large to keep its RK4 maps (more than 4 levels in
   all) takes Dormand-Prince 5(4) steps where they cost less than the fixed
@@ -3437,6 +3456,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop scheduled by leaving repeating iterations out gets the schedule,
+  or the refusal, that walking every iteration gets.** Programs with a loop
+  that states its period (`pulse.period_cycles`) could differ: under
+  `alap_rcp` most events of a round moved, a loop in such a round started 6
+  or 8 cycles late, and some programs were refused one way and accepted the
+  other. Ops in a loop inside a round are now held to the round's bound for
+  every iteration left out, a skip over several rounds is checked against
+  the periods it passes, and a branch's results at the end of a loop left
+  out end the schedule where walking ends it. A loop that states its period
+  inside one that states its own keeps both: it was refused unless its
+  rounds were back to back. Loops of 10^8 rounds still schedule in constant
+  time.
 - **Phases undone shift by shift come back to exactly 0 in the export.**
   Two constant phase shifts before one drive were folded into it as their
   sum in double. The export counts each phase value rounded once to 2^-128
