@@ -1889,8 +1889,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   round took about 22 us and 2.5 KB a round and was refused past 2,000,000
   records; violations past 10,000 are built when read, as for any program.
   The check walks every execution, up to the 2,000,000 records above,
-  where the check of the other limits does (as the slew check of a drive
-  line does for a loop that changes a tone), and where the coupling lines'
+  where the check of the other limits does (as for a controller that blocks
+  on calls), and where the coupling lines'
   rounds cannot be read from a few of them: a loop's rounds overlap in time
   on a coupling line, another pulse on the line plays while its later
   rounds run, a loop moves a coupling line by other than whole timesteps or
@@ -3481,6 +3481,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first call that takes IQ points on. A program whose IQ answers choose its
   branches (a measured `if` on a discriminated point) follows the branches
   the corrected points choose, and can follow more of them than before.
+- **A coupling that states its own operator at strength 0 no longer sets
+  the simulation's step.** Its static term is no term, yet the default step
+  and the check of a `dt_ns` passed counted it at the rate the operator
+  turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
+  `dt_ns=1.0` warned of it although the result differs from the default
+  step's by 1.2e-11. The default step also leaves out the coupling of a
+  buffer that `CatModel(buffer="eliminated")` leaves out, and so does the
+  check of a `dt_ns` passed: the elimination bounds its own steps and takes
+  a given step only as a further bound. Where a pulse on a coupling line gives a
+  term that turns, at baseband or as a pump's kept half, which turns at
+  `|w| - f` and may be faster than the static term, the step where it plays
+  keeps 20 steps per period of that term.
+
+- **The slew check reads a kept loop that sets or turns its tone's phase
+  from five rounds.** A `set_phase`, or a `shift_phase` not folded into the
+  next drive, in a kept loop made the check of `max_slew_per_ns` build one
+  drive per round: 100,002 drives and 1.05 s for 100,000 rounds, and a
+  memory blow-up at 1e8. It now takes each round's phase from the walk's
+  exact turns, as for a loop without them: as many drives at 1e8 rounds as
+  at 1e3, and the violations a walk of every round finds. Where two drives
+  of one line at one frequency, of more than five rounds, touch and turn by
+  different amounts each round (two of its tones, one turned and one not),
+  the step where they touch differs from round to round, and the loop is
+  walked round by round (drives that touch nothing step only from and into
+  idle, and are not): five rounds
+  missed such a violation in the fourth round, also on a loop whose turn is
+  folded into its drive. So is a loop whose phase the walk knows without
+  its exact turns.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
