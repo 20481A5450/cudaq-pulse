@@ -1889,8 +1889,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   round took about 22 us and 2.5 KB a round and was refused past 2,000,000
   records; violations past 10,000 are built when read, as for any program.
   The check walks every execution, up to the 2,000,000 records above,
-  where the check of the other limits does (as the slew check of a drive
-  line does for a loop that changes a tone), and where the coupling lines'
+  where the check of the other limits does (as for a controller that blocks
+  on calls), and where the coupling lines'
   rounds cannot be read from a few of them: a loop's rounds overlap in time
   on a coupling line, another pulse on the line plays while its later
   rounds run, a loop moves a coupling line by other than whole timesteps or
@@ -3353,6 +3353,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Phases undone shift by shift come back to exactly 0 in the export.**
+  Two constant phase shifts before one drive were folded into it as their
+  sum in double. The export counts each phase value rounded once to 2^-128
+  turn, and a sum such as pi / 2 + pi / 2 = pi is one count off the two
+  values' counts, so undoing them one at a time later left a phase of
+  +-2 pi * 2^-128 (1.8e-38) where 0 is right. The memory-gadgets example
+  listed 25 of its 168 phases so. A second shift now folds into a drive
+  only when the sum is exact in those counts, and stays a shift otherwise.
+
+- **A definition scheduled again for a coarser timestep keeps where each
+  line starts.** A timed definition whose first pulse on a line starts some
+  cycles in, with nothing before it on that line, lost that offset in the
+  copy made for a line whose controller starts operations on a coarser
+  grid: called at cycle 8, a gate whose second line first pulses at offset
+  4 played that pulse at 8 on a timestep of 8, not at 16. The copy now
+  starts each line no earlier than its first operation is written, rounded
+  up to the line's grid. A gap between two operations of a line with no
+  wait in it may still close, as it does written out in place.
+
+- **A wait on a line with a coarser timestep lasts whole timesteps.** A
+  wait of a constant length that is not a multiple of its line's grid now
+  lasts the whole timesteps that cover it, in place as in a copy of a
+  definition, so kept calls and the same operations written out agree. A
+  wait of 1 cycle on a grid of 2 lasts 2, where it used to be refused; a
+  first pulse left 1 cycle in and the same gap as a wait of 1 give the same
+  drives.
+
 - **A kernel with its own `schedule=` in an arm of an `if` on another
   controller's readout waits for the outcome to reach its controller.** Its
   block started once the outcome reached the controller that made the
@@ -3454,6 +3481,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first call that takes IQ points on. A program whose IQ answers choose its
   branches (a measured `if` on a discriminated point) follows the branches
   the corrected points choose, and can follow more of them than before.
+- **A coupling that states its own operator at strength 0 no longer sets
+  the simulation's step.** Its static term is no term, yet the default step
+  and the check of a `dt_ns` passed counted it at the rate the operator
+  turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
+  `dt_ns=1.0` warned of it although the result differs from the default
+  step's by 1.2e-11. The default step also leaves out the coupling of a
+  buffer that `CatModel(buffer="eliminated")` leaves out, and so does the
+  check of a `dt_ns` passed: the elimination bounds its own steps and takes
+  a given step only as a further bound. Where a pulse on a coupling line gives a
+  term that turns, at baseband or as a pump's kept half, which turns at
+  `|w| - f` and may be faster than the static term, the step where it plays
+  keeps 20 steps per period of that term.
+
+- **The slew check reads a kept loop that sets or turns its tone's phase
+  from five rounds.** A `set_phase`, or a `shift_phase` not folded into the
+  next drive, in a kept loop made the check of `max_slew_per_ns` build one
+  drive per round: 100,002 drives and 1.05 s for 100,000 rounds, and a
+  memory blow-up at 1e8. It now takes each round's phase from the walk's
+  exact turns, as for a loop without them: as many drives at 1e8 rounds as
+  at 1e3, and the violations a walk of every round finds. Where two drives
+  of one line at one frequency, of more than five rounds, touch and turn by
+  different amounts each round (two of its tones, one turned and one not),
+  the step where they touch differs from round to round, and the loop is
+  walked round by round (drives that touch nothing step only from and into
+  idle, and are not): five rounds
+  missed such a violation in the fourth round, also on a loop whose turn is
+  folded into its drive. So is a loop whose phase the walk knows without
+  its exact turns.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
@@ -3714,6 +3769,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   It now divides by sqrt(upper) on a ladder's transition (a qudit with a
   carrier per transition keeps 1) and takes the drive scale that
   `drive_amplitude_scale` gives.
+- **A branch on a bit a loop carries waits for the readout it was read
+  from.** A value computed from a measurement and carried to the next
+  round of an `scf.for` (a bit read with `pulse.is_set`, say), or out of
+  the loop, had no time of its own, so a drive conditioned on it was placed
+  as if the bit were known at once: under asap, the drive of round k of a
+  loop that reads out for 64 cycles started at 40 * k, before the readout
+  of the round before ended at 64 * k. It now waits for that readout's end
+  and the feedback latency under every policy, as it does when the
+  measurement itself is carried.
 - **`OscillatorModel` and `TransmonModel` document their own energies.**
   Their `energies_hz` showed `SimulationModel`'s docstring, which says the
   levels are evenly spaced. Each now states its ladder,
