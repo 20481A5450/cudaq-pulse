@@ -3638,6 +3638,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   longer it ran, and its cost grew with the square of its rounds. A call
   now costs the same at any number of rounds, and the calls, outcomes and
   ends are as before.
+- **Simulation takes a custom transmon model's anharmonicity from its levels.**
+  A drive at the model's 1–2 frequency could miss that transition in
+  simulation. Levels that a single anharmonicity cannot describe now
+  raise `UnsupportedError` (#1059).
 - **`simulate(levels={...})` takes a qudit handle and refuses a key that
   names no qudit.** A key of the dict that was not an int index of the
   quantum system was dropped without a word, so the qudit kept its default
