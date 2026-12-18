@@ -1068,10 +1068,12 @@ static int64_t lineDelayOf(mlir::Operation *op, const Resources &resources,
 /// by the answer alone. A value a loop carries from a measurement
 /// (carriesOutcome), its argument or its result, is found as a carried
 /// measurement is.
+/// With `first`, it stops at the first one found.
+template <typename Seen>
 static void conditionMeasurements(mlir::Value value,
                                   llvm::SmallVectorImpl<mlir::Value> &found,
-                                  llvm::DenseSet<mlir::Value> &seen,
-                                  bool throughAnswers) {
+                                  Seen &seen, bool throughAnswers,
+                                  bool first = false) {
   // The values still to follow, the next one last: an operation's operands
   // in their order, each with all it is computed from before the next.
   llvm::SmallVector<mlir::Value, 16> todo{value};
@@ -1082,6 +1084,8 @@ static void conditionMeasurements(mlir::Value value,
       continue;
     if (mlir::isa<pulse::MeasurementType>(next.getType())) {
       found.push_back(next);
+      if (first)
+        return;
       continue;
     }
     mlir::Operation *def = next.getDefiningOp();
@@ -1090,8 +1094,11 @@ static void conditionMeasurements(mlir::Value value,
       auto loop =
           mlir::dyn_cast<mlir::scf::ForOp>(argument.getOwner()->getParentOp());
       if (loop && argument.getArgNumber() > 0 &&
-          carriesOutcome(loop, argument.getArgNumber() - 1))
+          carriesOutcome(loop, argument.getArgNumber() - 1)) {
         found.push_back(next);
+        if (first)
+          return;
+      }
       continue;
     }
     if (!throughAnswers && mlir::isa<classical::WaitOp>(def))
@@ -1100,6 +1107,8 @@ static void conditionMeasurements(mlir::Value value,
       if (carriesOutcome(loop,
                          mlir::cast<mlir::OpResult>(next).getResultNumber())) {
         found.push_back(next);
+        if (first)
+          return;
         continue;
       }
     // What a branch yields is computed from what each arm yields, as well
@@ -1121,6 +1130,15 @@ conditionMeasurements(mlir::Value cond, bool throughAnswers = true) {
   llvm::DenseSet<mlir::Value> seen;
   conditionMeasurements(cond, found, seen, throughAnswers);
   return found;
+}
+
+/// Whether a branch condition is computed from a measurement result
+/// (conditionMeasurements), found at the first.
+static bool fromMeasurement(mlir::Value cond) {
+  llvm::SmallVector<mlir::Value, 1> found;
+  llvm::SmallDenseSet<mlir::Value, 8> seen;
+  conditionMeasurements(cond, found, seen, true, /*first=*/true);
+  return !found.empty();
 }
 
 using TimelineAnalysis = TimelineAnalysisOf<TimelineMode::Schedule>;
@@ -4047,7 +4065,9 @@ private:
   void record(mlir::Operation *op, int64_t start)
     requires(!Gridded)
   {
-    samples[op].push_back({iteration, start});
+    samples[op].push_back(
+        {llvm::SmallVector<int64_t, 2>(iteration.begin(), iteration.end()),
+         start});
     // Only the backward pass tracks the earliest starts.
     for (Track *track : tracks)
       if (!track->groups)
@@ -4066,7 +4086,9 @@ private:
   void record(mlir::Operation *op, int64_t start, int64_t owner = kAnyOwner)
     requires Gridded
   {
-    samples[op].push_back({iteration, start});
+    samples[op].push_back(
+        {llvm::SmallVector<int64_t, 2>(iteration.begin(), iteration.end()),
+         start});
     for (Track *track : tracks)
       if (several())
         track->noteOwned(op, start, owner);
@@ -6084,8 +6106,8 @@ private:
     /// Under resources or over links only, made once (addLanesAndLinks):
     /// the paces of a round move with it at no cost elsewhere.
     std::shared_ptr<const PaceOfLanes> lanes;
-    const PaceOfLanes &more() const {
-      static const PaceOfLanes none;
+    static inline const PaceOfLanes none{};
+    [[gnu::always_inline]] const PaceOfLanes &more() const {
       return lanes ? *lanes : none;
     }
     bool operator==(const RoundPace &other) const {
@@ -7459,6 +7481,17 @@ private:
 
   [[gnu::always_inline]] int64_t ready(mlir::Value value) const {
     return readyAt.lookup(value);
+  }
+
+  /// The ready times of `values`, in order, into `times`, which it
+  /// replaces: each round of a loop reads its yield this way, the lookups
+  /// inlined here whatever is inlined into the loop.
+  [[gnu::flatten]] void
+  readyTimes(mlir::OperandRange values,
+             llvm::SmallVectorImpl<int64_t> &times) const {
+    times.resize_for_overwrite(values.size());
+    for (auto [time, value] : llvm::zip_equal(times, values))
+      time = ready(value);
   }
 
   // ── Outcomes: when the readouts a value comes from are ready ─────────
@@ -9692,8 +9725,7 @@ private:
       int64_t iterationTailsEnd =
           std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
-      for (mlir::Value value : yield.getOperands())
-        next.push_back(ready(value));
+      readyTimes(yield.getOperands(), next);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
         nextOffsets.resize(offsets.size());
@@ -9716,11 +9748,12 @@ private:
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
       bool bounded = true;
-      for (auto [before, after, kind, bound] :
-           llvm::zip(carried, next, kinds, outsideOf))
-        if (kind == Carried::Timed ||
-            (kind == Carried::Tone && after != before))
-          bounded = bounded && after >= bound;
+      for (size_t i = 0, n = std::min({carried.size(), next.size(),
+                                       kinds.size(), outsideOf.size()});
+           i < n; ++i)
+        if (kinds[i] == Carried::Timed ||
+            (kinds[i] == Carried::Tone && next[i] != carried[i]))
+          bounded = bounded && next[i] >= outsideOf[i];
       // Each reader of a value from a readout as far apart from its latest
       // as in the round before: one may still be at a readout from before
       // the loop.
@@ -10199,8 +10232,7 @@ private:
       int64_t iterationTailsEnd =
           std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
-      for (mlir::Value value : yield.getOperands())
-        next.push_back(ready(value));
+      readyTimes(yield.getOperands(), next);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
         nextOffsets.resize(offsets.size());
@@ -10224,11 +10256,12 @@ private:
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
       bool bounded = true;
-      for (auto [before, after, kind, bound] :
-           llvm::zip(carried, next, kinds, outsideOf))
-        if (kind == Carried::Timed ||
-            (kind == Carried::Tone && after != before))
-          bounded = bounded && after >= bound;
+      for (size_t i = 0, n = std::min({carried.size(), next.size(),
+                                       kinds.size(), outsideOf.size()});
+           i < n; ++i)
+        if (kinds[i] == Carried::Timed ||
+            (kinds[i] == Carried::Tone && next[i] != carried[i]))
+          bounded = bounded && next[i] >= outsideOf[i];
       // Each reader of a value from a readout as far apart from its latest
       // as in the round before: one may still be at a readout from before
       // the loop.
@@ -10486,10 +10519,6 @@ private:
     llvm::SmallVector<mlir::Value, 2> measurements;
     /// The results whose times noteYieldTails notes.
     llvm::SmallVector<unsigned, 8> tails;
-    /// Whether what the branch yields is there only once its condition is:
-    /// when the condition reads a measurement, or comes from a classical
-    /// call (tailsMoved).
-    bool yieldsAfterCondition = false;
     /// The outcome store's entry of the condition, if it may have one
     /// (outcomeMayReach).
     std::optional<uint32_t> condition;
@@ -10512,8 +10541,6 @@ private:
     facts = std::make_unique<BranchFacts>();
     if (resultWaits) [[unlikely]]
       facts->measurements = conditionMeasurements(branch.getCondition(), false);
-    facts->yieldsAfterCondition =
-        classical || !conditionMeasurements(branch.getCondition()).empty();
     for (auto [index, result] : llvm::enumerate(branch.getResults())) {
       mlir::Type type = result.getType();
       if (!mlir::isa<pulse::MeasurementType>(type) &&
@@ -10586,7 +10613,10 @@ private:
     llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> moved;
     auto walked = loop.getBody()->walk([&](mlir::scf::IfOp branch) {
       const BranchFacts &facts = factsOf(branch);
-      if (!facts.yieldsAfterCondition || facts.tails.empty())
+      // What the branch yields is there only once its condition is: when
+      // the condition reads a measurement, or comes from a classical call.
+      if (facts.tails.empty() ||
+          !(classical || fromMeasurement(branch.getCondition())))
         return mlir::WalkResult::advance();
       bool inner = branch->getParentOfType<mlir::scf::ForOp>() != loop;
       for (unsigned index : facts.tails) {
