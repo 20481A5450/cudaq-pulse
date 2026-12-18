@@ -678,6 +678,33 @@ def test_starred_assignment_of_lines_keeps_them_current():
     _compiles(k, Q[0:3])
 
 
+def test_unpacking_iterables_known_while_tracing():
+    @pulse.kernel
+    def k(qudits):
+        i, j = range(2)
+        lengths, amps = zip((8, 0.1), (16, 0.2), strict=True)
+        a, b = (get_drive_line(q) for q in qudits)
+        drive(a, square(lengths[i], amps[i]))
+        drive(b, square(lengths[j], amps[j]))
+
+    squares = [op.attrs for op in python_ir(k, Q[:2]).ops if op.kind == "pulse.square"]
+    assert [(s["duration"], s["amplitude"]) for s in squares] == [(8, 0.1), (16, 0.2)]
+    _compiles(k, Q[:2])
+
+
+def test_unpacking_an_iterator_checks_just_one_extra_value():
+    @pulse.kernel
+    def k(items):
+        a, b = items
+
+    items = iter(range(5))
+    with pytest.raises(CompilationError, match="too many values to unpack"):
+        python_ir(k, items)
+    assert next(items) == 3
+    with pytest.raises(CompilationError, match="expected 2, got 1"):
+        python_ir(k, iter([1]))
+
+
 def test_starred_assignment_errors():
     @pulse.kernel
     def short(q):

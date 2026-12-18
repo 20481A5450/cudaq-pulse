@@ -5185,6 +5185,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in `frame_updates` at the start of the pulse it applies to, as in any
   kept loop; the copies written out listed it where the line stood before
   it waited for the answer.
+- **Plain assignment unpacks iterables known while tracing.**
+  A kernel can split a range, a zip or a generator expression into
+  individual names, as in `i, j = range(2)` (#1065).
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a

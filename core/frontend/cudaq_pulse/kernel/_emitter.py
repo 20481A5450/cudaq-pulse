@@ -34,7 +34,7 @@ import operator
 import sys
 import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from itertools import compress, count
+from itertools import compress, count, islice
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
@@ -1192,8 +1192,23 @@ def _envelope_number(value: Any, t: float) -> complex:
     )
 
 
-# The error for unpacking *value*, which is not a tuple or list, into
-# *count* names.
+def _unpack_iterable(value: Any, count: int) -> list[Any]:
+    """Take one extra item to detect too many, even from an endless iterator."""
+    if isinstance(value, IRValue) or is_symbolic(value):
+        raise CompilationError(_unpack_error(value, count), code="python_error")
+    try:
+        items = list(islice(value, count + 1))
+    except TypeError:
+        raise CompilationError(_unpack_error(value, count), code="python_error") from None
+    if len(items) > count:
+        raise CompilationError(f"too many values to unpack (expected {count})", code="python_error")
+    if len(items) < count:
+        raise CompilationError(
+            f"not enough values to unpack (expected {count}, got {len(items)})", code="python_error"
+        )
+    return items
+
+
 def _unpack_error(value: Any, count: int) -> str:
     if value is None:
         return (
@@ -1208,7 +1223,7 @@ def _unpack_error(value: Any, count: int) -> str:
         )
     return (
         f"cannot unpack {_describe(value)} into {count} names; "
-        "only a tuple or list known while tracing can be unpacked"
+        "only an iterable known while tracing can be unpacked"
     )
 
 
@@ -2149,8 +2164,8 @@ class PulseIREmitter:
                 elif op is _unpack:
                     val = pop()
                     if not isinstance(val, (tuple, list)):
-                        raise CompilationError(_unpack_error(val, arg), code="python_error")
-                    if len(val) != arg:
+                        val = _unpack_iterable(val, arg)
+                    elif len(val) != arg:
                         raise CompilationError(
                             f"cannot unpack {len(val)} values into {arg} names; "
                             f"the {type(val).__name__} has {len(val)}",
