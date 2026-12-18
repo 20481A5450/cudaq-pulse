@@ -1752,46 +1752,6 @@ class _Stop(BaseException):
     for errors of the traced code catches it."""
 
 
-# Code from these directories is the compiler's own or the standard
-# library's, which the trace may run again; any other is the kernel's host
-# code, which it must not.
-_TRUSTED_DIRS: tuple[str, ...] | None = None
-# Builtins whose call from a kernel acts on the world outside the trace, by
-# id: next() advances an iterator the kernel may not own.
-_ACTING_BUILTINS = frozenset(
-    map(id, (print, input, open, breakpoint, exec, eval, setattr, delattr, __import__, next))
-)
-
-
-def _trusted_dirs() -> tuple[str, ...]:
-    global _TRUSTED_DIRS
-    if _TRUSTED_DIRS is None:
-        import os
-        import sysconfig
-
-        paths = sysconfig.get_paths()
-        found = [os.path.dirname(os.path.dirname(__file__)), paths["stdlib"], paths["platstdlib"]]
-        numpy = sys.modules.get("numpy")
-        if numpy is not None and numpy.__file__:
-            found.append(os.path.dirname(numpy.__file__))
-        dirs = {f(d) for d in found for f in (os.path.abspath, os.path.realpath)}
-        _TRUSTED_DIRS = tuple(os.path.join(d, "") for d in dirs)
-    return _TRUSTED_DIRS
-
-
-def _trusted(code: Any, seen: dict[Any, bool]) -> bool:
-    trusted = seen.get(code)
-    if trusted is None:
-        import os
-
-        name = code.co_filename
-        trusted = name.startswith(("<frozen ", "<string>")) or os.path.abspath(name).startswith(
-            _trusted_dirs()
-        )
-        seen[code] = trusted
-    return trusted
-
-
 class _RecordFinder(PackedIRBuilder):
     """Traces a kernel again, after the extension rejected the record at
     ``word``, to find where it was written: ``frames`` as ``tracing_frames()``
