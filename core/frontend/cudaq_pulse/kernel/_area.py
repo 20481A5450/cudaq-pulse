@@ -156,7 +156,7 @@ class AreaCall:
         # The rotation it is for, which a drive at another tone or line
         # makes again (_driven).
         rate = target.rate if target.rate is not None else (None, target.transition)
-        _rotations(em.b)[waveform.vid] = (target.qudits, frozenset((rate,)), True)
+        _rotations(em.b)[waveform.vid] = (target.qudits, frozenset((rate,)), True, target.peak)
         return waveform
 
 
@@ -239,10 +239,15 @@ class _Target:
         "detuning",
         "most",
         "where",
+        "peak",
     )
 
     def __init__(self, b: Any, fname: str, tone: Any, qudit: Any) -> None:
         said = f"{fname}(area=...)"
+        # The solved amplitude and the amplitude= ceiling it is under, when
+        # both are known while compiling (_solved): a drive at a faster
+        # tone scales it (_driven).
+        self.peak: tuple[float, float] | None = None
         if tone is None:
             raise CompilationError(
                 f"{said} needs tone=, the tone of the transition it rotates, as tone=d.tone or "
@@ -693,6 +698,7 @@ def _solved(
             getattr(family, "scaling", None) is not None or fname == "gaussian_square"
         ):
             params = _closed(fname, family, target, area, amplitude, clock, said)
+            _peaked(target, params[1], amplitude)
             (waveform,) = em._emit_pulse_call(fname, params)
             return waveform  # type: ignore[no-any-return]
         if runtime:
@@ -711,11 +717,21 @@ def _solved(
                 _edges_clear(family, target, clock, said)
             # A spectrum checked at each length: within _CHECKED cycles.
             shape = _shortest(family, _fits(fname, family, target, need, clock), said, _CHECKED)
-    amplitude = _amplitude(target, area, shape, said)
+    solved = _amplitude(target, area, shape, said)
+    if duration is None and target.rate is not None:
+        solved = _capped(solved, float(amplitude) if amplitude is not None else target.most)
+    _peaked(target, solved, amplitude)
     params = list(shape.params)
-    params[1] = amplitude
+    params[1] = solved
     (waveform,) = em._emit_pulse_call(fname, params)
     return waveform  # type: ignore[no-any-return]
+
+
+def _peaked(target: _Target, solved: Any, ceiling: Any) -> None:
+    # The solved amplitude under an amplitude= ceiling, both known while
+    # compiling: kept with the waveform for a drive at a faster tone.
+    if ceiling is not None and not is_symbolic(solved):
+        target.peak = (abs(float(solved)), float(ceiling))
 
 
 def _whole(duration: Any, clock: float, said: str) -> int:
@@ -842,7 +858,7 @@ def _closed(
         if most is not None:
             top = larger(rounded_up(need * (clock / (abs(rate) * most)) - rise * clock), 0.0)
         if runtime and is_symbolic(top):
-            amplitude = area * (1.0 / rate) / (top * (1.0 / clock) + rise)
+            amplitude = _capped(area * (1.0 / rate) / (top * (1.0 / clock) + rise), most)
             return [top + float(edges), amplitude, sigma, top]
         if top > _LONGEST:
             raise CompilationError(
@@ -861,7 +877,7 @@ def _closed(
         if most is not None:
             n = larger(rounded_up(need * (1.0 / (abs(rate) * most * per))), least)
         if runtime and is_symbolic(n):
-            amplitude = area * (1.0 / (rate * per)) / n
+            amplitude = _capped(area * (1.0 / (rate * per)) / n, most)
             sigma_beta = family(1).params[2:]
             params = [n, amplitude]
             if sigma_beta:
@@ -877,8 +893,19 @@ def _closed(
             )
         shape = family(int(n))
     params = list(shape.params)
-    params[1] = _amplitude(target, area, shape, said)
+    params[1] = _capped(_amplitude(target, area, shape, said), most)
     return params
+
+
+def _capped(amplitude: Any, most: float | None) -> Any:
+    """*amplitude*, a solved length's, within ``[-most, most]``: the
+    division that trims it to the area may round it one ulp over the
+    ceiling it was solved under, which costs the area at most one ulp."""
+    if most is None:
+        return amplitude
+    if is_symbolic(amplitude):
+        return -larger(-larger(amplitude, -most), -most)
+    return max(-most, min(amplitude, most))
 
 
 _EDGES_CLEAR: dict[tuple[float, float, float], bool] = {}
@@ -1030,7 +1057,7 @@ def _scaled(
 
 
 # A recorded rotation: (qudits, rates, scaled only).
-_Intent = tuple[frozenset[int], frozenset[Any], bool]
+_Intent = tuple[frozenset[int], frozenset[Any], bool, "tuple[float, float] | None"]
 
 _DRIVES = frozenset(("pulse.drive", "pulse.readout", "pulse.probe", "pulse.drive_baseband"))
 # Ops whose waveform is a multiple of their first operand's.
@@ -1188,7 +1215,9 @@ def _carried(record: dict[int, _Intent], kind: str, operands: Any, result: Any) 
         scaled = len(held) == len(waves) and all(f[2] for f in held) and len(rates) == 1
     else:
         scaled = False
-    record[result.vid] = (qudits, rates, scaled)
+    # A negation keeps the peak; anything else may change it.
+    peak = held[0][3] if kind == "pulse.wf_neg" else None
+    record[result.vid] = (qudits, rates, scaled, peak)
 
 
 def _merged(record: dict[int, _Intent], results: Any, then: Any, other: Any) -> None:
@@ -1212,6 +1241,7 @@ def _merged(record: dict[int, _Intent], results: Any, then: Any, other: Any) -> 
             frozenset().union(*(f[0] for f in held)),
             rates,
             len(held) == len(both) and all(f[2] for f in held) and len(rates) == 1,
+            None,
         )
 
 
@@ -1232,7 +1262,7 @@ def _driven(
     another Rabi rate, the waveform scaled to make the same rotation there."""
     fname = kind[6:]
     line, wave = operands[0], operands[1]
-    qudits, rates, scaled = b._area_rotations[wave.vid]
+    qudits, rates, scaled, peak = b._area_rotations[wave.vid]
     if line.vtype != "drive_line" or kind == "pulse.drive_baseband":
         on = "a coupling line" if kind == "pulse.drive_baseband" else _shown(line)
         raise _wrong_line(qudits, fname, on)
@@ -1280,8 +1310,17 @@ def _driven(
             + "; make it with tone= of the tone it is driven at",
             code="wrong_argument",
         )
+    if peak is not None and peak[0] * (was / now) > peak[1]:
+        raise CompilationError(
+            f"{fname}(): the waveform made with area= is driven at a tone or on a line of "
+            f"another Rabi rate ({_rates(here)} on {transition}, and it was solved at "
+            f"{_rates(rates)}): there it takes an amplitude of {peak[0] * (was / now):.6g}, "
+            f"above its amplitude= ceiling of {peak[1]:g}; make it with tone= of the tone it "
+            "is driven at, or give a higher ceiling",
+            code="wrong_argument",
+        )
     (again,) = base_emit(b, "pulse.wf_scale", (wave,), ("waveform",), {"scale": was / now})
-    b._area_rotations[again.vid] = (qudits, here, True)
+    b._area_rotations[again.vid] = (qudits, here, True, None)
     return (line, again, *operands[2:])
 
 

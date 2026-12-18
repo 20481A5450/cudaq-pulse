@@ -529,7 +529,7 @@ def test_an_area_sweep_without_a_length_compiles_once_and_solves_each_length():
             params, wanted = got["params"], want["params"]
             assert params["duration"] == wanted["duration"], (area, got, want)
             assert params == pytest.approx(wanted, rel=1e-12, abs=1e-15), (area, got, want)
-            assert abs(params["amplitude"]) <= 0.05 * (1 + 1e-12)
+            assert abs(params["amplitude"]) <= 0.05
         lengths.add(tuple(w["params"]["duration"] for w in waveforms))
     # The bandwidth floor sets the Gaussian's shortest length, the amplitude
     # limit the longer ones.
@@ -557,7 +557,8 @@ def test_a_call_whose_area_is_not_finite_is_refused():
     compiled = pulse.compile(k, quantum_system=SURFACE17)
     assert _waveforms(compiled.lower(SURFACE17.qudits[0], 2.5))[0]["params"]["duration"] == 100
     for bad in (math.nan, math.inf):
-        with pytest.raises(pulse.InvalidValueError, match="argument .area. is"):
+        # inf is refused as an argument, or by the length it gives.
+        with pytest.raises(pulse.PulseError, match="argument .area. is|2..53 cycles"):
             compiled.lower(SURFACE17.qudits[0], bad).export_to_controller()
 
 
@@ -856,3 +857,86 @@ def test_the_stored_crossings_are_the_computed_ones(shape):
     from cudaq_pulse.kernel import _area
 
     assert _area._crossing_of(shape) == pytest.approx(_area._CROSSINGS[shape], rel=1e-9)
+
+
+def test_a_huge_runtime_area_is_refused_by_its_length():
+    @pulse.kernel
+    def k(q, area: float):
+        d = get_drive_line(q)
+        drive(d, square(amplitude=0.05, area=area, tone=d.tone))
+
+    compiled = pulse.compile(k, quantum_system=SURFACE17)
+    # need * k overflows to inf: the length is clamped past 2**53 cycles,
+    # which the call's length check refuses, as the module would compute it.
+    for huge in (1e307, -1e307, 1e300):
+        with pytest.raises(pulse.PulseError, match="2..53 cycles"):
+            compiled.lower(SURFACE17.qudits[0], huge).export_to_controller()
+
+    @pulse.kernel
+    def known(q):
+        d = get_drive_line(q)
+        drive(d, square(amplitude=0.05, area=1e307, tone=d.tone))
+
+    with pytest.raises(pulse.CompilationError, match="no pulse of up to"):
+        known.lower(SURFACE17.qudits[0])
+
+
+def test_rounded_up_is_the_modules_rounding():
+    from cudaq_pulse.kernel.ir_builder import Parameter, arithmetic_source, rounded_up
+
+    x = Parameter("x", 0)
+    source = arithmetic_source(rounded_up(x))
+    assert source is not None
+
+    def ceil(value):
+        return eval(source, {"a": [value]})
+
+    for value, want in ((-0.5, 0.0), (-0.0, 0.0), (2.0, 2.0), (2.5, 3.0), (-2.5, -2.0)):
+        assert ceil(value) == want and math.copysign(1.0, ceil(value)) == math.copysign(1.0, want)
+        assert rounded_up(value) == want
+        assert math.copysign(1.0, rounded_up(value)) == math.copysign(1.0, want)
+    for value, want in (
+        (math.inf, 2.0**54),
+        (math.nan, 2.0**54),
+        (1e300, 2.0**54),
+        (-math.inf, -(2.0**54)),
+    ):
+        assert ceil(value) == want
+        assert rounded_up(value) == want
+
+
+def test_a_solved_amplitude_never_passes_its_ceiling():
+    # n = 2556 cycles: area / (rate n / clock) rounds one ulp over 0.05.
+    qs = _chip(rate=0.3141592653589793)
+    area = 20.07477705643878
+
+    @pulse.kernel
+    def known(q):
+        d = get_drive_line(q)
+        drive(d, square(amplitude=0.05, area=area, tone=d.tone))
+
+    @pulse.kernel
+    def runtime(q, area: float):
+        d = get_drive_line(q)
+        drive(d, square(amplitude=0.05, area=area, tone=d.tone))
+
+    assert area * (1.0 / (0.3141592653589793 * 0.5)) / 2556 > 0.05
+    for program in (
+        known.lower(qs.qudits[0]),
+        pulse.compile(runtime, quantum_system=qs).lower(qs.qudits[0], area),
+    ):
+        (waveform,) = _waveforms(program)
+        assert waveform["params"]["duration"] == 2556
+        assert waveform["params"]["amplitude"] == 0.05
+
+
+def test_a_ceiling_is_kept_when_the_waveform_is_driven_at_a_faster_rate():
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        w = gaussian(amplitude=0.1, area=math.pi, tone=d.tones[(1, 2)])
+        drive(d, w)
+
+    # Solved under 0.1 on (1, 2), sqrt(2) faster: on (0, 1) it takes more.
+    with pytest.raises(pulse.CompilationError, match="above its amplitude= ceiling of 0.1"):
+        k.lower(SURFACE17.qudits[0])
