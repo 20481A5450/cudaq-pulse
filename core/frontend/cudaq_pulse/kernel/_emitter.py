@@ -4335,6 +4335,12 @@ class PulseIREmitter:
                     return line.value, tone.value
                 lines.log.append((fname, call_args[0]))
                 line_op = True
+                if getattr(self.b, "_regions", None) or getattr(self.b, "_arm_lines", None):
+                    # A first fetch in an if or a loop, or after one in an
+                    # arm (_arm_lines).
+                    from ._arm_lines import first_fetch
+
+                    first_fetch(self, (call_args[0].vid, fname), fname)
             self._acquired[0] += 1
 
         if value_count == -1:

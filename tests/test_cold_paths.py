@@ -757,7 +757,12 @@ _FIRST_COMPILE = {
     # handed over as one argument, read wherever an op is called with
     # keywords; the call's record and its checks are in
     # kernel/_definition_calls.py, loaded there.
-    "cudaq_pulse.kernel._emitter": 31_372,
+    # And 34 nodes (31,372 -> 31,406): on a line's first fetch while an if or
+    # a loop is open, or after one fetched in an arm, the test of the
+    # builder's regions and _arm_lines and the call of
+    # _arm_lines.first_fetch, loaded there; a kernel without regions runs
+    # the test only.
+    "cudaq_pulse.kernel._emitter": 31_406,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

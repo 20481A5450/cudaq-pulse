@@ -253,35 +253,6 @@ def _number(
     return number
 
 
-def _fetched(emitter: Any, b: Any, fetch: str, qudit: IRValue, name: str, place: int) -> Any:
-    """The line and tone *fetch* (``get_drive_line`` or ``get_readout_line``)
-    gives the call of *name* for its qudit at *place*, as the kernel fetches
-    them. A line a call first fetched in an arm of an if is the arm's own:
-    fetched again after the if, the program would hold the qudit's line
-    twice, which no schedule takes, so that is refused here, saying where to
-    fetch it once. A kept loop fetches its body's lines once, before it
-    (``_emitter._roll``): an arm and a later call inside the same loop
-    take one line, so a fetch in a loop no shallower than the arm's is
-    left to the loop."""
-    key = (qudit.vid, fetch)
-    lines = emitter._lines
-    if key not in lines.held:
-        in_arm: dict[tuple[int, str], int] = b.__dict__.setdefault("call_lines_in_arms", {})
-        regions = b._regions
-        loops = sum("if" not in region for region in regions)
-        if any("if" in region for region in regions):
-            in_arm[key] = min(in_arm.get(key, loops), loops)
-        elif key in in_arm and (not loops or in_arm[key] < loops):
-            kind = fetch[4:].replace("_", " ")
-            raise CompilationError(
-                f"{_WHERE}: {name} takes the {kind} of its qudit {place + 1}, which a call "
-                f"first fetched in an arm of an if; fetch it before the if, as "
-                f"{fetch}(q), so that both calls take the same line",
-                code="wrong_argument",
-            )
-    return emitter._emit_pulse_call(fetch, [qudit])
-
-
 def traced(emitter: Any, call_args: list[Any]) -> tuple[Any, ...]:
     """``call(name, *qudits, **values)`` as the tracer hands it over: its
     values, if any, last (``_moves.Keywords``); the definition's
@@ -421,9 +392,12 @@ def traced_call(
         for value_name, kind, length in value_rows
     ]
     passed: list[IRValue] = []
-    for place, (qudit, (drive_line, readout_line)) in enumerate(zip(qudits, held, strict=True)):
-        for fetch in ("get_drive_line",) * drive_line + ("get_readout_line",) * readout_line:
-            line, tone = _fetched(emitter, b, fetch, qudit, name, place)
+    for qudit, (drive_line, readout_line) in zip(qudits, held, strict=True):
+        if drive_line:
+            line, tone = emitter._emit_pulse_call("get_drive_line", [qudit])
+            passed += (_current(line), _current(tone))
+        if readout_line:
+            line, tone = emitter._emit_pulse_call("get_readout_line", [qudit])
             passed += (_current(line), _current(tone))
     if coupling:
         from ._coupling import get_coupling_line
