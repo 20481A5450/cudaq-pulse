@@ -69,6 +69,19 @@ class _Field(int):
         return component._values[self]
 
 
+class _LastField(_Field):
+    """A component's last field, which it holds only when it is given:
+    ``None`` when it is not."""
+
+    __slots__ = ()
+
+    def __get__(self, component: Any, owner: Any = None) -> Any:
+        if component is None:
+            return self
+        values = component._values
+        return values[self] if len(values) > self else None
+
+
 class _Component:
     """A read-only value of named fields (``_fields``, the keywords of its
     ``__init__``), held in ``_values`` and read through ``_Field``
@@ -611,11 +624,7 @@ class DragPulse(_Component):
 
     else:
         duration_ns, sigma_ns, amplitude, beta_ns, phase_rad = map(_Field, range(5))
-
-        @property
-        def area_rad(self) -> float | None:
-            values = self._values
-            return values[5] if len(values) > 5 else None
+        area_rad = _LastField(5)
 
 
 class VirtualZ(_Component):
