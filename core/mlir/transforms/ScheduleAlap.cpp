@@ -6425,6 +6425,20 @@ private:
   /// each line's controller.
   bool callsOnControllers = false;
 
+  /// In a branch on readouts, the schedule block `block` starts no earlier
+  /// than `start` nor before their outcomes reach each controller it plays
+  /// on (playersOf), as the flat schedule waits for each op of the arm. A
+  /// call's wrapper waits line by line instead (callOnControllers). Its
+  /// earliest start.
+  [[gnu::cold, gnu::noinline]] int64_t
+  blockArmFloorOf(pulse::ScheduleBlockOp block, int64_t start) {
+    if (block->hasAttr(pulse::kCallProxyAttr))
+      return start;
+    for (int64_t player : playersOf(block))
+      start = std::max(start, armFloorOf(player));
+    return start;
+  }
+
   /// In a function that holds calls on several controllers, for the
   /// schedule block `block` of shape `shape`: where it wraps a call, `step`
   /// becomes the grid the call starts on, the least common multiple of the
@@ -6634,6 +6648,8 @@ private:
         for (auto [measurement, extra] : carriedOutcomes(block, input))
           start = std::max(start, ready(measurement) + extra - offset);
       }
+    if (!armFloors.empty()) [[unlikely]]
+      start = blockArmFloorOf(block, start);
     // A block placed whole is held on every controller.
     if (holding())
       start = std::max(start, *llvm::max_element(heldFloors));

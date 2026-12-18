@@ -327,7 +327,7 @@ def _checked(lowered: ScheduledKernel) -> ScheduledKernel:
     _refuse_unsupported(lowered)
     machine = lowered.options.machine
     exact = False
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         violations: Sequence[str] = []
         exact = True
         if machine.controller is not None or machine._system is not None:

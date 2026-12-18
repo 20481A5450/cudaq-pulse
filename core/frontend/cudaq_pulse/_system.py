@@ -146,25 +146,19 @@ _EXPORT_WORD = "runtime_frame_update"
 _EXPORT_HALVES = ("runtime_frequency", "runtime_phase")
 
 
-def _export_limits(controller: Any) -> dict[str, Any]:
-    """``controller._as_limits()`` as a controller export lists it: its
-    ``supports`` in the export's words, the two run-time tone capabilities
-    as the one they were when the format was frozen. A controller that
+def _export_supports(controller: Any, supports: list[str]) -> list[str]:
+    """*supports*, a controller's capabilities, which list one of the two
+    run-time tone capabilities or both, in a controller export's words: the
+    two as the one they were when the format was frozen. A controller that
     supports one of the two and not the other is refused, as the export
     cannot say so."""
-    data: dict[str, Any] = controller._as_limits()
-    supports = data.get("supports")
-    if supports is None:
-        return data
     frequency, phase = _EXPORT_HALVES
     has_frequency = frequency in supports
     if has_frequency is (phase in supports):
-        if has_frequency:
-            first = min(supports.index(frequency), supports.index(phase))
-            words = [c for c in supports if c != frequency and c != phase]
-            words.insert(first, _EXPORT_WORD)
-            data["supports"] = words
-        return data
+        first = min(supports.index(frequency), supports.index(phase))
+        words = [c for c in supports if c != frequency and c != phase]
+        words.insert(first, _EXPORT_WORD)
+        return words
     from ._errors import UnsupportedError
 
     have, lacks = (frequency, phase) if has_frequency else (phase, frequency)
@@ -1188,10 +1182,10 @@ def _hold_backend(controller: Any, backend: Any) -> None:
     object.__setattr__(controller, "_as_limits", partial(_limits_naming_backend, controller))
 
 
-def _limits_naming_backend(controller: Any) -> dict[str, Any]:
+def _limits_naming_backend(controller: Any, export: bool = False) -> dict[str, Any]:
     """``Controller._as_limits`` of a controller that holds a backend object:
     the export names the backend."""
-    data: dict[str, Any] = type(controller)._as_limits(controller)
+    data: dict[str, Any] = type(controller)._as_limits(controller, export)
     data["backend"] = controller.backend.name
     return data
 
@@ -1743,12 +1737,14 @@ class Controller:
             programs_data(self, data)
         return data
 
-    def _as_limits(self) -> dict[str, Any]:
+    def _as_limits(self, export: bool = False) -> dict[str, Any]:
         """The controller as the ``limits`` of a controller export list it:
         ``as_dict()`` with a peer latency of 0 where none is stated, the
         latency an outcome counts, and without the limits of its lines'
         analog output (``max_slew_per_ns``, ``max_frequency_offset_hz``),
-        which a backend reads from the control system it is given."""
+        which a backend reads from the control system it is given. With
+        *export*, its ``supports`` are in the export's words
+        (``_export_supports``); ``as_dict()`` keeps the current ones."""
         # Every field in order but those.
         data = {name: getattr(self, name) for name in self._exported}
         data["detectors"] = {str(k): v for k, v in sorted(self.detectors.items())}
@@ -1789,7 +1785,12 @@ class Controller:
         elif not isinstance(peers := self.peer_latency_cycles, int):
             data["peer_latency_cycles"] = {str(k): v for k, v in sorted(peers.items())}
         if self.supports is not None:
-            data["supports"] = [str(c) for c in self.supports]
+            supports = [str(c) for c in self.supports]
+            # Checked here, not in a function of its own, so that an export
+            # of a controller without them pays no call.
+            if export and (_EXPORT_HALVES[0] in supports or _EXPORT_HALVES[1] in supports):
+                supports = _export_supports(self, supports)
+            data["supports"] = supports
         if self.processors:
             data["processors"] = [p.as_dict() for p in self.processors]
         else:
@@ -3898,12 +3899,23 @@ _LINK_KEYS = (
 )
 
 
+def _json_number(value: Any) -> Any:
+    """Keep JSON numbers as given and convert other real scalars, including NumPy's."""
+    if value is None or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, numbers.Integral):
+        return int(value)
+    if isinstance(value, numbers.Real):
+        return float(value)
+    return value
+
+
 def _plain(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
-    return value
+    return _json_number(value)
 
 
 def _atoms(load: bool) -> Any:
@@ -3964,7 +3976,10 @@ def _component_data(member: str, component: Any) -> dict[str, Any] | None:
             f"a system file holds a qudit's {member} as one of {', '.join(kinds)}; "
             f"got a {type(component).__name__}"
         )
-    data = {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
+    data = {
+        "kind": kind,
+        **dict(zip(component._fields, map(_json_number, component._values), strict=True)),
+    }
     if data.get("confusion") is not None:
         data["confusion"] = [list(row) for row in data["confusion"]]
     if kind == "dispersive":
@@ -3989,7 +4004,7 @@ def _calibration_data(calibrations: Mapping[Any, Any]) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {"gate": str.__str__(gate)}
         if transition is not None:
             entry["transition"] = list(transition)
-        entry.update(zip(pulse._fields, pulse._values, strict=True))
+        entry.update(zip(pulse._fields, map(_json_number, pulse._values), strict=True))
         data.append(entry)
     return data
 
@@ -4090,7 +4105,7 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "attribution": target.attribution,
         "qudits": [_qudit_data(q) for q in sorted(target.qudits.values(), key=lambda q: q.index)],
         "couplings": [
-            {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
+            {"qudits": list(c.qudits), "strength_hz": _json_number(c.strength_hz)}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
             if c.operator is None or _model_operator(target.model, c)
             # A coupling that states its own operator holds a function,

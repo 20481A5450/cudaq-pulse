@@ -3380,6 +3380,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first pulse left 1 cycle in and the same gap as a wait of 1 give the same
   drives.
 
+- **A kernel with its own `schedule=` in an arm of an `if` on another
+  controller's readout waits for the outcome to reach its controller.** Its
+  block started once the outcome reached the controller that made the
+  readout, leaving out the peer latency and the two controllers' start
+  uncertainty, so the control-system check refused the program under `asap`
+  and `alap`. It now starts as the same kernel without `schedule=` does.
 - **`pulse.schedule_block` refuses a coupling line or a probe taken from
   outside the block.** The verifier, `pulse.call` and `AnyTimedType` each
   kept their own list of the timed types, and the lists disagreed: a
@@ -3536,6 +3542,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is compared by its bytes, read in place, at any strides. Warm calls cost
   no more than they did: a container without a zero is still compared by
   `==`, one with some by the objects it holds, read natively (#676).
+- **A `with` statement in a kernel is refused before its expression runs.**
+  `with open(...)` and `with Settings():` used to run the expression while
+  tracing, so its side effects ran and its own error (such as
+  `FileNotFoundError`) was the one the user saw. They now raise the same
+  `CompilationError` as `try`, and the expression does not run (#962).
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
@@ -3611,6 +3623,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   now says the call "runs on the line's own tone" and "1 positional
   argument" (#776).
 
+- **A waveform's sigma is checked when its float arguments are bound.**
+  Zero could produce a NaN sample, and a negative sigma could turn a
+  `tanh_ramp` upside down. Both now raise `InvalidValueError` (#1067).
 - **A waveform called with the wrong arguments in a kernel names its
   parameters.** A wrong count gave only the counts (`gaussian: expected 3
   args, got 2`), and a misspelled keyword was reported as the missing
@@ -3659,6 +3674,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   longer it ran, and its cost grew with the square of its rounds. A call
   now costs the same at any number of rounds, and the calls, outcomes and
   ends are as before.
+- **Simulation takes a custom transmon model's anharmonicity from its levels.**
+  A drive at the model's 1–2 frequency could miss that transition in
+  simulation. Levels that a single anharmonicity cannot describe now
+  raise `UnsupportedError` (#1059).
 - **`simulate(levels={...})` takes a qudit handle and refuses a key that
   names no qudit.** A key of the dict that was not an int index of the
   quantum system was dropped without a word, so the qudit kept its default
@@ -3918,6 +3937,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidValueError` for text that is not a JSON array of objects, or an
   estimate with a field missing or one an `Estimate` does not have, naming
   its position (`estimate 0 has no "value"`).
+- **Editor setup preserves multiline mypy plugin lists in INI files.**
+  Adding the Pulse plugin could join its name to the next plugin's and
+  prevent mypy from loading either one (#1069).
 - **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
   always wrote "qudits", so a system file with one qudit read "with 1 qudits".
   It now uses the same singular as the process line. The module docstring also
@@ -3927,6 +3949,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the array on either side, the message names the time and the operation.
   `+` raised NumPy's "truth value of an array is ambiguous" `ValueError`,
   and `-` and `/` a `TypeError` that did not mention times.
+- **The mypy plugin keeps kernel operations defined after an import changes.**
+  Editing a helper module could make mypy report `drive` and other operations
+  as undefined in a kernel that imported it (#1055).
 - **`doctor --setup-editor` reads every way of writing a table's header.** A
   `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
   after it, or spaces inside the brackets, ended in a bare `AssertionError`;
@@ -5206,6 +5231,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in `frame_updates` at the start of the pulse it applies to, as in any
   kept loop; the copies written out listed it where the line stood before
   it waited for the answer.
+- **Plain assignment unpacks iterables known while tracing.**
+  A kernel can split a range, a zip or a generator expression into
+  individual names, as in `i, j = range(2)` (#1065).
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a
@@ -5339,6 +5367,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system's labels or, on a system whose qudits have no labels, says they have
   none. Every non-empty label finds its qudit or is refused as before.
 
+- **Locating a kernel error runs an installed helper only once.**
+  Finding the line of a rejected value could repeat a call to a package
+  installed under the standard library directory (#1061).
 - **A computation Python refuses while a kernel traces is a
   `CompilationError`.** An operator on values known while tracing that
   raised an `ArithmeticError` or a `ValueError`, or a subclass of one
@@ -5526,6 +5557,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
+- **The launcher looks for imports beside the script.**
+  `python -m cudaq_pulse` could load a different module of the same name
+  in the working directory. Python's safe path option still applies (#1071).
 - **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
   Passing a script path that is not a file or `-m MODULE` for a module that
   cannot be found now prints `python -m cudaq_pulse: error: cannot find the
@@ -5602,6 +5636,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `OverflowError`, and an infinite `dt_ns` warned about the step and then
   reported that the integrator diverged. Each now raises
   `InvalidValueError` that names the value.
+- **Kernel calls check whether a parameter takes one qudit or a register.**
+  Swapping the two now raises `InvalidTypeError` naming the argument.
+  A list or tuple of qudits still works for a register (#1063).
 - **`pulse.Register` checks what it holds and how it is indexed.**
   `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
   `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
@@ -5747,6 +5784,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **Systems built with NumPy scalar values survive a JSON round trip.**
+  Real-valued fields now give the same fingerprint as their Python float
+  equivalents. System files can also store float32 and int64 calibration
+  values (#1073).
 - **A quantum system checks each qudit's index against its key.**
   `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
   so was a negative index, a bool or a float. Each is now reported at
