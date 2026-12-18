@@ -409,6 +409,26 @@ def test_finding_the_line_runs_no_host_code_again_and_names_the_last_line_before
     assert printed == ["tracing"]
 
 
+@pytest.mark.parametrize("directory", ["site-packages", "dist-packages"])
+def test_finding_the_line_does_not_repeat_an_installed_helper(directory, monkeypatch):
+    import sysconfig
+    from pathlib import Path
+
+    filename = Path(sysconfig.get_path("platstdlib")) / directory / "calibration.py"
+    code = _host_counter.__code__.replace(co_filename=str(filename))
+    monkeypatch.setattr(_host_counter, "__code__", code)
+    calls = []
+
+    @pulse.kernel
+    def k(q):
+        drive(get_drive_line(q), gaussian(40, _host_counter(calls), 0.0))
+
+    with pytest.raises(CompilationError, match="gaussian sigma must be positive") as info:
+        k.lower(Q[0])
+    assert _note(info.value).startswith(AT_HOST_CODE)
+    assert calls == [1]
+
+
 def test_the_builtin_print_and_a_generator_are_host_code(capsys):
     def gen():
         yield 0.1
