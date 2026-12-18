@@ -1347,9 +1347,11 @@ private:
       // load took it before; a waveform's width (i64) from 1.
       const double number =
           whole ? static_cast<double>(value.whole) : value.number;
-      const bool width = whole && setsLength(argument, module);
-      if ((!whole && (std::trunc(number) != number || number < 0)) ||
-          (width && number < 1)) {
+      // Whether a whole value sets a width is looked up only for one below
+      // 1: every other passes.
+      const bool width = whole && number < 1 && setsLength(argument, module);
+      if ((!whole && (std::trunc(number) != number || number < 0)) || width)
+          [[unlikely]] {
         llvm::SmallString<24> text;
         if (whole)
           text = std::to_string(value.whole);
