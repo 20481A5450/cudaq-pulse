@@ -9998,6 +9998,10 @@ private:
     /// With lazyOutcomes, what the condition comes from (outcomeLeavesOf):
     /// in place of `condition` and `joined`.
     llvm::SmallVector<mlir::Value, 2> leaves;
+    /// Whether the forward pass waited for the condition before what the
+    /// branch yields, and noted its tails (noteYieldTails): what a loop
+    /// around that leaves rounds out places (tailsMoved).
+    mutable bool tailsNoted = false;
   };
 
   const BranchFacts &factsOf(mlir::scf::IfOp branch) {
@@ -10080,7 +10084,7 @@ private:
     llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> moved;
     auto walked = loop.getBody()->walk([&](mlir::scf::IfOp branch) {
       const BranchFacts &facts = factsOf(branch);
-      if (!facts.yieldsAfterCondition || facts.tails.empty())
+      if (!facts.tailsNoted || facts.tails.empty())
         return mlir::WalkResult::advance();
       for (unsigned index : facts.tails) {
         mlir::Value value = branch->getResult(index);
@@ -10089,7 +10093,9 @@ private:
           return mlir::WalkResult::interrupt();
         std::optional<unsigned> group = carriedGroup(loop, value, groups);
         if (!group)
-          group = conditionGroup(loop, facts, groups);
+          group = conditionGroup(
+              loop, conditionMeasurements(branch.getCondition(), false),
+              groups);
         if (!group)
           return mlir::WalkResult::interrupt();
         // A value nothing takes, of a condition on measurements from before
@@ -10129,11 +10135,13 @@ private:
     if (found.second)
       loop.getBody()->walk([&](mlir::scf::IfOp branch) {
         const BranchFacts &facts = factsOf(branch);
-        if (!facts.yieldsAfterCondition)
+        if (facts.tails.empty())
           return;
+        llvm::SmallVector<mlir::Value, 2> measurements =
+            conditionMeasurements(branch.getCondition(), false);
         bool still =
-            !facts.measurements.empty() &&
-            llvm::none_of(facts.measurements, [&](mlir::Value m) {
+            !measurements.empty() &&
+            llvm::none_of(measurements, [&](mlir::Value m) {
               return loop->isAncestor(m.getParentRegion()->getParentOp());
             });
         for (unsigned index : facts.tails)
@@ -10168,20 +10176,21 @@ private:
   }
 
   /// The group (of `groups`, forward) of the measurements a branch's
-  /// condition reads (`facts`), each from a timed op of `loop`'s body (in
-  /// a loop of it or not; through the arms of a branch that yields it and
+  /// condition reads (`measurements`), each from a timed op of `loop`'s body
+  /// (in a loop of it or not; through the arms of a branch that yields it and
   /// the yield and start of a loop in the body that carries it), or
   /// kStill where each is from before the loop (they do not move); none
   /// where they are of several, or of neither.
   static constexpr unsigned kStill = ~0u;
   [[gnu::cold, gnu::noinline]] static std::optional<unsigned>
-  conditionGroup(mlir::scf::ForOp loop, const BranchFacts &facts,
+  conditionGroup(mlir::scf::ForOp loop,
+                 llvm::ArrayRef<mlir::Value> measurements,
                  const LoopGroups &groups) {
     std::optional<unsigned> group;
     int steps = 4096;
     llvm::SmallDenseSet<mlir::Value, 8> seen;
-    llvm::SmallVector<mlir::Value, 4> pending(facts.measurements.begin(),
-                                              facts.measurements.end());
+    llvm::SmallVector<mlir::Value, 4> pending(measurements.begin(),
+                                              measurements.end());
     while (!pending.empty()) {
       mlir::Value measurement = pending.pop_back_val();
       if (!seen.insert(measurement).second)
@@ -10375,6 +10384,7 @@ private:
       }
     }
     if (afterCondition) {
+      facts.tailsNoted = true;
       for (auto [index, time] : llvm::enumerate(results))
         time = std::max(
             {time, floor, yieldFloorOf(branch, static_cast<unsigned>(index))});
@@ -11297,8 +11307,8 @@ private:
       // out only where walking them places them so.
       if (roundCaps) [[unlikely]] {
         if (mixed) {
-          bool first = !groups->outside.empty() ||
-                       (classical && readsAnswerBefore(loop));
+          bool first =
+              groups->outside || (classical && readsAnswerBefore(loop));
           if (!capsRetry.ask(count - 1 - k, [&] {
                 return groupCapsMove(loop, k, first ? k - 1 : k, true, *groups,
                                      *nowGroups);
