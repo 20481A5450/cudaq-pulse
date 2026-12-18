@@ -1722,6 +1722,51 @@ def test_spacing_on_a_bus_holds_a_call_back_whole(lengths, policy):
     assert (spaced == free) == (policy in ("alap", "alap_rcp"))
 
 
+@pulse.kernel
+def held_after_an_outcome(a, b):
+    for _ in range(3):
+        m = call("mz", a, amp=0.1)
+        if m:
+            call("rz", b, phi=0.5)
+        call("mix", a, b, n1=24, amp=0.1, n2=32)
+
+
+def _apart(cycles=None):
+    """Qudit a's lines on one controller and b's on another; with *cycles*,
+    each spaces the updates of its drive line's bus."""
+    from cudaq_pulse.controller import UpdateBus
+
+    def controller(line):
+        if cycles is None:
+            return pulse.Controller(drive_lines=[line], readout_lines=[line])
+        bus = UpdateBus(drive_lines=[line], cycles_per_update=cycles)
+        return pulse.Controller(
+            drive_lines=[line], readout_lines=[line], update_buses=[bus], space_updates=True
+        )
+
+    return pulse.ControlSystem(controllers=[controller(0), controller(1)])
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_held_call_after_an_outcome_on_two_controllers(lengths, policy):
+    """mix, held back for the bus, reads b's tone, which an arm on a's
+    outcome changes in each round: spaced on two controllers, the program
+    has the same operations as unspaced, none earlier, under the forward
+    and the backward pass alike."""
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    held = pulse.compile(held_after_an_outcome, schedule=policy, control_system=_apart(4))
+    try:
+        spaced = events(held.lower(a, b))
+    except CompilationError as refused:
+        if policy in ("alap", "alap_rcp") and "schedule='asap'" in str(refused):
+            pytest.skip("a late schedule of a program that takes values is not spaced")
+        raise
+    free = pulse.compile(held_after_an_outcome, schedule=policy, control_system=_apart())
+    free = events(free.lower(a, b))
+    assert [e[:2] + e[3:] for e in spaced] == [e[:2] + e[3:] for e in free]
+    assert all(s[2] >= f[2] for s, f in zip(spaced, free, strict=True))
+
+
 @pytest.mark.parametrize("policy", POLICIES)
 def test_spacing_refuses_to_pull_a_call_apart(lengths, policy):
     """mix drives b 4 cycles after a; a bus that needs 8 cycles between

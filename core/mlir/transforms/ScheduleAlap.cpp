@@ -10302,12 +10302,15 @@ private:
         for (mlir::Value input : inputs)
           if (isLineType(input.getType()))
             noteAfterWaits(t, controllerOfLine(input), start);
+    // A call held back whole starts that long after what it waits for, its
+    // inputs and the outcomes they carry alike (as forwardScheduleBlockOf
+    // adds the hold after both).
     const int64_t hold = resources.heldCalls ? holdOf(block) : 0;
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
         bound(input, start + offset - hold);
         for (auto [reader, time, extra] : carriedOutcomes(block, input))
-          lateInto(input, Outcome{{reader, start + offset - extra}});
+          lateInto(input, Outcome{{reader, start + offset - extra - hold}});
       }
   }
 
