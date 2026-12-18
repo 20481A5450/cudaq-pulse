@@ -4468,9 +4468,9 @@ private:
   /// the readout lanes: the order of a jump's lane paces (RoundPace). Where
   /// lanes of equal times are interchangeable (lanesByTime) each
   /// timeline's are in order of time, as which lane holds which time does
-  /// not count.
-  llvm::SmallVector<int64_t> laneTimes() {
-    return laneTimesOf(driveLanes, readoutLanes, lanesByTime());
+  /// not count (`byTime`, as the pace that orders them was taken).
+  llvm::SmallVector<int64_t> laneTimes(bool byTime) {
+    return laneTimesOf(driveLanes, readoutLanes, byTime);
   }
   static llvm::SmallVector<int64_t>
   laneTimesOf(const Lanes &drives, const Lanes &readouts, bool byTime) {
@@ -4485,11 +4485,11 @@ private:
     return times;
   }
 
-  /// How a round moved each lane from `before`, in laneTimes order: none
-  /// where one went against the pass (`sign`) or changed owner, or the
-  /// lanes changed in number.
-  std::optional<llvm::SmallVector<int64_t>> lanePaceOf(const LaneState &before,
-                                                       int64_t sign) {
+  /// How a round moved each lane from `before`, in laneTimes order
+  /// (`byTime`): none where one went against the pass (`sign`) or changed
+  /// owner, or the lanes changed in number.
+  std::optional<llvm::SmallVector<int64_t>>
+  lanePaceOf(const LaneState &before, int64_t sign, bool byTime) {
     if (before.drives.size() != driveLanes.size() ||
         before.readouts.size() != readoutLanes.size() ||
         before.driveOwners != driveOwners ||
@@ -4501,7 +4501,6 @@ private:
     for (auto [a, b] : llvm::zip(before.readouts, readoutLanes))
       if (a.size() != b.size())
         return std::nullopt;
-    bool byTime = lanesByTime();
     llvm::SmallVector<int64_t> was =
         laneTimesOf(before.drives, before.readouts, byTime);
     llvm::SmallVector<int64_t> now =
@@ -6077,6 +6076,8 @@ private:
     /// moved each link time (linkTimes), and per link time the link whose
     /// slot it is (-1 for the others).
     llvm::SmallVector<int64_t> linkMoves, linkSlots;
+    /// The order of the lane paces (laneTimes).
+    bool byTime = false;
   };
   struct RoundPace {
     llvm::SmallVector<int64_t> moves, boundMoves;
@@ -6091,8 +6092,8 @@ private:
       if (moves != other.moves || boundMoves != other.boundMoves)
         return false;
       const PaceOfLanes &a = more(), &b = other.more();
-      return a.laneMoves == b.laneMoves && a.marginMoves == b.marginMoves &&
-             a.linkMoves == b.linkMoves;
+      return a.byTime == b.byTime && a.laneMoves == b.laneMoves &&
+             a.marginMoves == b.marginMoves && a.linkMoves == b.linkMoves;
     }
   };
 
@@ -6331,7 +6332,7 @@ private:
     };
     llvm::SmallVector<int64_t> lanes;
     if (!pace.more().laneMoves.empty()) {
-      lanes = laneTimes();
+      lanes = laneTimes(pace.more().byTime);
       if (lanes.size() != pace.more().laneMoves.size())
         return std::nullopt;
       for (auto [i, lane] : llvm::enumerate(lanes)) {
@@ -6401,8 +6402,17 @@ private:
             continue;
           iteration.assign(at.begin(), at.end());
           iteration[depth] = k;
-          if (it->second !=
-              forwardStartOf(op) + (k - at[depth]) * period->second) {
+          // A line past 2**63 is off it as well.
+          bool off = true;
+          int64_t distance, onLine;
+          if (__builtin_mul_overflow(k - at[depth], period->second, &distance))
+            off = true;
+          else if (__builtin_add_overflow(forwardStartOf(op), distance,
+                                          &onLine))
+            off = true;
+          else
+            off = it->second != onLine;
+          if (off) {
             copies = std::min(copies, k - at[depth] - 1);
             shortOf = true;
           }
@@ -6504,7 +6514,9 @@ private:
                 llvm::ArrayRef<int64_t> links = {}) {
     // Under resources, the lanes too, each by its pace, with their owners.
     if (!jump.pace.more().laneMoves.empty()) {
-      auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
+      auto lanes = lanesBefore
+                       ? lanePaceOf(*lanesBefore, sign, jump.pace.more().byTime)
+                       : std::nullopt;
       if (!lanes || *lanes != jump.pace.more().laneMoves)
         return false;
     }
@@ -6537,7 +6549,9 @@ private:
       if (now - was != move)
         return false;
     if (!pace.more().laneMoves.empty()) {
-      auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
+      auto lanes = lanesBefore
+                       ? lanePaceOf(*lanesBefore, sign, pace.more().byTime)
+                       : std::nullopt;
       if (!lanes || *lanes != pace.more().laneMoves)
         return false;
     }
@@ -8417,7 +8431,11 @@ private:
       return false;
     auto more = std::make_shared<PaceOfLanes>();
     if (resources.enabled) {
-      auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
+      // Lanes are taken in order of time, or lane by lane, as the pass has
+      // them now: the jump and the round that checks it keep that order.
+      more->byTime = lanesByTime();
+      auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign, more->byTime)
+                               : std::nullopt;
       if (!lanes)
         return false;
       more->laneMoves = std::move(*lanes);
@@ -9598,8 +9616,8 @@ private:
     LoopLinks links = linksOf(loop);
     // Rounds that move each value by a pace of its own (jumpRounds): the
     // last round's paces, and the jump the next round checks.
-    // Under resources, the lanes move by paces of their own too, on one
-    // controller and without calls.
+    // Under resources, the lanes move by paces of their own too, in a loop
+    // without calls (forward; backward, calls too).
     bool mayJumpHere =
         mayJump && !Gridded && (!resources.enabled || !loopFacts.calls) &&
         !classical && links.empty() && count >= kFewestJumped &&
