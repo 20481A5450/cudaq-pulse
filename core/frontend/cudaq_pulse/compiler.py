@@ -71,7 +71,7 @@ if TYPE_CHECKING:
     from ._timing import ReservedAnswer as ReservedAnswer
     from ._timing import Timing as Timing
     from ._timing import TimingBreak as TimingBreak
-    from ._waits import _Sigmas, _WaitLengths
+    from ._waits import _WaitLengths
     from .classical import Link
     from .controller import UsageReport, _Parts
     from .kernel._kernel import CompiledKernel, Kernel
@@ -1053,7 +1053,7 @@ class ScheduledKernel:
         "scheduled",
         "_generic",
         "waits",
-        "_sigmas",
+        "_bind_check",
         "classical",
         "runtime_selects",
         "_arity",
@@ -1128,7 +1128,11 @@ class ScheduledKernel:
         # The module a call's view shares; None for that module itself.
         self._generic: ScheduledKernel | None = None
         self.waits = waits
-        self._sigmas: _Sigmas | None = None
+        # What bind checks a call's values with: ``waits``, which also
+        # checks the sigmas float arguments set, or for a module with such
+        # sigmas and no variable length a check of them alone. None for a
+        # module without either, whose calls are not checked.
+        self._bind_check = waits
         # The classical functions the program calls, in declaration order.
         self.classical: tuple[Any, ...] = ()
         # Whether ops read values measurements select while the program runs.
@@ -1200,16 +1204,14 @@ class ScheduledKernel:
                 break
         # The view is made here as in _with_values: a call to it would be a
         # third of a bind.
-        waits = self.waits
-        if waits is not None or self._sigmas is not None:
+        waits = self._bind_check
+        if waits is not None:
             try:
-                if waits is not None:
-                    waits.check(arguments)
-                if self._sigmas is not None:
-                    self._sigmas.check(arguments)
+                waits.check(arguments)
             except TypeError:
                 _bind_checked(self.parameters, arguments)
                 raise
+            waits = self.waits
         view = _View()
         view._module = self._module
         view._text = None
@@ -1232,11 +1234,10 @@ class ScheduledKernel:
     # none NaN, such as a kernel call's. Whether each is a finite float is
     # checked where the module uses them (``_concrete`` and simulation).
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
-        waits = self.waits
+        waits = self._bind_check
         if waits is not None:
             waits.check(values)
-        if self._sigmas is not None:
-            self._sigmas.check(values)
+            waits = self.waits
         view = _View()
         view._module = self._module
         view._text = None
@@ -2430,6 +2431,7 @@ def _build(
             1 if clocks is None else clocks.lcm,
             builder.wait_grids,
             module.program_length(),
+            sigmas=builder.sigmas,
         )
     if plain and role is None:
         lowered = ScheduledKernel(
@@ -2460,23 +2462,25 @@ def _build(
             scheduled=scheduled,
             waits=waits,
         )
-    if builder.sigmas:
-        from ._waits import _Sigmas
-
-        lowered._sigmas = _Sigmas(name, builder.sigmas)
     if waits is not None:
         if scheduled and not plain and vars(builder).get("moves"):
             # Each call's values schedule the program again: each schedule
             # is checked for where the qudits are over time, as the one above.
             from ._move_lines import checked_waits
 
-            lowered.waits = checked_waits(waits, lowered, vars(builder)["moves"])
+            lowered.waits = lowered._bind_check = checked_waits(
+                waits, lowered, vars(builder)["moves"]
+            )
         elif plain and role is None and module.keeps_lengths():
             # A call with the last call's lengths takes the module kept for
             # them (_kept_lengths); a checked one, from _CheckedPerCall.
             from ._kept_lengths import keep
 
             lowered = keep(lowered)
+    elif builder.sigmas:
+        from ._waits import _WaitLengths
+
+        lowered._bind_check = _WaitLengths((), name, sigmas=builder.sigmas)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
@@ -3169,7 +3173,7 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
         options=options,
         waits=lowered.waits,
     )
-    result._sigmas = lowered._sigmas
+    result._bind_check = lowered._bind_check
     result.clocks = clocks
     result.fine_delays = fine_delays
     result.classical = lowered.classical

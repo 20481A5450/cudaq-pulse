@@ -325,16 +325,14 @@ def _place(
         fits = False
     if not fits and lowered._generic is None:
         values = _bind_checked(lowered.parameters, values)
-    waits = lowered.waits
-    if waits is not None or lowered._sigmas is not None:
+    checks = lowered._bind_check
+    if checks is not None:
         try:
-            if waits is not None:
-                waits.check(values)
-            if lowered._sigmas is not None:
-                lowered._sigmas.check(values)
+            checks.check(values)
         except TypeError:
             _bind_checked(lowered.parameters, values)
             raise
+    waits = lowered.waits
     role = lowered._role
     assert role is not None
     view = _Placed.__new__(_Placed)
@@ -351,7 +349,7 @@ def _place(
     view.scheduled = lowered.scheduled
     view._generic = lowered
     view.waits = waits
-    view._sigmas = lowered._sigmas
+    view._bind_check = checks
     view.classical = lowered.classical
     view.runtime_selects = lowered.runtime_selects
     view._role = role
@@ -392,7 +390,7 @@ class _CheckedPerCall(ScheduledKernel):
             scheduled=lowered.scheduled,
             waits=lowered.waits,
         )
-        self._sigmas = lowered._sigmas
+        self._bind_check = lowered._bind_check
         self.classical = lowered.classical
         self.runtime_selects = lowered.runtime_selects
         self._reused_trace = lowered._reused_trace

@@ -1,13 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """The checks of a module's variable lengths, which bind runs on every call's
-values, and of the sigmas its float arguments set."""
+values: its waits and its waveforms whose lengths floats set, and the sigmas
+floats set. Only a kernel with such a length or sigma loads them."""
 
 from __future__ import annotations
 
 import functools
 import marshal
 import math
+import re
 from collections.abc import Sequence
 from types import FunctionType
 from typing import Any
@@ -53,34 +55,34 @@ def _computed(source: str) -> Any:
     return eval(f"lambda a: {source}", {"__builtins__": {}})
 
 
-class _Sigmas:
-    """Shape times checked on each call, independent of the schedule."""
+def note_sigma(builder: Any, name: str, value: Any) -> None:
+    """Note on *builder* the sigma *value* of a *name* waveform, which float
+    arguments set: each call checks that it is positive and finite. One
+    that is not ``+ - * /`` of them specializes on them, as before."""
+    from .kernel.ir_builder import is_arithmetic
 
-    def __init__(self, kernel: str, sigmas: list[tuple[str, Any]]) -> None:
-        from .kernel.ir_builder import arithmetic_source, arithmetic_text
+    if is_arithmetic(value):
+        builder.sigmas = (*builder.sigmas, (name, value))
 
-        self.kernel = kernel
-        self.expressions = tuple(
-            dict.fromkeys(
-                (name, arithmetic_text(value), str(arithmetic_source(value)))
-                for name, value in sigmas
-            )
+
+def _sigma_tests(kernel: str, sigmas: Sequence[tuple[str, Any]]) -> tuple[tuple[str, ...], ...]:
+    """(kernel, waveform, text, source) of each of *sigmas*, once."""
+    from .kernel.ir_builder import arithmetic_source, arithmetic_text
+
+    return tuple(
+        dict.fromkeys(
+            (kernel, name, arithmetic_text(value), str(arithmetic_source(value)))
+            for name, value in sigmas
         )
+    )
 
-    def check(self, values: Sequence[float]) -> None:
-        for name, text, source in self.expressions:
-            try:
-                sigma = _computed(source)(values)
-            except ZeroDivisionError:
-                sigma = math.nan
-            if not 0 < sigma < math.inf:
-                # An infinite argument is reported by name when the program is used.
-                if any(math.isinf(v) for v in values):
-                    return
-                raise InvalidValueError(
-                    f"{self.kernel}(): {name} sigma must be positive and finite, "
-                    f"got {text} = {sigma}"
-                )
+
+def sigma_positions(checks: Any) -> tuple[int, ...]:
+    """The positions of the float arguments the sigmas of *checks* (a
+    ``_WaitLengths``) are computed from."""
+    return tuple(
+        sorted({int(i) for *_, source in checks.sigmas for i in re.findall(r"a\[(\d+)\]", source)})
+    )
 
 
 class _WaitLength:
@@ -358,9 +360,11 @@ class _WaitLengths:
     of each call is checked. With them, its waveforms whose lengths floats
     set (``shapes``), each checked as ``WaveformLength.check`` says; the
     program's length counts none of them, and each call's schedule its
-    own."""
+    own. And the sigmas floats set (``sigmas``), each positive and finite;
+    a module with such sigmas and no variable length has one of these with
+    no waits, as its ``_bind_check`` only (its ``waits`` stays None)."""
 
-    __slots__ = ("length", "ok", "shapes", "waits")
+    __slots__ = ("length", "ok", "shapes", "sigmas", "waits")
 
     # By wait, the steps of the lengths a controller with a coarser clock
     # than the program's can time (none: every length).
@@ -373,7 +377,9 @@ class _WaitLengths:
         grids: Sequence[int] = (),
         length: _Length | None = None,
         shapes: Sequence[WaveformLength] = (),
+        sigmas: Sequence[tuple[str, Any]] = (),
     ) -> None:
+        self.sigmas = _sigma_tests(kernel, sigmas) if sigmas else ()
         self.waits = tuple(
             _WaitLength(wait[0], wait[1], wait[2], kernel, wait[3] if len(wait) > 3 else None)
             for wait in waits
@@ -425,6 +431,8 @@ class _WaitLengths:
         if lasts is not None:
             tests.append(f"{lasts} <= {most}")
         tests.extend(shape.test() for shape in self.shapes)
+        # 1e400 is infinity; NaN fails the test.
+        tests.extend(f"0 < ({source}) < 1e400" for *_, source in self.sigmas)
         # Each test once, where it first comes: waits of one length and
         # bounds pass or fail it together, so the others add nothing.
         self.ok = _computed(" and ".join(dict.fromkeys(tests)) or "True")
@@ -441,7 +449,7 @@ class _WaitLengths:
         check = marshal.dumps(self.ok.__code__)
         return (
             _rebuilt_wait_lengths,
-            (type(self), self.waits, self.grids, check, self.length, self.shapes),
+            (type(self), self.waits, self.grids, check, self.length, self.shapes, self.sigmas),
         )
 
     def check(self, values: Sequence[float]) -> None:
@@ -454,6 +462,16 @@ class _WaitLengths:
             shape.check(values)
         for wait in self.waits:
             wait.check(values)
+        for kernel, name, text, source in self.sigmas:
+            try:
+                sigma = _computed(source)(values)
+            except ZeroDivisionError:
+                sigma = math.nan
+            # An infinite argument is reported by name where the module is used.
+            if not 0 < sigma < math.inf and not any(map(math.isinf, values)):
+                raise InvalidValueError(
+                    f"{kernel}(): {name} sigma must be positive and finite, got {text} = {sigma}"
+                )
         for wait, grid in zip(self.waits, self.grids, strict=False):
             cycles = math.floor(wait.length(values) + 0.5)
             if wait.lowest is not None and cycles % grid:
@@ -501,9 +519,10 @@ class _GridWaitLengths(_WaitLengths):
         grids: Sequence[int],
         length: _Length | None = None,
         shapes: Sequence[WaveformLength] = (),
+        sigmas: Sequence[tuple[str, Any]] = (),
     ) -> None:
         self.grids = tuple(grids)
-        super().__init__(waits, kernel, self.grids, length, shapes)
+        super().__init__(waits, kernel, self.grids, length, shapes, sigmas)
 
 
 def _highest(wait: _WaitLength) -> int:
@@ -578,10 +597,12 @@ def wait_lengths(
     grid: int,
     grids: Sequence[int] | None = None,
     length: _Length | None = None,
+    sigmas: Sequence[tuple[str, Any]] = (),
 ) -> _WaitLengths:
-    """The checks of *waits*, each on *grid*, or on its own of *grids*, and
-    of the program's *length*. Its waveform lengths (``WaveformLength``),
-    which the trace lists with its waits, are checked on their own."""
+    """The checks of *waits*, each on *grid*, or on its own of *grids*, of
+    the program's *length*, and of the *sigmas* floats set. Its waveform
+    lengths (``WaveformLength``), which the trace lists with its waits, are
+    checked on their own."""
     shapes = [wait for wait in waits if wait.__class__ is WaveformLength]
     if shapes:
         kept = [i for i, wait in enumerate(waits) if wait.__class__ is not WaveformLength]
@@ -589,10 +610,10 @@ def wait_lengths(
         if grids is not None:
             grids = [grids[i] for i in kept]
     if grids is not None:
-        return _GridWaitLengths(waits, kernel, grids, length, shapes)
+        return _GridWaitLengths(waits, kernel, grids, length, shapes, sigmas)
     if grid == 1:
-        return _WaitLengths(waits, kernel, (), length, shapes)
-    return _GridWaitLengths(waits, kernel, [grid] * len(waits), length, shapes)
+        return _WaitLengths(waits, kernel, (), length, shapes, sigmas)
+    return _GridWaitLengths(waits, kernel, [grid] * len(waits), length, shapes, sigmas)
 
 
 def _rebuilt_wait(
@@ -615,11 +636,13 @@ def _rebuilt_wait_lengths(
     check: bytes,
     length: _Length | None = None,
     shapes: tuple[WaveformLength, ...] = (),
+    sigmas: tuple[tuple[str, ...], ...] = (),
 ) -> _WaitLengths:
     lengths = cls.__new__(cls)
     lengths.waits = waits
     lengths.length = length
     lengths.shapes = shapes
+    lengths.sigmas = sigmas
     if isinstance(lengths, _GridWaitLengths):
         lengths.grids = grids
     lengths.ok = FunctionType(marshal.loads(check), {"__builtins__": {}})

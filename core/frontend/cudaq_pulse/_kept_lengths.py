@@ -113,7 +113,7 @@ def _remember(generic: _KeptLowered | _KeptChecked, values: Sequence[float], tim
     its lengths takes it without asking the module."""
     last = generic._kept_last
     if last is None:
-        positions = generic._module.length_positions()
+        positions = _key_positions(generic)
         if not positions:
             return
         get = itemgetter(*positions)
@@ -190,12 +190,26 @@ def keep_module(lowered: _KeptLowered | _KeptChecked) -> None:
     lowered._module.keep_schedule(*_schedule_args(lowered.options, lowered.clocks))
     lowered._kept_last = None
     if isinstance(lowered, _KeptChecked):
-        positions = lowered._module.length_positions()
+        positions = _key_positions(lowered)
         # A module with no lengths to keep a module for (none: kept_checked
         # makes one for a module with them) has each call checked.
         get: Any = itemgetter(*positions) if positions else _no_lengths
         counts: dict[Any, int] | None = {} if lowered._values_read else None
         lowered._kept_last = [get, _NONE, None, -1, 0, counts]
+
+
+def _key_positions(generic: ScheduledKernel) -> Sequence[int]:
+    """The positions of the values a call's kept module is taken by: its
+    lengths', and those of the values its sigmas are computed from, which a
+    call that takes the module of its lengths unchecked must keep."""
+    positions = generic._module.length_positions()
+    waits = generic.waits
+    if waits is not None and waits.sigmas:
+        from ._waits import sigma_positions
+
+        if positions:
+            return sorted({*positions, *sigma_positions(waits)})
+    return positions  # type: ignore[no-any-return]
 
 
 def _no_lengths(values: Sequence[float]) -> tuple[()]:
@@ -205,8 +219,6 @@ def _no_lengths(values: Sequence[float]) -> tuple[()]:
 def _view_of(generic: ScheduledKernel, values: Sequence[float], timed: Any) -> ScheduledKernel:
     """A call of *generic* with *values* taking *timed*, the module kept for
     its lengths, made as ``ScheduledKernel._with_values`` makes a call."""
-    if generic._sigmas is not None:
-        generic._sigmas.check(values)
     view = _KeptView()
     view._module = timed
     view._text = None

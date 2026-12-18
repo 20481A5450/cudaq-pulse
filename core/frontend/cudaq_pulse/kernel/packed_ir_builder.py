@@ -423,6 +423,9 @@ class PackedIRBuilder:
     # Of the float arguments that reach an integer, those named here record
     # the instructions being traced then, innermost first, in structural_at.
     locate_structural: frozenset[str] = frozenset()
+    # (waveform, value) of each sigma that float arguments set, checked on
+    # every call (_waits.note_sigma): a tuple, replaced as one is added.
+    sigmas: tuple[tuple[str, Any], ...] = ()
     structural_at: dict[str, list[tuple[Any, int]]]
     # Whether the trace emitted a select: lowering then chooses per target
     # how each op that reads one runs.
@@ -489,7 +492,6 @@ class PackedIRBuilder:
         # (length, lowest, highest or -1) of each wait whose length the
         # module computes from float arguments, checked at call time.
         self.variable_waits: list[tuple[Any, ...]] = []
-        self.sigmas: list[tuple[str, Any]] = []
         # Classical functions declared so far, in record order, and the
         # regions open now (ids), which bound where an answer is defined.
         self.classical: list[Any] = []
@@ -1249,7 +1251,7 @@ class PackedIRBuilder:
             [dict(region) for region in self._regions],
             self._n_readouts,
             len(self.variable_waits),
-            len(self.sigmas),
+            self.sigmas,
             len(self._block_marks),
             len(self.classical),
             list(self._scope),
@@ -1266,7 +1268,7 @@ class PackedIRBuilder:
             regions,
             self._n_readouts,
             waits,
-            sigmas,
+            self.sigmas,
             blocks,
             classical_count,
             scope,
@@ -1275,7 +1277,6 @@ class PackedIRBuilder:
         ) = checkpoint
         self._regions = regions
         del self.variable_waits[waits:]
-        del self.sigmas[sigmas:]
         if self.wait_grids is not None:
             del self.wait_grids[waits:]
         del self._block_marks[blocks:]
@@ -1630,10 +1631,12 @@ class PackedIRBuilder:
                 if dtype == "t64":
                     if cls is not int:
                         v = self._shape_time(wf_code, i, v)
-                    if i == 2 and is_symbolic(v) and is_arithmetic(v):
-                        self.sigmas.append((_WF_NAMES[wf_code], v))
                     dtype = "f64"
                 if is_symbolic(v):
+                    if i == 2 and dtypes[2] == "t64":
+                        from .._waits import note_sigma
+
+                        note_sigma(self, _WF_NAMES[wf_code], v)
                     pvid = self._get_numeric_vid(v, dtype)
                     encoded.append(pvid)
                     param_mask |= 1 << (i + 1)  # +1 because slot 0 is the rv
