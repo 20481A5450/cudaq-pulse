@@ -1714,14 +1714,14 @@ def _simulate_compiled(
         )
         arguments = []
         lock = threading.RLock()
-    elif (values_put_in and compiled.waits is None and arguments) or (
+    elif (values_put_in and not compiled.waits and arguments) or (
         _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
     ):
         # A waveform value's samples are put in: the simulator reads a
         # waveform from its ops, not from an argument.
         module = _with_values(compiled, arguments)
         arguments = []
-    elif backend == "gpu" or compiled.waits is not None:
+    elif backend == "gpu" or compiled.waits:
         module = compiled._concrete()
     elif compiled.carriers:
         from .._programs import _placement
