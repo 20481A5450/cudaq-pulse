@@ -881,14 +881,18 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
   llvm::DenseSet<mlir::Operation *> disagree;
   for (CallOp call : calls) {
     auto callee = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
-    if (!callee || callee.isExternal() || !callee.getBody().hasOneBlock() ||
-        call.getStartCycles())
+    if (!callee || callee.isExternal() || !callee.getBody().hasOneBlock())
       continue;
-    // A call in an arm of a branch stays a call: on each controller it
-    // waits for the outcome where it changes a tone, which a change written
-    // in place does not.
-    if (call->getParentOfType<mlir::scf::IfOp>()) [[unlikely]]
+    // A call that states its start, and a call in an arm of a branch, stay
+    // calls: the latter waits on each controller for the outcome where it
+    // changes a tone, which a change written in place does not. Either runs
+    // its definition with every change, so no call of that definition
+    // strips it: each call written in place runs a copy.
+    if (call.getStartCycles() ||
+        call->getParentOfType<mlir::scf::IfOp>()) [[unlikely]] {
+      disagree.insert(callee.getOperation());
       continue;
+    }
     llvm::SmallVector<unsigned> tones =
         tonesWrittenInPlace(call, callee, trace);
     auto [known, added] = agreed.try_emplace(callee.getOperation(), tones);
