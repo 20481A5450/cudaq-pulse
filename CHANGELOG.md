@@ -3353,6 +3353,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
+  drives before the schedule gave the fused drive a length but no start, so
+  `verify` or `hoist_loop_invariants` after it failed with "a scheduled
+  operation needs start_cycles". The fused drive is now unscheduled like
+  the drives it replaces. On a scheduled program, two drives fuse only
+  where the second starts as the first ends: one pulse would play through
+  a gap between them.
 - **A kernel with its own `schedule=` in an arm of an `if` on another
   controller's readout waits for the outcome to reach its controller.** Its
   block started once the outcome reached the controller that made the
