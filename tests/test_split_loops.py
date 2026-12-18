@@ -833,10 +833,15 @@ def test_a_tone_ties_the_lines_that_share_hardware_with_a_line_it_plays_on():
     assert walks_split(apart)
 
 
-def test_a_check_and_an_export_choose_alike_in_either_order():
-    # A loop split by the export whose tones the rolled walk walks again
-    # with: the check's walk, which splits nothing, and the export's each
-    # keep their own choice, whichever is made first.
+@pytest.mark.parametrize("splits", [True, False])
+def test_a_check_and_an_export_choose_alike_in_either_order(splits):
+    # A loop whose tones the export's rolled walk walks again with. Split
+    # by the export (line 2 in the loop, on its own), the check's walk,
+    # which splits nothing, and the export's each keep their own choice,
+    # whichever is made first; not split (line 2 not in the loop), the two
+    # walks are one walk, and the second takes the first's choice.
+    from cudaq_pulse import controller
+
     source = "\n".join(
         [
             "def k(qs):",
@@ -848,8 +853,11 @@ def test_a_check_and_an_export_choose_alike_in_either_order():
             "        shift_phase(d[1].tone, 0.3)",
             "        shift_phase(d[0].tone, 0.1)",
             "        wait(d[1], 13)",
-            "        drive(d[2], square(7, 0.1))",
-            "        shift_phase(d[2].tone, 0.2)",
+            *(
+                ["        drive(d[2], square(7, 0.1))", "        shift_phase(d[2].tone, 0.2)"]
+                if splits
+                else []
+            ),
             "    shift_frequency(d[1].tone, 1e5)",
             "    drive(d[0], square(16, 0.1))",
             "    drive(d[1], square(16, 0.1))",
@@ -859,6 +867,11 @@ def test_a_check_and_an_export_choose_alike_in_either_order():
     )
     scope: dict = {}
     exec(source + "\n", scope)
+    lacking = pulse.Controller(
+        drive_lines=[0, 1, 2],
+        readout_lines=[0],
+        supports=["play", "readout", "wait", "sync", "branch", "loop"],
+    )
     found = []
     for export_first in (False, True):
         lowered = pulse.compile(
@@ -867,21 +880,52 @@ def test_a_check_and_an_export_choose_alike_in_either_order():
             quantum_system=_TARGET,
         ).lower(_TARGET.qudits[:3])
         module = lowered._concrete()
-        if export_first:
-            exported = lowered.export_to_controller(version=2)
-            unknown = module.unknown_tone(False)
-        else:
-            unknown = module.unknown_tone(False)
-            exported = lowered.export_to_controller(version=2)
-        found.append((exported, unknown, module.rolled_again(False)))
-    assert found[0] == found[1]
-    # The export's walk, which splits the loop, walks again; the check's
-    # walk does not.
-    from cudaq_pulse import controller
+        walks = {}
 
-    assert walks_split(lowered)
+        def check(module=module, walks=walks):
+            before = module.rolled_walks()
+            unknown = module.unknown_tone(False)
+            walks["check"] = module.rolled_walks() - before
+            return unknown
+
+        def export(lowered=lowered, module=module, walks=walks):
+            before = module.rolled_walks()
+            exported = lowered.export_to_controller(version=2)
+            walks["export"] = module.rolled_walks() - before
+            return exported
+
+        if export_first:
+            exported = export()
+            unknown = check()
+        else:
+            unknown = check()
+            exported = export()
+        found.append(
+            (
+                exported,
+                unknown,
+                module.unknown_tone(True),
+                module.rolled_again(False),
+                list(controller.check(lowered)),
+                list(controller.check(lowered, lacking)),
+            )
+        )
+        if splits:
+            # Each walks for itself: the export, after the check, stops
+            # where it finds the loop to split, then walks and walks again.
+            assert walks["export"] >= 2 and walks["check"] >= 1
+        elif export_first:
+            # The check takes the export's choice.
+            assert walks == {"export": 2, "check": 0}
+        else:
+            # The export walks once, with the check's choice.
+            assert walks == {"check": 2, "export": 1}
+    assert found[0] == found[1]
+    assert walks_split(lowered) == splits
+    # The export's walk walks again; the check's walk does so only where
+    # it is the export's.
     assert module.rolled_promoted(False, controller._walk_key(lowered, True))
-    assert not found[0][2]
+    assert found[0][3] == (not splits)
 
 
 def test_a_tone_change_on_no_line_keeps_the_symbols():

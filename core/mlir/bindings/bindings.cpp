@@ -8692,7 +8692,9 @@ public:
   /// was an export's that may split loops (`split`, Ties::split) (rolled_,
   /// made on first use: a module that is never walked rolled, as most
   /// specialized ones, carries one pointer). Where no loop splits, the two
-  /// walks are one walk: either kind's choice is the other's.
+  /// walks are one walk: either kind's choice is the other's. Keyed by
+  /// whether the walk splits, not by its ties: an export's ties (_tied())
+  /// are fixed for the module, so every export's walk splits alike.
   RolledWalk &keptWalk(bool track, bool segments, bool split = false) {
     if (!rolled_)
       rolled_ = std::make_unique<RolledWalk[]>(8);
