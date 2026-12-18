@@ -59,7 +59,7 @@ import os
 import sys
 import threading
 import types
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from enum import StrEnum
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
@@ -1272,11 +1272,12 @@ def _check_walk(lowered: ScheduledKernel, phases: list[Any]) -> tuple[list[Any],
 
 def _walk_structured(
     lowered: ScheduledKernel, table: _Waveforms, slots: list[int] | None = None
-) -> tuple[list[Any], list[dict[str, Any]], dict[str, Any], tuple[()], list[str]]:
+) -> tuple[list[Any], list[dict[str, Any]], dict[str, Any], Any, list[str]]:
     """``_walk`` for format /2, on the program clock: the lines as (role,
     qudit), loops whose iterations repeat stay loops, and events give their
     waveform's index in *table*. *slots* gets each line's runtime-qudit
-    slot (-1 for none)."""
+    slot (-1 for none). Fourth, the first drive or readout on a tone not
+    known before the program runs (kind, line, cycle), or None."""
     if lowered.parameters:
         raise InvalidValueError(
             "the module has float parameters "
@@ -1296,7 +1297,11 @@ def _walk_structured(
         )
     if any("runtime" in event for event in _played(events)):
         table.inline(events)
-    return lines, events, frames, (), []
+    # For a tone's frequency, then its phase, the first event on one not
+    # known before the program runs and the capability it needs
+    # (_UnknownTones), kept out of the export.
+    unknown = frames.pop("first_unknown_tone", None)
+    return lines, events, frames, unknown, []
 
 
 def _computes_at_run_time(lowered: ScheduledKernel) -> bool:
@@ -1463,13 +1468,19 @@ def _export(
                 )
             if controller is not None:
                 _controller_index(controller, 1)
-            program = _export_structured(lowered, sample_rate_ghz, emulation, role)
+            program, unknown = _export_structured(lowered, sample_rate_ghz, emulation, role)
+            if system.controllers and unknown is not None:
+                bare = getattr(system._machine, "_bare", False)
+                _refuse_unknown_tones(lowered, unknown, system.controllers[0], bare)
             if not system._shares:
                 return program
             return system._shares.structured(program, system, lowered)  # type: ignore[no-any-return]
         if controller is not None:
             _controller_index(controller, 1)
-        return _export_structured(lowered, sample_rate_ghz, emulation, role)
+        program, unknown = _export_structured(lowered, sample_rate_ghz, emulation, role)
+        if limits is not None and unknown is not None:
+            _refuse_unknown_tones(lowered, unknown, limits, True)
+        return program
     plan: _ExportPlan | None = None
     slots: list[int] | None = None
     if system is not None or role is not None or controller is not None:
@@ -1602,6 +1613,118 @@ def _slot_names(events: Sequence[Mapping[str, Any]], role: Any) -> dict[int, str
     }
 
 
+# What format /2 leaves unknown (``_structured_unknown_tone``): for a tone's
+# frequency, then its phase, where some drive or readout is at one not known,
+# the capability that needs and the first such (its kind, line and cycle, a
+# loop body's of its first iteration).
+_UnknownTones = list[tuple[str, str, int, int | None]]
+
+
+def _refuse_unknown_tones(
+    lowered: ScheduledKernel, unknown: _UnknownTones, limits: Controller, bare: bool
+) -> None:
+    """Raises ``ControllerLimitError`` when a format /2 program plays a tone
+    whose frequency or phase it does not know (``null``: known only while
+    the program runs) and its one controller *limits* lacks the capability
+    that needs, ``runtime_frequency`` or ``runtime_phase``, as format /1
+    refuses such a drive. *unknown*: what the native walk found unknown.
+    *bare*: the controller is the one compile() was given, not a whole
+    system's."""
+    texts = _unknown_tone_texts(unknown, limits.supports, bare)
+    if texts:
+        raise _limit_error(lowered, texts)
+
+
+def _unknown_tone_texts(
+    unknown: _UnknownTones,
+    supports: Sequence[str] | None,
+    bare: bool,
+    noted: Collection[str] = (),
+) -> list[str]:
+    """What ``_refuse_unknown_tones`` says of *unknown* on a controller that
+    *supports* those capabilities, which lower() says too: for each
+    capability a tone needs and the controller lacks, the first drive or
+    readout that needs it; of a program too long to tell
+    (``_structured_unknown_tone``), that it is refused without both. A capability some
+    text of *noted* already names is not said again."""
+    from ._system import _DESCRIBE
+
+    if supports is None:
+        return []
+    lacking = [
+        capability
+        for capability, *_ in unknown
+        if capability not in supports and not any(f"'{capability}'" in t for t in noted)
+    ]
+    if not lacking:
+        return []
+    named = " and ".join(repr(capability) for capability in lacking)
+    if not unknown[0][1]:
+        refused = (
+            "controllers[0]: the program computes at run time, and its version=2 walk "
+            "holds too many records to tell which tones it knows before it runs, so it is "
+            "refused unless the controller supports both 'runtime_frequency' and "
+            "'runtime_phase'"
+        )
+        if bare:
+            return [
+                f"{refused}; the one Controller compile() was given does not support {named}; "
+                f"give its loops fewer rounds, or {_DESCRIBE}"
+            ]
+        return [
+            f"{refused}; the controller does not support {named}; give its loops fewer "
+            "rounds, or run it on a controller that supports both"
+        ]
+    texts: list[str] = []
+    for capability, kind, line, at in unknown:
+        if capability not in lacking:
+            continue
+        where = f"the {kind} on line {line}"
+        if at is not None:
+            where += f" at cycle {at}"
+        needs = f"controllers[0]: {where} needs '{capability}'"
+        if bare:
+            texts.append(
+                f"{needs}, which the one Controller compile() was given does not support; write "
+                f"that part of the program without '{capability}', or {_DESCRIBE}"
+            )
+        else:
+            texts.append(
+                f"{needs}, which the controller does not support; run that part of the program "
+                f"on a controller that supports it, or write it without '{capability}'"
+            )
+    return texts
+
+
+def _structured_unknown_tone(lowered: ScheduledKernel) -> _UnknownTones | None:
+    """What format /2 of *lowered* would leave unknown (as
+    ``_walk_structured`` finds it): for a tone's frequency, then its phase,
+    the capability it needs and the first drive or readout at one not known,
+    from the walk the export makes and keeps for the module; None where it
+    knows every tone, or where format /2 is not written for the program,
+    whose export refuses it. A walk that holds more records than the check
+    plays (a loop written out round by round) is too long to tell: None
+    where the check plays the program out against that limit, both
+    capabilities, each with ``("", -1, None)``, where it computes at run
+    time, which the check plays out without it."""
+    if lowered.parameters or (lowered._role is not None and lowered._unbound()):
+        return None
+    generic = lowered._generic or lowered
+    clocks = generic.clocks
+    on_program_clock = clocks is None or (
+        clocks.owners is None and clocks.controllers[0].ratio == 1
+    )
+    if not on_program_clock or generic.fine_delays is not None:
+        return None
+    module = lowered._concrete()
+    try:
+        with lowered._lock:
+            found = module.unknown_tone(lowered.classical != ())
+    except (UnsupportedError, NotImplementedError, OverflowError):
+        return None
+    return list(found) or None
+
+
 def _check_at_export(
     lowered: ScheduledKernel,
     limits: Controller,
@@ -1623,10 +1746,13 @@ def _check_at_export(
 
 def _export_structured(
     lowered: ScheduledKernel, sample_rate_ghz: float | None, emulation: Any, role: Any = None
-) -> dict[str, Any]:
+) -> tuple[dict[str, Any], Any]:
     """``export`` in format ``cudaq-pulse.controller/2``; with the *role* of
     a module of list or qudit parameters, its symbols as format /1 gives
-    them."""
+    them. Second, for a tone's frequency, then its phase, where some drive
+    or readout is at one not known before the program runs, the capability
+    that needs and the first such: a list of (capability, kind, line,
+    cycle); None where every tone is known."""
     from . import _clocks
 
     waveforms = _Waveforms()
@@ -1641,7 +1767,7 @@ def _export_structured(
             "delays; export version 1 for this machine"
         )
     slots: list[int] | None = None if role is None else []
-    raw_lines, events, frames, _, _ = _walk_structured(lowered, waveforms, slots)
+    raw_lines, events, frames, unknown, _ = _walk_structured(lowered, waveforms, slots)
     if limits is not None:
         _check_at_export(lowered, limits, clocks, None)
     own = None if clocks is None else clocks.controllers[0]
@@ -1712,7 +1838,7 @@ def _export_structured(
     }
     program["programs"] = {}
     program["bindings"] = {}
-    return program
+    return program, unknown
 
 
 def _on_timesteps(
@@ -2769,12 +2895,19 @@ def _structured_symbols(
     on, as format /1 gives them; an event of a loop's body, those of any of
     its iterations. They come from the module the role compiled; a loop
     that rolls only at this call's values is ``UnsupportedError``."""
-    structured = role.structured
+    segments = lowered.classical != ()
+    # The loops the walk of this call's values walked again with, split at
+    # phase changes they hold back otherwise: the module the role compiled,
+    # whose values are not known, walks with the same.
+    concrete = lowered._concrete()
+    with lowered._lock:
+        promoted = tuple(concrete.rolled_promoted(segments))
+    structured = role.structured.get(promoted)
     if structured is None:
         with lowered._lock:
-            found = lowered._module.controller_rolled_dependencies()
+            found = lowered._module.controller_rolled_dependencies(segments, list(promoted))
         named = _named_dependencies(role, [item for _, _, item in found])
-        structured = role.structured = [
+        structured = role.structured[promoted] = [
             (_KINDS.get(kind, kind), trips, symbols)
             for (kind, trips, _), symbols in zip(found, named, strict=True)
         ]
