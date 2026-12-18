@@ -6068,8 +6068,7 @@ private:
 
   /// How a round moved each carried value (0 for one of no time) and the
   /// floor (forward) or ceiling (backward) of each timeline.
-  struct RoundPace {
-    llvm::SmallVector<int64_t> moves, boundMoves;
+  struct PaceOfLanes {
     /// Under resources, how it moved each lane (lanePaceOf), and each
     /// op's margin from the lane it took (marginWatch): the margins in the
     /// round, and how the round moved them.
@@ -6078,10 +6077,22 @@ private:
     /// moved each link time (linkTimes), and per link time the link whose
     /// slot it is (-1 for the others).
     llvm::SmallVector<int64_t> linkMoves, linkSlots;
+  };
+  struct RoundPace {
+    llvm::SmallVector<int64_t> moves, boundMoves;
+    /// Under resources or over links only, made once (addLanesAndLinks):
+    /// the paces of a round move with it at no cost elsewhere.
+    std::shared_ptr<const PaceOfLanes> lanes;
+    const PaceOfLanes &more() const {
+      static const PaceOfLanes none;
+      return lanes ? *lanes : none;
+    }
     bool operator==(const RoundPace &other) const {
-      return moves == other.moves && boundMoves == other.boundMoves &&
-             laneMoves == other.laneMoves && marginMoves == other.marginMoves &&
-             linkMoves == other.linkMoves;
+      if (moves != other.moves || boundMoves != other.boundMoves)
+        return false;
+      const PaceOfLanes &a = more(), &b = other.more();
+      return a.laneMoves == b.laneMoves && a.marginMoves == b.marginMoves &&
+             a.linkMoves == b.linkMoves;
     }
   };
 
@@ -6319,35 +6330,38 @@ private:
       }
     };
     llvm::SmallVector<int64_t> lanes;
-    if (!pace.laneMoves.empty()) {
+    if (!pace.more().laneMoves.empty()) {
       lanes = laneTimes();
-      if (lanes.size() != pace.laneMoves.size())
+      if (lanes.size() != pace.more().laneMoves.size())
         return std::nullopt;
       for (auto [i, lane] : llvm::enumerate(lanes)) {
         for (auto [j, other] : llvm::enumerate(lanes))
           if (i != j)
-            cut(lane, pace.laneMoves[i], other, pace.laneMoves[j]);
+            cut(lane, pace.more().laneMoves[i], other,
+                pace.more().laneMoves[j]);
       }
     }
     // A request takes the latest slot of its link (backward): while no two
     // slots cross, it takes the one it took in the rounds that gave the
     // paces.
-    if (links.size() != pace.linkMoves.size() ||
-        pace.linkSlots.size() != pace.linkMoves.size())
+    if (links.size() != pace.more().linkMoves.size() ||
+        pace.more().linkSlots.size() != pace.more().linkMoves.size())
       return std::nullopt;
     for (size_t i = 0; i < links.size(); ++i)
       for (size_t j = 0; j < links.size(); ++j)
-        if (i != j && pace.linkSlots[i] >= 0 &&
-            pace.linkSlots[i] == pace.linkSlots[j])
-          cut(links[i], pace.linkMoves[i], links[j], pace.linkMoves[j]);
+        if (i != j && pace.more().linkSlots[i] >= 0 &&
+            pace.more().linkSlots[i] == pace.more().linkSlots[j])
+          cut(links[i], pace.more().linkMoves[i], links[j],
+              pace.more().linkMoves[j]);
     {
       // An op starts at the later of its own time and its lane's (forward;
       // ends at the earlier, backward), a request at the earlier of its own
       // and its slot's (backward): which one, its margin tells. The jump
       // stops short of the first round where a margin reaches 0.
-      if (pace.margins.size() != pace.marginMoves.size())
+      if (pace.more().margins.size() != pace.more().marginMoves.size())
         return std::nullopt;
-      for (auto [margin, move] : llvm::zip(pace.margins, pace.marginMoves)) {
+      for (auto [margin, move] :
+           llvm::zip(pace.more().margins, pace.more().marginMoves)) {
         if (margin == kNever)
           return std::nullopt;
         if (move == 0)
@@ -6421,11 +6435,13 @@ private:
       if (!movedOn(bound, move, out))
         return std::nullopt;
     llvm::SmallVector<int64_t> movedLanes(lanes.size());
-    for (auto [lane, move, out] : llvm::zip(lanes, pace.laneMoves, movedLanes))
+    for (auto [lane, move, out] :
+         llvm::zip(lanes, pace.more().laneMoves, movedLanes))
       if (!movedOn(lane, move, out))
         return std::nullopt;
     llvm::SmallVector<int64_t> movedLinks(links.size());
-    for (auto [time, move, out] : llvm::zip(links, pace.linkMoves, movedLinks))
+    for (auto [time, move, out] :
+         llvm::zip(links, pace.more().linkMoves, movedLinks))
       if (!movedOn(time, move, out))
         return std::nullopt;
     // The round jumped to keeps its samples, those of round k moved.
@@ -6487,15 +6503,15 @@ private:
                 llvm::ArrayRef<int64_t> linksBefore = {},
                 llvm::ArrayRef<int64_t> links = {}) {
     // Under resources, the lanes too, each by its pace, with their owners.
-    if (!jump.pace.laneMoves.empty()) {
+    if (!jump.pace.more().laneMoves.empty()) {
       auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
-      if (!lanes || *lanes != jump.pace.laneMoves)
+      if (!lanes || *lanes != jump.pace.more().laneMoves)
         return false;
     }
     // And the links' times.
-    if (!jump.pace.linkMoves.empty()) {
+    if (!jump.pace.more().linkMoves.empty()) {
       auto moves = linkPaceOf(linksBefore, links, sign);
-      if (!moves || *moves != jump.pace.linkMoves)
+      if (!moves || *moves != jump.pace.more().linkMoves)
         return false;
     }
     for (auto [was, now, move] : llvm::zip(before, after, jump.pace.moves))
@@ -6520,14 +6536,14 @@ private:
     for (auto [was, now, move] : llvm::zip(before, after, pace.moves))
       if (now - was != move)
         return false;
-    if (!pace.laneMoves.empty()) {
+    if (!pace.more().laneMoves.empty()) {
       auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
-      if (!lanes || *lanes != pace.laneMoves)
+      if (!lanes || *lanes != pace.more().laneMoves)
         return false;
     }
-    if (!pace.linkMoves.empty()) {
+    if (!pace.more().linkMoves.empty()) {
       auto moves = linkPaceOf(linksBefore, links, sign);
-      if (!moves || *moves != pace.linkMoves)
+      if (!moves || *moves != pace.more().linkMoves)
         return false;
     }
     return true;
@@ -8392,23 +8408,25 @@ private:
                    llvm::ArrayRef<int64_t> linksBefore, int64_t sign) {
     if (!lastMargins || lastMargins->size() != margins.size())
       return false;
+    auto more = std::make_shared<PaceOfLanes>();
     if (resources.enabled) {
       auto lanes = lanesBefore ? lanePaceOf(*lanesBefore, sign) : std::nullopt;
       if (!lanes)
         return false;
-      pace.laneMoves = std::move(*lanes);
+      more->laneMoves = std::move(*lanes);
     }
     if (links) {
       auto moves = linkPaceOf(linksBefore, linkTimes(*links), sign);
       if (!moves)
         return false;
-      pace.linkMoves = std::move(*moves);
-      pace.linkSlots = linkSlotsOf(*links);
+      more->linkMoves = std::move(*moves);
+      more->linkSlots = linkSlotsOf(*links);
     }
     for (auto [was, now] : llvm::zip(*lastMargins, margins))
-      pace.marginMoves.push_back(was == kNever || now == kNever ? 0
-                                                                : now - was);
-    pace.margins.assign(margins.begin(), margins.end());
+      more->marginMoves.push_back(was == kNever || now == kNever ? 0
+                                                                 : now - was);
+    more->margins.assign(margins.begin(), margins.end());
+    pace.lanes = std::move(more);
     return true;
   }
 
@@ -9871,7 +9889,7 @@ private:
             ++crossings;
             ++jumpTries;
           }
-          if (jump->shortOf && !jump->pace.laneMoves.empty())
+          if (jump->shortOf && !jump->pace.more().laneMoves.empty())
             lockWatch = jump->pace;
           // The rounds jumped over held: regrouping looks at the rounds
           // from here on, none from before the jump.
@@ -11888,8 +11906,8 @@ private:
             ++crossings;
             ++jumpTries;
           }
-          if (jump->shortOf &&
-              (!jump->pace.laneMoves.empty() || !jump->pace.linkMoves.empty()))
+          if (jump->shortOf && (!jump->pace.more().laneMoves.empty() ||
+                                !jump->pace.more().linkMoves.empty()))
             lockWatch = jump->pace;
           // The rounds jumped over held: regrouping looks at the rounds
           // from here on, none from before the jump.
