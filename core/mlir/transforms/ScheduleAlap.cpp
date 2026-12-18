@@ -5661,23 +5661,25 @@ private:
     return distances;
   }
 
-  /// Advance each carried value that moves by its group's distance; none,
-  /// leaving `carried` as it was, past 2**63.
+  /// Advance each carried value that moves by its group's distance; false
+  /// where one would pass kNever or 2**63, and the loop is refused.
   static bool extrapolateGroups(llvm::MutableArrayRef<int64_t> carried,
                                 llvm::ArrayRef<int64_t> previous,
                                 llvm::ArrayRef<Carried> kinds,
                                 const LoopGroups &groups, bool backward,
                                 llvm::ArrayRef<int64_t> distances) {
-    llvm::SmallVector<int64_t> moved(carried.begin(), carried.end());
-    for (auto [time, now, before, kind, group] :
-         llvm::zip(moved, carried, previous, kinds, groups.argGroups(backward)))
-      if (kind == Carried::Timed || (kind == Carried::Tone && now != before)) {
-        if (__builtin_add_overflow(now, distances[group], &time))
-          return false;
-        if (reachesNever(now, time))
-          return false;
-      }
-    llvm::copy(moved, carried.begin());
+    llvm::ArrayRef<unsigned> argGroups = groups.argGroups(backward);
+    for (size_t i = 0, e = carried.size(); i < e; ++i) {
+      int64_t now = carried[i];
+      if (kinds[i] != Carried::Timed &&
+          (kinds[i] != Carried::Tone || now == previous[i]))
+        continue;
+      int64_t time;
+      if (__builtin_add_overflow(now, distances[argGroups[i]], &time) ||
+          reachesNever(now, time)) [[unlikely]]
+        return false;
+      carried[i] = time;
+    }
     return true;
   }
 
@@ -6598,21 +6600,20 @@ private:
   }
 
   /// Advance the carried values that move with the loop by `distance`;
-  /// false, leaving them, where one would pass kNever (reachesNever).
+  /// false where one would pass kNever (reachesNever) or 2**63, and the
+  /// loop is refused (tooLong).
   [[nodiscard]] static bool extrapolate(llvm::MutableArrayRef<int64_t> carried,
                                         llvm::ArrayRef<int64_t> previous,
                                         llvm::ArrayRef<Carried> kinds,
                                         int64_t distance) {
-    llvm::SmallVector<int64_t> moved(carried.begin(), carried.end());
-    for (auto [time, now, before, kind] :
-         llvm::zip(moved, carried, previous, kinds))
-      if (kind == Carried::Timed || (kind == Carried::Tone && now != before)) {
-        if (__builtin_add_overflow(now, distance, &time))
+    for (auto [time, before, kind] : llvm::zip(carried, previous, kinds))
+      if (kind == Carried::Timed || (kind == Carried::Tone && time != before)) {
+        int64_t moved;
+        if (__builtin_add_overflow(time, distance, &moved) ||
+            reachesNever(time, moved)) [[unlikely]]
           return false;
-        if (reachesNever(now, time))
-          return false;
+        time = moved;
       }
-    llvm::copy(moved, carried.begin());
     return true;
   }
 
@@ -10002,9 +10003,10 @@ private:
     /// branch yields, and noted its tails (noteYieldTails): what a loop
     /// around that leaves rounds out places (tailsMoved, moveBodyTails).
     mutable bool tailsNoted = false;
-    /// Then, the ops whose regions hold the measurements the condition
-    /// reads (conditionMeasurements).
+    /// The ops whose regions hold the measurements the condition reads
+    /// (conditionMeasurements), once moveBodyTails asked (measuredKnown).
     mutable llvm::SmallVector<mlir::Operation *, 2> measuredIn;
+    mutable bool measuredKnown = false;
   };
 
   const BranchFacts &factsOf(mlir::scf::IfOp branch) {
@@ -10126,8 +10128,6 @@ private:
   [[gnu::cold, gnu::noinline]] void noteTailsWait(mlir::scf::IfOp branch,
                                                   const BranchFacts &facts) {
     facts.tailsNoted = true;
-    for (mlir::Value m : conditionMeasurements(branch.getCondition(), false))
-      facts.measuredIn.push_back(m.getParentRegion()->getParentOp());
     if (!facts.tails.empty())
       notedBranches.push_back(branch);
   }
@@ -10146,6 +10146,12 @@ private:
       if (!loop->isProperAncestor(branch))
         continue;
       const BranchFacts &facts = factsOf(branch);
+      if (!facts.measuredKnown) [[unlikely]] {
+        facts.measuredKnown = true;
+        for (mlir::Value m :
+             conditionMeasurements(branch.getCondition(), false))
+          facts.measuredIn.push_back(m.getParentRegion()->getParentOp());
+      }
       bool still = !facts.measuredIn.empty() &&
                    llvm::none_of(facts.measuredIn, [&](mlir::Operation *op) {
                      return loop->isAncestor(op);
