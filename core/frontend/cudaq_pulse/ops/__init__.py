@@ -638,7 +638,7 @@ def gaussian(
     reaches *area* under it, its amplitude then trimmed; with neither, the
     pulse is the shortest whose spectrum stays clear of the neighbouring
     transition (within 1% of its value at zero detuning, the pulse's area,
-    from the qudit's anharmonicity out: about 6.7 / |anharmonicity|, 36.5 ns
+    from the qudit's anharmonicity out: about 6.7 / ``|anharmonicity|``, 36.5 ns
     at 184 MHz on a 2 GHz clock) and whose amplitude stays within
     ``Controller.max_amplitude`` (on a qudit with no anharmonicity, that
     limit alone). *sigma* not given is a quarter of the length. The
@@ -719,7 +719,7 @@ def square(
     describes; its area per unit amplitude is its length. Alone, the
     shortest square pulse whose spectrum stays clear of the neighbouring
     transition is long (its sidelobes fall only as one over the detuning):
-    about 31.5 / |anharmonicity| (171.5 ns at 184 MHz, on a 2 GHz clock).
+    about 31.5 / ``|anharmonicity|`` (171.5 ns at 184 MHz, on a 2 GHz clock).
 
     Example::
 
@@ -872,7 +872,7 @@ def cosine(
 
     With ``area=`` and ``tone=`` it is solved as ``gaussian`` is; its area
     per unit amplitude is half its length. Alone, it is the shortest of the
-    shapes clear of the neighbouring transition, about 2.8 / |anharmonicity|
+    shapes clear of the neighbouring transition, about 2.8 / ``|anharmonicity|``
     (15.5 ns at 184 MHz, on a 2 GHz clock): it starts and ends at 0 with no
     step.
 
