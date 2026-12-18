@@ -15,8 +15,10 @@ a fixed length. Three things bound a step instead, all taken from the
 program:
 
 - its edges: no step straddles the edge of a pulse or of a clock cycle in
-  which a pulse plays (its samples change there; a step ends on the edge,
-  and the next starts from the value after it);
+  which a pulse plays (a step ends on the edge, and the next starts from
+  the value after it). A pulse of more than one sample per cycle also
+  changes between those edges; there, the error estimate, which sees the
+  samples at its stages, shortens the steps;
 - the rate of a term a pulse switches on (``params[9]``, rad/ns, as the
   lowering and ``_coupled`` write it): a step takes at most a quarter turn
   of it, so that no step sees a turning term at one phase, as if resonant;
@@ -84,6 +86,10 @@ _RK4_EVALUATIONS = 1.5
 # ones between them), not the stretch so far: the first steps, from the
 # fixed step up, would count against a stretch that adaptive steps win.
 _WINDOW = 6
+# A step refused more often than this in a row, or shorter than _SHORTEST
+# times the time it starts at, raises _DivergedError.
+_MOST_REFUSED = 50
+_SHORTEST = 1e-12
 # A quarter turn shorter than this many fixed steps keeps them
 # (``turns_too_fast``).
 _FASTEST_TURN = 3
@@ -105,7 +111,9 @@ def turns_too_fast(driven: list[tuple[int, Any, Any]], t0: float, t1: float, gri
 
 def _edges(driven: list[tuple[int, Any, Any]], t0: float, t1: float, cycle: float) -> list[float]:
     """The times in (t0, t1) a step must end on: the edges of each pulse,
-    and of each clock cycle in which one plays."""
+    and of each clock cycle in which one plays. A pulse of more than one
+    sample per cycle changes between them too, which the error estimate,
+    not an edge, resolves."""
     found = {t1}
     for _, params, _ in driven:
         start, end = _propagate.support(params)
@@ -210,6 +218,9 @@ def evolve(
     stop = t1
     used = 0
     recent: deque[tuple[int, float]] = deque(maxlen=_WINDOW)
+    from .simulate import _bounded, _DivergedError
+
+    in_a_row = 0
     with np.errstate(over="ignore", invalid="ignore"):
         for edge in edges:
             edge = min(edge, stop)
@@ -245,6 +256,15 @@ def evolve(
                 err = float(np.abs(error).max()) / scale
                 if not math.isfinite(err):
                     err = 1e10
+                if err > 1.0:
+                    # A step the estimate keeps refusing, or one so short
+                    # that time no longer moves: the state diverges (or its
+                    # error is not finite), as a fixed step's would.
+                    in_a_row += 1
+                    if in_a_row > _MOST_REFUSED or h <= _SHORTEST * max(1.0, abs(t)):
+                        raise _DivergedError(h)
+                else:
+                    in_a_row = 0
                 if err <= 1.0:
                     t += h
                     rho = new
@@ -263,8 +283,6 @@ def evolve(
                 factor = _GROW if err == 0.0 else _SAFETY * err**-0.2
                 h *= min(_GROW, max(_SHRINK, factor))
             t = edge
-    from .simulate import _bounded, _DivergedError
-
     if not _bounded(rho, start):
         raise _DivergedError(h)
     return rho, stop
