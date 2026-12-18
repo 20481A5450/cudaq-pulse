@@ -436,6 +436,9 @@ class PackedIRBuilder:
     # Whether the trace called a definition of the quantum system by name:
     # compile() then makes the callees (kernel/_definition_calls.py).
     definition_calls = False
+    # The lines first fetched in arms of ifs (kernel/_arm_lines.py): a dict
+    # from the first if on.
+    _arm_lines = None
 
     def __init__(
         self,
@@ -961,6 +964,7 @@ class PackedIRBuilder:
             # value (``_settled``); the arm is the else arm once the region
             # has an "else".
             self._regions.append({"cached": len(self._numeric_vids), "if": operands})
+            self._arm_lines = self._arm_lines or {}
             self._open_scope(False)
         elif kind == "scf.else":
             self._record(_ELSE, [])

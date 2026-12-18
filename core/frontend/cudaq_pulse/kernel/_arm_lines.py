@@ -12,10 +12,10 @@ same if may fetch it again. A kept loop fetches its body's lines once,
 before it (``_emitter._roll``), so a fetch inside the loop the arm's fetch
 was made in is left to the loop.
 
-The tracer calls this only on a first fetch while an if or a loop is open,
-or after one recorded a fetch: a kernel without ifs runs nothing of it, and
-the module loads with the first kernel that fetches a line in a region.
-What is kept is the builder's ``_arm_lines``: line key to the marks of the
+The tracer calls this only on a first fetch from the first if of the trace
+on, when the builder makes ``_arm_lines`` a dict: a kernel without ifs runs
+nothing of it, and the module loads with the first kernel that fetches a
+line after an if opens. What is kept is the builder's ``_arm_lines``: line key to the marks of the
 innermost if and loop open at the fetch, and the fetch's entry in the
 tracer's log of acquisitions (``_lines.log``), with its place there. A mark
 is an object kept in the region's record, which a checkpoint copies, so a
@@ -82,8 +82,7 @@ def first_fetch(emitter: Any, key: tuple[Any, str], fetch: str) -> None:
     if arm_region is None:
         return
     loop_region = next((region for region in reversed(regions) if "if" not in region), None)
-    if kept is None:
-        kept = b._arm_lines = {}
+    assert kept is not None
     loop = None if loop_region is None else _mark(loop_region)
     if log:
         kept[key] = (_mark(arm_region), loop, len(log) - 1, log[-1])

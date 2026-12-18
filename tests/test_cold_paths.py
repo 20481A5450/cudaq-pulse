@@ -757,12 +757,11 @@ _FIRST_COMPILE = {
     # handed over as one argument, read wherever an op is called with
     # keywords; the call's record and its checks are in
     # kernel/_definition_calls.py, loaded there.
-    # And 34 nodes (31,372 -> 31,406): on a line's first fetch while an if or
-    # a loop is open, or after one fetched in an arm, the test of the
-    # builder's regions and _arm_lines and the call of
-    # _arm_lines.first_fetch, loaded there; a kernel without regions runs
-    # the test only.
-    "cudaq_pulse.kernel._emitter": 31_406,
+    # And 26 nodes (31,372 -> 31,398): on a line's first fetch, the test of
+    # the builder's _arm_lines and, from the first if on, the call of
+    # kernel/_arm_lines.first_fetch, loaded there; a kernel without ifs
+    # runs the test only.
+    "cudaq_pulse.kernel._emitter": 31_398,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -799,7 +798,10 @@ _FIRST_COMPILE = {
     # every compile reads to tell a trace that called a definition by name;
     # the record's opcode and the code that writes it are in
     # kernel/_definition_calls.py.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_015,
+    # And 5 nodes (12,015 -> 12,020): _arm_lines, a class attribute None that
+    # an if makes a dict, which tells the tracer to hand a line's first
+    # fetch to kernel/_arm_lines.py from the first if on.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_020,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

@@ -57,8 +57,9 @@ def rz_in_an_arm_then_drive(a, b):
 @pulse.kernel
 def rz_in_a_nested_arm_then_rz(a, b):
     m = call("mz", a, amp=0.1)
+    n = call("mz", a, amp=0.1)
     if m:
-        if m:
+        if n:
             call("rz", b, phi=0.5)
         call("rz", b, phi=0.5)
 
