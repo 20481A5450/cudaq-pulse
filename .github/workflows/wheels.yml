@@ -306,7 +306,7 @@ jobs:
     needs: wheels
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.image }}
-    timeout-minutes: 45
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -354,8 +354,9 @@ jobs:
           path: wheelhouse
           merge-multiple: true
 
+      # Level 0 of the CPU tests, as a pull request's CI runs them.
       - name: Install and test cudaq-pulse
-        run: bash tools/ci/install-test.sh --python "${{ matrix.python }}" base
+        run: bash tools/ci/install-test.sh --python "${{ matrix.python }}" --level 0 base
 
       # The pass plugin builds against the MLIR toolchain and a host compiler,
       # so only on the runners themselves.
