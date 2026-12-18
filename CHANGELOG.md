@@ -3353,6 +3353,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.schedule_block` refuses a coupling line or a probe taken from
+  outside the block.** The verifier, `pulse.call` and `AnyTimedType` each
+  kept their own list of the timed types, and the lists disagreed: a
+  captured drive line was refused and a captured coupling line or probe was
+  not. They now share one `pulse::isTimedValueType` (#961).
+
 - **A measured if in an inner loop schedules 1e8 rounds in the time of a
   few, unless the loop also makes a classical call; and format /2 refuses
   to write out more than 4,194,304 events of a long loop that does not
