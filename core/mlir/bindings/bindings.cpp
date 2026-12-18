@@ -8671,6 +8671,9 @@ public:
     // The write-out bound its walk again was made with
     // (ControllerWalk::mostWrittenOut).
     size_t writeOutLimit = 0;
+    // Whether its walk was an export's (Ties::split) that found a loop to
+    // split: a walk of the other kind (keptWalk) then chooses anew.
+    bool grouped = false;
     // unknown_tone()'s walk stopped too long at this version_, runTime_
     // and firstLimit_, before any walk was kept.
     uint64_t stopped = UINT64_MAX;
@@ -8685,13 +8688,41 @@ public:
     return held > SIZE_MAX - recordLimit_ ? SIZE_MAX : held + recordLimit_;
   }
 
-  /// What rolledWalk() chose, by `track` and `segments` (rolled_, made on
-  /// first use: a module that is never walked rolled, as most specialized
-  /// ones, carries one pointer).
-  RolledWalk &keptWalk(bool track, bool segments) {
+  /// What rolledWalk() chose, by `track`, `segments` and whether its walk
+  /// was an export's that may split loops (`split`, Ties::split) (rolled_,
+  /// made on first use: a module that is never walked rolled, as most
+  /// specialized ones, carries one pointer). Where no loop splits, the two
+  /// walks are one walk: either kind's choice is the other's.
+  RolledWalk &keptWalk(bool track, bool segments, bool split = false) {
     if (!rolled_)
-      rolled_ = std::make_unique<RolledWalk[]>(4);
-    return rolled_[2 * track + segments];
+      rolled_ = std::make_unique<RolledWalk[]>(8);
+    return rolled_[4 * split + 2 * track + segments];
+  }
+
+  /// The choice kept of a check's rolled walk with `segments` where it is
+  /// of the module as it is: its own, or an export's whose walk split no
+  /// loop, taken as its own; else null.
+  RolledWalk *checkKept(bool segments) {
+    RolledWalk &kept = keptWalk(false, segments);
+    if (keptFresh(kept))
+      return &kept;
+    const RolledWalk &other = keptWalk(false, segments, true);
+    if (!keptFresh(other) || other.grouped)
+      return nullptr;
+    takeChoice(kept, other);
+    return &kept;
+  }
+
+  /// `kept` takes what `other`'s walk chose.
+  static void takeChoice(RolledWalk &kept, const RolledWalk &other) {
+    kept.version = other.version;
+    kept.runTime = other.runTime;
+    kept.firstLimit = other.firstLimit;
+    kept.writeOutLimit = other.writeOutLimit;
+    kept.promoted = other.promoted;
+    kept.unknown = other.unknown;
+    kept.tooLong = other.tooLong;
+    kept.grouped = false;
   }
 
   /// A walk of the module as controller_program() walks it: `kind`, with
@@ -8773,7 +8804,8 @@ public:
       walkController(*walked, lines, waveforms, slots);
       return walked;
     }
-    RolledWalk &kept = keptWalk(track, segments);
+    bool split = ties && ties->split;
+    RolledWalk &kept = keptWalk(track, segments, split);
     uint64_t version = version_.load();
     size_t firstLimit = firstLimit_.load();
     size_t writeOutLimit = ControllerWalk::mostWrittenOut.load();
@@ -8782,6 +8814,29 @@ public:
       ++rolledWalks_;
       walkController(*walked, lines, waveforms, slots);
       return walked;
+    }
+    // The other kind's choice, where the walks are one: a check's taken by
+    // an export's walk that splits no loop (one that does stops, Splits,
+    // and chooses anew), an export's that split none by a check's.
+    if (const RolledWalk &other = keptWalk(track, segments, !split);
+        keptFresh(other) && !other.grouped) {
+      walked->promoted = other.promoted;
+      walked->stopsAtSplit = split;
+      ++rolledWalks_;
+      try {
+        walkController(*walked, lines, waveforms, slots);
+        walked->stopsAtSplit = false;
+        takeChoice(kept, other);
+        return walked;
+      } catch (const ControllerWalk::Splits &) {
+        walked = madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
+        walked->boundWrittenOut = bounded;
+        lines.clear();
+        if (waveforms)
+          *waveforms = ControllerWaveforms();
+        if (slots)
+          slots->clear();
+      }
     }
     walked->recordLimit = firstLimit;
     walked->stopsAtLimit = stop;
@@ -8842,6 +8897,7 @@ public:
     kept.promoted = walked->promoted;
     kept.unknown = first;
     kept.tooLong = tooLong;
+    kept.grouped = walked->splitFound;
     return walked;
   }
 
@@ -8855,9 +8911,9 @@ public:
   /// The decision of the rolled walk with `segments`, made where none is
   /// kept; whether the walk was too long to tell (see unknown_tone()).
   bool decided(bool segments) {
+    if (const RolledWalk *fresh = checkKept(segments))
+      return fresh->tooLong;
     RolledWalk &kept = keptWalk(false, segments);
-    if (keptFresh(kept))
-      return kept.tooLong;
     uint64_t version = version_.load();
     size_t firstLimit = firstLimit_.load();
     if (kept.stopped == version && kept.stoppedRunTime == runTime_ &&
@@ -8928,28 +8984,33 @@ public:
   bool rolled_again(bool segments) {
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = keptWalk(false, segments);
-    if (!keptFresh(kept)) {
+    if (!checkKept(segments)) {
       std::vector<ControllerLine> lines;
       rolledWalk(segments, false, lines, nullptr, nullptr);
     }
-    return !kept.promoted.empty();
+    return !keptWalk(false, segments).promoted.empty();
   }
 
   /// The (loop, tone) pairs the rolled walk of controller_program(), with
   /// `segments`, walked again with (rolled_again()), each op named by its
   /// place among the ops of its name in the module, in walk order: (place
-  /// of the loop, the tone's op name, its place), sorted. Another module of
-  /// the program finds the same ops by these (controller_rolled_dependencies).
+  /// of the loop, the tone's op name, its place), sorted; with `tied`, of
+  /// an export's walk (splitWith). Another module of the program finds the
+  /// same ops by these (controller_rolled_dependencies).
   std::vector<std::tuple<int64_t, std::string, int64_t>>
-  rolled_promoted(bool segments) {
+  rolled_promoted(bool segments, nb::handle tied) {
     std::vector<std::tuple<int64_t, std::string, int64_t>> out;
+    Ties ties = tiesOf(tied);
     nb::gil_scoped_release release;
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    RolledWalk &kept = keptWalk(false, segments);
-    if (!keptFresh(kept)) {
+    const RolledWalk *fresh = ties.split ? nullptr : checkKept(segments);
+    RolledWalk &kept = keptWalk(false, segments, ties.split);
+    if (ties.split && keptFresh(kept))
+      fresh = &kept;
+    if (!fresh) {
       std::vector<ControllerLine> lines;
-      rolledWalk(segments, false, lines, nullptr, nullptr);
+      rolledWalk(segments, false, lines, nullptr, nullptr, nullptr, false,
+                 false, ties.split ? &ties : nullptr);
     }
     if (kept.promoted.empty())
       return out;
@@ -17306,10 +17367,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "some drive or readout: the capability it needs and the first "
            "such (capability, kind, line, start); kept from that walk")
       .def("rolled_promoted", &PulseModule::rolled_promoted,
-           nb::arg("segments"),
+           nb::arg("segments"), nb::arg("tied").none() = nb::none(),
            "The (loop, tone) pairs controller_program() rolled, with "
            "`segments`, walked again with, by place among the ops of their "
-           "name: (loop, tone op name, tone)")
+           "name: (loop, tone op name, tone); with `tied`, an export's walk")
       .def("rolled_first_limit", &PulseModule::rolled_first_limit,
            nb::arg("limit") = -1,
            "The records a first rolled walk holds before it is too long to "

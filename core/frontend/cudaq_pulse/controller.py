@@ -3081,9 +3081,9 @@ def _structured_symbols(
     # whose values are not known, walks with the same. And the walk of an
     # export, which splits loops by the placement's ties (_walk_key).
     concrete = lowered._concrete()
-    with lowered._lock:
-        promoted = tuple(concrete.rolled_promoted(segments))
     key = _walk_key(lowered, True)
+    with lowered._lock:
+        promoted = tuple(concrete.rolled_promoted(segments, key))
     structured = role.structured.get((promoted, key))
     if structured is None:
         with lowered._lock:

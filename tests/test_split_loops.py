@@ -775,6 +775,115 @@ def test_a_tone_that_plays_on_another_line_ties_that_line():
     assert not walks_split(lowered)
 
 
+def _tone_loop(first, lines, waits, system=_SYSTEM, target=_TARGET, readout=False):
+    """A kernel whose tone of line *first[0]* plays first by *first[1]*
+    (a statement) on another line, then, in a loop of 300 rounds, line
+    *lines[0]* moves 21 cycles a round and takes a phase while line
+    *lines[1]* moves *waits* cycles: lowered on *target* with *system*."""
+    scope: dict = {}
+    source = "\n".join(
+        [
+            "def k(qs):",
+            "    d = [get_drive_line(qs[i]) for i in range(3)]",
+            *(["    r = get_readout_line(qs[0])"] if readout else []),
+            f"    {first}",
+            "    for _ in range(300):",
+            f"        wait({lines[0]}, 13)",
+            f"        wait({lines[1]}, {waits})",
+            f"        wait({lines[0]}, 8)",
+            f"        shift_phase({lines[0]}.tone, -0.7)",
+            f"    sync(*d{', r' if readout else ''})",
+            f"    drive({lines[0]}, square(16, 0.1))",
+        ]
+    )
+    exec(source + "\n", scope)
+    return pulse.compile(
+        pulse.kernel(scope["k"], unroll_threshold=0), control_system=system, quantum_system=target
+    ).lower(target.qudits[:3])
+
+
+def test_a_tone_probed_on_another_line_ties_that_line():
+    # Line 1's tone is probed on the readout line before the loop: the
+    # probe holds the tone, so the loop is not split though line 1 moves
+    # every 21 cycles and the readout line every 3.
+    lowered = _tone_loop(
+        "probe(r, square(12, 0.1), tone=d[1].tone)", ("d[1]", "r"), 3, readout=True
+    )
+    assert _split(lowered)
+    assert not walks_split(lowered)
+
+
+def test_a_tone_ties_the_lines_that_share_hardware_with_a_line_it_plays_on():
+    # Line 0's tone plays on line 1, which shares one output with line 2:
+    # the three are one group, so the loop is not split though line 0
+    # moves every 21 cycles and line 2 every 3.
+    from cudaq_pulse.controller import DriveLine
+
+    system = pulse.ControlSystem(
+        controllers=[pulse.Controller(drive_lines=[0, DriveLine([1, 2], max_concurrent_tones=2)])]
+    )
+    target = pulse.quantum_system("transmon_surface17", layout=[0, 1, 2], control_system=system)
+    lowered = _tone_loop(
+        "drive(d[1], square(12, 0.1), tone=d[0].tone)", ("d[0]", "d[2]"), 3, system, target
+    )
+    assert _split(lowered)
+    assert not walks_split(lowered)
+    # Without line 0's tone on line 1, line 0 and line 2 are apart.
+    apart = _tone_loop("drive(d[1], square(12, 0.1))", ("d[0]", "d[2]"), 3, system, target)
+    assert walks_split(apart)
+
+
+def test_a_check_and_an_export_choose_alike_in_either_order():
+    # A loop split by the export whose tones the rolled walk walks again
+    # with: the check's walk, which splits nothing, and the export's each
+    # keep their own choice, whichever is made first.
+    source = "\n".join(
+        [
+            "def k(qs):",
+            "    d = [get_drive_line(qs[i]) for i in range(3)]",
+            "    shift_frequency(d[0].tone, 1e5)",
+            "    drive(d[0], square(4, 0.1), tone=d[1].tone)",
+            "    drive(d[0], square(24, 0.1))",
+            "    for _ in range(65):",
+            "        shift_phase(d[1].tone, 0.3)",
+            "        shift_phase(d[0].tone, 0.1)",
+            "        wait(d[1], 13)",
+            "        drive(d[2], square(7, 0.1))",
+            "        shift_phase(d[2].tone, 0.2)",
+            "    shift_frequency(d[1].tone, 1e5)",
+            "    drive(d[0], square(16, 0.1))",
+            "    drive(d[1], square(16, 0.1))",
+            "    drive(d[2], square(16, 0.1))",
+            "    drive(d[0], square(4, 0.1), tone=d[1].tone)",
+        ]
+    )
+    scope: dict = {}
+    exec(source + "\n", scope)
+    found = []
+    for export_first in (False, True):
+        lowered = pulse.compile(
+            pulse.kernel(scope["k"], unroll_threshold=0),
+            control_system=_SYSTEM,
+            quantum_system=_TARGET,
+        ).lower(_TARGET.qudits[:3])
+        module = lowered._concrete()
+        if export_first:
+            exported = lowered.export_to_controller(version=2)
+            unknown = module.unknown_tone(False)
+        else:
+            unknown = module.unknown_tone(False)
+            exported = lowered.export_to_controller(version=2)
+        found.append((exported, unknown, module.rolled_again(False)))
+    assert found[0] == found[1]
+    # The export's walk, which splits the loop, walks again; the check's
+    # walk does not.
+    from cudaq_pulse import controller
+
+    assert walks_split(lowered)
+    assert module.rolled_promoted(False, controller._walk_key(lowered, True))
+    assert not found[0][2]
+
+
 def test_a_tone_change_on_no_line_keeps_the_symbols():
     # A change of a tone of its own before it plays is on no line: -1 in the
     # walk of what events depend on, None in the export. It aligns, so the

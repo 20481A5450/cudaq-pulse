@@ -595,6 +595,12 @@ struct ControllerWalk : ControllerExpressions {
   // were. A check walks every loop whole.
   bool splitLoops = false;
   int64_t loopsSplit = 0;
+  // Whether a loop found split stops the walk (Splits): an export's walk
+  // that splits no loop is a check's walk. And whether one was found, split
+  // or walked whole (`numbered`).
+  bool stopsAtSplit = false;
+  bool splitFound = false;
+  struct Splits {};
   // Lines (by index) and links (by id) that share hardware, each with its
   // set: a loop keeps the lines of a set, and the calls on the links of
   // one, in one group. A link in no set is a set of its own.
@@ -2312,6 +2318,9 @@ struct ControllerWalk : ControllerExpressions {
     const Split *split = splitOf(loop);
     if (!split)
       return false;
+    splitFound = true;
+    if (stopsAtSplit) [[unlikely]]
+      throw Splits{};
     GroupWalk g;
     g.body = loop.getBody();
     g.split = split;
@@ -2417,16 +2426,6 @@ struct ControllerWalk : ControllerExpressions {
            mlir::isa<pulse::DurationType, pulse::WaveformType>(type);
   }
 
-  /// The groups of the body of `loop` (walked at depth `depth`) when they
-  /// move by different periods, else null. Two ops are in one group when a
-  /// value ties them: a line, tone or other resource both use (a sync
-  /// takes several lines), or a value one computes that the other reads (a
-  /// readout's result that a branch tests), within an iteration or carried
-  /// to the next. Plain data computed from the iteration number or from
-  /// constants ties nothing. Groups of one period are one group; a body
-  /// with one group, an op of unknown effect that uses no such value, a
-  /// segment boundary or an op without a period is not split. Each group
-  /// then runs as a loop of its own: the walks list its rounds in turn.
   /// The lines `tone` (a tone root, toneRoots) plays on anywhere in the
   /// program of `loop`: found for every tone on first use.
   llvm::ArrayRef<mlir::Operation *> linesPlaying(mlir::scf::ForOp loop,
@@ -2435,7 +2434,9 @@ struct ControllerWalk : ControllerExpressions {
       toneLines.emplace();
       mlir::Operation *top = loop->getParentOfType<mlir::ModuleOp>();
       top->walk([&](mlir::Operation *op) {
-        if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp>(op) ||
+        // Each pulse at a tone takes it as its third operand.
+        if (!mlir::isa<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
+                       pulse::IQAcquireOp>(op) ||
             op->getNumOperands() < 3)
           return;
         mlir::Operation *line = trace(op->getOperand(0));
@@ -2456,6 +2457,16 @@ struct ControllerWalk : ControllerExpressions {
                                llvm::SmallVector<mlir::Operation *, 2>>>
       toneLines;
 
+  /// The groups of the body of `loop` (walked at depth `depth`) when they
+  /// move by different periods, else null. Two ops are in one group when a
+  /// value ties them: a line, tone or other resource both use (a sync
+  /// takes several lines), or a value one computes that the other reads (a
+  /// readout's result that a branch tests), within an iteration or carried
+  /// to the next. Plain data computed from the iteration number or from
+  /// constants ties nothing. Groups of one period are one group; a body
+  /// with one group, an op of unknown effect that uses no such value, a
+  /// segment boundary or an op without a period is not split. Each group
+  /// then runs as a loop of its own: the walks list its rounds in turn.
   const Split *splitOf(mlir::scf::ForOp loop) {
     auto [found, inserted] = splits.try_emplace(loop);
     if (!inserted)
@@ -2548,17 +2559,23 @@ struct ControllerWalk : ControllerExpressions {
         if (!physical)
           return;
         join(own, reinterpret_cast<char *>(physical) + 1);
+        // Lines that share hardware are one.
+        auto shared = [&](mlir::Operation *line) {
+          if (auto at = lineIndex.find(line); at != lineIndex.end())
+            if (auto set = lineTies.find(at->second); set != lineTies.end())
+              join(own, tieKey(set->second, 0));
+        };
+        shared(physical);
         // A tone is one with every line it plays on anywhere in the
-        // program: its phase changes are held back by the pulses that hold
-        // it, on whichever line.
+        // program, and with the lines that share hardware with those: its
+        // phase changes are held back by the pulses that hold it, on
+        // whichever line.
         if (mlir::isa<pulse::ToneType>(value.getType()))
           if (mlir::Operation *tone = toneRoots(value))
-            for (mlir::Operation *line : linesPlaying(loop, tone))
+            for (mlir::Operation *line : linesPlaying(loop, tone)) {
               join(own, reinterpret_cast<char *>(line) + 1);
-        // Lines that share hardware are one.
-        if (auto line = lineIndex.find(physical); line != lineIndex.end())
-          if (auto set = lineTies.find(line->second); set != lineTies.end())
-            join(own, tieKey(set->second, 0));
+              shared(line);
+            }
       };
       op.walk([&](mlir::Operation *nested) {
         // The calls on the links of one processor, or on one link, are one.
