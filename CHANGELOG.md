@@ -3910,6 +3910,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the array on either side, the message names the time and the operation.
   `+` raised NumPy's "truth value of an array is ambiguous" `ValueError`,
   and `-` and `/` a `TypeError` that did not mention times.
+- **The mypy plugin keeps kernel operations defined after an import changes.**
+  Editing a helper module could make mypy report `drive` and other operations
+  as undefined in a kernel that imported it (#1055).
 - **`doctor --setup-editor` reads every way of writing a table's header.** A
   `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
   after it, or spaces inside the brackets, ended in a bare `AssertionError`;
