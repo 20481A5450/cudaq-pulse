@@ -3978,9 +3978,10 @@ struct ControllerEventWalk : ControllerExpressions {
     return left;
   }
 
-  /// After both arms of an scf.if: a frame both leave alike stays, and one
-  /// they leave apart is unknown from here on, a frame an arm has none of
-  /// being its initial frame; a line has reached the later of the two
+  /// After both arms of an scf.if: a tone both leave alike stays, and of
+  /// one they leave apart, what they leave apart is unknown from here on (a
+  /// phase alone, or the frequencies and the phase), a tone an arm has none
+  /// of being its initial one; a line has reached the later of the two
   /// times, or none if either arm leaves it none. Only what either arm
   /// changed can differ: `then` is what the then arm left of its changes,
   /// and the else arm's changes are noted from the marks on.
@@ -4007,10 +4008,25 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours))
-        ours = {kUnknown, kUnknown, pulse::Turns::unknown(), ours.cycles};
-      else
+      if (!sameTone(other, ours)) {
+        // Arms that leave its frequencies alike leave only its phase
+        // unknown. Arms that leave its frequency apart leave the phase
+        // unknown too, as it turns at that frequency from there on; the
+        // frequency its phase is counted from stays, so that a later
+        // frequency and phase set make the tone known again.
+        if (same(other.frequencyHz, ours.frequencyHz) &&
+            same(other.frameFrequencyHz, ours.frameFrequencyHz))
+          ours = {ours.frequencyHz, ours.frameFrequencyHz,
+                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
+        else
+          ours = {kUnknown,
+                  same(other.frameFrequencyHz, ours.frameFrequencyHz)
+                      ? ours.frameFrequencyHz
+                      : kUnknown,
+                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
+      } else {
         ours.cycles = std::max(ours.cycles, other.cycles);
+      }
       if (!has)
         return setFrame(theirs.root, ours);
       if (ifDepth > 0)
@@ -5658,8 +5674,7 @@ private:
     for (auto [measurement, acquire] : anchored) {
       nb::object entry = dict();
       put(entry, key("index"), integer(measurement));
-      std::optional<int64_t> from = acquire.getWindowStartCycles();
-      std::optional<int64_t> to = acquire.getWindowEndCycles();
+      auto [from, to] = ControllerExpressions::windowCycles(acquire);
       put(entry, key("offset_cycles"), from ? integer(*from) : nb::none());
       put(entry, key("window_cycles"),
           from && to ? integer(*to - *from) : nb::none());
@@ -8114,6 +8129,9 @@ public:
     walk.holdsProbe = holds_probes();
     walk.runTime = runTime_;
     walk.persistent = pulse::persistentFrames(*module_);
+    // The export refuses a loop it would write out past a bound; a check
+    // walks every loop as it is.
+    walk.boundWrittenOut = rolled && exportable;
     if (segments) {
       walk.segments.emplace(*module_);
       walk.followSegments();
@@ -8295,17 +8313,21 @@ public:
   /// two iterations and its last. `memory` is (samples, granule, shared,
   /// scaling, synthesized shapes, hold). With `resolve`, a value not known
   /// counts only where every value exceeds the limit, and the second result
-  /// says whether some value might; else it is false. A long loop whose
+  /// names what some value might exceed ("tone frequencies or waveform
+  /// memory", "acquisition windows"); else it is empty. A long loop whose
   /// iterations repeat out of step is left to the summarizing walk
   /// (ControllerWalk::declined): the messages are then one saying so.
-  std::pair<std::vector<std::string>, bool> controller_check(
-      int64_t issue, int64_t gap, int64_t samplesNum, int64_t samplesDen,
-      const std::tuple<int64_t, int64_t, bool, bool, std::vector<std::string>,
-                       bool> &memory,
-      int64_t maxFrequenciesPerLine, int64_t maxEvents,
-      const std::map<int64_t, int64_t> &detectors, int64_t detectorRecovery,
-      int64_t feedbackLatency, bool answerTimeouts,
-      const std::vector<std::string> &timeoutFunctions, bool resolve) {
+  std::pair<std::vector<std::string>, std::vector<std::string>>
+  controller_check(int64_t issue, int64_t gap, int64_t samplesNum,
+                   int64_t samplesDen,
+                   const std::tuple<int64_t, int64_t, bool, bool,
+                                    std::vector<std::string>, bool> &memory,
+                   int64_t maxFrequenciesPerLine, int64_t maxEvents,
+                   const std::map<int64_t, int64_t> &detectors,
+                   int64_t detectorRecovery, int64_t feedbackLatency,
+                   bool answerTimeouts,
+                   const std::vector<std::string> &timeoutFunctions,
+                   bool resolve) {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Sampled);
     // A branch on a window waits for the window it reads (holdsProbe notes
     // which).
@@ -8315,8 +8337,9 @@ public:
     if (walk.declined)
       return {{"a long loop whose iterations repeat out of step is checked "
                "from its summarizing walk"},
-              false};
+              {}};
     ControllerLimitSpec limits;
+    limits.probes = walk.holdsProbe;
     limits.issue = issue;
     limits.gap = gap;
     limits.samplesNum = samplesNum;
@@ -8337,12 +8360,19 @@ public:
     limits.timeoutFunctions = {timeoutFunctions.begin(),
                                timeoutFunctions.end()};
     std::lock_guard<std::recursive_mutex> guard(*lock_);
-    bool unresolved = false;
+    bool unresolved = false, windows = false;
     auto found = checkControllerLimits(
         walk.result, limits, resolve ? &unresolved : nullptr,
         walk.acquisitionsOfBranch.empty() ? nullptr
-                                          : &walk.acquisitionsOfBranch);
-    return {std::move(found), unresolved};
+                                          : &walk.acquisitionsOfBranch,
+        resolve ? &windows : nullptr);
+    // What only some values would exceed, each under its own label.
+    std::vector<std::string> maybe;
+    if (unresolved)
+      maybe.push_back("tone frequencies or waveform memory");
+    if (windows)
+      maybe.push_back("acquisition windows");
+    return {std::move(found), std::move(maybe)};
   }
 
   /// What each float argument of `main` reaches, in argument order: a
