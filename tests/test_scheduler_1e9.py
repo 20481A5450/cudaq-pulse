@@ -335,8 +335,7 @@ def test_a_random_loop_lowers_to_the_same_program_at_more_trips_under_rcp(
     from tests.test_unsynced_lowering import _random_kernel, _size
 
     sizes = {
-        _size(_random_kernel(seed, trips, branched, tested), policy)
-        for trips in (250, 1000, 10**9)
+        _size(_random_kernel(seed, trips, branched, tested), policy) for trips in (250, 1000, 10**9)
     }
     assert len(sizes) == 1
 
@@ -373,6 +372,7 @@ def k(qs):
 def decoder_program(rounds: int, policy: str) -> str:
     """The decoder loop of `rounds` rounds lowered under `policy`, printed."""
     import cudaq_pulse as pulse
+
     from tests._handles import ladder_target
 
     scope: dict = {}
@@ -403,6 +403,6 @@ def test_a_loop_of_decoder_calls_lowers_alike_skipped_and_walked(policy):
 def test_a_loop_of_decoder_calls_lowers_to_the_same_program_at_10_9_rounds(policy):
     code = _child.limits(60, 600)
     code += "from tests.test_scheduler_1e9 import decoder_program\n"
-    code += "print(len({decoder_program(n, %r).count('start_cycles')" % policy
-    code += " for n in (250, 1000, 10**9)}))\n"
+    sizes = f"decoder_program(n, {policy!r}).count('start_cycles')"
+    code += f"print(len({{{sizes} for n in (250, 1000, 10**9)}}))\n"
     assert _run(code, timeout=240) == "1"
