@@ -118,6 +118,28 @@ def test_a_long_idle_decays_exactly_and_quickly():
     assert _tools.under_sanitizers() or elapsed < 2.0
 
 
+def test_a_given_step_stays_fixed_after_a_default_one_whatever_steps_are_kept(monkeypatch):
+    """A step given, the default step, then the step given again: each call
+    takes fixed steps exactly when it is given one, though the third finds
+    its step kept from the first and does not work it out again."""
+    from cudaq_pulse.runtime import _adaptive
+
+    lowered = on(_target(), _mixed_pulses, Q[0])
+    calls = []
+    real = _adaptive.evolve
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(_adaptive, "evolve", counted)
+    for dt_ns in (0.02, None, 0.02, None):
+        calls.clear()
+        given = {} if dt_ns is None else {"dt_ns": dt_ns}
+        pulse.simulate(lowered, levels=5, **given)
+        assert bool(calls) == (dt_ns is None), dt_ns
+
+
 def test_a_detuned_system_is_propagated_like_stepping(monkeypatch):
     lowered = on(_target(), _mixed_pulses, Q[0])
     detuned = _target(offset_hz=250e3)

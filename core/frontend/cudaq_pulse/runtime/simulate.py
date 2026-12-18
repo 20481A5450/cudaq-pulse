@@ -666,8 +666,12 @@ def simulate(
         costs less than the default step: Dormand-Prince 5(4) steps, each
         held to an error of at most 1e-12 plus 1e-10 times the state's
         largest entry, from the default step up, ending on the edges of
-        pulses and of the clock cycles they play in (``simulate_map``
-        keeps the default step fixed). A step so
+        pulses and of the clock cycles they play in. Its steps follow the
+        state: ``simulate_map`` runs its states, in batches or one at a
+        time, on the fixed default step, so a state's column of a map may
+        differ from ``simulate`` of that state alone by about that error;
+        and results that differ by a small change of a parameter may
+        differ by it too, so pass ``dt_ns`` for finite differences. A step so
         coarse that the integrator diverges raises ``ExecutionError``,
         naming the same and the line that called ``simulate``, rather
         than returning a state that is not finite.
@@ -878,6 +882,9 @@ def _simulate_lowered(
         step = None
     if step is None:
         step = _step(lowered, target, levels, dt_ns)
+    # Whether this call was given its step, from the call itself: _step
+    # writes it only when it runs, and a kept step skips it.
+    _FOUND.dt_given = dt_ns is not None
     # _step refused a target without a model; a target does not change.
     simulates: SimulationModel = target.model  # type: ignore[assignment]
     if simulates._with_terms is not None:
