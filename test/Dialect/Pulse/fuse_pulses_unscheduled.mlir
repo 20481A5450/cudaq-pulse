@@ -20,8 +20,9 @@ func.func @three_in_a_row() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
   %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
   %c8 = arith.constant 8 : i64
+  %a = arith.constant 0.05 : f64
   %zero = arith.constant 0.0 : f64
-  %x = pulse.square %c8, %zero, %zero : i64, f64, f64 -> !w
+  %x = pulse.square %c8, %a, %zero : i64, f64, f64 -> !w
   %d1, %t1 = pulse.drive %d0, %x, %t0 : !d, !w, !t -> !d, !t
   %d2, %t2 = pulse.drive %d1, %x, %t1 : !d, !w, !t -> !d, !t
   %d3, %t3 = pulse.drive %d2, %x, %t2 : !d, !w, !t -> !d, !t

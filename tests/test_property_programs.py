@@ -296,9 +296,9 @@ def test_every_pass_list_keeps_the_simulated_state_under_each_policy(drawn, poli
 _THREE_FUSED_DRIVES = """\
 def program(q0):
     d0 = get_drive_line(q0)
-    drive(d0, square(8, 0.0))
-    drive(d0, square(8, 0.0))
-    drive(d0, square(8, 0.0))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
 """
 
 
