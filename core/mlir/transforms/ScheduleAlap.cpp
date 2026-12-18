@@ -6859,16 +6859,23 @@ private:
                                         llvm::ArrayRef<int64_t> previous,
                                         llvm::ArrayRef<Carried> kinds,
                                         int64_t distance) {
-    llvm::SmallVector<int64_t> moved(carried.begin(), carried.end());
-    for (auto [time, now, before, kind] :
-         llvm::zip(moved, carried, previous, kinds))
-      if (kind == Carried::Timed || (kind == Carried::Tone && now != before)) {
-        if (__builtin_add_overflow(now, distance, &time))
-          return false;
-        if (reachesNever(now, time))
-          return false;
-      }
-    llvm::copy(moved, carried.begin());
+    // Checked first, moved after: a value that would pass kNever leaves
+    // them all as they were, with no copy made.
+    auto moves = [](int64_t now, int64_t before, Carried kind) {
+      return kind == Carried::Timed || (kind == Carried::Tone && now != before);
+    };
+    for (auto [now, before, kind] : llvm::zip(carried, previous, kinds)) {
+      if (!moves(now, before, kind))
+        continue;
+      int64_t time;
+      if (__builtin_add_overflow(now, distance, &time))
+        return false;
+      if (reachesNever(now, time))
+        return false;
+    }
+    for (auto [now, before, kind] : llvm::zip(carried, previous, kinds))
+      if (moves(now, before, kind))
+        now += distance;
     return true;
   }
 
