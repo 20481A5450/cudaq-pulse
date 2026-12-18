@@ -3509,6 +3509,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is compared by its bytes, read in place, at any strides. Warm calls cost
   no more than they did: a container without a zero is still compared by
   `==`, one with some by the objects it holds, read natively (#676).
+- **A `with` statement in a kernel is refused before its expression runs.**
+  `with open(...)` and `with Settings():` used to run the expression while
+  tracing, so its side effects ran and its own error (such as
+  `FileNotFoundError`) was the one the user saw. They now raise the same
+  `CompilationError` as `try`, and the expression does not run (#962).
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
