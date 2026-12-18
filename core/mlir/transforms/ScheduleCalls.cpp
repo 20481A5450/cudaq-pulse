@@ -884,6 +884,11 @@ bool writeChangesInPlace(mlir::func::FuncOp function) {
     if (!callee || callee.isExternal() || !callee.getBody().hasOneBlock() ||
         call.getStartCycles())
       continue;
+    // A call in an arm of a branch stays a call: on each controller it
+    // waits for the outcome where it changes a tone, which a change written
+    // in place does not.
+    if (call->getParentOfType<mlir::scf::IfOp>()) [[unlikely]]
+      continue;
     llvm::SmallVector<unsigned> tones =
         tonesWrittenInPlace(call, callee, trace);
     auto [known, added] = agreed.try_emplace(callee.getOperation(), tones);
