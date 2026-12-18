@@ -392,7 +392,12 @@ def traced_call(
         for value_name, kind, length in value_rows
     ]
     passed: list[IRValue] = []
-    for qudit, (drive_line, readout_line) in zip(qudits, held, strict=True):
+    # From the first if on, a line a call fetches again after an arm that
+    # first fetched it is refused naming the call (kernel/_arm_lines.py).
+    naming = getattr(b, "_arm_lines", None) is not None
+    for place, (qudit, (drive_line, readout_line)) in enumerate(zip(qudits, held, strict=True)):
+        if naming:
+            b.call_fetching = (name, (str(place + 1),))
         if drive_line:
             line, tone = emitter._emit_pulse_call("get_drive_line", [qudit])
             passed += (_current(line), _current(tone))
@@ -403,8 +408,12 @@ def traced_call(
         from ._coupling import get_coupling_line
 
         for places in coupling:
+            if naming:
+                b.call_fetching = (name, tuple(str(p + 1) for p in places))
             (line,) = get_coupling_line(emitter, [qudits[p] for p in places])
             passed.append(_current(line))
+    if naming:
+        b.call_fetching = None
     made = _record_call(b, name, values, tuple(passed), len(returned), readouts)
     emitter._lines.rebind_linear(emitter, "call", passed, made[: len(passed)])
     measured = made[len(passed) :]

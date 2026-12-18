@@ -15,16 +15,20 @@ was made in is left to the loop.
 The tracer calls this only on a first fetch from the first if of the trace
 on, when the builder makes ``_arm_lines`` a dict: a kernel without ifs runs
 nothing of it, and the module loads with the first kernel that fetches a
-line after an if opens. What is kept is the builder's ``_arm_lines``: line key to the marks of the
-innermost if and loop open at the fetch, and the fetch's entry in the
-tracer's log of acquisitions (``_lines.log``), with its place there. A mark
-is an object kept in the region's record, which a checkpoint copies, so a
-region rolled back and traced again keeps its mark. A loop body traced and
+line after an if opens. What is kept is the builder's ``_arm_lines``: line
+key to the marks of the innermost if and loop open at the fetch, and the
+fetch's entry in the tracer's log of acquisitions (``_lines.log``), with
+its place there. A mark is the object the builder puts in each if's and
+loop's region record as it opens it (``packed_ir_builder``), so a
+checkpoint's copy of a region carries the same mark, and a region rolled
+back and traced again keeps it. A loop body traced and
 undone takes its acquisitions out of the log (``_emitter._roll``): a fetch
 it recorded is gone with them, and the loop's fetches made again before it
 are not refused for it. A coupling line is not in the log; a loop whose
 body first fetches one is unrolled, and traced again fetches it again in
-the arm before any later fetch."""
+the arm before any later fetch. A builder without regions
+(``bytecode_bridge.PythonIRBuilder``) has no ``_arm_lines`` and refuses
+nothing here."""
 
 from __future__ import annotations
 
@@ -36,14 +40,8 @@ _KINDS = {
     "get_drive_line": "drive line",
     "get_readout_line": "readout line",
     "get_coupling_line": "coupling line",
+    "get_move_line": "move line",
 }
-
-
-def _mark(region: dict[str, Any]) -> object:
-    mark = region.get("mark")
-    if mark is None:
-        mark = region["mark"] = object()
-    return mark
 
 
 def _open(regions: list[dict[str, Any]], mark: object) -> bool:
@@ -72,10 +70,21 @@ def first_fetch(emitter: Any, key: tuple[Any, str], fetch: str) -> None:
                 and (loop is None or not _open(regions, loop))
             ):
                 kind = _KINDS[fetch]
+                # A call's fetch names the call and its qudits
+                # (_definition_calls.traced_call).
+                caller = getattr(b, "call_fetching", None)
+                if caller is not None:
+                    name, places = caller
+                    which = "qudits" if len(places) > 1 else "qudit"
+                    said = f"{name} takes the {kind} of its {which} {' and '.join(places)}"
+                elif fetch == "get_move_line":
+                    said = f"{fetch}() fetches the {kind} again"
+                else:
+                    said = f"{fetch}() fetches the {kind} of this qudit again"
                 raise CompilationError(
-                    f"{fetch}(): the {kind} of this qudit was first fetched in an arm of an "
-                    f"if, which holds it for that arm only; fetch it before the if, as "
-                    f"{fetch}(q), so that every use takes the same line",
+                    f"{said}: the line was first fetched in an arm of an if, which holds it for "
+                    f"that arm only; fetch it before the if, with {fetch}(), so that every use "
+                    f"takes the same line",
                     code="unsupported_construct",
                 )
     arm_region = next((region for region in reversed(regions) if "if" in region), None)
@@ -83,8 +92,8 @@ def first_fetch(emitter: Any, key: tuple[Any, str], fetch: str) -> None:
         return
     loop_region = next((region for region in reversed(regions) if "if" not in region), None)
     assert kept is not None
-    loop = None if loop_region is None else _mark(loop_region)
+    loop = None if loop_region is None else loop_region["mark"]
     if log:
-        kept[key] = (_mark(arm_region), loop, len(log) - 1, log[-1])
+        kept[key] = (arm_region["mark"], loop, len(log) - 1, log[-1])
     else:
-        kept[key] = (_mark(arm_region), loop, 0, None)
+        kept[key] = (arm_region["mark"], loop, 0, None)

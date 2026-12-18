@@ -801,7 +801,9 @@ _FIRST_COMPILE = {
     # And 7 nodes (12,015 -> 12,022): _arm_lines, a class attribute None that
     # an if makes a dict, which tells the tracer to hand a line's first
     # fetch to kernel/_arm_lines.py from the first if on.
-    "cudaq_pulse.kernel.packed_ir_builder": 12_022,
+    # And 8 nodes (12,022 -> 12,030): the "mark" each if and loop region
+    # gets as it opens, an object a checkpoint's copy of the region keeps.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_030,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}

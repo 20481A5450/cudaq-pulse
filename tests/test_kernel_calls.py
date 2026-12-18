@@ -1262,7 +1262,7 @@ def test_a_line_a_call_first_fetched_in_an_arm_is_refused_after_the_if(lengths, 
     kernel's own, saying to fetch the line before the if
     (tests/test_lines_fetched_in_arms.py)."""
     qa, qc = lengths.qudits[2], lengths.qudits[3]
-    before = r"get_drive_line\(\): the drive line .* fetch it before the if"
+    before = r"rz takes the drive line of its qudit 1: .* fetch it before the if"
     with pytest.raises(CompilationError, match=before):
         pulse.compile(x_in_an_arm_then_rz, schedule=policy).lower(qa, qc)
     with pytest.raises(CompilationError, match=before):

@@ -948,7 +948,7 @@ class PackedIRBuilder:
             ub = _as_i64(attrs.get("ub", 0), "loop upper bound")
             step = _as_i64(attrs.get("step", 1), "loop step")
             self._record(_FOR_BEGIN, [lb, ub, step])
-            self._regions.append({"cached": len(self._numeric_vids)})
+            self._regions.append({"cached": len(self._numeric_vids), "mark": object()})
             self._open_scope(loop=True)
         elif kind == "scf.for_end":
             self._close_scope()
@@ -963,7 +963,11 @@ class PackedIRBuilder:
             # "if": what the if tests, for a test inside its arms of the same
             # value (``_settled``); the arm is the else arm once the region
             # has an "else".
-            self._regions.append({"cached": len(self._numeric_vids), "if": operands})
+            # "mark": the region's own, which a checkpoint's copy keeps
+            # (kernel/_arm_lines.py).
+            self._regions.append(
+                {"cached": len(self._numeric_vids), "if": operands, "mark": object()}
+            )
             self._arm_lines = self._arm_lines or {}
             self._open_scope(False)
         elif kind == "scf.else":
