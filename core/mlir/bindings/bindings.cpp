@@ -7472,11 +7472,12 @@ public:
   void strip_sites() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     mlir::Location unknown = mlir::UnknownLoc::get(ctx_.get());
+    auto written = mlir::StringAttr::get(ctx_.get(), "pulse.written");
     auto strip = [&](mlir::ModuleOp module) {
       module.walk([&](mlir::Operation *op) {
         if (siteOf(op))
           op->setLoc(unknown);
-        op->removeAttr("pulse.written");
+        op->removeAttr(written);
       });
     };
     strip(*module_);
@@ -8795,6 +8796,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
+    auto holdCycles = mlir::StringAttr::get(ctx_.get(), "pulse.hold_cycles");
     int64_t next = 0;
     copy->walk([&](mlir::Operation *op) {
       if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
@@ -8802,13 +8805,12 @@ public:
                           pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op))
         return;
       int64_t id = next++;
-      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
       auto hold = holds.find(id);
       if (hold != holds.end() && hold->second > 0)
-        op->setAttr("pulse.hold_cycles",
-                    mlir::IntegerAttr::get(i64, hold->second));
+        op->setAttr(holdCycles, mlir::IntegerAttr::get(i64, hold->second));
       else
-        op->removeAttr("pulse.hold_cycles");
+        op->removeAttr(holdCycles);
     });
     bool ahead = cudaq_pulse::waitAfterHeld(*copy, holds);
     PulseModule result(ctx_, std::move(copy));
@@ -8866,6 +8868,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
+    mlir::StringAttr resultWaits;
     int64_t next = 0;
     bool any = false;
     copy->walk([&](mlir::Operation *op) {
@@ -8874,20 +8878,22 @@ public:
                      pulse::SetFrequencyOp>(op))
         return;
       int64_t id = next++;
-      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
       if (!mlir::isa<pulse::ReadoutOp>(op))
         return;
+      if (!resultWaits)
+        resultWaits = mlir::StringAttr::get(ctx_.get(), "pulse.result_waits");
       auto found = waits.find(id);
       if (found != waits.end() && !found->second.empty()) {
         if (found->second.size() % 3 != 0)
           throw std::invalid_argument(
               "with_result_waits: each readout's waits are (kind, qudit, "
               "cycles) triples");
-        op->setAttr("pulse.result_waits",
+        op->setAttr(resultWaits,
                     mlir::DenseI64ArrayAttr::get(ctx_.get(), found->second));
         any = true;
       } else {
-        op->removeAttr("pulse.result_waits");
+        op->removeAttr(resultWaits);
       }
     });
     if (any) {
@@ -11656,11 +11662,14 @@ private:
     // The answers bound so far, on the calls in the window.
     int64_t call = program.submitsBefore[head];
     bool fits = true;
+    mlir::StringAttr boundName;
     main.walk([&](classical::SubmitOp submit) {
       auto found = answers.find(call++);
       if (found == answers.end())
         return;
-      submit->setAttr("classical.bound", mlir::UnitAttr::get(ctx_.get()));
+      if (!boundName)
+        boundName = mlir::StringAttr::get(ctx_.get(), "classical.bound");
+      submit->setAttr(boundName, mlir::UnitAttr::get(ctx_.get()));
       for (classical::WaitOp wait : classical::waitsOf(submit)) {
         if (wait.getValues().size() != found->second.size())
           fits = false;
@@ -15392,6 +15401,7 @@ public:
     if (pumps.empty())
       return {};
     std::string refused;
+    mlir::StringAttr followed;
     main.walk([&](mlir::Operation *op) {
       if (!refused.empty())
         return;
@@ -15409,8 +15419,11 @@ public:
         // Marked for the passes that place it (pulse-fold-phases leaves it,
         // the tone changes pass places it where its line is): one lookup
         // each, not a walk of the module.
-        if (follower(op->getOperand(0)) >= 0)
-          op->setAttr(kFollowedAttr, mlir::UnitAttr::get(op->getContext()));
+        if (follower(op->getOperand(0)) >= 0) {
+          if (!followed)
+            followed = mlir::StringAttr::get(main.getContext(), kFollowedAttr);
+          op->setAttr(followed, mlir::UnitAttr::get(op->getContext()));
+        }
         return;
       }
       bool phase = mlir::isa<pulse::SetPhaseOp>(op);

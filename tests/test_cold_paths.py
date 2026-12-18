@@ -780,7 +780,13 @@ _FIRST_COMPILE = {
     # and the standard library's from the kernel's host code (an installed
     # package's included), and the builtins that act outside the trace, are
     # in kernel/_retrace.py with the watch that alone uses them.
-    "cudaq_pulse.kernel.packed_ir_builder": 11_941,
+    # And 70 nodes (11,941 -> 12,011): a waveform's sigma that float
+    # arguments set is handed, as it is traced, to _waits.note_sigma
+    # (loaded there), which records it for the check each call makes: the
+    # test of its slot, the import and the call, only for a symbolic value;
+    # the builder's sigmas (a class attribute, a list once it has one) and
+    # their count in a checkpoint, which a rollback cuts them back to.
+    "cudaq_pulse.kernel.packed_ir_builder": 12_011,
 }
 # The standard library's modules packed_ir_builder imports with it.
 _FIRST_COMPILE_STDLIB = {"array", "struct", "_struct"}
