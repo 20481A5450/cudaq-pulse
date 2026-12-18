@@ -90,6 +90,26 @@ def _sigma_tests(
     )
 
 
+def _check_sigmas(
+    sigmas: Sequence[tuple[str, str, str, str, tuple[int, ...]]], values: Sequence[float]
+) -> None:
+    """Raise ``InvalidValueError`` for the first of *sigmas* (a
+    ``_WaitLengths``' tests) that *values* do not make positive and finite.
+    Its own function: ``check``, which every call with variable lengths
+    runs, holds no closure."""
+    for kernel, name, text, source, positions in sigmas:
+        try:
+            sigma = _computed(source)(values)
+        except ZeroDivisionError:
+            sigma = math.nan
+        # An infinite argument it reads is reported by name where the
+        # module is used; any other gives no reason to pass it.
+        if not 0 < sigma < math.inf and not any(math.isinf(values[i]) for i in positions):
+            raise InvalidValueError(
+                f"{kernel}(): {name} sigma must be positive and finite, got {text} = {sigma}"
+            )
+
+
 def sigma_positions(checks: Any) -> tuple[int, ...]:
     """The positions of the float arguments the sigmas of *checks* (a
     ``_WaitLengths``) are computed from."""
@@ -473,17 +493,8 @@ class _WaitLengths:
             shape.check(values)
         for wait in self.waits:
             wait.check(values)
-        for kernel, name, text, source, positions in self.sigmas:
-            try:
-                sigma = _computed(source)(values)
-            except ZeroDivisionError:
-                sigma = math.nan
-            # An infinite argument it reads is reported by name where the
-            # module is used; any other gives no reason to pass it.
-            if not 0 < sigma < math.inf and not any(math.isinf(values[i]) for i in positions):
-                raise InvalidValueError(
-                    f"{kernel}(): {name} sigma must be positive and finite, got {text} = {sigma}"
-                )
+        if self.sigmas:
+            _check_sigmas(self.sigmas, values)
         for wait, grid in zip(self.waits, self.grids, strict=False):
             cycles = math.floor(wait.length(values) + 0.5)
             if wait.lowest is not None and cycles % grid:
