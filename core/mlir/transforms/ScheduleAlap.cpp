@@ -9246,6 +9246,20 @@ private:
   /// each line's controller.
   bool callsOnControllers = false;
 
+  /// In a branch on readouts, the schedule block `block` starts no earlier
+  /// than `start` nor before their outcomes reach each controller it plays
+  /// on (playersOf), as the flat schedule waits for each op of the arm. A
+  /// call's wrapper waits line by line instead (callOnControllers). Its
+  /// earliest start.
+  [[gnu::cold, gnu::noinline]] int64_t
+  blockArmFloorOf(pulse::ScheduleBlockOp block, int64_t start) {
+    if (block->hasAttr(pulse::kCallProxyAttr))
+      return start;
+    for (int64_t player : playersOf(block))
+      start = std::max(start, armFloorOf(player));
+    return start;
+  }
+
   /// In a function that holds calls on several controllers, for the
   /// schedule block `block` of shape `shape`: where it wraps a call, `step`
   /// becomes the grid the call starts on, the least common multiple of the
@@ -9455,6 +9469,8 @@ private:
         for (auto [reader, time, extra] : carriedOutcomes(block, input))
           start = std::max(start, time + extra - offset);
       }
+    if (!armFloors.empty()) [[unlikely]]
+      start = blockArmFloorOf(block, start);
     // A block placed whole is held on every controller.
     if (holding())
       start = std::max(start, *llvm::max_element(heldFloors));
@@ -15202,6 +15218,36 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
          << period << " cycles, and its rounds do not start one period apart";
 }
 
+/// A wait of a constant length on a line whose controller starts operations
+/// only every few program cycles lasts the whole timesteps that cover it:
+/// `wait(line, 1)` on a grid of 2 lasts 2, written in place or in a copy of
+/// a definition, and the operation after it starts where a gap of 1 left
+/// with no wait in it would put it. A variable wait keeps its bounds.
+static void roundWaitsUpToGrids(mlir::func::FuncOp function,
+                                const pulse::LineGrid &grid) {
+  llvm::SmallVector<std::pair<pulse::WaitOp, int64_t>> rounded;
+  {
+    pulse::AllocationTracer trace;
+    function.walk([&](pulse::WaitOp wait) {
+      if (wait->hasAttr("classical.variable") ||
+          wait->hasAttr("pulse.variable_wait"))
+        return;
+      // Only a constant length: a variable one keeps its bounds.
+      auto length =
+          wait.getDuration().getDefiningOp<pulse::DurationFromIntOp>();
+      std::optional<int64_t> cycles =
+          length ? pulse::constantInteger(length.getCycles()) : std::nullopt;
+      if (!cycles || *cycles <= 0)
+        return;
+      int64_t step = grid.of(wait.getLine(), trace);
+      if (step > 1 && *cycles % step != 0)
+        rounded.push_back({wait, pulse::LineGrid::roundUp(*cycles, step)});
+    });
+  }
+  for (auto [wait, cycles] : rounded)
+    pulse::setWaitCycles(wait, cycles);
+}
+
 static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
                                             Resources &resources, bool isAlap,
                                             bool withCalls) {
@@ -15257,6 +15303,8 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
   bool data = classical || function->hasAttr("pulse.selected_values");
   const pulse::ClockAttributes clocks(
       function->getParentOfType<mlir::ModuleOp>());
+  if (const pulse::LineGrid grid(clocks); grid.enabled()) [[unlikely]]
+    roundWaitsUpToGrids(function, grid);
   // An outcome waits for its readout to end on the delayed line, its fine
   // delay rounded up.
   resources.readoutDelays = clocks.readoutReady;
