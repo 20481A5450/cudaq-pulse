@@ -123,6 +123,23 @@ def test_mypy_ini_comes_first_and_keeps_its_plugins(tmp_path):
     assert (tmp_path / "pyproject.toml").read_text() == "[tool.mypy]\nstrict = true\n"
 
 
+@pytest.mark.parametrize("filename", ["mypy.ini", ".mypy.ini", "setup.cfg"])
+@pytest.mark.parametrize("first", ["plugins =\n    a,", "plugins: a,"])
+def test_mypy_plugins_on_continuation_lines(tmp_path, filename, first):
+    path = tmp_path / filename
+    path.write_text(f"[mypy]\n{first}\n    # keep this comment\n    b\nstrict = True\n")
+    code, out = setup(tmp_path, "--yes")
+    assert code == 0, out
+    ini = configparser.ConfigParser()
+    ini.read(path)
+    assert [p.strip() for p in ini["mypy"]["plugins"].split(",")] == ["a", "b", PLUGIN]
+    assert ini["mypy"]["strict"] == "True"
+    written = path.read_text()
+    assert "# keep this comment" in written
+    assert setup(tmp_path, "--yes")[0] == 0
+    assert path.read_text() == written
+
+
 def test_setup_cfg_mypy_section(tmp_path):
     (tmp_path / "setup.cfg").write_text("[metadata]\nname = app\n\n[mypy]\nstrict = True")
     code, _ = setup(tmp_path, "--yes")
