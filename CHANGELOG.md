@@ -1889,8 +1889,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   round took about 22 us and 2.5 KB a round and was refused past 2,000,000
   records; violations past 10,000 are built when read, as for any program.
   The check walks every execution, up to the 2,000,000 records above,
-  where the check of the other limits does (as the slew check of a drive
-  line does for a loop that changes a tone), and where the coupling lines'
+  where the check of the other limits does (as for a controller that blocks
+  on calls), and where the coupling lines'
   rounds cannot be read from a few of them: a loop's rounds overlap in time
   on a coupling line, another pulse on the line plays while its later
   rounds run, a loop moves a coupling line by other than whole timesteps or
@@ -3353,6 +3353,45 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Phases undone shift by shift come back to exactly 0 in the export.**
+  Two constant phase shifts before one drive were folded into it as their
+  sum in double. The export counts each phase value rounded once to 2^-128
+  turn, and a sum such as pi / 2 + pi / 2 = pi is one count off the two
+  values' counts, so undoing them one at a time later left a phase of
+  +-2 pi * 2^-128 (1.8e-38) where 0 is right. The memory-gadgets example
+  listed 25 of its 168 phases so. A second shift now folds into a drive
+  only when the sum is exact in those counts, and stays a shift otherwise.
+
+- **A definition scheduled again for a coarser timestep keeps where each
+  line starts.** A timed definition whose first pulse on a line starts some
+  cycles in, with nothing before it on that line, lost that offset in the
+  copy made for a line whose controller starts operations on a coarser
+  grid: called at cycle 8, a gate whose second line first pulses at offset
+  4 played that pulse at 8 on a timestep of 8, not at 16. The copy now
+  starts each line no earlier than its first operation is written, rounded
+  up to the line's grid. A gap between two operations of a line with no
+  wait in it may still close, as it does written out in place.
+
+- **A wait on a line with a coarser timestep lasts whole timesteps.** A
+  wait of a constant length that is not a multiple of its line's grid now
+  lasts the whole timesteps that cover it, in place as in a copy of a
+  definition, so kept calls and the same operations written out agree. A
+  wait of 1 cycle on a grid of 2 lasts 2, where it used to be refused; a
+  first pulse left 1 cycle in and the same gap as a wait of 1 give the same
+  drives.
+
+- **A kernel with its own `schedule=` in an arm of an `if` on another
+  controller's readout waits for the outcome to reach its controller.** Its
+  block started once the outcome reached the controller that made the
+  readout, leaving out the peer latency and the two controllers' start
+  uncertainty, so the control-system check refused the program under `asap`
+  and `alap`. It now starts as the same kernel without `schedule=` does.
+- **`pulse.schedule_block` refuses a coupling line or a probe taken from
+  outside the block.** The verifier, `pulse.call` and `AnyTimedType` each
+  kept their own list of the timed types, and the lists disagreed: a
+  captured drive line was refused and a captured coupling line or probe was
+  not. They now share one `pulse::isTimedValueType` (#961).
+
 - **A measured if in an inner loop schedules 1e8 rounds in the time of a
   few, unless the loop also makes a classical call; and format /2 refuses
   to write out more than 4,194,304 events of a long loop that does not
@@ -3442,6 +3481,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first call that takes IQ points on. A program whose IQ answers choose its
   branches (a measured `if` on a discriminated point) follows the branches
   the corrected points choose, and can follow more of them than before.
+- **A coupling that states its own operator at strength 0 no longer sets
+  the simulation's step.** Its static term is no term, yet the default step
+  and the check of a `dt_ns` passed counted it at the rate the operator
+  turns at: a pumped `cat_chain:1` hold was taken to turn at 1 GHz, and
+  `dt_ns=1.0` warned of it although the result differs from the default
+  step's by 1.2e-11. The default step also leaves out the coupling of a
+  buffer that `CatModel(buffer="eliminated")` leaves out, and so does the
+  check of a `dt_ns` passed: the elimination bounds its own steps and takes
+  a given step only as a further bound. Where a pulse on a coupling line gives a
+  term that turns, at baseband or as a pump's kept half, which turns at
+  `|w| - f` and may be faster than the static term, the step where it plays
+  keeps 20 steps per period of that term.
+
+- **The slew check reads a kept loop that sets or turns its tone's phase
+  from five rounds.** A `set_phase`, or a `shift_phase` not folded into the
+  next drive, in a kept loop made the check of `max_slew_per_ns` build one
+  drive per round: 100,002 drives and 1.05 s for 100,000 rounds, and a
+  memory blow-up at 1e8. It now takes each round's phase from the walk's
+  exact turns, as for a loop without them: as many drives at 1e8 rounds as
+  at 1e3, and the violations a walk of every round finds. Where two drives
+  of one line at one frequency, of more than five rounds, touch and turn by
+  different amounts each round (two of its tones, one turned and one not),
+  the step where they touch differs from round to round, and the loop is
+  walked round by round (drives that touch nothing step only from and into
+  idle, and are not): five rounds
+  missed such a violation in the fourth round, also on a loop whose turn is
+  folded into its drive. So is a loop whose phase the walk knows without
+  its exact turns.
 - **A pinned compile of a kernel with a `list[float]`, `Qudit` or `Register`
   parameter refuses the qudits of an equal, separate quantum system.** Other
   kernels already raised `QuantumSystemMismatchError` for them, as the
@@ -3503,6 +3570,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is compared by its bytes, read in place, at any strides. Warm calls cost
   no more than they did: a container without a zero is still compared by
   `==`, one with some by the objects it holds, read natively (#676).
+- **A `with` statement in a kernel is refused before its expression runs.**
+  `with open(...)` and `with Settings():` used to run the expression while
+  tracing, so its side effects ran and its own error (such as
+  `FileNotFoundError`) was the one the user saw. They now raise the same
+  `CompilationError` as `try`, and the expression does not run (#962).
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
@@ -3578,6 +3651,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   now says the call "runs on the line's own tone" and "1 positional
   argument" (#776).
 
+- **A waveform's sigma is checked when its float arguments are bound.**
+  Zero could produce a NaN sample, and a negative sigma could turn a
+  `tanh_ramp` upside down. Both now raise `InvalidValueError` (#1067).
 - **A waveform called with the wrong arguments in a kernel names its
   parameters.** A wrong count gave only the counts (`gaussian: expected 3
   args, got 2`), and a misspelled keyword was reported as the missing
@@ -3626,6 +3702,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   longer it ran, and its cost grew with the square of its rounds. A call
   now costs the same at any number of rounds, and the calls, outcomes and
   ends are as before.
+- **Simulation takes a custom transmon model's anharmonicity from its levels.**
+  A drive at the model's 1–2 frequency could miss that transition in
+  simulation. Levels that a single anharmonicity cannot describe now
+  raise `UnsupportedError` (#1059).
 - **`simulate(levels={...})` takes a qudit handle and refuses a key that
   names no qudit.** A key of the dict that was not an int index of the
   quantum system was dropped without a word, so the qudit kept its default
@@ -3885,6 +3965,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidValueError` for text that is not a JSON array of objects, or an
   estimate with a field missing or one an `Estimate` does not have, naming
   its position (`estimate 0 has no "value"`).
+- **Editor setup preserves multiline mypy plugin lists in INI files.**
+  Adding the Pulse plugin could join its name to the next plugin's and
+  prevent mypy from loading either one (#1069).
 - **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
   always wrote "qudits", so a system file with one qudit read "with 1 qudits".
   It now uses the same singular as the process line. The module docstring also
@@ -3894,6 +3977,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the array on either side, the message names the time and the operation.
   `+` raised NumPy's "truth value of an array is ambiguous" `ValueError`,
   and `-` and `/` a `TypeError` that did not mention times.
+- **The mypy plugin keeps kernel operations defined after an import changes.**
+  Editing a helper module could make mypy report `drive` and other operations
+  as undefined in a kernel that imported it (#1055).
 - **`doctor --setup-editor` reads every way of writing a table's header.** A
   `pyproject.toml` whose `[tool.mypy]` or `[tool.ruff]` header had a comment
   after it, or spaces inside the brackets, ended in a bare `AssertionError`;
@@ -5173,6 +5259,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in `frame_updates` at the start of the pulse it applies to, as in any
   kept loop; the copies written out listed it where the line stood before
   it waited for the answer.
+- **Plain assignment unpacks iterables known while tracing.**
+  A kernel can split a range, a zip or a generator expression into
+  individual names, as in `i, j = range(2)` (#1065).
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a
@@ -5306,6 +5395,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   system's labels or, on a system whose qudits have no labels, says they have
   none. Every non-empty label finds its qudit or is refused as before.
 
+- **Locating a kernel error runs an installed helper only once.**
+  Finding the line of a rejected value could repeat a call to a package
+  installed under the standard library directory (#1061).
 - **A computation Python refuses while a kernel traces is a
   `CompilationError`.** An operator on values known while tracing that
   raised an `ArithmeticError` or a `ValueError`, or a subclass of one
@@ -5493,6 +5585,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   NaN is not equal to itself, so the cache saw a global array holding one as
   changed on every call. Arrays with NaN in the same places now count as
   unchanged.
+- **The launcher looks for imports beside the script.**
+  `python -m cudaq_pulse` could load a different module of the same name
+  in the working directory. Python's safe path option still applies (#1071).
 - **`python -m cudaq_pulse` reports missing scripts and modules in one line.**
   Passing a script path that is not a file or `-m MODULE` for a module that
   cannot be found now prints `python -m cudaq_pulse: error: cannot find the
@@ -5569,6 +5664,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `OverflowError`, and an infinite `dt_ns` warned about the step and then
   reported that the integrator diverged. Each now raises
   `InvalidValueError` that names the value.
+- **Kernel calls check whether a parameter takes one qudit or a register.**
+  Swapping the two now raises `InvalidTypeError` naming the argument.
+  A list or tuple of qudits still works for a register (#1063).
 - **`pulse.Register` checks what it holds and how it is indexed.**
   `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
   `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
@@ -5714,6 +5812,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   in either case, and `backends.get(name)` raises `InvalidTypeError` when
   `name` is not a `str` instead of `BackendNotFoundError`. A string name
   that is not installed still raises `BackendNotFoundError`.
+- **Systems built with NumPy scalar values survive a JSON round trip.**
+  Real-valued fields now give the same fingerprint as their Python float
+  equivalents. System files can also store float32 and int64 calibration
+  values (#1073).
 - **A quantum system checks each qudit's index against its key.**
   `pulse.quantum_system(qudits={1: PhysicalQudit(0, ...)})` was accepted, and
   so was a negative index, a bool or a float. Each is now reported at
