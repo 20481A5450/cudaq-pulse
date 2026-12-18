@@ -70,7 +70,10 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "mlir/Transforms/Passes.h"
 
+#include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallString.h"
@@ -2034,6 +2037,8 @@ constexpr int kOpWfDerivative = 55;
 constexpr int kOpWfScaleComplex = 56;
 constexpr int kOpProbe = 57;
 constexpr int kOpAcquire = 58;
+constexpr int kOpNumCeil = 60;
+constexpr int kOpNumMax = 61;
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
@@ -3605,11 +3610,19 @@ struct ControllerEventWalk : ControllerExpressions {
   /// frequency its phase is counted from gains phase from there on. The
   /// export walk (ControllerWalk) counts in the same turns on the same grid,
   /// so both list the same phases.
+  /// Frame::low when every path leaves the tone at `cycles`.
+  static constexpr int64_t kSameCycles = std::numeric_limits<int64_t>::min();
   struct Frame {
     double frequencyHz = 0.0;
     double frameFrequencyHz = 0.0;
     pulse::Turns phase;
     int64_t cycles = 0;
+    /// After the arms of a branch that leave the tone held at different
+    /// cycles: the earlier of them, `cycles` being the later (kSameCycles:
+    /// none).
+    int64_t low = kSameCycles;
+
+    int64_t lowest() const { return low == kSameCycles ? cycles : low; }
   };
   /// The module, and the arithmetic of its phases (turnGridOf), made when
   /// a phase is first changed or read: a walk that meets none never makes
@@ -3706,19 +3719,43 @@ struct ControllerEventWalk : ControllerExpressions {
         duration);
   }
   /// The tone at a change at `start` cycles, if that is later: it runs at
-  /// its old frequency until then.
+  /// its old frequency until then. From `cycles` on, the change takes
+  /// effect at its start on every path.
   void advanceTo(Frame &tone, std::optional<int64_t> start) const {
-    if (start && *start > tone.cycles) {
-      tone.phase = phaseAt(tone, *start);
-      tone.cycles = *start;
+    if (start && *start >= tone.cycles) {
+      if (*start > tone.cycles) {
+        tone.phase = phaseAt(tone, *start);
+        tone.cycles = *start;
+      }
+      tone.low = kSameCycles;
     }
   }
-  /// Whether two arms leave a tone the same: without a detuning, the time
-  /// of the last drive does not matter.
-  static bool sameTone(const Frame &a, const Frame &b) {
-    return same(a.frequencyHz, b.frequencyHz) &&
-           same(a.frameFrequencyHz, b.frameFrequencyHz) && a.phase == b.phase &&
-           (a.cycles == b.cycles || a.frequencyHz == a.frameFrequencyHz);
+  /// Whether a change `name` of `tone` does the same whenever it takes
+  /// effect: a phase shift, or a phase set on a tone at the frequency its
+  /// phase is counted from. Any other, starting before the later cycle the
+  /// arms of a branch left the tone at, takes effect at a cycle that
+  /// depends on the arm.
+  static bool independentOfTime(const Frame &tone, llvm::StringRef name) {
+    return name == "pulse.shift_phase" ||
+           (name == "pulse.set_phase" &&
+            tone.frequencyHz == tone.frameFrequencyHz);
+  }
+  /// Whether two arms leave a tone the same: at one frequency, the same
+  /// phase at the later of the cycles they hold it at. A drive changes no
+  /// tone, so an arm that drives a detuned tone and one that does not
+  /// leave it alike.
+  bool sameTone(const Frame &a, const Frame &b) const {
+    if (!same(a.frequencyHz, b.frequencyHz) ||
+        !same(a.frameFrequencyHz, b.frameFrequencyHz))
+      return false;
+    // Two unknown phases need not be one.
+    if (!a.phase.known() || !b.phase.known())
+      return false;
+    if (a.cycles == b.cycles || a.frequencyHz == a.frameFrequencyHz)
+      return a.phase == b.phase;
+    int64_t at = std::max(a.cycles, b.cycles);
+    pulse::Turns one = phaseAt(a, at);
+    return one.known() && one == phaseAt(b, at);
   }
 
   ControllerEventWalk(mlir::MLIRContext *context, mlir::Operation *module,
@@ -4008,24 +4045,28 @@ struct ControllerEventWalk : ControllerExpressions {
         return;
       Frame ours = has ? found->second : initialFrame(theirs.root);
       Frame other = theirs.had ? theirs.old : initialFrame(theirs.root);
-      if (!sameTone(other, ours)) {
-        // Arms that leave its frequencies alike leave only its phase
-        // unknown. Arms that leave its frequency apart leave the phase
-        // unknown too, as it turns at that frequency from there on; the
-        // frequency its phase is counted from stays, so that a later
-        // frequency and phase set make the tone known again.
-        if (same(other.frequencyHz, ours.frequencyHz) &&
-            same(other.frameFrequencyHz, ours.frameFrequencyHz))
-          ours = {ours.frequencyHz, ours.frameFrequencyHz,
-                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
-        else
-          ours = {kUnknown,
-                  same(other.frameFrequencyHz, ours.frameFrequencyHz)
-                      ? ours.frameFrequencyHz
-                      : kUnknown,
-                  pulse::Turns::unknown(), std::max(ours.cycles, other.cycles)};
+      if (!same(ours.frameFrequencyHz, other.frameFrequencyHz)) {
+        ours = {kUnknown, kUnknown, pulse::Turns::unknown(),
+                std::max(ours.cycles, other.cycles)};
       } else {
-        ours.cycles = std::max(ours.cycles, other.cycles);
+        // Arms that leave the tone at different frequencies leave its
+        // frequency and phase unknown, at one frequency only its phase: the
+        // frequency its phase is counted from no arm changes.
+        bool alike =
+            same(ours.frequencyHz, other.frequencyHz) && sameTone(other, ours);
+        if (!same(ours.frequencyHz, other.frequencyHz))
+          ours.frequencyHz = kUnknown;
+        // A change before the later cycle would take effect at a cycle that
+        // depends on the arm (advanceTo): the earlier is kept.
+        int64_t low = std::min(ours.lowest(), other.lowest());
+        if (other.cycles > ours.cycles) {
+          // Held at the later cycle, where a detuned tone has moved on.
+          ours.phase = phaseAt(ours, other.cycles);
+          ours.cycles = other.cycles;
+        }
+        if (!alike)
+          ours.phase = pulse::Turns::unknown();
+        ours.low = low < ours.cycles ? low : kSameCycles;
       }
       if (!has)
         return setFrame(theirs.root, ours);
@@ -4449,6 +4490,7 @@ struct ControllerEventWalk : ControllerExpressions {
           if (frame.frequencyHz != frame.frameFrequencyHz) [[unlikely]]
             frame.phase = detunedAt(frame, end);
           frame.cycles = end;
+          frame.low = kSameCycles;
         } else {
           frame = {kUnknown, kUnknown, pulse::Turns::unknown(), frame.cycles};
         }
@@ -4692,8 +4734,9 @@ struct ControllerEventWalk : ControllerExpressions {
       call<RunTime>(op);
       return;
     }
-    if (name == "pulse.shift_phase" || name == "pulse.set_phase" ||
-        name == "pulse.shift_frequency" || name == "pulse.set_frequency") {
+    // By type: names compare byte by byte on every op of every round.
+    if (mlir::isa<pulse::ShiftPhaseOp, pulse::SetPhaseOp,
+                  pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op)) {
       if (track) {
         FrameDependencies &frame = frameDependenciesOf(op->getOperand(0));
         std::vector<int64_t> found;
@@ -4710,12 +4753,30 @@ struct ControllerEventWalk : ControllerExpressions {
       if constexpr (RunTime)
         if (!tracked.empty())
           frameChange(op, name.drop_front(6));
-      advanceTo(frame, pulse::scheduledStart(op, iteration));
-      if (name == "pulse.shift_phase")
+      std::optional<int64_t> start = pulse::scheduledStart(op, iteration);
+      if (summarizing && start && *start < frame.cycles) [[unlikely]]
+        heldBack.push_back(
+            {op, std::vector<int64_t>(iteration.begin(), iteration.end()),
+             *start, frame.cycles, *start, toneRoots(op->getOperand(0)),
+             !independentOfTime(frame, name), true});
+      // A change some arm's drive may still hold back: its cycle depends on
+      // the arm (`low`). That leaves the phase unknown; the frequency is the
+      // same whenever the change takes effect.
+      if (frame.low != kSameCycles && start && *start < frame.cycles &&
+          !independentOfTime(frame, name)) [[unlikely]] {
+        frame.phase = pulse::Turns::unknown();
+        if (name == "pulse.shift_frequency")
+          frame.frequencyHz += value;
+        else if (name == "pulse.set_frequency")
+          frame.frequencyHz = value;
+        return;
+      }
+      advanceTo(frame, start);
+      if (mlir::isa<pulse::ShiftPhaseOp>(op))
         frame.phase = turns().plus(frame.phase, turns().value(value));
-      else if (name == "pulse.set_phase")
+      else if (mlir::isa<pulse::SetPhaseOp>(op))
         frame.phase = turns().value(value);
-      else if (name == "pulse.shift_frequency")
+      else if (mlir::isa<pulse::ShiftFrequencyOp>(op))
         frame.frequencyHz += value;
       else
         frame.frequencyHz = value;
@@ -4841,23 +4902,358 @@ struct ControllerEventWalk : ControllerExpressions {
     return {result.size(), repeats.size(), nextBranch, known.size()};
   }
 
+  /// A tone change that took effect later than its start, in a loop being
+  /// summarized: the change, the iteration of each loop around it, its
+  /// start and the cycle it took effect at.
+  struct HeldBack {
+    mlir::Operation *op;
+    std::vector<int64_t> iteration;
+    int64_t start;
+    int64_t cycles;
+    /// Where it was held back in a loop inside that was summarized, it
+    /// stands for copies that were not walked too: the last of them starts
+    /// it at `lastStart` (`start` where it stands for its own iteration
+    /// alone).
+    int64_t lastStart = 0;
+    /// Its tone, whether the cycle it takes effect at changes what it
+    /// does (not independentOfTime), and whether a change of its tone held
+    /// back in the same loop is timed so (markTimedTones): only those
+    /// split a summary or walk its iterations out.
+    mlir::Operation *root = nullptr;
+    bool timed = true;
+    bool counts = true;
+  };
+  int32_t summarizing = 0;
+  std::vector<HeldBack> heldBack;
+
+  /// Whether `a` and `b`, the same change held back in two iterations of
+  /// the loop at `depth`, were held back in the same iteration of every
+  /// loop inside it.
+  static bool sameRoundInside(const HeldBack &a, const HeldBack &b,
+                              size_t depth) {
+    return a.iteration.size() == b.iteration.size() &&
+           std::equal(
+               a.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1,
+               a.iteration.end(),
+               b.iteration.begin() + static_cast<std::ptrdiff_t>(depth) + 1);
+  }
+
+  /// The changes held back since `mark` in iteration `last` of the loop at
+  /// `depth`, whose copies move `more` iterations on after it as `last`
+  /// moved from the one before: each stands for the copies too, the last
+  /// starting it `more` steps later.
+  void rollOverHeldBack(size_t mark, size_t depth, int64_t last, int64_t more) {
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      HeldBack &held = heldBack[i];
+      if (held.iteration[depth] != last)
+        continue;
+      for (size_t j = mark; j < heldBack.size(); ++j) {
+        const HeldBack &twin = heldBack[j];
+        if (twin.op == held.op && twin.iteration[depth] == last - 1 &&
+            sameRoundInside(twin, held, depth)) {
+          int64_t step = held.lastStart - twin.lastStart, moved = 0;
+          if (__builtin_mul_overflow(more, step, &moved))
+            break;
+          if (__builtin_add_overflow(held.lastStart, moved, &moved))
+            break;
+          held.lastStart = moved;
+          break;
+        }
+      }
+    }
+  }
+
+  /// The most iterations of a summarized loop walked out until no change
+  /// in them is held back any more (heldBackUntil), as the export walks
+  /// them out.
+  static constexpr int64_t kWalkHeldIterations = 1 << 12;
+
+  /// The first iteration of the loop at `depth`, whose last iteration
+  /// walked is `last`, from which no change held back since `mark` is held
+  /// back any more, for the iterations until then walked out: a change held
+  /// back in an iteration before `last` and not in the next, in the same
+  /// iteration of every loop inside, is no longer held from that next one
+  /// on; one held back in `last` is held until its start, moving on each
+  /// iteration by the step the changes held back in both `last` and the
+  /// iteration before move by, reaches its cycle. None (nullopt) where
+  /// those move by different steps or to a different cycle, or none is
+  /// held back in both. A loop inside that was summarized holds back its
+  /// iterations after the ones walked no longer than those: its first
+  /// iteration starts first.
+  std::optional<int64_t> heldBackUntil(size_t mark, size_t depth,
+                                       int64_t last) const {
+    std::optional<int64_t> until;
+    auto later = [&](int64_t at) { until = until ? std::max(*until, at) : at; };
+    // How far apart the last two rounds walked start each change noted in
+    // both: one step for all of them. A loop inside may split or walk out
+    // otherwise in the last round, noting a change in a round of it that
+    // the round before did not note; that change moves on by that step too.
+    std::optional<int64_t> step;
+    auto pair = [&](const HeldBack &held, int64_t round) {
+      for (size_t j = mark; j < heldBack.size(); ++j) {
+        const HeldBack &other = heldBack[j];
+        if (other.op == held.op && other.iteration[depth] == round &&
+            sameRoundInside(other, held, depth))
+          return &other;
+      }
+      return static_cast<const HeldBack *>(nullptr);
+    };
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      const HeldBack &held = heldBack[i];
+      if (!held.counts || held.iteration[depth] != last)
+        continue;
+      if (const HeldBack *before = pair(held, last - 1)) {
+        int64_t moved = held.start - before->start;
+        if (before->cycles != held.cycles || moved <= 0 ||
+            (step && *step != moved))
+          return std::nullopt;
+        step = moved;
+      }
+    }
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      const HeldBack &held = heldBack[i];
+      if (!held.counts)
+        continue;
+      int64_t round = held.iteration[depth];
+      if (round < last) {
+        if (!pair(held, round + 1))
+          later(round + 1);
+        continue;
+      }
+      if (!step)
+        return std::nullopt;
+      later(round + 1 + (held.cycles - held.start + *step - 1) / *step);
+    }
+    return until;
+  }
+
+  /// The changes held back since `mark` in iterations `base + 1` and
+  /// `base + 2` of the loop at `depth`, by change, each in its order:
+  /// those that count (markTimedTones), or with `counted` false the rest.
+  struct HeldPair {
+    llvm::SmallVector<const HeldBack *, 2> one, two;
+  };
+  llvm::MapVector<mlir::Operation *, HeldPair>
+  heldBackByOp(size_t mark, size_t depth, int64_t base,
+               bool counted = true) const {
+    llvm::MapVector<mlir::Operation *, HeldPair> byOp;
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      const HeldBack &held = heldBack[i];
+      if (held.counts != counted)
+        continue;
+      if (held.iteration[depth] == base + 1)
+        byOp[held.op].one.push_back(&held);
+      else if (held.iteration[depth] == base + 2)
+        byOp[held.op].two.push_back(&held);
+    }
+    return byOp;
+  }
+
+  /// Whether the changes held back since `mark` in iterations `base + 1`
+  /// and `base + 2` of the loop at `depth` are held back alike in the
+  /// `more` iterations after them, which a summary moves on as the second
+  /// moved from the first: each held back by as many cycles in both, or to
+  /// one cycle its start in the last is not past (a change that starts at
+  /// that cycle takes effect there too).
+  bool heldBackAlike(size_t mark, size_t depth, int64_t base,
+                     int64_t more) const {
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, base))
+      if (!pairAlike(pair, depth, more))
+        return false;
+    return true;
+  }
+  static bool pairAlike(const HeldPair &pair, size_t depth, int64_t more) {
+    if (pair.one.size() != pair.two.size())
+      return false;
+    for (size_t k = 0; k < pair.one.size(); ++k) {
+      const HeldBack &a = *pair.one[k], &b = *pair.two[k];
+      int64_t step = b.start - a.start, span = 0;
+      // Held to one cycle while the last copy it stands for, in a loop
+      // inside, starts at it or before.
+      bool oneCycle =
+          b.cycles == a.cycles && step >= 0 && sameRoundInside(a, b, depth);
+      if (__builtin_mul_overflow(more, step, &span))
+        oneCycle = false;
+      if (b.cycles - b.start != a.cycles - a.start &&
+          !(oneCycle && b.cycles - b.lastStart >= span))
+        return false;
+    }
+    return true;
+  }
+
+  /// Marks the changes held back since `mark` that count: those of a tone
+  /// a timed change held back since then changes. Every other is a phase
+  /// shift, or a phase set on a tone at the frequency its phase is counted
+  /// from, of a tone no timed change held back since then changes: it sets
+  /// the same phase whenever it takes effect. Held back otherwise from one
+  /// iteration to the next, it neither splits the summary nor walks its
+  /// iterations out; the loop is summarized, and the cycle it leaves its
+  /// tone at is only known to lie between two bounds (heldBackCycles).
+  /// Returns whether any counts.
+  bool markTimedTones(size_t mark) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> timedTones;
+    for (size_t i = mark; i < heldBack.size(); ++i)
+      if (heldBack[i].timed)
+        timedTones.insert(heldBack[i].root);
+    bool any = false;
+    for (size_t i = mark; i < heldBack.size(); ++i) {
+      HeldBack &held = heldBack[i];
+      held.counts = timedTones.contains(held.root);
+      any |= held.counts;
+    }
+    return any;
+  }
+
+  /// The tones of the changes held back since `mark` in iterations
+  /// `base + 1` and `base + 2` that do not count and are held back
+  /// otherwise in the `more` iterations after them, each with the cycle it
+  /// holds at now.
+  llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 4>
+  heldBackLoose(size_t mark, size_t depth, int64_t base, int64_t more) const {
+    llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 4> loose;
+    for (const auto &[op, pair] : heldBackByOp(mark, depth, base, false)) {
+      if (pairAlike(pair, depth, more))
+        continue;
+      mlir::Operation *root =
+          (pair.one.empty() ? pair.two : pair.one).front()->root;
+      if (llvm::any_of(loose, [&](const auto &l) { return l.first == root; }))
+        continue;
+      if (auto found = frames.find(root); found != frames.end())
+        loose.emplace_back(root, found->second.cycles);
+    }
+    return loose;
+  }
+
+  /// Each tone of `loose` (heldBackLoose) after `later` more iterations of
+  /// `period` cycles: the cycle it holds at lies between the one the
+  /// summary moved it to and the one it held at before, moved by the
+  /// period. A later change before that takes effect at an unknown cycle
+  /// (`low`). The bound is the later of the last two iterations walked
+  /// (`framesOne` holds the tones after the first of them), each moved on
+  /// to the end: the export bounds the reach from the last iteration it
+  /// walks, which may be the first of them, so the check is never less
+  /// sure of a tone than the export.
+  LLVM_ATTRIBUTE_NOINLINE void
+  heldBackCycles(llvm::ArrayRef<std::pair<mlir::Operation *, int64_t>> loose,
+                 int64_t later, int64_t period,
+                 const llvm::DenseMap<mlir::Operation *, Frame> &framesOne) {
+    auto overflowed = [] {
+      return std::overflow_error("a rolled loop runs past 2**63 cycles or "
+                                 "branches");
+    };
+    for (const auto &[root, walked] : loose) {
+      auto found = frames.find(root);
+      if (found == frames.end())
+        continue;
+      int64_t span = 0, latest = 0;
+      if (__builtin_mul_overflow(later, period, &span))
+        throw overflowed();
+      if (__builtin_add_overflow(walked, span, &latest))
+        throw overflowed();
+      if (auto one = framesOne.find(root); one != framesOne.end()) {
+        int64_t fromOne = 0;
+        if (__builtin_add_overflow(one->second.cycles, span, &fromOne))
+          throw overflowed();
+        if (__builtin_add_overflow(fromOne, period, &fromOne))
+          throw overflowed();
+        latest = std::max(latest, fromOne);
+      }
+      if (latest <= found->second.cycles)
+        continue;
+      // The phase is the tone's at its cycle: moving the cycle moves the
+      // phase of a detuned tone with it.
+      Frame tone = found->second;
+      tone.low = std::min(tone.lowest(), tone.cycles);
+      tone.phase = phaseAt(tone, latest);
+      tone.cycles = latest;
+      setFrame(root, tone);
+    }
+  }
+
+  /// The first iteration of the loop at `depth`, past `base + 2`, in which a
+  /// change held back in iteration `base + 1` or `base + 2` (since `mark`)
+  /// is held back otherwise: `base + 3` where one held back in `base + 1`
+  /// is not in `base + 2`; else the first in which one, held to one cycle
+  /// that its start moves on to by as much per iteration, is no longer
+  /// held. None (nullopt) where one is held back otherwise.
+  std::optional<int64_t> heldBackChanges(size_t mark, size_t depth,
+                                         int64_t base) const {
+    std::optional<int64_t> first;
+    auto earlier = [&](int64_t round) {
+      first = first ? std::min(*first, round) : round;
+    };
+    // Each change held back in base + 2 against the same change, as often
+    // before it, in base + 1.
+    // Not a structured binding: clang 14 cannot capture one in the
+    // lambdas below.
+    for (const auto &entry : heldBackByOp(mark, depth, base)) {
+      const HeldPair &pair = entry.second;
+      // Held back in base + 1 alone, in an iteration of the loops inside:
+      // from base + 2 on it is not.
+      if (llvm::any_of(pair.one, [&](const HeldBack *one) {
+            return llvm::none_of(pair.two, [&](const HeldBack *two) {
+              return sameRoundInside(*one, *two, depth);
+            });
+          }))
+        earlier(base + 3);
+      for (const HeldBack *two : pair.two) {
+        const HeldBack &held = *two;
+        auto twin = llvm::find_if(pair.one, [&](const HeldBack *one) {
+          return sameRoundInside(*one, held, depth);
+        });
+        // Held back in base + 2 and not in base + 1.
+        if (twin == pair.one.end())
+          return std::nullopt;
+        int64_t step = held.start - (*twin)->start;
+        if ((*twin)->cycles != held.cycles || step <= 0)
+          return std::nullopt;
+        // Held back until the start of the last copy it stands for reaches
+        // the cycle it is held to.
+        int64_t rounds = (held.cycles - held.lastStart + step - 1) / step;
+        earlier(base + 2 + rounds);
+      }
+    }
+    return first;
+  }
+
   template <bool RunTime>
   LLVM_ATTRIBUTE_NOINLINE void summarizeLoop(mlir::Block &body, int64_t trips) {
+    ++summarizing;
+    struct Done {
+      ControllerEventWalk &walk;
+      ~Done() {
+        if (--walk.summarizing == 0)
+          walk.heldBack.clear();
+      }
+    } done{*this};
+    // The iterations summarized: from `base` to `end`. A change held back in
+    // some of them and not in the rest splits the loop: the iterations
+    // until it changes are summarized (or walked out), and the summary
+    // starts again there.
+    int64_t base = 0, end = trips;
+    // A change held to one cycle its start moves on to stops being held
+    // back once: the summary starts again at most once per change held back
+    // in the body, and once more.
+    std::optional<size_t> restartsLeft;
+    const size_t depth = iteration.size() - 1;
+  again:
+    // The changes held back from here on, in the iterations walked now.
+    const size_t passMark = heldBack.size();
     Mark zero = mark();
     std::array<SegmentWalk::Mark, 4> segmentStates;
     segmentStates[0] = segmentsNow();
-    iteration.back() = 0;
+    iteration.back() = base;
     block<RunTime>(body);
     Mark one = mark();
     segmentStates[1] = segmentsNow();
-    iteration.back() = 1;
+    iteration.back() = base + 1;
     block<RunTime>(body);
     Mark two = mark();
     segmentStates[2] = segmentsNow();
     auto framesOne = frames;
     auto reachedOne = reached;
     auto latestOne = latest;
-    iteration.back() = 2;
+    iteration.back() = base + 2;
     block<RunTime>(body);
     Mark three = mark();
     segmentStates[3] = segmentsNow();
@@ -4869,18 +5265,91 @@ struct ControllerEventWalk : ControllerExpressions {
         period.reset();
     if (period && segmentWalk && !SegmentWalk::steady(segmentStates))
       period.reset();
+    // A change held back otherwise in one iteration than in the next moves
+    // its tone otherwise than the copies would. Where each is held to one
+    // cycle its start moves on to, the iterations until that changes are
+    // summarized, or walked out, and the summary starts again there; else
+    // the loop is played out.
+    //
+    // A change held back in a loop inside that was summarized stands for
+    // iterations of it held back until other iterations of this one; so
+    // does one in iterations that do not repeat: the iterations until none
+    // is held back are walked out, and the summary starts again there.
+    if (heldBack.size() > passMark && markTimedTones(passMark) &&
+        (!period || !heldBackAlike(passMark, depth, base, end - base - 3)))
+        [[unlikely]] {
+      std::optional<int64_t> changes;
+      if (period)
+        changes = heldBackChanges(passMark, depth, base);
+      bool walk =
+          !period ||
+          ((!changes || *changes == base + 3) &&
+           std::any_of(heldBack.begin() + static_cast<std::ptrdiff_t>(passMark),
+                       heldBack.end(), [&](const HeldBack &held) {
+                         return held.counts &&
+                                held.iteration.size() > depth + 1;
+                       }));
+      if (walk)
+        changes = heldBackUntil(passMark, depth, base + 2);
+      if (!restartsLeft) {
+        llvm::SmallPtrSet<mlir::Operation *, 16> ops;
+        for (size_t i = passMark; i < heldBack.size(); ++i)
+          if (heldBack[i].counts)
+            ops.insert(heldBack[i].op);
+        restartsLeft = ops.size() + 1;
+      }
+      bool restart = changes && *changes < trips && *restartsLeft > 0 &&
+                     (!walk || *changes - base <= kWalkHeldIterations);
+      if (restart)
+        --*restartsLeft;
+      if (!restart) {
+        period.reset();
+      } else if (walk || *changes <= base + 3) {
+        // Iterations base to base + 2 are walked; those after them until
+        // `changes` are walked out.
+        int64_t from = base + 3;
+        base = std::max(*changes, from);
+        for (int64_t k = from; k < base; ++k) {
+          iteration.back() = k;
+          block<RunTime>(body);
+        }
+        if (trips - base >= 3)
+          goto again;
+        for (int64_t k = base; k < trips; ++k) {
+          iteration.back() = k;
+          block<RunTime>(body);
+        }
+        return;
+      } else if (heldBackAlike(passMark, depth, base, *changes - base - 3)) {
+        end = *changes;
+      } else {
+        period.reset();
+      }
+    }
     // The segments the copies after the first open, as if visited.
     if (period && segmentWalk &&
-        !segmentWalk->skip(trips - 3, segmentStates[2]))
+        !segmentWalk->skip(end - base - 3, segmentStates[2]))
       throw std::overflow_error("a rolled loop opens more than 2**63 segments");
-    if (period)
-      advanceTones(framesOne, trips - 3);
-    if (period && *period < 0) {
-      summarizeUnsynced(two, three, trips, reachedOne, periods);
-      return;
-    }
     if (period) {
-      int64_t copies = trips - 2;
+      // Changes that do not count, held back otherwise in the copies:
+      // their tones hold at a cycle between two bounds.
+      llvm::SmallVector<std::pair<mlir::Operation *, int64_t>, 4> loose;
+      if (heldBack.size() > passMark) [[unlikely]]
+        loose = heldBackLoose(passMark, depth, base, end - base - 3);
+      advanceTones(framesOne, end - base - 3);
+      if (!loose.empty()) [[unlikely]]
+        heldBackCycles(loose, end - base - 3, std::max<int64_t>(*period, 0),
+                       framesOne);
+    }
+    // The changes held back in the last iteration walked stand for those
+    // of the copies too: a loop around this one holds them back until the
+    // last of those starts.
+    if (period && end - base > 3 && heldBack.size() > passMark) [[unlikely]]
+      rollOverHeldBack(passMark, depth, base + 2, end - base - 3);
+    if (period && *period < 0) {
+      summarizeUnsynced(two, three, end - base, reachedOne, periods);
+    } else if (period) {
+      int64_t copies = end - base - 2;
       int64_t stride = three.branch - two.branch;
       auto overflowed = [] {
         return std::overflow_error("a rolled loop runs past 2**63 cycles or "
@@ -4905,9 +5374,22 @@ struct ControllerEventWalk : ControllerExpressions {
                          static_cast<int64_t>(three.event), copies, *period,
                          static_cast<int64_t>(iteration.size() - 1), two.branch,
                          stride});
+    }
+    if (period) {
+      if (end == trips)
+        return;
+      // The iterations after the summarized ones.
+      base = end;
+      end = trips;
+      if (trips - base >= 3)
+        goto again;
+      for (int64_t k = base; k < trips; ++k) {
+        iteration.back() = k;
+        block<RunTime>(body);
+      }
       return;
     }
-    for (int64_t k = 3; k < trips; ++k) {
+    for (int64_t k = base + 3; k < trips; ++k) {
       // A walk at run time plays out a loop that does not repeat, as the
       // walk of every iteration does.
       if (!RunTime && result.size() > kMaxEvents)
@@ -4991,6 +5473,8 @@ struct ControllerEventWalk : ControllerExpressions {
       if (!cycles)
         throw std::overflow_error("a rolled loop runs past 2**63 cycles or "
                                   "branches");
+      if (after.low != kSameCycles)
+        after.low += *cycles - after.cycles;
       after.cycles = *cycles;
       moved.emplace_back(root, after);
     }
@@ -6388,6 +6872,7 @@ public:
         pulse::createPulseLowerSelectsPass(runtime));
     programs_.clear();
     calls_ = {};
+    rolled_.reset();
     runPipeline(pm, *module_, "lowering selects failed");
     return keepsSelects();
   }
@@ -6993,7 +7478,8 @@ public:
     LineTracer trace;
     std::optional<AttrNames> ownNames;
     const AttrNames &names = ContextStore::names(ctx_.get(), ownNames);
-    auto node = [&](mlir::Operation &op, std::string kind, int64_t line,
+    // `kind`: a str made from the op's name with no copy in between.
+    auto node = [&](mlir::Operation &op, auto kind, int64_t line,
                     int64_t qubit) {
       std::optional<int64_t> start =
           line_timing::scheduledStart(&op, iteration);
@@ -7022,8 +7508,9 @@ public:
               out.append(node(op, eventKind(op), line, qubit));
 #else
               int64_t qubit = allocation ? pulse::quditOf(allocation) : -1;
+              llvm::StringRef kind = op.getName().stripDialect();
               out.append(
-                  node(op, op.getName().stripDialect().str(), line, qubit));
+                  node(op, nb::str(kind.data(), kind.size()), line, qubit));
 #endif
             } else if (mlir::isa<classical::SubmitOp, classical::WaitOp>(op)) {
               out.append(node(
@@ -7472,11 +7959,12 @@ public:
   void strip_sites() {
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     mlir::Location unknown = mlir::UnknownLoc::get(ctx_.get());
+    auto written = mlir::StringAttr::get(ctx_.get(), "pulse.written");
     auto strip = [&](mlir::ModuleOp module) {
       module.walk([&](mlir::Operation *op) {
         if (siteOf(op))
           op->setLoc(unknown);
-        op->removeAttr("pulse.written");
+        op->removeAttr(written);
       });
     };
     strip(*module_);
@@ -7960,23 +8448,71 @@ public:
     walk.block<RunTime>(*module_->getBody());
   }
 
+  /// An export's walk splits loops (ControllerWalk::splitOf), with `tied`
+  /// the lines and the links that share hardware: (sets of line indices,
+  /// sets of link ids). None: the walk splits no loop.
+  static void splitWith(ControllerWalk &walk, nb::handle tied) {
+    splitWith(walk, tiesOf(tied));
+  }
+
+  /// What splitWith() reads of `tied`, read while the GIL is held: whether
+  /// the walk splits loops (`split`, or `tied` given), and the sets.
+  struct Ties {
+    bool split = false;
+    std::vector<std::vector<int64_t>> lines, links;
+  };
+  static Ties tiesOf(nb::handle tied, bool split = false) {
+    Ties ties;
+    ties.split = split || !tied.is_none();
+    if (!tied.is_none())
+      std::tie(ties.lines, ties.links) =
+          nb::cast<std::pair<std::vector<std::vector<int64_t>>,
+                             std::vector<std::vector<int64_t>>>>(tied);
+    return ties;
+  }
+  static void splitWith(ControllerWalk &walk, const Ties &ties) {
+    if (!ties.split)
+      return;
+    walk.splitLoops = true;
+    for (size_t set = 0; set < ties.lines.size(); ++set)
+      for (int64_t line : ties.lines[set])
+        walk.lineTies[line] = static_cast<int64_t>(set);
+    for (size_t set = 0; set < ties.links.size(); ++set)
+      for (int64_t link : ties.links[set])
+        walk.linkTies[link] = static_cast<int64_t>(set);
+  }
+
   /// The walk of every execution with what each record depends on (see
-  /// ControllerWalk::track).
-  std::unique_ptr<ControllerWalk> trackedWalk() {
+  /// ControllerWalk::track); with `tied`, an export's walk (splitWith).
+  std::unique_ptr<ControllerWalk> trackedWalk(nb::handle tied = nb::none()) {
     auto walk =
         std::make_unique<ControllerWalk>(*module_, ControllerWalk::Walk::Every);
     walk->track = true;
+    // A walk that splits loops numbers what the export's walk numbers
+    // (Split::numbers), at run time alike.
+    if (!tied.is_none())
+      walk->runTime = runTime_;
+    splitWith(*walk, tied);
     std::vector<ControllerLine> lines;
     walkController(*walk, lines, nullptr);
     return walk;
   }
 
-  /// For each event of controller_program(), not rolled, in the same order,
-  /// the arguments of `main` its tone frequency, frame phase and waveform
-  /// are computed from; a qref argument stands for its qudit's native
-  /// frequency (see nativeOffset).
-  std::vector<ControllerWalk::Dependencies> controller_dependencies() {
-    return std::move(trackedWalk()->dependencies);
+  /// For each event of controller_program(), not rolled, in the same order
+  /// (with `tied`, as an export's walk given it: splitWith), its kind, its
+  /// line (-1: none) and the arguments of `main` its tone frequency, frame
+  /// phase and waveform are computed from; a qref argument stands for its
+  /// qudit's native frequency (see nativeOffset).
+  std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+  controller_dependencies(nb::object tied) {
+    std::unique_ptr<ControllerWalk> walk = trackedWalk(tied);
+    std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
+        out;
+    out.reserve(walk->result.size());
+    for (size_t i = 0; i < walk->result.size(); ++i)
+      out.emplace_back(walk->result[i].kind, walk->result[i].line,
+                       std::move(walk->dependencies[i]));
+    return out;
   }
 
   /// For each event of controller_program(), not rolled, in the same order,
@@ -8011,13 +8547,45 @@ public:
   /// what it depends on, as controller_dependencies() gives it; an event of
   /// a rolled loop's body depends on what any of its iterations does. On
   /// the module of a call's values, the events match where loops roll alike.
+  /// `segments` as controller_program() takes it; `promoted`: the (loop,
+  /// tone) pairs the module of the call's values walked again with
+  /// (rolled_promoted()), which this module, whose values are not known,
+  /// walks with too; with `tied`, an export's walk that splits loops
+  /// (splitWith).
   std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
-  controller_rolled_dependencies() {
-    ControllerWalk walk(*module_, ControllerWalk::Walk::Rolled);
-    walk.runTime = runTime_;
-    walk.track = true;
+  controller_rolled_dependencies(
+      bool segments,
+      const std::vector<std::tuple<int64_t, std::string, int64_t>> &promoted,
+      nb::handle tied) {
+    Ties ties = tiesOf(tied);
     std::vector<ControllerLine> lines;
-    walkController(walk, lines, nullptr);
+    std::unique_ptr<ControllerWalk> walked;
+    {
+      nb::gil_scoped_release release;
+      std::lock_guard<std::recursive_mutex> guard(*lock_);
+      llvm::DenseSet<ControllerWalk::LoopTone> given;
+      if (!promoted.empty()) {
+        std::map<std::pair<std::string, int64_t>, mlir::Operation *> byPlace;
+        llvm::DenseMap<mlir::OperationName, int64_t> counts;
+        module_->walk([&](mlir::Operation *op) {
+          byPlace[{op->getName().getStringRef().str(),
+                   counts[op->getName()]++}] = op;
+        });
+        for (const auto &[loop, name, tone] : promoted) {
+          auto foundLoop = byPlace.find({"scf.for", loop});
+          auto foundTone = byPlace.find({name, tone});
+          if (foundLoop == byPlace.end() || foundTone == byPlace.end())
+            throw Unsupported(
+                "format /2 cannot name the symbols of this call: its export "
+                "splits a loop at phase changes held back otherwise that the "
+                "compiled program does not hold; export version 1 for it");
+          given.insert({foundLoop->second, foundTone->second});
+        }
+      }
+      walked = rolledWalk(segments, true, lines, nullptr, nullptr, &given,
+                          false, false, ties.split ? &ties : nullptr);
+    }
+    ControllerWalk &walk = *walked;
     std::vector<std::tuple<std::string, int64_t, ControllerWalk::Dependencies>>
         out;
     out.reserve(walk.result.size());
@@ -8082,6 +8650,421 @@ public:
           waveforms->add(r.op, &walk.played);
   }
 
+  // What rolledWalk() chose, by track and segments (rolled_), at the version_
+  // and runTime_ it walked at (none before): the (loop, tone) pairs it walked
+  // with promoted, and the first drive or readout it left at an unknown
+  // tone (kind, line, start). lower_selects() rewrites without a new
+  // version: it drops them.
+  struct RolledWalk {
+    using Unknown = std::tuple<const char *, int64_t, std::optional<int64_t>>;
+    // The first drive or readout at a tone whose frequency ([0]) or phase
+    // ([1]) the walk does not know.
+    using Firsts = std::array<std::optional<Unknown>, 2>;
+    uint64_t version = UINT64_MAX;
+    bool runTime = false;
+    llvm::DenseSet<ControllerWalk::LoopTone> promoted;
+    Firsts unknown;
+    // Whether the first walk held more records than firstLimit_, at the
+    // firstLimit_ it was walked with: too long to tell (unknown_tone()).
+    bool tooLong = false;
+    size_t firstLimit = 0;
+    // The write-out bound its walk again was made with
+    // (ControllerWalk::mostWrittenOut).
+    size_t writeOutLimit = 0;
+    // Whether its walk was an export's (Ties::split) that found a loop to
+    // split: a walk of the other kind (keptWalk) then chooses anew.
+    bool grouped = false;
+    // unknown_tone()'s walk stopped too long at this version_, runTime_
+    // and firstLimit_, before any walk was kept.
+    uint64_t stopped = UINT64_MAX;
+    bool stoppedRunTime = false;
+    size_t stoppedLimit = 0;
+  };
+
+  /// The most records a walk again holds after `first`: as many more than
+  /// it as rolled_record_limit() says.
+  size_t grownLimit(const ControllerWalk &first) const {
+    size_t held = first.result.size();
+    return held > SIZE_MAX - recordLimit_ ? SIZE_MAX : held + recordLimit_;
+  }
+
+  /// What rolledWalk() chose, by `track`, `segments` and whether its walk
+  /// was an export's that may split loops (`split`, Ties::split) (rolled_,
+  /// made on first use: a module that is never walked rolled, as most
+  /// specialized ones, carries one pointer). Where no loop splits, the two
+  /// walks are one walk: either kind's choice is the other's. Keyed by
+  /// whether the walk splits, not by its ties: an export's ties (_tied())
+  /// are fixed for the module, so every export's walk splits alike.
+  RolledWalk &keptWalk(bool track, bool segments, bool split = false) {
+    if (!rolled_)
+      rolled_ = std::make_unique<RolledWalk[]>(8);
+    return rolled_[4 * split + 2 * track + segments];
+  }
+
+  /// The choice kept of a check's rolled walk with `segments` where it is
+  /// of the module as it is: its own, or an export's whose walk split no
+  /// loop, taken as its own; else null.
+  RolledWalk *checkKept(bool segments) {
+    RolledWalk &kept = keptWalk(false, segments);
+    if (keptFresh(kept))
+      return &kept;
+    const RolledWalk &other = keptWalk(false, segments, true);
+    if (!keptFresh(other) || other.grouped)
+      return nullptr;
+    takeChoice(kept, other);
+    return &kept;
+  }
+
+  /// `kept` takes what `other`'s walk chose.
+  static void takeChoice(RolledWalk &kept, const RolledWalk &other) {
+    kept.version = other.version;
+    kept.runTime = other.runTime;
+    kept.firstLimit = other.firstLimit;
+    kept.writeOutLimit = other.writeOutLimit;
+    kept.promoted = other.promoted;
+    kept.unknown = other.unknown;
+    kept.tooLong = other.tooLong;
+    kept.grouped = false;
+  }
+
+  /// A walk of the module as controller_program() walks it: `kind`, with
+  /// `segments`, and with `track` as controller_rolled_dependencies() asks.
+  std::unique_ptr<ControllerWalk> madeWalk(ControllerWalk::Walk kind,
+                                           bool segments, bool track,
+                                           const Ties *ties = nullptr) {
+    auto walk = std::make_unique<ControllerWalk>(*module_, kind);
+    if (ties) [[unlikely]]
+      splitWith(*walk, *ties);
+    // detail() names the windows each branch reads (measurements).
+    walk->holdsProbe = holds_probes();
+    walk->runTime = runTime_;
+    walk->persistent = pulse::persistentFrames(*module_);
+    walk->track = track;
+    if (segments) {
+      walk->segments.emplace(*module_);
+      walk->followSegments();
+    }
+    return walk;
+  }
+
+  /// The drives and readouts `walk` leaves at a tone whose frequency or
+  /// phase it does not know (a loop's body once), as format /2 writes them
+  /// null; with `first`, the first of them in the order of the events whose
+  /// frequency ([0]) and whose phase ([1]) is unknown.
+  static llvm::SmallPtrSet<mlir::Operation *, 8>
+  unknownPulses(const ControllerWalk &walk,
+                RolledWalk::Firsts *first = nullptr) {
+    llvm::SmallPtrSet<mlir::Operation *, 8> ops;
+    for (const ControllerRecord &r : walk.result)
+      if (r.played() && (std::isnan(r.frequency) || std::isnan(r.phase)) &&
+          (isKind(r.kind, "drive") || isKind(r.kind, "readout"))) [[unlikely]] {
+        ops.insert(r.op);
+        if (!first)
+          continue;
+        if (!(*first)[0] && std::isnan(r.frequency))
+          (*first)[0].emplace(r.kind, r.line, r.start);
+        if (!(*first)[1] && std::isnan(r.phase))
+          (*first)[1].emplace(r.kind, r.line, r.start);
+      }
+    return ops;
+  }
+
+  /// The rolled walk of controller_program() (`track`: of
+  /// controller_rolled_dependencies()), its lines into `lines`, as
+  /// walkController() takes them. A loop that holds back the phase changes
+  /// of a tone otherwise from round to round leaves the tone at a reach only
+  /// known within bounds; where a later timed change reads it, the walk
+  /// goes again, with each such loop splitting, or walking its rounds out,
+  /// at those changes as at timed ones. The walk again stands where every
+  /// drive and readout it leaves at an unknown tone the first leaves so
+  /// too, and fewer; one that holds more than rolled_record_limit() records
+  /// more than the first, or that overflows, leaves the first. What was
+  /// chosen, whether the first walk held more than firstLimit_ records, and
+  /// the first drive or readout at an unknown tone, are kept for the module
+  /// as it is (rolled_), so a later rolled walk walks once. With `stop`, a
+  /// first walk past firstLimit_ stops (TooLong) and nothing is kept. With
+  /// `given`, the walk is made once with those (loop, tone) pairs, as
+  /// another module of the program chose (controller_rolled_dependencies),
+  /// and nothing is kept. With `bounded`, for the export, a loop written
+  /// out past ControllerWalk::mostWrittenOut records is refused
+  /// (boundWrittenOut). A walk again is always so bounded, whatever walks
+  /// first, and one that would be refused leaves the first walk.
+  std::unique_ptr<ControllerWalk>
+  rolledWalk(bool segments, bool track, std::vector<ControllerLine> &lines,
+             ControllerWaveforms *waveforms, std::vector<int64_t> *slots,
+             const llvm::DenseSet<ControllerWalk::LoopTone> *given = nullptr,
+             bool stop = false, bool bounded = false,
+             const Ties *ties = nullptr) {
+    // Both walks and what is kept, as one.
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    std::unique_ptr<ControllerWalk> walked =
+        madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
+    walked->boundWrittenOut = bounded;
+    if (given) {
+      walked->promoted = *given;
+      ++rolledWalks_;
+      walkController(*walked, lines, waveforms, slots);
+      return walked;
+    }
+    bool split = ties && ties->split;
+    RolledWalk &kept = keptWalk(track, segments, split);
+    uint64_t version = version_.load();
+    size_t firstLimit = firstLimit_.load();
+    size_t writeOutLimit = ControllerWalk::mostWrittenOut.load();
+    if (keptFresh(kept)) {
+      walked->promoted = kept.promoted;
+      ++rolledWalks_;
+      walkController(*walked, lines, waveforms, slots);
+      return walked;
+    }
+    // The other kind's choice, where the walks are one: a check's taken by
+    // an export's walk that splits no loop (one that does stops, Splits,
+    // and chooses anew), an export's that split none by a check's.
+    if (const RolledWalk &other = keptWalk(track, segments, !split);
+        keptFresh(other) && !other.grouped) {
+      walked->promoted = other.promoted;
+      walked->stopsAtSplit = split;
+      ++rolledWalks_;
+      try {
+        walkController(*walked, lines, waveforms, slots);
+        walked->stopsAtSplit = false;
+        takeChoice(kept, other);
+        return walked;
+      } catch (const ControllerWalk::Splits &) {
+        walked = madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
+        walked->boundWrittenOut = bounded;
+        lines.clear();
+        if (waveforms)
+          *waveforms = ControllerWaveforms();
+        if (slots)
+          slots->clear();
+      }
+    }
+    walked->recordLimit = firstLimit;
+    walked->stopsAtLimit = stop;
+    ++rolledWalks_;
+    walkController(*walked, lines, waveforms, slots);
+    if (walked->result.size() > firstLimit) {
+      if (stop)
+        throw ControllerWalk::TooLong{};
+      walked->passedLimit = true;
+    }
+    bool tooLong = walked->passedLimit;
+    RolledWalk::Firsts first;
+    auto unknown = unknownPulses(*walked, &first);
+    if (!walked->readLoose.empty() && !unknown.empty()) [[unlikely]] {
+      std::unique_ptr<ControllerWalk> second =
+          madeWalk(ControllerWalk::Walk::Rolled, segments, track, ties);
+      second->promoted.insert(walked->readLoose.begin(),
+                              walked->readLoose.end());
+      // Bounded as the export's is, whichever walk comes first: what is
+      // kept is the export's choice.
+      second->boundWrittenOut = true;
+      second->recordLimit = grownLimit(*walked);
+      std::vector<ControllerLine> linesAgain;
+      ControllerWaveforms waveformsAgain;
+      std::vector<int64_t> slotsAgain;
+      ++rolledWalks_;
+      try {
+        walkController(*second, linesAgain,
+                       waveforms ? &waveformsAgain : nullptr,
+                       slots ? &slotsAgain : nullptr);
+        if (second->result.size() > second->recordLimit)
+          throw ControllerWalk::TooLong{};
+        RolledWalk::Firsts firstAgain;
+        auto unknownAgain = unknownPulses(*second, &firstAgain);
+        if (unknownAgain.size() < unknown.size() &&
+            llvm::all_of(unknownAgain, [&](mlir::Operation *op) {
+              return unknown.contains(op);
+            })) {
+          walked = std::move(second);
+          lines = std::move(linesAgain);
+          if (waveforms)
+            *waveforms = std::move(waveformsAgain);
+          if (slots)
+            *slots = std::move(slotsAgain);
+          first = firstAgain;
+        }
+      } catch (const ControllerWalk::TooLong &) {
+        // The first walk stands, as where a walk again overflows, or writes
+        // out a loop past the export's bound (boundWrittenOut).
+      } catch (const std::overflow_error &) {
+      } catch (const std::length_error &) {
+      }
+    }
+    kept.version = version;
+    kept.runTime = runTime_;
+    kept.firstLimit = firstLimit;
+    kept.writeOutLimit = writeOutLimit;
+    kept.promoted = walked->promoted;
+    kept.unknown = first;
+    kept.tooLong = tooLong;
+    kept.grouped = walked->splitFound;
+    return walked;
+  }
+
+  /// Whether `kept` is of the module as it is.
+  bool keptFresh(const RolledWalk &kept) const {
+    return kept.version == version_.load() && kept.runTime == runTime_ &&
+           kept.firstLimit == firstLimit_.load() &&
+           kept.writeOutLimit == ControllerWalk::mostWrittenOut.load();
+  }
+
+  /// The decision of the rolled walk with `segments`, made where none is
+  /// kept; whether the walk was too long to tell (see unknown_tone()).
+  bool decided(bool segments) {
+    if (const RolledWalk *fresh = checkKept(segments))
+      return fresh->tooLong;
+    RolledWalk &kept = keptWalk(false, segments);
+    uint64_t version = version_.load();
+    size_t firstLimit = firstLimit_.load();
+    if (kept.stopped == version && kept.stoppedRunTime == runTime_ &&
+        kept.stoppedLimit == firstLimit)
+      return true;
+    std::vector<ControllerLine> lines;
+    try {
+      rolledWalk(segments, false, lines, nullptr, nullptr, nullptr, true);
+    } catch (const ControllerWalk::TooLong &) {
+      kept.stopped = version;
+      kept.stoppedRunTime = runTime_;
+      kept.stoppedLimit = firstLimit;
+      return true;
+    }
+    return kept.tooLong;
+  }
+
+  /// What the rolled walk of controller_program(), with `segments`, leaves
+  /// unknown, which format /2 writes null: for the frequency, then the
+  /// phase, of a tone, where some drive or readout is at one not known, the
+  /// capability that it needs and the first such drive or readout,
+  /// (capability, kind, line, start, None where not known); empty where it
+  /// knows every tone. Kept from that walk where the module is as it was. A
+  /// first walk that holds more records than the check plays at most
+  /// (rolled_first_limit(), at first ControllerEventWalk::kMaxEvents) is too
+  /// long to tell, whichever walk was made first: OverflowError, or, for a
+  /// program that computes at run time (whose check plays it out without
+  /// that limit), both capabilities, each with ("", -1, None), as neither is
+  /// known, which lower() refuses.
+  std::vector<
+      std::tuple<std::string, std::string, int64_t, std::optional<int64_t>>>
+  unknown_tone(bool segments) {
+    static constexpr const char *capabilities[2] = {"runtime_frequency",
+                                                    "runtime_phase"};
+    RolledWalk::Firsts first;
+    bool tooLong = false, runTime = false;
+    {
+      nb::gil_scoped_release release;
+      std::lock_guard<std::recursive_mutex> guard(*lock_);
+      tooLong = decided(segments);
+      runTime = runTime_;
+      if (!tooLong)
+        first = keptWalk(false, segments).unknown;
+    }
+    std::vector<
+        std::tuple<std::string, std::string, int64_t, std::optional<int64_t>>>
+        out;
+    if (tooLong) {
+      if (!runTime)
+        throw std::overflow_error("the rolled walk holds more than " +
+                                  std::to_string(firstLimit_.load()) +
+                                  " records");
+      for (const char *capability : capabilities)
+        out.emplace_back(capability, std::string(), int64_t(-1),
+                         std::optional<int64_t>());
+      return out;
+    }
+    for (size_t i = 0; i < 2; ++i)
+      if (first[i])
+        out.emplace_back(capabilities[i], std::string(std::get<0>(*first[i])),
+                         std::get<1>(*first[i]), std::get<2>(*first[i]));
+    return out;
+  }
+
+  /// Whether the rolled walk of controller_program(), with `segments`, walked
+  /// again and kept that walk (rolledWalk). Kept from that walk where the
+  /// module is as it was.
+  bool rolled_again(bool segments) {
+    nb::gil_scoped_release release;
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (!checkKept(segments)) {
+      std::vector<ControllerLine> lines;
+      rolledWalk(segments, false, lines, nullptr, nullptr);
+    }
+    return !keptWalk(false, segments).promoted.empty();
+  }
+
+  /// The (loop, tone) pairs the rolled walk of controller_program(), with
+  /// `segments`, walked again with (rolled_again()), each op named by its
+  /// place among the ops of its name in the module, in walk order: (place
+  /// of the loop, the tone's op name, its place), sorted; with `tied`, of
+  /// an export's walk (splitWith). Another module of the program finds the
+  /// same ops by these (controller_rolled_dependencies).
+  std::vector<std::tuple<int64_t, std::string, int64_t>>
+  rolled_promoted(bool segments, nb::handle tied) {
+    std::vector<std::tuple<int64_t, std::string, int64_t>> out;
+    Ties ties = tiesOf(tied);
+    nb::gil_scoped_release release;
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    const RolledWalk *fresh = ties.split ? nullptr : checkKept(segments);
+    RolledWalk &kept = keptWalk(false, segments, ties.split);
+    if (ties.split && keptFresh(kept))
+      fresh = &kept;
+    if (!fresh) {
+      std::vector<ControllerLine> lines;
+      rolledWalk(segments, false, lines, nullptr, nullptr, nullptr, false,
+                 false, ties.split ? &ties : nullptr);
+    }
+    if (kept.promoted.empty())
+      return out;
+    llvm::DenseMap<mlir::Operation *, int64_t> place;
+    llvm::DenseMap<mlir::OperationName, int64_t> counts;
+    module_->walk(
+        [&](mlir::Operation *op) { place[op] = counts[op->getName()]++; });
+    for (const ControllerWalk::LoopTone &pair : kept.promoted)
+      out.emplace_back(place.lookup(pair.first),
+                       pair.second->getName().getStringRef().str(),
+                       place.lookup(pair.second));
+    std::sort(out.begin(), out.end());
+    return out;
+  }
+
+  /// The first records a rolled walk holds before it is too long to tell
+  /// (unknown_tone()), for every module: at first
+  /// ControllerEventWalk::kMaxEvents; a non-negative `limit` sets it.
+  int64_t rolled_first_limit(int64_t limit) {
+    if (limit >= 0)
+      firstLimit_.store(static_cast<size_t>(limit));
+    return static_cast<int64_t>(firstLimit_.load());
+  }
+
+  /// The most records a loop written out for the export holds
+  /// (ControllerWalk::mostWrittenOut, at first kMostWrittenOut), for every
+  /// module; a non-negative `limit` sets it.
+  int64_t rolled_write_out_limit(int64_t limit) {
+    if (limit >= 0)
+      ControllerWalk::mostWrittenOut.store(static_cast<size_t>(limit));
+    return static_cast<int64_t>(ControllerWalk::mostWrittenOut.load());
+  }
+
+  /// The most records a rolled walk again (rolledWalk) holds more than the
+  /// first walk, at first ControllerEventWalk::kMaxEvents; a non-negative
+  /// `limit` sets it, and what the walks kept is dropped.
+  int64_t rolled_record_limit(int64_t limit) {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    if (limit >= 0) {
+      recordLimit_ = static_cast<size_t>(limit);
+      rolled_.reset();
+    }
+    return static_cast<int64_t>(recordLimit_);
+  }
+
+  /// How many rolled walks of controller_program() the module has made
+  /// (rolledWalk), each walk again counted too.
+  uint64_t rolled_walks() {
+    std::lock_guard<std::recursive_mutex> guard(*lock_);
+    return rolledWalks_;
+  }
+
   /// The lines and the events of the program as the dictionaries of the
   /// controller export: every timed op, sync and
   /// classical call once per loop iteration, or, with `rolled`, with each
@@ -8116,6 +9099,32 @@ public:
                      bool segments, bool rolled, nb::object waveform,
                      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
                      nb::object slots, bool exportable, nb::object ids) {
+    return programWith(parameters, amplitudes, segments, rolled,
+                       std::move(waveform), own, std::move(slots), exportable,
+                       std::move(ids), nb::none(), nb::none());
+  }
+
+  /// controller_program() as an export walks it: a loop whose lines repeat
+  /// at different periods is walked one group of lines at a time (the
+  /// list `split` gets how many such loops), with `tied` the lines and
+  /// links that share hardware (splitWith). The checks call
+  /// controller_program(), which takes neither.
+  nb::tuple controller_program_split(
+      nb::handle parameters, nb::handle amplitudes, bool segments, bool rolled,
+      nb::object waveform,
+      std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
+      nb::object slots, bool exportable, nb::object split, nb::object tied) {
+    return programWith(parameters, amplitudes, segments, rolled,
+                       std::move(waveform), own, std::move(slots), exportable,
+                       nb::none(), std::move(split), std::move(tied));
+  }
+
+  nb::tuple
+  programWith(nb::handle parameters, nb::handle amplitudes, bool segments,
+              bool rolled, nb::object waveform,
+              std::optional<std::tuple<int64_t, int64_t, int64_t>> own,
+              nb::object slots, bool exportable, nb::object ids,
+              nb::object split, nb::object tied) {
     if (own && (rolled || std::get<0>(*own) < 1 || std::get<1>(*own) < 1 ||
                 std::get<2>(*own) < 1))
       throw std::invalid_argument("controller_program: a controller's ratio "
@@ -8123,35 +9132,40 @@ public:
                                   "execution");
     if (exportable && takesMoveLine()) [[unlikely]]
       refuseMoves();
-    ControllerWalk walk(*module_, rolled ? ControllerWalk::Walk::Rolled
-                                         : ControllerWalk::Walk::Every);
-    // detail() names the windows each branch reads (measurements).
-    walk.holdsProbe = holds_probes();
-    walk.runTime = runTime_;
-    walk.persistent = pulse::persistentFrames(*module_);
-    // The export refuses a loop it would write out past a bound; a check
-    // walks every loop as it is.
-    walk.boundWrittenOut = rolled && exportable;
-    if (segments) {
-      walk.segments.emplace(*module_);
-      walk.followSegments();
-    }
+    // Read before the walk, which runs without the GIL.
+    Ties ties =
+        tiesOf(split.is_none() ? nb::handle(nb::none()) : nb::handle(tied),
+               !split.is_none());
+    std::unique_ptr<ControllerWalk> walked;
     std::vector<ControllerLine> lines;
     ControllerWaveforms waveforms;
     std::vector<OffGridEvent> offGrid;
     std::vector<int64_t> found;
     {
       nb::gil_scoped_release release;
-      walkController(walk, lines, &waveforms,
-                     slots.is_none() ? nullptr : &found);
+      std::vector<int64_t> *slotsOut = slots.is_none() ? nullptr : &found;
+      if (rolled) {
+        // The export refuses a loop it would write out past a bound; a check
+        // walks every loop as it is.
+        walked =
+            rolledWalk(segments, false, lines, &waveforms, slotsOut, nullptr,
+                       false, exportable, ties.split ? &ties : nullptr);
+      } else {
+        walked = madeWalk(ControllerWalk::Walk::Every, segments, false,
+                          ties.split ? &ties : nullptr);
+        walkController(*walked, lines, &waveforms, slotsOut);
+      }
       if (own) {
-        offGrid = ownCycles(walk.result, std::get<0>(*own), std::get<1>(*own),
-                            std::get<2>(*own));
-        ownFrameUpdateCycles(walk, std::get<0>(*own), std::get<1>(*own));
+        offGrid = ownCycles(walked->result, std::get<0>(*own),
+                            std::get<1>(*own), std::get<2>(*own));
+        ownFrameUpdateCycles(*walked, std::get<0>(*own), std::get<1>(*own));
       }
     }
+    ControllerWalk &walk = *walked;
     if (exportable && (*module_)->hasAttr(pulse::kTransitionTonesAttr))
       refuseTransitionTones(walk);
+    if (!split.is_none())
+      nb::borrow<nb::list>(split).append(walk.loopsSplit);
     if (!slots.is_none()) {
       auto out = nb::borrow<nb::list>(slots);
       for (int64_t slot : found)
@@ -8190,6 +9204,22 @@ public:
     nb::dict frames;
     if (!finals.empty())
       frames["frame_state"] = program.frameState(finals);
+    // Format /2: the first event that plays a tone whose frequency, and the
+    // first whose phase, is not known before the program runs, with the
+    // capability it needs, which a controller without that one refuses.
+    if (program.firstUnknown[0] || program.firstUnknown[1]) [[unlikely]] {
+      static constexpr const char *capabilities[2] = {"runtime_frequency",
+                                                      "runtime_phase"};
+      nb::list unknown;
+      for (size_t i = 0; i < 2; ++i)
+        if (const auto &found = program.firstUnknown[i]) {
+          const auto &[kind, line, start] = *found;
+          unknown.append(nb::make_tuple(nb::str(capabilities[i]), nb::str(kind),
+                                        line,
+                                        start ? nb::cast(*start) : nb::none()));
+        }
+      frames["first_unknown_tone"] = unknown;
+    }
     if (!walk.toneIds.empty()) {
       auto number = [](double x) -> nb::object {
         return std::isnan(x) ? nb::none() : nb::cast(x);
@@ -8795,6 +9825,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
+    auto holdCycles = mlir::StringAttr::get(ctx_.get(), "pulse.hold_cycles");
     int64_t next = 0;
     copy->walk([&](mlir::Operation *op) {
       if (!pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp,
@@ -8802,13 +9834,12 @@ public:
                           pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(op))
         return;
       int64_t id = next++;
-      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
       auto hold = holds.find(id);
       if (hold != holds.end() && hold->second > 0)
-        op->setAttr("pulse.hold_cycles",
-                    mlir::IntegerAttr::get(i64, hold->second));
+        op->setAttr(holdCycles, mlir::IntegerAttr::get(i64, hold->second));
       else
-        op->removeAttr("pulse.hold_cycles");
+        op->removeAttr(holdCycles);
     });
     bool ahead = cudaq_pulse::waitAfterHeld(*copy, holds);
     PulseModule result(ctx_, std::move(copy));
@@ -8866,6 +9897,8 @@ public:
     std::lock_guard<std::recursive_mutex> guard(*lock_);
     auto copy = mlir::OwningOpRef<mlir::ModuleOp>(source().clone());
     auto i64 = mlir::IntegerType::get(ctx_.get(), 64);
+    auto opId = mlir::StringAttr::get(ctx_.get(), "pulse.op_id");
+    mlir::StringAttr resultWaits;
     int64_t next = 0;
     bool any = false;
     copy->walk([&](mlir::Operation *op) {
@@ -8874,20 +9907,22 @@ public:
                      pulse::SetFrequencyOp>(op))
         return;
       int64_t id = next++;
-      op->setAttr("pulse.op_id", mlir::IntegerAttr::get(i64, id));
+      op->setAttr(opId, mlir::IntegerAttr::get(i64, id));
       if (!mlir::isa<pulse::ReadoutOp>(op))
         return;
+      if (!resultWaits)
+        resultWaits = mlir::StringAttr::get(ctx_.get(), "pulse.result_waits");
       auto found = waits.find(id);
       if (found != waits.end() && !found->second.empty()) {
         if (found->second.size() % 3 != 0)
           throw std::invalid_argument(
               "with_result_waits: each readout's waits are (kind, qudit, "
               "cycles) triples");
-        op->setAttr("pulse.result_waits",
+        op->setAttr(resultWaits,
                     mlir::DenseI64ArrayAttr::get(ctx_.get(), found->second));
         any = true;
       } else {
-        op->removeAttr("pulse.result_waits");
+        op->removeAttr(resultWaits);
       }
     });
     if (any) {
@@ -11656,11 +12691,14 @@ private:
     // The answers bound so far, on the calls in the window.
     int64_t call = program.submitsBefore[head];
     bool fits = true;
+    mlir::StringAttr boundName;
     main.walk([&](classical::SubmitOp submit) {
       auto found = answers.find(call++);
       if (found == answers.end())
         return;
-      submit->setAttr("classical.bound", mlir::UnitAttr::get(ctx_.get()));
+      if (!boundName)
+        boundName = mlir::StringAttr::get(ctx_.get(), "classical.bound");
+      submit->setAttr(boundName, mlir::UnitAttr::get(ctx_.get()));
       for (classical::WaitOp wait : classical::waitsOf(submit)) {
         if (wait.getValues().size() != found->second.size())
           fits = false;
@@ -12087,6 +13125,16 @@ private:
   std::shared_ptr<const RetiredAnswer> retired_;
   llvm::SmallVector<mlir::Operation *> windowOps_;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> windowRoots_;
+  // What rolledWalk() chose (RolledWalk), by track and segments.
+  std::unique_ptr<RolledWalk[]> rolled_;
+  // The rolled walks rolledWalk() made (rolled_walks()).
+  uint64_t rolledWalks_ = 0;
+  // The most records a rolled walk again makes (rolled_record_limit()).
+  size_t recordLimit_ = ControllerEventWalk::kMaxEvents;
+  // The records a first rolled walk holds before it is too long to tell
+  // (rolled_first_limit()), for every module.
+  static inline std::atomic<size_t> firstLimit_{
+      ControllerEventWalk::kMaxEvents};
   // Python threads may call into one module concurrently once the GIL is
   // released; MLIR does not allow concurrent mutation of one module.
   std::shared_ptr<std::recursive_mutex> lock_;
@@ -13875,6 +14923,60 @@ public:
         break;
       }
 
+      case kOpNumCeil: {
+        // [result id, f64 operand]: the least whole number at least the
+        // operand, a length area= solves, in arith ops. The operand is first
+        // clamped to +-2**54 (NaN to 2**54), so the truncation never sees a
+        // value out of range; past 2**53 the call's length check refuses it.
+        // Then truncated, and one more where that is below it; +0.0 for
+        // (-1, 0], as ir_builder.rounded_up computes it.
+        requirePayload(2);
+        mlir::Value given = look(p[1]);
+        if (!given.getType().isF64())
+          throw std::invalid_argument(
+              "packed: ceil of a value that is not f64");
+        mlir::Value bound = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(18014398509481984.0));
+        mlir::Value lowest = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(-18014398509481984.0));
+        mlir::Value under = mlir::arith::SelectOp::create(
+            *builder_, loc,
+            mlir::arith::CmpFOp::create(
+                *builder_, loc, mlir::arith::CmpFPredicate::OLT, given, bound),
+            given, bound);
+        mlir::Value x = mlir::arith::SelectOp::create(
+            *builder_, loc,
+            mlir::arith::CmpFOp::create(
+                *builder_, loc, mlir::arith::CmpFPredicate::OGT, under, lowest),
+            under, lowest);
+        mlir::Value cut = mlir::arith::SIToFPOp::create(
+            *builder_, loc, f64Ty,
+            mlir::arith::FPToSIOp::create(*builder_, loc, i64Ty, x));
+        mlir::Value below = mlir::arith::CmpFOp::create(
+            *builder_, loc, mlir::arith::CmpFPredicate::OLT, cut, x);
+        mlir::Value one = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(1.0));
+        bind(p[0],
+             mlir::arith::SelectOp::create(
+                 *builder_, loc, below,
+                 mlir::arith::AddFOp::create(*builder_, loc, cut, one), cut));
+        break;
+      }
+
+      case kOpNumMax: {
+        // [result id, f64 lhs, f64 rhs]: lhs where it is at least rhs, else
+        // rhs (NaN in lhs gives rhs).
+        requirePayload(3);
+        mlir::Value lhs = look(p[1]), rhs = look(p[2]);
+        if (!lhs.getType().isF64() || !rhs.getType().isF64())
+          throw std::invalid_argument("packed: max of values that are not f64");
+        mlir::Value atLeast = mlir::arith::CmpFOp::create(
+            *builder_, loc, mlir::arith::CmpFPredicate::OGE, lhs, rhs);
+        bind(p[0],
+             mlir::arith::SelectOp::create(*builder_, loc, atLeast, lhs, rhs));
+        break;
+      }
+
       case kOpNumCast: {
         requirePayload(4);
         auto operand = look(p[3]);
@@ -15392,6 +16494,7 @@ public:
     if (pumps.empty())
       return {};
     std::string refused;
+    mlir::StringAttr followed;
     main.walk([&](mlir::Operation *op) {
       if (!refused.empty())
         return;
@@ -15409,8 +16512,11 @@ public:
         // Marked for the passes that place it (pulse-fold-phases leaves it,
         // the tone changes pass places it where its line is): one lookup
         // each, not a walk of the module.
-        if (follower(op->getOperand(0)) >= 0)
-          op->setAttr(kFollowedAttr, mlir::UnitAttr::get(op->getContext()));
+        if (follower(op->getOperand(0)) >= 0) {
+          if (!followed)
+            followed = mlir::StringAttr::get(main.getContext(), kFollowedAttr);
+          op->setAttr(followed, mlir::UnitAttr::get(op->getContext()));
+        }
         return;
       }
       bool phase = mlir::isa<pulse::SetPhaseOp>(op);
@@ -16194,7 +17300,9 @@ NB_MODULE(_cudaq_pulse_native, m) {
           "Whether the module takes a move line (pulse.moves): its moves are "
           "read from site_tree(), as no event lists them")
       .def("controller_dependencies", &PulseModule::controller_dependencies,
-           "For each event of controller_program(), not rolled: the "
+           nb::arg("tied").none() = nb::none(),
+           "For each event of controller_program(), not rolled (with `tied`, "
+           "an export's walk that splits loops): its kind, its line and the "
            "arguments its tone frequency, frame phase and waveform depend on")
       .def("place_carriers", &PulseModule::place_carriers, nb::arg("carriers"),
            nb::arg("frequencies"),
@@ -16246,8 +17354,39 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "repeats and line periods")
       .def("controller_rolled_dependencies",
            &PulseModule::controller_rolled_dependencies,
-           "For each event of controller_program() rolled: its kind, its "
-           "trips for a loop (else -1), and what it depends on")
+           "For each event of controller_program() rolled, with "
+           "`segments`, walked again with the call's `promoted` pairs (with "
+           "`tied`, an export's walk that splits loops): its kind, its trips "
+           "for a loop (else -1), and what it depends on",
+           nb::arg("segments"), nb::arg("promoted"),
+           nb::arg("tied").none() = nb::none())
+      .def("rolled_again", &PulseModule::rolled_again, nb::arg("segments"),
+           "Whether controller_program() rolled, with `segments`, walked "
+           "again and kept that walk; kept from that walk")
+      .def("unknown_tone", &PulseModule::unknown_tone, nb::arg("segments"),
+           "For the frequency, then the phase, of a tone that "
+           "controller_program() rolled, with `segments`, leaves unknown at "
+           "some drive or readout: the capability it needs and the first "
+           "such (capability, kind, line, start); kept from that walk")
+      .def("rolled_promoted", &PulseModule::rolled_promoted,
+           nb::arg("segments"), nb::arg("tied").none() = nb::none(),
+           "The (loop, tone) pairs controller_program() rolled, with "
+           "`segments`, walked again with, by place among the ops of their "
+           "name: (loop, tone op name, tone); with `tied`, an export's walk")
+      .def("rolled_first_limit", &PulseModule::rolled_first_limit,
+           nb::arg("limit") = -1,
+           "The records a first rolled walk holds before it is too long to "
+           "tell, for every module; a non-negative argument sets it")
+      .def("rolled_write_out_limit", &PulseModule::rolled_write_out_limit,
+           nb::arg("limit") = -1,
+           "The most records a loop written out for the export holds, for "
+           "every module; a non-negative argument sets it")
+      .def("rolled_record_limit", &PulseModule::rolled_record_limit,
+           nb::arg("limit") = -1,
+           "The most records a rolled walk again makes; a non-negative "
+           "argument sets it and drops what the walks kept")
+      .def("rolled_walks", &PulseModule::rolled_walks,
+           "How many rolled walks of controller_program() the module made")
       .def("holds_probes", &PulseModule::holds_probes,
            "Whether the module plays a pulse.probe (the controller exports "
            "do not carry its acquisitions)")
@@ -16285,6 +17424,17 @@ NB_MODULE(_cudaq_pulse_native, m) {
            "The lines and the events of the program, for a controller; a "
            "list `slots` gets each line's runtime-qudit slot, a list `ids` "
            "each event's op number (with_holds)")
+      .def("controller_program_split", &PulseModule::controller_program_split,
+           nb::arg("parameters"), nb::arg("amplitudes"), nb::arg("segments"),
+           nb::arg("rolled") = false, nb::arg("waveform").none() = nb::none(),
+           nb::arg("own") = nb::none(), nb::arg("slots").none() = nb::none(),
+           nb::arg("exportable") = true, nb::arg("split").none() = nb::none(),
+           nb::arg("tied").none() = nb::none(),
+           "controller_program() as an export walks it: a loop whose lines "
+           "repeat at different periods is walked one group of lines at a "
+           "time, and the list `split` gets how many; `tied`: (sets of "
+           "lines, sets of links) that share hardware, which a loop keeps in "
+           "one group")
       .def("coupled_controller_events", &PulseModule::coupled_controller_events,
            nb::arg("parameters"), nb::arg("amplitudes"),
            nb::arg("slots").none() = nb::none(),

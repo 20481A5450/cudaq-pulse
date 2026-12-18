@@ -95,6 +95,7 @@ _STAND_IN = 46
 # pulse.derivative of a waveform: [result, waveform].
 _WF_DERIVATIVE = 55
 # 56 to 58, a complex factor, a probe and an acquisition: kernel/_acquire.py.
+# 60 and 61, ceil and max of floats: kernel/_rounding.py.
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}
@@ -1443,12 +1444,6 @@ class PackedIRBuilder:
         dtype = "f64" if value.op == "div" else expected_dtype
         if value.op in ("floordiv", "mod"):
             dtype = "i64"
-        if value.op == "pow":
-            raise CompilationError(
-                "symbolic exponentiation is not supported; specialize "
-                "that value before compilation",
-                code="symbolic_parameter",
-            )
         if value.op == "neg":
             operand = yield value.lhs, dtype
             result = self._next_id
@@ -1457,15 +1452,17 @@ class PackedIRBuilder:
         else:
             opcode = _BINARY_OP.get(value.op)
             if opcode is None:
-                raise CompilationError(
-                    f"unsupported symbolic operation {value.op!r}",
-                    code="symbolic_parameter",
-                )
-            lhs = yield value.lhs, dtype
-            rhs = yield value.rhs, dtype
-            result = self._next_id
-            self._next_id += 1
-            self._put((_header(_NUM_BINARY, 5), result, _NUMERIC_TYPE[dtype], opcode, lhs, rhs))
+                # ceil and max, or the refusal of another operation.
+                from ._rounding import rounding_steps
+
+                dtype = "f64"
+                result = yield from rounding_steps(self, value)
+            else:
+                lhs = yield value.lhs, dtype
+                rhs = yield value.rhs, dtype
+                result = self._next_id
+                self._next_id += 1
+                self._put((_header(_NUM_BINARY, 5), result, _NUMERIC_TYPE[dtype], opcode, lhs, rhs))
         if dtype != expected_dtype:
             result = self._emit_numeric_cast(result, dtype, expected_dtype)
         self._numeric_vids[cache_key] = result
