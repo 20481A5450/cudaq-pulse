@@ -5584,6 +5584,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   an `OverflowError`, and an infinite `dt_ns` warned about the step and then
   reported that the integrator diverged. Each now raises
   `InvalidValueError` that names the value.
+- **Kernel calls check whether a parameter takes one qudit or a register.**
+  Swapping the two now raises `InvalidTypeError` naming the argument.
+  A list or tuple of qudits still works for a register (#1063).
 - **`pulse.Register` checks what it holds and how it is indexed.**
   `pulse.Register([1])` was accepted and failed later, in its `repr`, with an
   `AttributeError`; it now raises `pulse.InvalidTypeError` naming the item
