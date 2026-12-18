@@ -586,8 +586,8 @@ def arithmetic_source(value: Any) -> str | None:
             deep = max(depth.get(id(node.lhs), 0), depth.get(id(node.rhs), 0))
             deep += node.op != "cast"
             depth[id(node)] = deep
-            # max writes its operands twice: as names.
-            if deep > _WRITTEN_IN_PLACE or node.op == "max":
+            # max and ceil write their operands more than once: as names.
+            if deep > _WRITTEN_IN_PLACE or node.op == "max" or node.op == "ceil":
                 flat = True
         if not flat and len(nodes) > 1:
             used: set[int] = set()
@@ -605,8 +605,14 @@ def arithmetic_source(value: Any) -> str | None:
             if node.op == "neg":
                 text = None if lhs is None else f"(-{lhs})"
             elif node.op == "ceil":
-                # As the module computes it, exactly for |x| < 2**63.
-                text = None if lhs is None else f"(-((-{lhs}) // 1.0))"
+                # As the module computes it: clamped to +-2**54 (NaN to
+                # 2**54) before rounding, +0.0 for (-1, 0].
+                text = (
+                    None
+                    if lhs is None
+                    else f"(-((-({_CLAMP!r} if not {lhs} < {_CLAMP!r} else {lhs} if {lhs} > "
+                    f"{-_CLAMP!r} else {-_CLAMP!r})) // 1.0) + 0.0)"
+                )
             elif node.op == "max":
                 rhs = texts[id(node.rhs)] if id(node.rhs) in texts else _source_operand(node.rhs)
                 text = (
@@ -650,13 +656,23 @@ def _source_operand(value: Any) -> str | None:
     return None
 
 
+# Where ``rounded_up`` clamps its operand: a length past it is past any a
+# waveform may have (2**53 cycles), and every float within it converts to an
+# integer exactly.
+_CLAMP = 2.0**54
+
+
 def rounded_up(value: Any) -> Any:
     """The least whole number at least *value*, a float or a symbolic
-    number: the module computes it with ``arith`` ops (truncate, compare,
-    select), exactly for ``|value| < 2**63``."""
+    number, *value* first clamped to ``+-2**54`` (NaN to ``2**54``): the
+    module computes it with ``arith`` ops (compare, select, truncate), so a
+    huge or non-finite operand gives a length every check refuses, never a
+    conversion out of range."""
     if isinstance(value, _SymbolicNumber):
         return ParameterExpression("ceil", value)
-    return float(math.ceil(value))
+    if not value < _CLAMP:
+        return _CLAMP
+    return float(math.ceil(value)) + 0.0 if value > -_CLAMP else -_CLAMP
 
 
 def larger(a: Any, b: Any) -> Any:

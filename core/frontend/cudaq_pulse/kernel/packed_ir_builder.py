@@ -95,6 +95,7 @@ _STAND_IN = 46
 # pulse.derivative of a waveform: [result, waveform].
 _WF_DERIVATIVE = 55
 # 56 to 58, a complex factor, a probe and an acquisition: kernel/_acquire.py.
+# 60 and 61, ceil and max of floats: kernel/_rounding.py.
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
 _COMPARE = {"==": 0, "!=": 1, "<": 2, "<=": 3, ">": 4, ">=": 5, "and": 6, "or": 7}

@@ -2032,8 +2032,8 @@ constexpr int kOpWfDerivative = 55;
 constexpr int kOpWfScaleComplex = 56;
 constexpr int kOpProbe = 57;
 constexpr int kOpAcquire = 58;
-constexpr int kOpNumCeil = 59;
-constexpr int kOpNumMax = 60;
+constexpr int kOpNumCeil = 60;
+constexpr int kOpNumMax = 61;
 // The attribute on an scf.for that states its period (StatedPeriods.cpp).
 constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 // The payload of a line acquisition that carries the line's own number,
@@ -13800,14 +13800,30 @@ public:
 
       case kOpNumCeil: {
         // [result id, f64 operand]: the least whole number at least the
-        // operand, a length area= solves, in arith ops: truncated, and one
-        // more where that is below it (exact for |x| < 2**63; a call's
-        // length is checked finite and at most 2**53 before it is put in).
+        // operand, a length area= solves, in arith ops. The operand is first
+        // clamped to +-2**54 (NaN to 2**54), so the truncation never sees a
+        // value out of range; past 2**53 the call's length check refuses it.
+        // Then truncated, and one more where that is below it; +0.0 for
+        // (-1, 0], as ir_builder.rounded_up computes it.
         requirePayload(2);
-        mlir::Value x = look(p[1]);
-        if (!x.getType().isF64())
+        mlir::Value given = look(p[1]);
+        if (!given.getType().isF64())
           throw std::invalid_argument(
               "packed: ceil of a value that is not f64");
+        mlir::Value bound = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(18014398509481984.0));
+        mlir::Value lowest = mlir::arith::ConstantFloatOp::create(
+            *builder_, loc, f64Ty, llvm::APFloat(-18014398509481984.0));
+        mlir::Value under = mlir::arith::SelectOp::create(
+            *builder_, loc,
+            mlir::arith::CmpFOp::create(
+                *builder_, loc, mlir::arith::CmpFPredicate::OLT, given, bound),
+            given, bound);
+        mlir::Value x = mlir::arith::SelectOp::create(
+            *builder_, loc,
+            mlir::arith::CmpFOp::create(
+                *builder_, loc, mlir::arith::CmpFPredicate::OGT, under, lowest),
+            under, lowest);
         mlir::Value cut = mlir::arith::SIToFPOp::create(
             *builder_, loc, f64Ty,
             mlir::arith::FPToSIOp::create(*builder_, loc, i64Ty, x));

@@ -15,10 +15,11 @@ from .ir_builder import CompilationError, ParameterExpression
 from .packed_ir_builder import _header
 
 # OpCodes
+# 59 is kept for kernel calls' definitions.
 # ceil of a float: [result, operand].
-_NUM_CEIL = 59
+_NUM_CEIL = 60
 # the larger of two floats: [result, lhs, rhs].
-_NUM_MAX = 60
+_NUM_MAX = 61
 
 
 def rounding_steps(b: Any, value: ParameterExpression) -> Generator[Any, int, int]:
