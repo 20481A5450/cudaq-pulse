@@ -85,6 +85,7 @@ def two_readouts(qs):
     readout(r, square(400, 0.05))
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("latency", [0, 400])
 def test_a_pulse_on_a_tone_a_branch_changed_waits_for_the_latency(latency, policy):
@@ -296,13 +297,22 @@ def _blocks_on_two(callee):
         readout_and_phase(qs[0], qs[1])
         drive(get_drive_line(qs[1]), square(40, 0.3))
 
-    return [bit_into_a_branch, bit_into_a_phase, phase_out_of_a_block]
+    @pulse.kernel(schedule=callee)
+    def flip(q):
+        drive(get_drive_line(q), square(40, 0.3))
+
+    @pulse.kernel
+    def block_in_an_arm(qs):
+        if readout(get_readout_line(qs[0]), square(400, 0.05)):
+            flip(qs[1])
+
+    return [bit_into_a_branch, bit_into_a_phase, phase_out_of_a_block, block_in_an_arm]
 
 
 @pytest.mark.pairwise
 @pytest.mark.parametrize("caller", ["asap", "alap", None])
 @pytest.mark.parametrize("callee", ["asap", "alap"])
-@pytest.mark.parametrize("shape", [0, 1, 2])
+@pytest.mark.parametrize("shape", [0, 1, 2, 3])
 def test_a_block_on_two_controllers_waits_for_the_outcome_to_reach_the_other(shape, callee, caller):
     # The readout on controllers[0] ends at 400; its outcome is usable on
     # controllers[1] 1100 later, as the flat schedule waits. Before, the
@@ -469,6 +479,7 @@ ANSWER_THEN_SYNC = {
 }
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", ["asap", "alap", "rcp", "alap_rcp"])
 @pytest.mark.parametrize("system", ["one", "two"])
 def test_an_answer_ends_by_the_last_end_as_a_pulse_does(system, policy):
@@ -498,6 +509,7 @@ def _answer_then_sync_loop(threshold):
     return answer_then_sync_loop
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("threshold", [0, 10**6])
 @pytest.mark.parametrize(
     ("system", "policy", "before", "now"),
