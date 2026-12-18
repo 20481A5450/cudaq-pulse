@@ -34,7 +34,7 @@ import operator
 import sys
 import types
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from itertools import compress, count, islice
+from itertools import compress, count
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
@@ -1192,39 +1192,14 @@ def _envelope_number(value: Any, t: float) -> complex:
     )
 
 
+# The items of *value*, which is not a tuple or list, unpacked into *count*
+# names, or the error: ``_unpack.unpack_iterable``, which takes this name's
+# place at a process's first such unpack.
 def _unpack_iterable(value: Any, count: int) -> list[Any]:
-    """Take one extra item to detect too many, even from an endless iterator."""
-    if isinstance(value, IRValue) or is_symbolic(value):
-        raise CompilationError(_unpack_error(value, count), code="python_error")
-    try:
-        items = list(islice(value, count + 1))
-    except TypeError:
-        raise CompilationError(_unpack_error(value, count), code="python_error") from None
-    if len(items) > count:
-        raise CompilationError(f"too many values to unpack (expected {count})", code="python_error")
-    if len(items) < count:
-        raise CompilationError(
-            f"not enough values to unpack (expected {count}, got {len(items)})", code="python_error"
-        )
-    return items
+    global _unpack_iterable
+    from ._unpack import unpack_iterable as _unpack_iterable
 
-
-def _unpack_error(value: Any, count: int) -> str:
-    if value is None:
-        return (
-            f"cannot unpack None into {count} names: a call that returns nothing, such as "
-            "drive() or wait(), gives None; call it on its own line, not as "
-            "`a, b = drive(...)` (its arguments stay usable after it)"
-        )
-    if value.__class__ is IRValue and value.vtype in _LINE_TYPES:
-        return (
-            f"cannot unpack {_describe(value)} into {count} names: a line is one value, "
-            f"not a pair; write `line = get_{value.vtype}(q)` and use line.tone for its tone"
-        )
-    return (
-        f"cannot unpack {_describe(value)} into {count} names; "
-        "only an iterable known while tracing can be unpacked"
-    )
+    return _unpack_iterable(value, count)
 
 
 class _Chan:
