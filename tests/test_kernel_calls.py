@@ -1254,17 +1254,41 @@ def x_in_an_arm_then_rz_of(qa, qc, f: float):
     call("rz", qa, phi=f)
 
 
+@pulse.kernel
+def rz_in_an_arm_then_mix(a, b):
+    m = call("mz", a, amp=0.1)
+    if m:
+        call("rz", b, phi=0.5)
+    call("mix", a, b, n1=24, amp=0.1, n2=32)
+
+
+@pulse.kernel
+def drive_line_before_the_if(a, b):
+    get_drive_line(b)
+    m = call("mz", a, amp=0.1)
+    if m:
+        call("rz", b, phi=0.5)
+    call("mix", a, b, n1=24, amp=0.1, n2=32)
+
+
 @pytest.mark.parametrize("policy", POLICIES)
-def test_a_schedule_that_fails_with_any_values_fails_at_compile(lengths, policy):
-    """The numbers calls name are fixed: a schedule that fails without a
-    value of the kernel's own fails at compile, saying why. With one, the
-    first use of the program says the same."""
+def test_a_line_a_call_first_fetched_in_an_arm_is_refused_after_the_if(lengths, policy):
+    """A call in an arm of an if that is the first to fetch its qudit's line
+    fetches it for that arm alone: a call after the if that takes the same
+    line is refused as the kernel is traced, with or without values of the
+    kernel's own, saying to fetch the line before the if. Fetched there, the
+    program compiles."""
     qa, qc = lengths.qudits[2], lengths.qudits[3]
-    with pytest.raises(RuntimeError, match="drive line is already acquired"):
+    before = r"mix takes the drive line of its qudit 2, .* fetch it before the if"
+    with pytest.raises(CompilationError, match=r"rz takes the drive line .* before the if"):
         pulse.compile(x_in_an_arm_then_rz, schedule=policy).lower(qa, qc)
-    program = pulse.compile(x_in_an_arm_then_rz_of, schedule=policy).lower(qa, qc, 0.3)
-    with pytest.raises(RuntimeError, match="drive line is already acquired"):
-        program.schedule  # noqa: B018
+    with pytest.raises(CompilationError, match=r"rz takes the drive line .* before the if"):
+        pulse.compile(x_in_an_arm_then_rz_of, schedule=policy).lower(qa, qc, 0.3)
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    with pytest.raises(CompilationError, match=before):
+        pulse.compile(rz_in_an_arm_then_mix, schedule=policy).lower(a, b)
+    program = pulse.compile(drive_line_before_the_if, schedule=policy).lower(a, b)
+    assert sorted(e[0] for e in events(program)) == ["drive", "drive", "readout"]
 
 
 def test_a_kernel_that_calls_nothing_is_not_compiled_again_for_other_definitions(plain, lengths):
@@ -1749,10 +1773,14 @@ def _apart(cycles=None):
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_held_call_after_an_outcome_on_two_controllers(lengths, policy):
-    """mix, held back for the bus, reads b's tone, which an arm on a's
-    outcome changes in each round: spaced on two controllers, the program
-    has the same operations as unspaced, none earlier, under the forward
-    and the backward pass alike."""
+    """mix reads b's tone, which an arm on a's outcome changes in each
+    round: spaced on two controllers, the program has the same operations
+    as unspaced, none earlier, under the forward and the backward pass
+    alike. A smoke test: no spacing found holds this call back (nor the
+    loop-free program with b's line fetched before the if), so the
+    backward pass's hold of a call is not reached here. It also covers rz
+    fetching b's line in an arm inside the kept loop, which the loop
+    fetches once, before it."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     held = pulse.compile(held_after_an_outcome, schedule=policy, control_system=_apart(4))
     try:
