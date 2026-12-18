@@ -3899,12 +3899,23 @@ _LINK_KEYS = (
 )
 
 
+def _json_number(value: Any) -> Any:
+    """Keep JSON numbers as given and convert other real scalars, including NumPy's."""
+    if value is None or isinstance(value, (int, float)):
+        return value
+    if isinstance(value, numbers.Integral):
+        return int(value)
+    if isinstance(value, numbers.Real):
+        return float(value)
+    return value
+
+
 def _plain(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {str(k): _plain(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_plain(v) for v in value]
-    return value
+    return _json_number(value)
 
 
 def _atoms(load: bool) -> Any:
@@ -3965,7 +3976,10 @@ def _component_data(member: str, component: Any) -> dict[str, Any] | None:
             f"a system file holds a qudit's {member} as one of {', '.join(kinds)}; "
             f"got a {type(component).__name__}"
         )
-    data = {"kind": kind, **dict(zip(component._fields, component._values, strict=True))}
+    data = {
+        "kind": kind,
+        **dict(zip(component._fields, map(_json_number, component._values), strict=True)),
+    }
     if data.get("confusion") is not None:
         data["confusion"] = [list(row) for row in data["confusion"]]
     if kind == "dispersive":
@@ -3990,7 +4004,7 @@ def _calibration_data(calibrations: Mapping[Any, Any]) -> list[dict[str, Any]]:
         entry: dict[str, Any] = {"gate": str.__str__(gate)}
         if transition is not None:
             entry["transition"] = list(transition)
-        entry.update(zip(pulse._fields, pulse._values, strict=True))
+        entry.update(zip(pulse._fields, map(_json_number, pulse._values), strict=True))
         data.append(entry)
     return data
 
@@ -4091,7 +4105,7 @@ def _quantum_data(target: _Description) -> dict[str, Any]:
         "attribution": target.attribution,
         "qudits": [_qudit_data(q) for q in sorted(target.qudits.values(), key=lambda q: q.index)],
         "couplings": [
-            {"qudits": list(c.qudits), "strength_hz": c.strength_hz}
+            {"qudits": list(c.qudits), "strength_hz": _json_number(c.strength_hz)}
             | ({"calibrations": _calibration_data(c._calibrations)} if c._calibrations else {})
             if c.operator is None or _model_operator(target.model, c)
             # A coupling that states its own operator holds a function,
