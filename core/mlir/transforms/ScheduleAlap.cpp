@@ -7691,15 +7691,16 @@ private:
   /// The yield tails of the measured branches in `loop`'s body, at any
   /// depth: what tailsMoved of a loop around reads.
   llvm::ArrayRef<mlir::Value> bodyTails(mlir::scf::ForOp loop) {
-    auto [it, inserted] = tailsInBody.try_emplace(loop);
-    if (inserted)
+    auto found = tailsInBody.try_emplace(loop);
+    llvm::SmallVector<mlir::Value, 2> &tails = found.first->second;
+    if (found.second)
       loop.getBody()->walk([&](mlir::scf::IfOp branch) {
         const BranchFacts &facts = factsOf(branch);
         if (facts.yieldsAfterCondition)
           for (unsigned index : facts.tails)
-            it->second.push_back(branch->getResult(index));
+            tails.push_back(branch->getResult(index));
       });
-    return it->second;
+    return tails;
   }
 
   /// Where `loop`, in a loop, leaves its last iterations out moved by
