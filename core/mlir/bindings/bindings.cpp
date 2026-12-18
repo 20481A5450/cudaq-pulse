@@ -13806,7 +13806,8 @@ public:
         requirePayload(2);
         mlir::Value x = look(p[1]);
         if (!x.getType().isF64())
-          throw std::invalid_argument("packed: ceil of a value that is not f64");
+          throw std::invalid_argument(
+              "packed: ceil of a value that is not f64");
         mlir::Value cut = mlir::arith::SIToFPOp::create(
             *builder_, loc, f64Ty,
             mlir::arith::FPToSIOp::create(*builder_, loc, i64Ty, x));
@@ -13814,10 +13815,10 @@ public:
             *builder_, loc, mlir::arith::CmpFPredicate::OLT, cut, x);
         mlir::Value one = mlir::arith::ConstantFloatOp::create(
             *builder_, loc, f64Ty, llvm::APFloat(1.0));
-        bind(p[0], mlir::arith::SelectOp::create(
-                       *builder_, loc, below,
-                       mlir::arith::AddFOp::create(*builder_, loc, cut, one),
-                       cut));
+        bind(p[0],
+             mlir::arith::SelectOp::create(
+                 *builder_, loc, below,
+                 mlir::arith::AddFOp::create(*builder_, loc, cut, one), cut));
         break;
       }
 
