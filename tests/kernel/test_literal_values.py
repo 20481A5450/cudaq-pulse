@@ -450,6 +450,24 @@ def test_a_sigma_a_measured_if_chooses_is_checked_for_each_value(scale):
             call.generic.bind([value])
 
 
+def test_ten_thousand_sigmas_are_recorded_in_place():
+    """Each sigma floats set is added to the builder's one list: a kernel
+    with many of them records them in linear time, never copying them."""
+    from types import SimpleNamespace
+
+    from cudaq_pulse._waits import note_sigma
+    from cudaq_pulse.kernel.ir_builder import Parameter
+
+    builder = SimpleNamespace(sigmas=())
+    s = Parameter("s", 0, "f64")
+    note_sigma(builder, "gaussian", s)
+    recorded = builder.sigmas
+    for _ in range(9_999):
+        note_sigma(builder, "gaussian", s * 2.0)
+    assert builder.sigmas is recorded
+    assert len(recorded) == 10_000
+
+
 def _host_counter(calls):
     calls.append(1)
     return 0.1

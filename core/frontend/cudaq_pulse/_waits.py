@@ -66,10 +66,16 @@ def note_sigma(builder: Any, name: str, value: Any) -> None:
         note_sigma(builder, name, value.then)
         note_sigma(builder, name, value.other)
     elif is_symbolic(value) and is_arithmetic(value):
-        builder.sigmas = (*builder.sigmas, (name, value))
+        sigmas = builder.sigmas
+        if sigmas.__class__ is tuple:
+            # The builder's first: a list of its own, added to in place.
+            builder.sigmas = sigmas = []
+        sigmas.append((name, value))
 
 
-def _sigma_tests(kernel: str, sigmas: Sequence[tuple[str, Any]]) -> tuple[tuple[Any, ...], ...]:
+def _sigma_tests(
+    kernel: str, sigmas: Sequence[tuple[str, Any]]
+) -> tuple[tuple[str, str, str, str, tuple[int, ...]], ...]:
     """(kernel, waveform, text, source, the positions of the arguments it
     reads) of each of *sigmas*, once."""
     from .kernel.ir_builder import arithmetic_source, arithmetic_text
@@ -642,7 +648,7 @@ def _rebuilt_wait_lengths(
     check: bytes,
     length: _Length | None = None,
     shapes: tuple[WaveformLength, ...] = (),
-    sigmas: tuple[tuple[str, ...], ...] = (),
+    sigmas: tuple[tuple[str, str, str, str, tuple[int, ...]], ...] = (),
 ) -> _WaitLengths:
     lengths = cls.__new__(cls)
     lengths.waits = waits
