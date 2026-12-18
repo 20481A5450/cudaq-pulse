@@ -1217,8 +1217,9 @@ def _walk(
                 # The walk of an export splits loops (keeping the lines that
                 # share hardware together); a check's walks every loop whole.
                 # The ties are found before the lock is taken, which finding
-                # them takes.
-                tied = _tied(lowered)
+                # them takes; kept from the last export of this module.
+                kept = getattr(lowered, "_ties", None)
+                tied = kept[1] if kept is not None and kept[0] is module else _tied(lowered)
                 with lowered._lock:
                     if own is None:
                         lines, events, frames = module.controller_program_split(
@@ -1351,24 +1352,22 @@ def _tied(
     none, as on a control system that has no line, detector or processor
     that several of them share (found once per system); found once per
     program and placement."""
-    machine = lowered.options.machine
-    controllers = machine.__dict__.get("_tie_sources", _NO_TIE_SOURCES)
-    if not controllers:
-        return None
-    if controllers is _NO_TIE_SOURCES:
-        controllers = _tie_sources(machine)
-        object.__setattr__(machine, "_tie_sources", controllers)
-        if not controllers:
-            return None
     module = lowered._concrete()
     kept: tuple[Any, Any] | None = getattr(lowered, "_ties", None)
     if kept is not None and kept[0] is module:
         found: tuple[tuple[tuple[int, ...], ...], tuple[tuple[int, ...], ...]] | None = kept[1]
         return found
-    with lowered._lock:
-        # In the order the walks number lines (coupling lines apart).
-        rows = [row for row in module.lines() if row[0] != "coupling"]
-    ties = _ties_of(rows, controllers, machine)
+    machine = lowered.options.machine
+    controllers = machine.__dict__.get("_tie_sources", _NO_TIE_SOURCES)
+    if controllers is _NO_TIE_SOURCES:
+        controllers = _tie_sources(machine)
+        object.__setattr__(machine, "_tie_sources", controllers)
+    ties = None
+    if controllers:
+        with lowered._lock:
+            # In the order the walks number lines (coupling lines apart).
+            rows = [row for row in module.lines() if row[0] != "coupling"]
+        ties = _ties_of(rows, controllers, machine)
     try:
         lowered._ties = (module, ties)
     except AttributeError:
