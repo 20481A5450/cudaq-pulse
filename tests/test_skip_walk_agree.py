@@ -67,6 +67,9 @@ _DIFFERED = {
     "inner_steady_moved": ("alap", {"readout_latency": 30}),
     "inner_carried_measurement": ("alap", {"readout_latency": 30}),
     "lane_order_in_a_round": ("rcp", {"max_drives": 2, "max_readouts": 1}),
+    # Not one that differed: a call ready off its lines' grid in a loop
+    # whose groups move apart.
+    "off_grid_call_apart": ("rcp", {"max_drives": 2, "max_readouts": 1}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 

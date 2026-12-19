@@ -9789,19 +9789,22 @@ private:
         };
         int64_t from = start + pulses[3 * i + 1];
         int64_t to = from + pulses[3 * i + 2];
-        if (watched) [[unlikely]]
-          for (size_t lane = 0; lane < lanes.size(); ++lane) {
-            int64_t at = heldUntil(readout, lane, i);
-            margins.push_back(at == kNever || at == -kNever ? kNever
-                              : backward                    ? at - to
-                                                            : from - at);
-          }
         // The lane a pulse written in place takes (fitLane).
         int64_t readyFrom = ready + pulses[3 * i + 1];
-        size_t best = fitLane(
-            lanes.size(), backward ? readyFrom + pulses[3 * i + 2] : readyFrom,
-            backward, [&](size_t lane) { return heldUntil(readout, lane, i); });
+        int64_t readyAt = backward ? readyFrom + pulses[3 * i + 2] : readyFrom;
+        auto heldOf = [&](size_t lane) { return heldUntil(readout, lane, i); };
+        size_t best = fitLane(lanes.size(), readyAt, backward, heldOf);
         int64_t held = heldUntil(readout, best, i);
+        // Its margins by when it is ready, which picks the lane, and the
+        // lane's from where the call starts on the grid, which it holds.
+        if (watched) [[unlikely]] {
+          int64_t sign = backward ? -1 : 1;
+          laneMargins(lanes.size(), best, readyAt, sign, heldOf,
+                      [&](int64_t margin) { margins.push_back(margin); });
+          margins.push_back(held == kNever || held == -kNever ? kNever
+                            : backward                        ? held - to
+                                                              : from - held);
+        }
         shift = backward ? to - held : held - from;
         if (shift > 0) {
           // Not free: the call moves to where the first lane held from
