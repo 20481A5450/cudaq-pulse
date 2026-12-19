@@ -469,7 +469,7 @@ def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: floa
 def result_map(result: Any) -> KernelMap:
     """The map of one run of the program *result* simulated, with the
     options it was simulated with (``simulate._Origin``)."""
-    origin = result.__dict__.get("_origin")
+    origin = result._origin
     if origin is None or origin.lowered is None:
         raise UnsupportedError(
             "this result holds no program to read gate_error, leakage or pauli_error from: a "

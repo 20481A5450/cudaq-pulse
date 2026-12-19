@@ -213,6 +213,9 @@ class SimulationResult:
     #: where every level is reported as it is.
     true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
+    #: What the process readers (gate_error, leakage, pauli_error) read: an
+    #: ``_Origin`` that ``simulate`` sets, None for a result made otherwise.
+    _origin: Any = field(default=None, repr=False, compare=False)
     # Not a field: ``vars(result)["_iq_source"]``, an ``_IQSource`` of what
     # ``iq`` and ``iq_trace`` draw from (``runtime._iq``), is set only by a
     # simulation with ``iq=True``, so a result without it holds nothing for
@@ -431,8 +434,9 @@ class SimulationResult:
 
     def _process_map(self) -> KernelMap:
         """The map of one run that the process readers read, simulated when
-        first asked for and kept on the result."""
-        found = self.__dict__.get("_process")
+        first asked for and kept with the result's ``_origin``."""
+        origin = self._origin
+        found = None if origin is None else origin.map
         if found is None:
             from ._map import result_map
 
@@ -442,7 +446,7 @@ class SimulationResult:
             except PulseError as error:
                 _short_traceback(error)
                 raise
-            self.__dict__["_process"] = found
+            origin.map = found
         kept: KernelMap = found
         return kept
 
@@ -1003,7 +1007,7 @@ def simulate(
         )
         # What the process readers (gate_error, leakage, pauli_error)
         # simulate the program again with, if one is read.
-        vars(result)["_origin"] = _Origin(
+        result._origin = _Origin(
             lowered,
             t_end,
             (
@@ -1026,12 +1030,12 @@ def simulate(
 
 class _Origin:
     """The program a result simulated and the options its map is
-    simulated with (``runtime._map.result_map``), kept on the result as
-    ``vars(result)["_origin"]`` by ``simulate``. A pickled result keeps none
-    of it (it holds the map, once read, but not the program); a copy or a
-    deep copy shares it."""
+    simulated with (``runtime._map.result_map``), and the map once read,
+    kept on the result as ``result._origin`` by ``simulate``. A pickled
+    result keeps the map, once read, but not the program; a copy or a deep
+    copy shares it all."""
 
-    __slots__ = ("lowered", "t_end", "values")
+    __slots__ = ("lowered", "t_end", "values", "map")
 
     # The options the map is simulated with, in the order ``values`` holds them.
     names = (
@@ -1046,17 +1050,20 @@ class _Origin:
         "latency_branching",
     )
 
-    def __init__(self, lowered: Any, t_end: Any, values: tuple[Any, ...]) -> None:
+    def __init__(
+        self, lowered: Any, t_end: Any, values: tuple[Any, ...], map: Any = None
+    ) -> None:
         self.lowered = lowered
         self.t_end = t_end
         self.values = values
+        self.map = map
 
     @property
     def options(self) -> dict[str, Any]:
         return dict(zip(self.names, self.values, strict=True))
 
     def __reduce__(self) -> tuple[Any, ...]:
-        return _Origin, (None, None, ())
+        return _Origin, (None, None, (), self.map)
 
     def __deepcopy__(self, memo: Any) -> _Origin:
         return self

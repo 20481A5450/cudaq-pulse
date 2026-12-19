@@ -384,5 +384,5 @@ def simulated(program: Any, sweep: _Sweep, **options: Any) -> SweepResult:
                 vars(result)[key] = vars(first)[key]
     kept = tuple(options[name] for name in _Origin.names)
     for each, result in zip(lowered, results, strict=True):
-        vars(result)["_origin"] = _Origin(each, options["t_end"], kept)
+        result._origin = _Origin(each, options["t_end"], kept)
     return SweepResult(results, sweep.shape)
