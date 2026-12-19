@@ -5936,6 +5936,12 @@ private:
       margins.clear();
       last = kNever;
     }
+    /// reset, where it keeps any round: a loop without resources keeps
+    /// none, and calls nothing each round.
+    [[gnu::always_inline]] void resetIfKept() {
+      if (last != kNever) [[unlikely]]
+        reset();
+    }
   };
 
   /// How lanesMovedApart found the lanes to move: over runs of `by` rounds,
@@ -10312,6 +10318,9 @@ private:
     // The lanes and margins of the last rounds of groups (lanesMovedApart).
     GroupLaneHistory groupHistory;
     LanesApart lanesApart;
+    // The lanes before a round, and before its groups moved: made once,
+    // and set again each round only under resources.
+    LaneState lanesBefore, groupLanes;
     // Under resources, the paces of a jump that stopped short and held,
     // while the rounds after it keep them (splitAtLock).
     std::optional<RoundPace> lockWatch;
@@ -10348,7 +10357,8 @@ private:
       auto heldFloorsBefore = heldFloors, heldEndsBefore = heldEnds;
       auto linksBefore = linkReady;
       // Only an iteration moving as the one before can be steady.
-      LaneState lanesBefore;
+      if (resources.enabled) [[unlikely]]
+        lanesBefore = LaneState();
       if (resources.enabled && laneTries <= 0 && laneRetry.due(k))
         laneTries = 1;
       if (lastShift && laneTries > 0)
@@ -10358,7 +10368,8 @@ private:
       std::optional<LaneState> jumpLanes;
       if (mayJumpHere && resources.enabled) [[unlikely]]
         jumpLanes = laneState();
-      LaneState groupLanes;
+      if (resources.enabled) [[unlikely]]
+        groupLanes = LaneState();
       if (resources.enabled && groupsApply())
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
@@ -10512,7 +10523,7 @@ private:
         groupHistory.note(k, 1, laneState(), groupMargins,
                           groupHistoryRounds());
       else
-        groupHistory.reset();
+        groupHistory.resetIfKept();
       if (watchingGroups) {
         lastGroupMargins = std::move(groupMargins);
         groupMarginsAt = k;
@@ -10890,6 +10901,9 @@ private:
     // The lanes and margins of the last rounds of groups (lanesMovedApart).
     GroupLaneHistory groupHistory;
     LanesApart lanesApart;
+    // The lanes before a round, and before its groups moved: made once,
+    // and set again each round only under resources.
+    LaneState lanesBefore, groupLanes;
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
       if constexpr (Gridded)
@@ -10912,14 +10926,16 @@ private:
       auto heldFloorsBefore = heldFloors, heldEndsBefore = heldEnds;
       auto linksBefore = linkReady;
       // Only an iteration moving as the one before can be steady.
-      LaneState lanesBefore;
+      if (resources.enabled) [[unlikely]]
+        lanesBefore = LaneState();
       if (resources.enabled && laneTries <= 0 && laneRetry.due(k))
         laneTries = 1;
       if (lastShift && laneTries > 0)
         lanesBefore = laneState();
       if (regroupLanes)
         pushLanes(laneHistory);
-      LaneState groupLanes;
+      if (resources.enabled) [[unlikely]]
+        groupLanes = LaneState();
       if (resources.enabled && groupsApply())
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
@@ -11086,7 +11102,7 @@ private:
         groupHistory.note(k, 1, laneState(), groupMargins,
                           groupHistoryRounds());
       else
-        groupHistory.reset();
+        groupHistory.resetIfKept();
       if (watchingGroups) {
         lastGroupMargins = std::move(groupMargins);
         groupMarginsAt = k;
@@ -12490,6 +12506,9 @@ private:
     // The lanes and margins of the last rounds of groups (lanesMovedApart).
     GroupLaneHistory groupHistory;
     LanesApart lanesApart;
+    // The lanes before a round, and before its groups moved: made once,
+    // and set again each round only under resources.
+    LaneState lanesBefore, groupLanes;
     // Under resources, the paces of a jump that stopped short and held,
     // while the rounds after it keep them (splitAtLock).
     std::optional<RoundPace> lockWatch;
@@ -12525,7 +12544,8 @@ private:
       auto heldCeilingsBefore = heldCeilings;
       auto linksBefore = linkLate;
       // Only an iteration moving as the one before can be steady.
-      LaneState lanesBefore;
+      if (resources.enabled) [[unlikely]]
+        lanesBefore = LaneState();
       if (resources.enabled && laneTries <= 0 && laneRetry.due(count - 1 - k))
         laneTries = 1;
       if (lastShift && laneTries > 0)
@@ -12538,7 +12558,8 @@ private:
       llvm::SmallVector<int64_t> jumpLinks;
       if (jumpOverLinks) [[unlikely]]
         jumpLinks = linkTimes(links);
-      LaneState groupLanes;
+      if (resources.enabled) [[unlikely]]
+        groupLanes = LaneState();
       if (resources.enabled && groupsApply())
         groupLanes = laneState();
       if (groups) {
@@ -12767,7 +12788,7 @@ private:
         groupHistory.note(k, -1, laneState(), groupMargins,
                           groupHistoryRounds());
       else
-        groupHistory.reset();
+        groupHistory.resetIfKept();
       if (watchingGroups) {
         lastGroupMargins = std::move(groupMargins);
         groupMarginsAt = k;
