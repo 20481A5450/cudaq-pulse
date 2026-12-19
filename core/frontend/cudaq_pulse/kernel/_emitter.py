@@ -3695,11 +3695,7 @@ class PulseIREmitter:
         # Calls to classical functions: fn.submit(...) and future.result().
         if callable_val.__class__ is types.MethodType:
             owner = callable_val.__self__
-            # A submit() of either class of classical function: the plain one
-            # first, then one declared with a timeout.
-            if (owner.__class__ is ClassicalFunction and callable_val.__func__ is _SUBMIT) or (
-                owner.__class__ is _TimedFunction and callable_val.__func__ is _TIMED_SUBMIT
-            ):
+            if owner.__class__ is ClassicalFunction and callable_val.__func__ is _SUBMIT:
                 self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
                 return
             if owner.__class__ is Future and callable_val.__func__ is _RESULT:
@@ -3747,6 +3743,11 @@ class PulseIREmitter:
             and callable_val.__func__.__class__ is types.FunctionType
         ):
             fn = callable_val.__func__
+            # One declared with a timeout has its own submit(), tested here,
+            # off the path of the calls a kernel makes most.
+            if fn is _TIMED_SUBMIT and owner.__class__ is _TimedFunction:
+                self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
+                return
             if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=callable_val.__self__):
                 if self._dict_items is not None:
                     self._dict_items.setdefault(fn, fn)
