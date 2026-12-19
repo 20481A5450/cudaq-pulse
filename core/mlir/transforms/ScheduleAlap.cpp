@@ -2185,11 +2185,12 @@ public:
   void noteForwardCovers() {
     forwardCovers.clear();
     for (const Cover &cover : covers)
-      forwardCovers[cover.loop][cover.outer].push_back(cover);
-    for (auto &[loop, runs] : forwardCovers)
-      for (auto &[outer, list] : runs)
-        llvm::sort(list,
-                   [](const Cover &a, const Cover &b) { return a.lo < b.lo; });
+      forwardCovers[cover.loop].push_back(cover);
+    for (auto &entry : forwardCovers)
+      if (entry.second.size() > 1)
+        llvm::sort(entry.second, [](const Cover &a, const Cover &b) {
+          return coverBefore(a, b.outer, b.lo);
+        });
   }
 
   /// Test only: CUDAQ_PULSE_TEST_SHRINK_LAST_END moves the last end that
@@ -11891,19 +11892,18 @@ private:
       auto found = forwardCovers.find(loops[level]);
       if (found == forwardCovers.end())
         continue;
-      auto run = found->second.find(
-          llvm::SmallVector<int64_t, 2>(at.begin(), at.begin() + level));
-      if (run == found->second.end())
-        continue;
-      // The covers of one run do not overlap: the last that starts before
-      // the iteration is the only one that may hold it.
-      const auto &list = run->second;
-      auto next = llvm::partition_point(
-          list, [&](const Cover &cover) { return cover.lo < at[level]; });
+      // The covers of one run do not overlap: the last of the run that
+      // starts before the iteration is the only one that may hold it.
+      llvm::ArrayRef<int64_t> outer = at.take_front(level);
+      const auto &list = found->second;
+      auto next = llvm::partition_point(list, [&](const Cover &cover) {
+        return coverBefore(cover, outer, at[level]);
+      });
       if (next == list.begin())
         continue;
       const Cover &cover = *std::prev(next);
-      if (at[level] >= cover.hi || at[level] == cover.anchor)
+      if (llvm::ArrayRef<int64_t>(cover.outer) != outer ||
+          at[level] >= cover.hi || at[level] == cover.anchor)
         continue;
       llvm::SmallVector<int64_t, 2> moved(at);
       moved[level] = cover.anchor;
@@ -13506,10 +13506,19 @@ private:
   llvm::SmallPtrSet<mlir::Operation *, 8> pinned;
   llvm::SmallVector<Extrapolation> forwardExtrapolations;
   ExtrapolationsByLoop forwardExtrapolationsByLoop;
-  /// By loop and the iterations of the loops around it, ordered by `lo`.
-  llvm::DenseMap<mlir::Operation *, std::map<llvm::SmallVector<int64_t, 2>,
-                                             llvm::SmallVector<Cover, 1>>>
-      forwardCovers;
+  /// By loop, ordered by the iterations of the loops around it, then by
+  /// `lo` (coverBefore).
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Cover, 1>> forwardCovers;
+  /// Whether `cover` comes before a cover of the run `outer` that starts
+  /// at `lo`.
+  static bool coverBefore(const Cover &cover, llvm::ArrayRef<int64_t> outer,
+                          int64_t lo) {
+    llvm::ArrayRef<int64_t> its(cover.outer);
+    if (its != outer)
+      return std::lexicographical_compare(its.begin(), its.end(), outer.begin(),
+                                          outer.end());
+    return cover.lo < lo;
+  }
   // Lines whose controllers start operations only every few program cycles.
   pulse::LineGrid grid;
   /// By loop, the grid every op of its body starts on (loopGrid).
