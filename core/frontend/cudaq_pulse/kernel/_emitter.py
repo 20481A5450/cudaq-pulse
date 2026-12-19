@@ -38,7 +38,7 @@ from itertools import compress, count
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
-from ..classical import _CLASSES, _SUBMITTERS, ClassicalFunction
+from ..classical import _CLASSES, ClassicalFunction, _TimedFunction
 from . import _bytecode_normalize as bc
 from ._bytecode_normalize import (
     BINARY,
@@ -217,6 +217,8 @@ class Future:
         return f"<future of {self.function.name}>"
 
 
+_SUBMIT = ClassicalFunction.submit
+_TIMED_SUBMIT = _TimedFunction.submit
 _RESULT = Future.result
 
 # The classes whose attributes the trace does not keep for the guard: a
@@ -3693,7 +3695,11 @@ class PulseIREmitter:
         # Calls to classical functions: fn.submit(...) and future.result().
         if callable_val.__class__ is types.MethodType:
             owner = callable_val.__self__
-            if _SUBMITTERS.get(callable_val.__func__) is owner.__class__:
+            # A submit() of either class of classical function: the plain one
+            # first, then one declared with a timeout.
+            if (owner.__class__ is ClassicalFunction and callable_val.__func__ is _SUBMIT) or (
+                owner.__class__ is _TimedFunction and callable_val.__func__ is _TIMED_SUBMIT
+            ):
                 self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
                 return
             if owner.__class__ is Future and callable_val.__func__ is _RESULT:

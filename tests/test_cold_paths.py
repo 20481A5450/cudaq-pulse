@@ -753,7 +753,10 @@ _FIRST_COMPILE = {
     # not a tuple or list (a range, a zip, a generator) and the error for one
     # that cannot be are in kernel/_unpack.py, loaded there; the tracer keeps
     # the name its loop calls, which gives way to it at its first use.
-    "cudaq_pulse.kernel._emitter": 31_371,
+    # And 23 nodes (31,371 -> 31,394): a submit() of a function declared
+    # with a timeout (classical._TimedFunction) is taken as a request too,
+    # tested after the plain one on every method call a kernel makes.
+    "cudaq_pulse.kernel._emitter": 31_394,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
