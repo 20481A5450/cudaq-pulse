@@ -490,14 +490,17 @@ def off_grid(
             grid = controller.grid
         start = event["start_cycles"]
         duration = event["duration_cycles"]
+        # A probe starts and lasts whole timesteps of its line too, as the
+        # native walk checks it (ownCycles): its windows' places count on it.
+        timed = event["line"] if event["kind"] == "probe" else line
         if (
             grid > 1
-            and line is not None
+            and timed is not None
             and start is not None
             and duration is not None
             and (start % grid or duration % grid)
         ):
-            found.append(_off_grid(controller, lines[line], event["kind"], start, duration))
+            found.append(_off_grid(controller, lines[timed], event["kind"], start, duration))
         if convert and run_time and line is not None and (a != b or grid > 1):
             found.extend(own_run_time(controller, lines[line], event, waveforms))
         if convert and a != b:
@@ -523,19 +526,22 @@ def off_grid(
 def own_windows(event: Mapping[str, Any], a: int, b: int, scaled: set[int] | None = None) -> None:
     """Convert the acquisition windows of probe *event* to the cycles of a
     controller counting *a* of its cycles every *b* program cycles, in
-    place, by the rule for its start and end: each window's start (its
-    probe's start plus its offset) and end rounded up, the probe's start
-    being on the controller's cycles. An offset or a length known only when
-    the program runs stays ``None``. With *scaled*, the time parameters of
-    the windows' weights are scaled too, as ``_scale`` does with it."""
+    place, by the rule ``ownCycles`` converts a pulse's start and duration
+    by: each window's offset and its length each rounded up to whole cycles
+    of the controller, so that a window of any length lasts at least one.
+    The probe starts on a cycle of the controller (a probe that does not
+    is refused as off its line's timesteps), so the window's start is its
+    probe's start plus its offset rounded up as a whole. An offset or a
+    length known only when the program runs stays ``None``; the other is
+    converted. With *scaled*, the time parameters of the windows' weights
+    are scaled too, as ``_scale`` does with it."""
     for window in event.get("acquisitions", ()):
         offset = window["offset_cycles"]
         if offset is not None:
-            opens = -((-offset * a) // b)
-            window["offset_cycles"] = opens
-            length = window["window_cycles"]
-            if length is not None:
-                window["window_cycles"] = -((-(offset + length) * a) // b) - opens
+            window["offset_cycles"] = -((-offset * a) // b)
+        length = window["window_cycles"]
+        if length is not None:
+            window["window_cycles"] = -((-length * a) // b)
         if scaled is not None:
             _scale(window["weights"], a / b, scaled)
 

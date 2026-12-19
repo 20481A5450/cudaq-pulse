@@ -3464,12 +3464,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   detector over those mixed numbers: a window that opened while another
   held its detector could pass, and one that did not could be refused. On
   a system of several controllers, a probe was converted by the first
-  controller's clock instead of its line's. A window's start (its probe's
-  start plus its offset) and end are now rounded up to the controller's
-  cycles, as its probe's are, and the check holds the detector over them:
-  at 2 GHz on a controller of 1 GHz, a window 10 program cycles into a
-  probe for 30 opens 5 cycles in and lasts 15. The export's format is
-  unchanged.
+  controller's clock instead of its line's, and a probe off its
+  controller's cycles was not refused. A window's offset and its length
+  are now each rounded up to whole cycles of the controller, as a probe's
+  start and length are, so no window shrinks to nothing; as the probe
+  starts on a cycle of the controller, the window's start is the probe's
+  start plus the offset rounded up. The check holds the detector over
+  these cycles: at 2 GHz on a controller of 1 GHz, a window 10 program
+  cycles into a probe for 30 opens 5 cycles in and lasts 15, and a window
+  of 1 program cycle lasts 1 cycle. The export's format is unchanged.
 
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is

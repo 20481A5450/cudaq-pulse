@@ -750,10 +750,10 @@ def _held_on(windows: Any, recovery: int) -> list[tuple[int, int]]:
 @pytest.mark.parametrize("offset", [60, 72, 81])
 def test_windows_on_a_controller_of_half_the_program_clock_are_in_its_cycles(policy, offset):
     """A controller counting one cycle every two of the program's: each
-    window's start and end rounded up to its cycles, as its probe's are, its
-    weights' times too, and the detector held over those cycles. Qudit 0's
-    window over program cycles 10 to 40 holds the detector over the
-    controller's 5 to 20, and 16 more."""
+    window's offset and length rounded up to its cycles, as its probe's
+    start and length are, its weights' times too, and the detector held
+    over those cycles. Qudit 0's window over program cycles 10 to 40 holds
+    the detector over the controller's 5 to 20, and 16 more."""
     half = dict(detector_recovery_cycles=16, clock_ghz=1.0)
     free = _on_clock(Controller(**half))
     program = pulse.compile(_kernel(offset), quantum_system=free, schedule=policy)
@@ -764,7 +764,7 @@ def test_windows_on_a_controller_of_half_the_program_clock_are_in_its_cycles(pol
         assert window.probe.duration_cycles == 50
         assert window.probe.waveform["params"]["duration"] == 50.0
         assert window.offset_cycles == -(-written // 2)
-        assert window.window_cycles == -(-(written + 30) // 2) - window.offset_cycles
+        assert window.window_cycles == 15
         assert window.window_start_cycles == window.probe.start_cycles + window.offset_cycles
         assert window.weights["of"][0]["params"]["duration"] == 15.0
     held = _held_on(windows, 16)
@@ -871,3 +871,112 @@ def test_each_controller_counts_its_own_probes_in_its_own_cycles(policy, late):
         f"before the detector is free at {first.window_start_cycles + first.window_cycles + 16} "
         f"(the acquisition window of qudit {first.probe.qudit} at {first.window_start_cycles})"
     ]
+
+
+def test_a_window_of_one_program_cycle_lasts_a_cycle_of_a_slower_controller():
+    """Offset and length are each rounded up, so no window shrinks to
+    nothing: one program cycle 1 or 99 cycles into its probe is the
+    controller's cycle 1 or 50, for one cycle; on a shared detector with no
+    recovery, two such windows at once still meet."""
+
+    def at(first: int, second: int) -> Any:
+        @pulse.kernel
+        def short(q0, q1, q2):
+            r0, r1 = get_readout_line(q0), get_readout_line(q1)
+            a = probe(r0, square(100, 0.05))
+            acquire(a, first, (square(1, 1.0), square(1, 0.0)), W)
+            b = probe(r1, square(100, 0.05))
+            acquire(b, second, (square(1, 1.0), square(1, 0.0)), W)
+
+        return short
+
+    slow = dict(clock_ghz=1.0)
+    free = _on_clock(Controller(**slow))
+    for first, second, opens in ((1, 1, 1), (99, 99, 50), (1, 2, 1)):
+        windows = _lowered(at(first, second), free).detail().acquisitions
+        assert [(w.offset_cycles, w.window_cycles) for w in windows] == [
+            (opens, 1),
+            (-(-second // 2), 1),
+        ]
+    shared = _on_clock(Controller(detectors={0: 0, 1: 0}, **slow))
+    with pytest.raises(ControllerLimitError) as error:
+        _lowered(at(99, 99), shared)
+    assert _detector(error.value.violations) == [
+        "detector 0: the acquisition window of qudit 1 at 50 starts before the detector is "
+        "free at 51 (the acquisition window of qudit 0 at 50)"
+    ]
+
+
+@pytest.mark.parametrize(("offset", "length"), [("%chosen", "%c30"), ("%c10", "%chosen")])
+def test_a_window_known_in_part_has_the_known_part_in_a_slower_controllers_cycles(offset, length):
+    """An offset or a length the program knows only when it runs stays
+    unknown; the other is in the controller's cycles."""
+    windows = _load(_placed_by_an_outcome(offset, length), _on_clock(Controller(clock_ghz=1.0)))
+    (window,) = windows.detail().acquisitions
+    # The walk gives no length where the offset is not known.
+    assert (window.offset_cycles, window.window_cycles) == (
+        (None, None) if offset == "%chosen" else (5, None)
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_slower_controller_of_several_holds_its_probes_in_its_cycles(policy):
+    """The second controller, at half the program clock, plays both
+    probes: its program and its check count their windows in its cycles,
+    once (the check converts copies of them, not the export's)."""
+    lines = dict(drive_lines=[1, 2], readout_lines=[1, 2], detector_recovery_cycles=16)
+    fast = Controller(drive_lines=[0], readout_lines=[0])
+    free = _on_clock(fast, Controller(clock_ghz=1.0, **lines))
+    lowered = pulse.compile(_beside(50), quantum_system=free, schedule=policy).lower(*free.qudits)
+    windows = lowered.detail(controller=1).acquisitions
+    assert [(w.offset_cycles, w.window_cycles) for w in windows] == [(5, 15), (0, 15)]
+    for window in windows:
+        assert window.window_start_cycles == window.probe.start_cycles + window.offset_cycles
+    held = _held_on(windows, 16)
+    if policy in ("asap", "rcp"):
+        assert [w.window_start_cycles for w in windows] == [5, 25]
+        assert held == [(2, 25)]
+    shared = _on_clock(fast, Controller(clock_ghz=1.0, detectors={1: 7, 2: 7}, **lines))
+    compiled = pulse.compile(_beside(50), quantum_system=shared, schedule=policy)
+    with pytest.raises(ControllerLimitError) as error:
+        compiled.lower(*shared.qudits)
+    ((qudit, start),) = held
+    first = min(windows, key=lambda w: w.window_start_cycles)
+    assert [v for v in error.value.violations if "detector" in v] == [
+        f"controllers[1]: detector 7: the acquisition window of qudit {qudit} at {start} starts "
+        f"before the detector is free at {first.window_start_cycles + first.window_cycles + 16} "
+        f"(the acquisition window of qudit {first.probe.qudit} at {first.window_start_cycles})"
+    ]
+
+
+def test_a_probe_off_a_slower_controllers_cycles_is_refused_on_several_controllers():
+    """A probe starts on a cycle of its controller, as its windows' places
+    count on it: placed at program cycle 5 on a controller of half the
+    program clock, it is refused on a control system of several
+    controllers as on one."""
+    at = "<{duration_cycles = 16 : i64, start_cycles = 5 : i64}>"
+    text = f"""module attributes {{pulse.param_names = ["thr"]}} {{
+  func.func @main(%thr: f64, %q0: !pulse.qudit, %q1: !pulse.qudit, %q2: !pulse.qudit)
+      attributes {{pulse.schedule_state = #pulse.schedule_state<timed>}} {{
+    %r, %rt = pulse.get_readout_line %q1 : (!pulse.qudit) -> ({LINES})
+    %n = arith.constant 16 : i64
+    %c4 = arith.constant 4 : i64
+    %a = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %one = arith.constant 1.0 : f64
+    %w = pulse.square %n, %a, %z : i64, f64, f64 -> !pulse.waveform
+    %wt = pulse.square %c4, %one, %z : i64, f64, f64 -> !pulse.waveform
+    %r1, %rt1, %p = pulse.probe %r, %w, %rt {at} : {PROBED}
+    %m = pulse.acquire %p, %c4, %wt, {LEVELS}
+    return
+  }}
+}}"""
+    lines = dict(drive_lines=[1, 2], readout_lines=[1, 2])
+    for controllers in (
+        [Controller(clock_ghz=1.0, **lines)],
+        [Controller(drive_lines=[0], readout_lines=[0]), Controller(clock_ghz=1.0, **lines)],
+    ):
+        qpu = _on_clock(*controllers)
+        with pytest.raises(ControllerLimitError) as error:
+            pulse.load(text, entry="main", qudits=list(qpu.qudits), values={"thr": 0.002})
+        assert any("the probe starts at cycle 5" in v for v in error.value.violations)

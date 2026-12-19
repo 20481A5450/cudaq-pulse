@@ -1282,8 +1282,9 @@ def _walk(
                     tree = event["waveform"]
                     if tree is not None:
                         _clocks._scale(tree, factor, scaled)
-            # A probe's pulse and its windows (_detail, _lease) too.
-            for event in events:
+            # A probe's pulse and its windows (_detail, _lease) too, in a
+            # program that has probes.
+            for event in events if lowered._module.holds_probes() else ():
                 if event["kind"] == "probe":
                     tree = event["waveform"]
                     if tree is not None and scaled is not None:
