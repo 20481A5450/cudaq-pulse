@@ -139,8 +139,9 @@ mlir::LogicalResult
 wrapCalls(mlir::func::FuncOp function,
           llvm::function_ref<void(pulse::ScheduleBlockOp)> writeShape,
           llvm::ArrayRef<int64_t> laneLimits, bool readoutDelays,
-          bool uncertain);
+          bool uncertain, bool &held);
 void unwrapCall(pulse::ScheduleBlockOp block);
+bool writeChangesInPlace(mlir::func::FuncOp function);
 llvm::SmallPtrSet<mlir::Operation *, 8> calledFunctions(mlir::ModuleOp module);
 /// Makes each call of `function` whose definition does not fit the grids
 /// of its lines run a copy of it scheduled for them, under `limits`; with
@@ -9496,6 +9497,10 @@ private:
         for (auto [reader, time, extra] : carriedOutcomes(block, input))
           start = std::max(start, time + extra - offset);
       }
+    // A call held back whole starts that long after it could: also where a
+    // line's delay, not what came before on it, places it.
+    if (resources.heldCalls) [[unlikely]]
+      start += holdOf(block);
     if (!armFloors.empty()) [[unlikely]]
       start = blockArmFloorOf(block, start);
     // A block placed whole is held on every controller.
@@ -11462,11 +11467,15 @@ private:
         for (mlir::Value input : inputs)
           if (isLineType(input.getType()))
             noteAfterWaits(t, controllerOfLine(input), start);
+    // A call held back whole starts that long after what it waits for, its
+    // inputs and the outcomes they carry alike (as forwardScheduleBlockOf
+    // adds the hold after both).
+    const int64_t hold = resources.heldCalls ? holdOf(block) : 0;
     for (auto [input, offset] : llvm::zip(inputs, shape.in))
       if (offset >= 0) {
-        bound(input, start + offset);
+        bound(input, start + offset - hold);
         for (auto [reader, time, extra] : carriedOutcomes(block, input))
-          lateInto(input, Outcome{{reader, start + offset - extra}});
+          lateInto(input, Outcome{{reader, start + offset - extra - hold}});
       }
   }
 
@@ -13050,9 +13059,17 @@ static mlir::Value indexConstant(mlir::OpBuilder &builder, mlir::Location loc,
 // in a loop being peeled or unrolled carries how its iterations map to the
 // kernel's (`pulse.readout_iteration`).
 
+// A kernel's call of a definition that reads out states the numbers of its
+// readouts (`pulse.readout_numbers`) and carries their iteration map until
+// it is written out (PulseExpandCalls.cpp), so it is copied as one.
 static bool isReadoutOp(mlir::Operation *op) {
-  return mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op) ||
-         op->getName().getStringRef() == "pulse.iq_acquire";
+  if (mlir::isa<pulse::ReadoutOp, pulse::AcquireOp>(op))
+    return true;
+  // The name read once for both compares.
+  llvm::StringRef name = op->getName().getStringRef();
+  return name == "pulse.iq_acquire" ||
+         (name == "pulse.call" &&
+          op->getDiscardableAttr("pulse.readout_numbers"));
 }
 
 static llvm::SmallVector<mlir::Operation *>
@@ -13590,6 +13607,9 @@ private:
             loop.getRegionIterArgs()[index - loop.getNumControlOperands()]);
       return;
     }
+    if (auto wrapper = mlir::dyn_cast<pulse::ScheduleBlockOp>(op))
+      if (wrapper->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
+        return visitCall(wrapper, index);
     if (op->getNumRegions() > 0) {
       // A branch condition: both arms wait for it, and so does whatever
       // reads what the branch yields (a tone an arm changes without a timed
@@ -13603,6 +13623,20 @@ private:
       return;
     }
     for (mlir::Value result : op->getResults())
+      visitUses(result);
+  }
+
+  /// Input `index` of a call's wrapper in the block, placed: needed at the
+  /// offset its shape states (shapeOf); what the call hands on is needed
+  /// where its users need it.
+  [[gnu::cold, gnu::noinline]] void visitCall(pulse::ScheduleBlockOp wrapper,
+                                              unsigned index) {
+    if (std::optional<int64_t> start = pulse::startCycles(wrapper)) {
+      BlockShape shape = shapeOf(wrapper);
+      if (index < shape.in.size() && shape.in[index] >= 0)
+        earliest = std::min(earliest, *start + shape.in[index]);
+    }
+    for (mlir::Value result : wrapper->getResults())
       visitUses(result);
   }
 
@@ -13684,6 +13718,7 @@ static Resources latencyOf(const Resources &resources) {
   kept.driveLineDelays = resources.driveLineDelays;
   kept.readoutLineDelays = resources.readoutLineDelays;
   kept.longestDelay = resources.longestDelay;
+  kept.heldCalls = resources.heldCalls;
   return kept;
 }
 
@@ -13944,6 +13979,9 @@ private:
         state[result] = s;
       return;
     }
+    if (auto wrapper = mlir::dyn_cast<pulse::ScheduleBlockOp>(op))
+      if (wrapper->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
+        return visitCall(wrapper);
     // An acquisition's measurement is ready when its window ends: visiting
     // its probe set that, and its operands, none of them timed, do not move
     // it (as the flat schedule leaves it, forwardOp).
@@ -13953,6 +13991,30 @@ private:
     for (mlir::Value result : op->getResults())
       if (isTimedType(result.getType()))
         state[result] = through;
+  }
+
+  /// A call's wrapper in the block, placed: it lasts its length from its
+  /// start, and each result is there at its offset, or is the input it
+  /// passes on (shapeOf).
+  [[gnu::cold, gnu::noinline]] void visitCall(pulse::ScheduleBlockOp wrapper) {
+    std::optional<int64_t> start = pulse::scheduledStart(wrapper, iteration);
+    if (!start) {
+      State through = joinValues(wrapper->getOperands());
+      for (mlir::Value result : wrapper->getResults())
+        state[result] = through;
+      return;
+    }
+    BlockShape shape = shapeOf(wrapper);
+    length = std::max(length, *start + shape.length);
+    for (auto [index, result] : llvm::enumerate(wrapper->getResults())) {
+      int64_t offset = index < shape.out.size() ? shape.out[index] : -1;
+      int64_t source = index < shape.source.size() ? shape.source[index] : -1;
+      if (offset >= 0 || source < 0)
+        state[result] = State{*start + std::max<int64_t>(offset, 0), -1};
+      else
+        state[result] =
+            state.lookup(wrapper->getOperand(static_cast<unsigned>(source)));
+    }
   }
 
   pulse::ScheduleBlockOp block;
@@ -14033,7 +14095,10 @@ static void inlineScheduleBlock(pulse::ScheduleBlockOp block) {
   std::optional<int64_t> start = pulse::startCycles(block);
   llvm::ArrayRef<int64_t> outer = pulse::periodCycles(block);
   block.getBody().walk([&](mlir::Operation *op) {
-    if (!isTimedOp(op))
+    // A call's wrapper in the block (scheduleRegionOf) moves as the
+    // block's operations do.
+    if (!isTimedOp(op) && !(mlir::isa<pulse::ScheduleBlockOp>(op) &&
+                            op->hasAttr(pulse::kCallProxyAttr)))
       return;
     std::optional<int64_t> local = pulse::startCycles(op);
     if (!start || !local) {
@@ -15231,11 +15296,32 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
   }
 
   // Peeling may have copied blocks, so collect them again.
+  // In a schedule block a call keeps its wrapper: the block's shape is read
+  // from the wrapper's (Availability, FirstUse), and the wrapper moves with
+  // the block when it is placed (inlineScheduleBlock). The function takes
+  // every wrapper away once its blocks are placed.
+  [[maybe_unused]] const bool inBlock =
+      Calls && mlir::isa<pulse::ScheduleBlockOp>(root);
+  [[maybe_unused]] bool inlined = false;
   for (pulse::ScheduleBlockOp block : outermostBlocks(region)) {
-    if (Calls && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
-      pulse::unwrapCall(block);
-    else
+    if (Calls && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]] {
+      if (!inBlock)
+        pulse::unwrapCall(block);
+    } else {
       inlineScheduleBlock(block);
+      if constexpr (Calls)
+        inlined = true;
+    }
+  }
+  if (Calls && inlined && !inBlock) [[unlikely]] {
+    // The wrappers of the calls in the blocks just placed.
+    llvm::SmallVector<pulse::ScheduleBlockOp> wrappers;
+    region.walk([&](pulse::ScheduleBlockOp block) {
+      if (block->hasAttr(pulse::kCallProxyAttr))
+        wrappers.push_back(block);
+    });
+    for (pulse::ScheduleBlockOp block : wrappers)
+      pulse::unwrapCall(block);
   }
   return mlir::success();
 }
@@ -15453,6 +15539,10 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
     for (int64_t delay : delays)
       resources.longestDelay = std::max(resources.longestDelay, delay);
   bool calls = withCalls && holdsCall(function);
+  // A call's changes of a tone whose line its definition does not use are
+  // written in place first, and placed as changes written there are.
+  if (calls && pulse::writeChangesInPlace(function)) [[unlikely]]
+    calls = holdsCall(function);
   if (calls) [[unlikely]] {
     const pulse::Controllers controllers(clocks);
     auto module = function->getParentOfType<mlir::ModuleOp>();
@@ -15487,7 +15577,7 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
             resources.enabled ? llvm::ArrayRef<int64_t>(limits)
                               : llvm::ArrayRef<int64_t>(),
             !resources.readoutDelays.empty() || controllers.enabled(),
-            uncertain)))
+            uncertain, resources.heldCalls)))
       return mlir::failure();
     if (controllers.enabled())
       pulse::syncsOnGrids(function);

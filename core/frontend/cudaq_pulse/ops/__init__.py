@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "acquire",
+    "call",
     "cosine",
     "custom",
     "custom_samples",
@@ -352,6 +353,61 @@ def readout(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Meas
         Measurement result handle.
     """
     _require_context("readout")
+
+
+def call(name: str, /, *qudits: Any, **values: Numeric) -> Any:
+    """Run the calibration definition *name* of the quantum system the
+    kernel compiles for, on *qudits*, with its values given by keyword.
+
+    A definition is a gate kept as Pulse MLIR in the system's
+    ``mlir_definitions`` (see the calibration database guide). The call
+    fetches the lines the definition plays on, as ``get_drive_line()``,
+    ``get_readout_line()`` and ``get_coupling_line()`` fetch them, and runs
+    the definition as one unit: the schedule places it by the definition's
+    own schedule, line by line, and each line goes on after it. A line the
+    kernel holds goes on after the call too.
+
+    Each value is given by the name the definition gives it, as a number or
+    a float argument of the kernel. A number is a value of the program,
+    named after the qudits, the definition and the value:
+    ``"X2__D4.cz.amplitude"``, the qudits' labels joined by ``__``, so
+    ``program.rebind({"X2__D4.cz.amplitude": 0.22})`` changes it (a qudit
+    without a label by its index, ``q3``). A float argument of the kernel
+    keeps its own name; an int argument is a number the kernel is compiled
+    for, named after the call as a literal is. Two calls that give one name different numbers are
+    refused, and so is one name for two values (of other definitions, values
+    or qudits), naming both calls. A number that sets a length (an ``i64``
+    value, or an ``f64`` one the definition waits or plays for) is a whole
+    number of cycles from 1 to 2**53, put in when the kernel compiles: a
+    ``rebind`` of it, or of a float argument given as one, compiles the
+    kernel again. Every keyword is a value of the definition, ``tone`` and
+    ``name`` too.
+
+    Example::
+
+        @pulse.kernel
+        def k(aux, data, transition: float):
+            call("cz", aux, data, amplitude=0.21, transition=transition,
+                 park=0.33, phase_aux=0.0, phase_data=0.0,
+                 plateau=62, edge=2, buffer=8)
+            d = get_drive_line(data)
+            drive(d, gaussian(40, 0.3, 10))
+
+        program = pulse.compile(k).lower(aux, data, 0.199)
+        stronger = program.rebind({"X2__D4.cz.amplitude": 0.22})
+
+    Args:
+        name: The definition's name, a key of the quantum system's
+            ``mlir_definitions``.
+        qudits: The qudits it plays on, in the order the definition takes
+            them.
+        values: Each value the definition takes, by its name.
+
+    Returns:
+        The measurements the definition returns: ``None``, one
+        ``MeasurementResult``, or a tuple of them.
+    """
+    return _require_context("call")
 
 
 def probe(line: Line, waveform: Waveform, *, tone: Tone | None = None) -> Probe:

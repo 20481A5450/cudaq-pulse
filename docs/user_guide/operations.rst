@@ -116,6 +116,13 @@ Scheduling Operations
    does nothing, so ``sync(*[get_drive_line(q) for q in qudits])`` runs for
    one qudit as well as for many; a sync of no lines is an error.
 
+.. function:: call(name, *qudits, **values)
+
+   Run the quantum system's calibration definition *name* on *qudits*, its
+   values given by keyword, as one unit; it returns the definition's
+   measurements. A number given is the program's value
+   ``<qudits>.<name>.<value>``. See :doc:`calibrations`.
+
 .. _coupling-line-pulses:
 
 Pulses on a coupling line

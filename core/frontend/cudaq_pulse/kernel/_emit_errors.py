@@ -465,14 +465,21 @@ def call_error(
 
 def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
     """What ``_emit_pulse_call`` does for a name the op table has not:
-    ``"acquire"`` is traced by kernel/_acquire.py; ``"subscript"`` is the
-    read the tracer's loop hands over when Python refused it (a dict keyed
-    by qudit handles read with one of the kernel's qudits gives the handle
-    and its entry, ``_qudit_handles``); any other name is an error."""
+    ``"acquire"`` is traced by kernel/_acquire.py and ``"call"`` by
+    kernel/_definition_calls.py; ``"subscript"`` is the read the tracer's
+    loop hands over when Python refused it (a dict keyed by qudit handles
+    read with one of the kernel's qudits gives the handle and its entry,
+    ``_qudit_handles``); any other name is an error."""
     if fname == "subscript":
         from ._qudit_handles import subscripted
 
         return subscripted(emitter, *call_args)
+    if fname == "call":
+        # call(name, *qudits, **values): its values come last
+        # (``_emitter._bind_positional``).
+        from ._definition_calls import traced
+
+        return traced(emitter, call_args)
     if fname == "acquire":
         # Its arguments are not those of an op table row (kernel/_acquire.py).
         from ._acquire import traced_acquire

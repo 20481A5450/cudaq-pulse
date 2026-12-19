@@ -13,6 +13,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **A kernel runs a calibration definition by name: `call("cz", aux, data,
+  amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
+  plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
+  fetch them, for the lines the control system has of each qudit, and runs
+  the definition as one unit: the program is the one `pulse.load` gives for
+  a module that calls the definition by hand, under every policy, in rolled
+  loops and in arms of a branch on a measurement, under resource limits and
+  on delayed lines. It returns the definition's measurements. A number a
+  call gives is a value of the program named after its qudits, the
+  definition and the value (`X2__D4.cz.amplitude`), which `rebind` changes
+  by that name; a length (an `i64`, or an `f64` the definition waits or
+  plays for) is put in, and its `rebind` compiles the kernel again. A float
+  argument of the kernel keeps its name, also where the definition takes it
+  as a length, and a number computed from it is named after the call; a
+  length is a whole number of cycles. Two calls that give one name different
+  numbers, or one name to two values, are refused, naming both, and so is a
+  call whose value changes with a loop variable. Such a program pickles (as
+  a pickle earlier versions do not read); `rebind_definitions` refuses it,
+  as its calls are written out. A compiled kernel that calls a definition is
+  compiled again for a system with other definitions. New example
+  `transmon/transmon_surface17_flux_cz_call.py`; the calibration guide has a
+  section on it.
+
 - **A kernel takes its quantum system from the handles it reads.** A kernel
   that reads qudit handles, or a quantum system, from a global or a closure
   (`system.qudits[0]` with `system = pulse.systems.transmon_surface17()` a
@@ -2174,6 +2197,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`pulse.load` refuses an `f64` value that sets a length and is not a whole
+  number of cycles.** `values={"g": 12.5}` for a value a definition waits
+  for was truncated to 12 cycles by the definition; it is now refused,
+  naming the value, as a kernel's `call` refuses it. A `rebind` of such a
+  value is checked the same way.
 - **A kept loop whose lines repeat at different periods stays rolled in
   format `/2`.** When nothing in a loop's body orders one group of its lines
   against another (no sync, shared tone, or readout or value one reads from
