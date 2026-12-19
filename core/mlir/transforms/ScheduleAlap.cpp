@@ -2185,7 +2185,11 @@ public:
   void noteForwardCovers() {
     forwardCovers.clear();
     for (const Cover &cover : covers)
-      forwardCovers[cover.loop].push_back(cover);
+      forwardCovers[cover.loop][cover.outer].push_back(cover);
+    for (auto &[loop, runs] : forwardCovers)
+      for (auto &[outer, list] : runs)
+        llvm::sort(list,
+                   [](const Cover &a, const Cover &b) { return a.lo < b.lo; });
   }
 
   /// Test only: CUDAQ_PULSE_TEST_SHRINK_LAST_END moves the last end that
@@ -11843,17 +11847,24 @@ private:
       auto found = forwardCovers.find(loops[level]);
       if (found == forwardCovers.end())
         continue;
-      for (const Cover &cover : found->second) {
-        if (static_cast<int64_t>(cover.outer.size()) != level ||
-            !std::equal(cover.outer.begin(), cover.outer.end(), at.begin()) ||
-            at[level] <= cover.lo || at[level] >= cover.hi ||
-            at[level] == cover.anchor)
-          continue;
-        llvm::SmallVector<int64_t, 2> moved(at);
-        moved[level] = cover.anchor;
-        return forwardStartAt(op, moved, loops) +
-               (at[level] - cover.anchor) * cover.periodOf(op);
-      }
+      auto run = found->second.find(
+          llvm::SmallVector<int64_t, 2>(at.begin(), at.begin() + level));
+      if (run == found->second.end())
+        continue;
+      // The covers of one run do not overlap: the last that starts before
+      // the iteration is the only one that may hold it.
+      const auto &list = run->second;
+      auto next = llvm::partition_point(
+          list, [&](const Cover &cover) { return cover.lo < at[level]; });
+      if (next == list.begin())
+        continue;
+      const Cover &cover = *std::prev(next);
+      if (at[level] >= cover.hi || at[level] == cover.anchor)
+        continue;
+      llvm::SmallVector<int64_t, 2> moved(at);
+      moved[level] = cover.anchor;
+      return forwardStartAt(op, moved, loops) +
+             (at[level] - cover.anchor) * cover.periodOf(op);
     }
     // The latest iteration simulated before this one of the innermost loop
     // the forward pass extrapolated, in the same iteration of the loops
@@ -13451,7 +13462,10 @@ private:
   llvm::SmallPtrSet<mlir::Operation *, 8> pinned;
   llvm::SmallVector<Extrapolation> forwardExtrapolations;
   ExtrapolationsByLoop forwardExtrapolationsByLoop;
-  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Cover, 1>> forwardCovers;
+  /// By loop and the iterations of the loops around it, ordered by `lo`.
+  llvm::DenseMap<mlir::Operation *, std::map<llvm::SmallVector<int64_t, 2>,
+                                             llvm::SmallVector<Cover, 1>>>
+      forwardCovers;
   // Lines whose controllers start operations only every few program cycles.
   pulse::LineGrid grid;
   /// By loop, the grid every op of its body starts on (loopGrid).
