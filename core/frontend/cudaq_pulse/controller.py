@@ -72,7 +72,6 @@ from ._errors import (
     UnsupportedError,
     _hide,
 )
-from ._system import _RETURNING
 from .kernel.ir_builder import CompilationError
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -3246,13 +3245,19 @@ def _checks_natively(limits: Controller, clocks: _clocks.ClockPlan | None) -> bo
         _one_clock(clocks)
         and not (limits.max_pulses is not None and limits._runs_loops)
         and not limits.blocks_on_calls
-        and not (_RETURNING and limits.detectors and _returns_on(limits))
+        and not (limits.detectors and _returns_on(limits))
     )
 
 
 def _returns_on(limits: Controller) -> bool:
-    """Whether a readout line of *limits* states return delays."""
-    return not _RETURNING.isdisjoint(map(type, limits.readout_lines))
+    """Whether a readout line of *limits* states return delays. Only a
+    process that has made a controller has loaded ``_system``, which holds
+    the classes of such lines (``_acquire_offsets``); it is not loaded for
+    this."""
+    system = sys.modules.get("cudaq_pulse._system")
+    if system is None or not system._RETURNING:
+        return False
+    return not system._RETURNING.isdisjoint(map(type, limits.readout_lines))
 
 
 def _native_check(
@@ -3697,7 +3702,7 @@ def _violations(
             # none of the other events.
             leased: list[Mapping[str, Any]] = []
             late = None
-            if _RETURNING and _returns_on(limits):
+            if _returns_on(limits):
                 from ._acquire_offsets import lease_cycles
 
                 late = lease_cycles(limits, clocks, lowered.quantum_system.clock_ghz)

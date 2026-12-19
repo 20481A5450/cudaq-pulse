@@ -752,7 +752,6 @@ def _on_feed(kernel: Any, limits: Controller, policy: str, threshold: int = 1) -
     return windows, ()
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
     ("returns", "offset", "found"),

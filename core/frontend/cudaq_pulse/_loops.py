@@ -19,7 +19,6 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, overload
 
 from ._errors import UnsupportedError, _hide
-from ._system import _RETURNING
 from .controller import (
     _PLAYED,
     _UNKNOWN_WINDOW,
@@ -1488,7 +1487,7 @@ def parts(
             # windows are not known waits for the call's values, or is
             # refused.
             late = None
-            if _RETURNING and _returns_on(limits):
+            if _returns_on(limits):
                 from ._acquire_offsets import lease_cycles
 
                 ghz = lowered.quantum_system.clock_ghz if own is None else own.clock_ghz
