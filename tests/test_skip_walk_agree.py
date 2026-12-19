@@ -683,18 +683,20 @@ def test_programs_that_differed_schedule_alike_skipped_and_walked(name):
 
 
 # Cases built to need a skip that went wrong: each must still skip, or it
-# shows nothing.
-_MUST_SKIP = (
-    "lane_order_in_a_round",
-    "off_grid_call_apart",
-    "margin_crosses_zero",
-    "forward_pass_that_stands",
-    "lane_taken_over_by_another_group",
-    "group_shifts_change_within_a_run",
-)
+# shows nothing. A case whose one skip at its own trip count is the one now
+# refused runs at the rounds given: margin_crosses_zero's 120 rounds leave
+# no skip once the margin's crossing refuses it.
+_MUST_SKIP = {
+    "lane_order_in_a_round": None,
+    "off_grid_call_apart": None,
+    "margin_crosses_zero": 10**4,
+    "forward_pass_that_stands": None,
+    "lane_taken_over_by_another_group": None,
+    "group_shifts_change_within_a_run": None,
+}
 
 
-def skips(names: list[str]) -> dict[str, int]:
+def skips(names: dict[str, int | None]) -> dict[str, int]:
     """How many times the passes left rounds out scheduling each case under
     the policy it differed under (CUDAQ_PULSE_TEST_COUNT_SKIPS)."""
     path = os.pathsep.join(p for p in sys.path if p)
@@ -710,16 +712,21 @@ def skips(names: list[str]) -> dict[str, int]:
     return json.loads(run.stdout)
 
 
-def _skips_of(name: str) -> int:
+def _skips_of(name: str, rounds: int | None) -> int:
     policy, limits = _DIFFERED[name]
-    module = native.MLIRPipeline().parse_to_module((CASES / f"{name}.mlir").read_text())
+    text = (CASES / f"{name}.mlir").read_text()
+    if rounds is not None:
+        text = re.sub(
+            r"%cn = arith.constant \d+ : index", f"%cn = arith.constant {rounds} : index", text
+        )
+    module = native.MLIRPipeline().parse_to_module(text)
     module.schedule(policy, **limits)
     return sum(int(n) for n in re.findall(r"pulse\.test_skips = (\d+)", module.print()))
 
 
 def test_cases_built_to_skip_do_skip():
-    counts = skips(list(_MUST_SKIP))
-    assert all(counts[name] > 0 for name in _MUST_SKIP), counts
+    counts = skips(_MUST_SKIP)
+    assert not [name for name in _MUST_SKIP if counts[name] == 0], counts
 
 
 def test_stated_loop_in_a_stated_loop_keeps_both_periods():
@@ -828,6 +835,7 @@ def test_more_stated_period_nests_schedule_alike_skipped_and_walked():
 
 if __name__ == "__main__":
     if sys.argv[1] == "--skips":
-        print(json.dumps({name: _skips_of(name) for name in json.loads(sys.argv[2])}))
+        names = json.loads(sys.argv[2])
+        print(json.dumps({name: _skips_of(name, rounds) for name, rounds in names.items()}))
     else:
         print(json.dumps(outcomes(json.loads(sys.argv[1]))))
