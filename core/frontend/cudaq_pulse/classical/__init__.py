@@ -1346,6 +1346,12 @@ class _TimedFunction[**P, R](ClassicalFunction[P, R]):
         return _TimedAnswer(self(*args))  # type: ignore[call-arg]
 
 
+# The classes of a classical function, by exact type, and each by its
+# submit(), which a kernel's trace takes as a request.
+_CLASSES = (ClassicalFunction, _TimedFunction)
+_SUBMITTERS = {cls.submit: cls for cls in _CLASSES}
+
+
 class _TimedAnswer(Answer):
     """The answer of a function declared with ``latency_mode="timeout"``
     called outside a kernel: ``(in_time, *results)`` with or without

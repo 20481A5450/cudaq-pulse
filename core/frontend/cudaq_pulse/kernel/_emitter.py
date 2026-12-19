@@ -38,7 +38,7 @@ from itertools import compress, count
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
-from ..classical import ClassicalFunction, _TimedFunction
+from ..classical import _CLASSES, _SUBMITTERS, ClassicalFunction
 from . import _bytecode_normalize as bc
 from ._bytecode_normalize import (
     BINARY,
@@ -217,16 +217,12 @@ class Future:
         return f"<future of {self.function.name}>"
 
 
-_SUBMIT = ClassicalFunction.submit
-_TIMED_SUBMIT = _TimedFunction.submit
 _RESULT = Future.result
 
 # The classes whose attributes the trace does not keep for the guard: a
 # kernel reads a module's as chains (``math.pi``), a container's are its
 # methods, and a classical function's and its futures' do not change.
-_ATTRIBUTES_NOT_KEPT = frozenset(
-    {types.ModuleType, dict, list, ClassicalFunction, _TimedFunction, Future}
-)
+_ATTRIBUTES_NOT_KEPT = frozenset({types.ModuleType, dict, list, *_CLASSES, Future})
 
 
 # Whether *value* is a branch condition computed from an answer.
@@ -3697,18 +3693,13 @@ class PulseIREmitter:
         # Calls to classical functions: fn.submit(...) and future.result().
         if callable_val.__class__ is types.MethodType:
             owner = callable_val.__self__
-            func = callable_val.__func__
-            if (func is _SUBMIT and owner.__class__ is ClassicalFunction) or (
-                func is _TIMED_SUBMIT and owner.__class__ is _TimedFunction
-            ):
+            if _SUBMITTERS.get(callable_val.__func__) is owner.__class__:
                 self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
                 return
-            if owner.__class__ is Future and func is _RESULT:
+            if owner.__class__ is Future and callable_val.__func__ is _RESULT:
                 self.stack.append(_trace_take(self.b, owner, call_args, kwargs))
                 return
-        elif (
-            callable_val.__class__ is ClassicalFunction or callable_val.__class__ is _TimedFunction
-        ):
+        elif callable_val.__class__ in _CLASSES:
             raise CompilationError(
                 f"in a kernel, call {callable_val.name}.submit(...) and take the answer "
                 f"with .result(); calling {callable_val.name}(...) runs it on the host",
