@@ -139,7 +139,7 @@ def _across(builder: Any, regions: list[dict[Any, Any]], at: int) -> dict[Any, A
     the loop may carry (``_carried``) and the truths a condition kept in a
     value forces. None cross a loop whose names and code are not known."""
     region = regions[at]
-    entered = region.get("entered")
+    entered = _entered(builder, at, False)
     known: dict[Any, Any] = {}
     if entered is not None and at > 0:
         around = regions[at - 1].get("known")
@@ -154,6 +154,30 @@ def _across(builder: Any, regions: list[dict[Any, Any]], at: int) -> dict[Any, A
             }
     region["known"] = known
     return known
+
+
+def _entered(builder: Any, index: int, by_ops: bool) -> tuple[Any, ...] | None:
+    """The names entering the loop traced as one body whose region is
+    ``builder._regions[index]`` (or, *by_ops*, whose scf.for is
+    ``builder.ops[index]``), and its code: from the frame of the tracer's
+    ``_roll`` that traces it, the innermost one of that place where a loop
+    is traced again; None where none is found."""
+    frame: Any = sys._getframe(1)
+    while frame is not None:
+        if frame.f_code is _ROLL:
+            at = frame.f_locals
+            if "saved_locals" in at and at["self"].b is builder:
+                mark = at["checkpoint"]
+                if (mark[0] if by_ops else len(mark[4])) == index:
+                    return (
+                        at["saved_locals"],
+                        at["unbound"],
+                        at["prog"],
+                        at["for_idx"],
+                        at["exit_idx"],
+                    )
+        frame = frame.f_back
+    return None
 
 
 def _carried(
@@ -224,8 +248,9 @@ def _facts_in_ops(builder: Any) -> list[tuple[int, bool]]:
     depth = 0
     other = False
     carried: set[int] = set()
-    entered_at = getattr(builder, "entered_at", None) or {}
-    for op in reversed(builder.ops):
+    ops = builder.ops
+    for index in range(len(ops) - 1, -1, -1):
+        op = ops[index]
         kind = op.kind
         if kind == "scf.if_end" or kind == "scf.for_end":
             depth += 1
@@ -244,10 +269,10 @@ def _facts_in_ops(builder: Any) -> list[tuple[int, bool]]:
             if depth:
                 depth -= 1
             else:
-                entry = entered_at.get(id(op))
-                if entry is None or entry[0] is not op:
+                entered = _entered(builder, index, True)
+                if entered is None:
                     break
-                carried |= _carried(*entry[1])
+                carried |= _carried(*entered)
     return found
 
 

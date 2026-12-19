@@ -3251,15 +3251,6 @@ class PulseIREmitter:
         snap = self._ir_snapshot()
         var = prog.instrs[for_idx + 1][1]
         self.b.emit("scf.for", (), (), {"lb": 0, "ub": len(rng), "step": 1, "var": var})
-        # What a test in the body may take from the arms around the loop: the
-        # names entering it and its code (``_settled._carried``).
-        entered = (saved_locals, unbound, prog, for_idx, exit_idx)
-        regions = getattr(self.b, "_regions", None)
-        if regions is not None:
-            regions[-1]["entered"] = entered
-        elif self.b.__class__ is PythonIRBuilder:
-            op = self.b.ops[-1]
-            self.b.entered_at[id(op)] = (op, entered)
 
         # The iterator stays below the loop value, where ``break`` pops it.
         stack.append(rng[0])
