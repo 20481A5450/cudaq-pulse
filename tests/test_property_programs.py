@@ -326,6 +326,52 @@ def program(q0, q1):
 """
 
 
+@pytest.mark.parametrize("lanes", [30, 64, 70, 97])
+def test_a_drive_takes_the_lane_that_fits_it_best_of_many_under_rcp(lanes):
+    """100 lines drive three rounds of pulses of 8 to 40 cycles on `lanes`
+    drive lanes: each drive starts as best-fit places it (of the lanes free
+    when it is ready, the one freed last, ties to the lower index; else the
+    one free first), with 64 lanes or fewer as with more."""
+    from cudaq_pulse import ControlSystem
+
+    from tests._handles import Q
+
+    lines, rounds = 100, 3
+
+    def length(i: int, j: int) -> int:
+        return 8 * (1 + (i * 7 + j * 3) % 5)
+
+    source = ["def program(qudits):", "    lines = [get_drive_line(q) for q in qudits]"]
+    source += [
+        f"    drive(lines[{i}], square({length(i, j)}, 0.05))"
+        for j in range(rounds)
+        for i in range(lines)
+    ]
+    lowered = pulse.compile(
+        _kernel("\n".join(source) + "\n"),
+        schedule="rcp",
+        control_system=ControlSystem(max_concurrent_drives=lanes),
+        passes=("verify",),
+        unroll_threshold=100_000,
+    ).lower(Q[0:lines])
+    starts: dict[int, list[int]] = {}
+    for event in lowered.schedule:
+        starts.setdefault(event.qudit, []).append(event.start_cycles)
+    free, ends, expected = [0] * lanes, [0] * lines, {}
+    for j in range(rounds):
+        for i in range(lines):
+            fit = [k for k in range(lanes) if free[k] <= ends[i]]
+            k = (
+                max(fit, key=lambda k: (free[k], -k))
+                if fit
+                else min(range(lanes), key=lambda k: (free[k], k))
+            )
+            start = max(ends[i], free[k])
+            free[k] = ends[i] = start + length(i, j)
+            expected[i] = [*expected.get(i, []), start]
+    assert {i: sorted(starts[i]) for i in range(lines)} == expected
+
+
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 def test_a_drive_takes_a_lane_free_when_it_is_ready_under_the_rcp_policies(policy):
     group = (0, 10)

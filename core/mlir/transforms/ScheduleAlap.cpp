@@ -63,6 +63,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <set>
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 #include "cudaq-pulse/Dialect/Pulse/PulseEnums.h.inc"
@@ -2633,21 +2634,50 @@ private:
 
   /// The lanes of one kind of a timeline by when they are free, earliest
   /// (forward; latest, backward) first, ties to the lower index: the lane
-  /// fitLane takes when none is free, in O(log lanes) per op, and the
-  /// lanes it looks at when some are (fit).
+  /// fitLane takes when none is free, and the lane it takes when some are
+  /// (fit), in O(log lanes) per op. Up to kHeapLanes lanes are kept in a
+  /// heap, whose free lanes fit looks at; more, in an ordered set, as most
+  /// of many lanes may be free at once.
   struct LaneHeap {
+    static constexpr size_t kHeapLanes = 64;
     llvm::SmallVector<uint32_t, 4> heap, at;
+    /// Over kHeapLanes lanes: (time, lane), and each lane's time in it.
+    std::set<std::pair<int64_t, uint32_t>> ordered;
+    llvm::SmallVector<int64_t, 0> keyed;
     bool backward = false;
 
-    void reset(size_t n, bool isBackward) {
+    bool isOrdered() const { return !keyed.empty(); }
+
+    /// `n` lanes, each free from (forward; up to, backward) `value`.
+    void reset(size_t n, int64_t value, bool isBackward) {
       backward = isBackward;
+      ordered.clear();
+      keyed.clear();
+      if (n > kHeapLanes) {
+        heap.clear();
+        at.clear();
+        keyed.assign(n, value);
+        for (size_t i = 0; i < n; ++i)
+          ordered.insert({value, static_cast<uint32_t>(i)});
+        return;
+      }
       heap.resize(n);
       at.resize(n);
       for (size_t i = 0; i < n; ++i)
         heap[i] = at[i] = static_cast<uint32_t>(i);
     }
 
-    size_t best() const { return heap[0]; }
+    /// The lane of the lowest index free at `time`.
+    size_t firstAt(int64_t time) const {
+      return ordered.lower_bound({time, 0})->second;
+    }
+
+    size_t best() const {
+      if (!isOrdered())
+        return heap[0];
+      return backward ? firstAt(ordered.rbegin()->first)
+                      : ordered.begin()->second;
+    }
 
     /// The lane an op ready at `ready` takes (fitLane): of the lanes free by
     /// then (forward; free from then on, backward), the one freed last
@@ -2655,6 +2685,15 @@ private:
     /// free by then holds none below it in the heap that is, so only the
     /// free lanes and their children are looked at.
     size_t fit(int64_t ready, llvm::ArrayRef<int64_t> lanes) const {
+      if (isOrdered()) {
+        if (backward) {
+          auto it = ordered.lower_bound({ready, 0});
+          return it == ordered.end() ? best() : it->second;
+        }
+        auto it =
+            ordered.upper_bound({ready, std::numeric_limits<uint32_t>::max()});
+        return it == ordered.begin() ? best() : firstAt(std::prev(it)->first);
+      }
       auto fits = [&](int64_t time) {
         return backward ? time >= ready : time <= ready;
       };
@@ -2716,12 +2755,27 @@ private:
 
     /// Lane `lane` changed its time.
     void update(size_t lane, llvm::ArrayRef<int64_t> lanes) {
+      if (isOrdered()) {
+        auto index = static_cast<uint32_t>(lane);
+        ordered.erase({keyed[lane], index});
+        keyed[lane] = lanes[lane];
+        ordered.insert({keyed[lane], index});
+        return;
+      }
       siftUp(at[lane], lanes);
       siftDown(at[lane], lanes);
     }
 
     /// Every lane may have changed.
     void rebuild(llvm::ArrayRef<int64_t> lanes) {
+      if (isOrdered()) {
+        ordered.clear();
+        for (size_t i = 0; i < keyed.size(); ++i) {
+          keyed[i] = lanes[i];
+          ordered.insert({keyed[i], static_cast<uint32_t>(i)});
+        }
+        return;
+      }
       for (size_t i = heap.size() / 2; i-- > 0;)
         siftDown(i, lanes);
     }
@@ -2774,8 +2828,8 @@ private:
       driveHeaps.assign(count, {});
       readoutHeaps.assign(count, {});
       for (size_t t = 0; t < count; ++t) {
-        driveHeaps[t].reset(driveLanes[t].size(), backward);
-        readoutHeaps[t].reset(readoutLanes[t].size(), backward);
+        driveHeaps[t].reset(driveLanes[t].size(), value, backward);
+        readoutHeaps[t].reset(readoutLanes[t].size(), value, backward);
       }
     }
     driveNoted.assign(count, {});
