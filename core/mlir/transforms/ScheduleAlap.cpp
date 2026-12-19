@@ -9942,9 +9942,11 @@ private:
         return refuse(pulses[3 * order.front()] != 0);
       start = onGrid(start + (backward ? -shift : shift));
     }
-    // A call the lanes moved stands where they hold it: no jump.
+    // A call the lanes moved stands where they hold it, and one whose
+    // pulses took lanes in the order of their starts may take them in
+    // another order in another round: no jump.
     if (watched) [[unlikely]] {
-      if (start != asked)
+      if (start != asked || byStart)
         noteMargin(kNever);
       else
         for (int64_t margin : margins)
