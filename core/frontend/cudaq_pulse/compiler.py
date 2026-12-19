@@ -1057,7 +1057,9 @@ class ScheduledKernel:
         "runtime_selects",
         "_arity",
         # What exporting each controller's part shares, until every part is
-        # exported (``controller._Parts``); unset until the first export.
+        # exported (``controller._Parts``, else None), and the lines and links
+        # that share hardware (``controller._tied``) with the module they were
+        # found in (else None); unset until an export needs either.
         "_export_parts",
         # A program can be weakly referenced: a backend's cache of what it
         # made from one goes when the program goes.
@@ -1071,9 +1073,6 @@ class ScheduledKernel:
         # their ``_load._Read`` with the state its rebinds share); unset for
         # a compiled one.
         "_loaded_from",
-        # The lines and links that share hardware (``controller._tied``),
-        # with the module they were found in; unset until an export needs them.
-        "_ties",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -1093,10 +1092,9 @@ class ScheduledKernel:
     _unspaced: Any
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
-    _export_parts: _Parts
+    _export_parts: tuple[_Parts | None, tuple[Any, Any] | None]
     _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
     _loaded_from: Any
-    _ties: tuple[Any, Any]
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
     _takes_kept: ClassVar[bool] = False
@@ -3044,11 +3042,9 @@ def _results_ready(
             kernel._module = found
             kernel._concrete_module = None
         kernel._text = None
+        # The ties were found in the module replaced: kept, they keep it alive.
         if hasattr(kernel, "_export_parts"):
             del kernel._export_parts
-        # The ties were found in the module replaced: kept, they keep it alive.
-        if hasattr(kernel, "_ties"):
-            del kernel._ties
 
     use(settled(kernel, module, schedule_args, use, asked))
 
