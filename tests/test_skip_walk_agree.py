@@ -71,6 +71,7 @@ _DIFFERED = {
     # whose groups move apart.
     "off_grid_call_apart": ("rcp", {"max_drives": 2, "max_readouts": 1}),
     "margin_crosses_zero": ("rcp", {"max_drives": 3, "max_readouts": 1}),
+    "forward_pass_that_stands": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 

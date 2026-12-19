@@ -15780,23 +15780,31 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     ++rounds;
     // Dropped before the round peels or unrolls a loop, which erases ops.
     ArithmeticCycles::Scope arithmeticCycles;
+    // What the round's forward pass knows of the rounds before: the
+    // forward pass that stands where the backward one cannot be written
+    // knows the same, so that it schedules the region as the first did
+    // (a jump that did not hold there is not made again).
+    const bool roundUncapped = std::exchange(uncapped, false);
+    auto prepare = [&](Scheduler<Gridded> &next) {
+      next.readsOutcomes = readsOutcomes;
+      next.lazyOutcomes = lazyOutcomes;
+      next.mayRegroup = regroups < kRegroupRounds;
+      next.mayPeelHead = headPeels < kRegroupRounds;
+      next.mayJump = jumpSplits < kJumpSplitRounds;
+      next.unjumped = &unjumped;
+      next.splitAfterJump = &splitAfterJump;
+      next.regroupedBy = regroupedBy;
+      next.uncapped = roundUncapped;
+      if constexpr (Gridded) {
+        for (auto &entry : ownedOriginals)
+          next.ownedRegroups.tentative.insert(entry.first);
+        next.ownedRegroups.refused = refusedOwned;
+        next.ownedRegroups.alap = isAlap;
+      }
+    };
     Scheduler<Gridded> scheduler(region, resources, classical, grid,
                                  controllers, &timelines);
-    scheduler.readsOutcomes = readsOutcomes;
-    scheduler.lazyOutcomes = lazyOutcomes;
-    scheduler.mayRegroup = regroups < kRegroupRounds;
-    scheduler.mayPeelHead = headPeels < kRegroupRounds;
-    scheduler.mayJump = jumpSplits < kJumpSplitRounds;
-    scheduler.unjumped = &unjumped;
-    scheduler.splitAfterJump = &splitAfterJump;
-    scheduler.regroupedBy = regroupedBy;
-    scheduler.uncapped = std::exchange(uncapped, false);
-    if constexpr (Gridded) {
-      for (auto &entry : ownedOriginals)
-        scheduler.ownedRegroups.tentative.insert(entry.first);
-      scheduler.ownedRegroups.refused = refusedOwned;
-      scheduler.ownedRegroups.alap = isAlap;
-    }
+    prepare(scheduler);
     if constexpr (Stated) {
       scheduler.statedOK = true;
       scheduler.pins = &statedPins;
@@ -15946,6 +15954,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         }
         scheduler = Scheduler<Gridded>(region, resources, classical, grid,
                                        controllers, &timelines);
+        prepare(scheduler);
         scheduler.mayRegroup = false;
         scheduler.mayPeelHead = false;
         if (mlir::failed(scheduler.forward()))
