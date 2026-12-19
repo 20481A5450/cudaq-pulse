@@ -265,41 +265,55 @@ ROUNDS_OF_ROUNDS = {
 @pytest.mark.parametrize("outer", (3, 4, 5, 1000))
 @pytest.mark.parametrize("shape", ROUNDS_OF_ROUNDS)
 def test_a_call_in_rounds_of_rounds_starts_no_earlier_than_time_zero(shape, outer, drives):
-    """Placed from the end under resource limits, the call of the last round
-    comes 8 cycles (16 with three lanes) earlier than placed from the
-    start, and so does the call of every round: the first would start
-    before time zero. The pass simulates the last rounds of each loop only;
-    a loop tells the loops around it where its operations start in the
-    rounds it left out, so the outer loop sees that start in the rounds it
-    leaves out itself, and the schedule placed from the start stands."""
+    """Placed from the end under resource limits, the calls of every round
+    take the lanes the schedule placed from the start frees in time: the
+    first round's call starts at time zero, not before it, the schedule
+    ends where the one placed from the start does, and it keeps the
+    limits. The pass simulates the last rounds of each loop only; a loop
+    tells the loops around it where its operations start in the rounds it
+    left out."""
     program = calls_in_rounds_of_rounds(outer, **ROUNDS_OF_ROUNDS[shape])
     module = native.MLIRPipeline().parse_to_module(program)
     module.schedule("alap_rcp", max_drives=drives, max_readouts=1)
-    text = module.print()
     module.run_passes(["pulse-verify"])
+    if outer > 5:
+        return
     forward = native.MLIRPipeline().parse_to_module(program)
     forward.schedule("rcp", max_drives=drives, max_readouts=1)
-    assert text == forward.print()
-    if outer <= 5:
-        module.run_passes(["pulse-expand-calls"])
-        assert _most_at_once(module, "drive") == drives
-        assert min(start for _, _, _, start, _ in module.events()) == 0
+    for scheduled in (module, forward):
+        scheduled.run_passes(["pulse-expand-calls"])
+    events = list(module.events())
+    assert min(start for _, _, _, start, _ in events) == 0
+    assert max(start + cycles for *_, start, cycles in events) == max(
+        start + cycles for *_, start, cycles in forward.events()
+    )
+    assert _most_at_once(module, "drive") <= drives
+    assert _most_at_once(module, "readout") <= 1
 
 
 def test_the_pass_fails_rather_than_write_a_start_before_time_zero(monkeypatch):
-    """With the test hook the inner loop tells the outer one nothing, as
-    before: the first call would be written at -8. The pass fails."""
+    """A random program (seed 228 of the scheduler fuzz) whose rounds placed
+    from the end under alap_rcp would start an operation before time zero
+    in a round the inner loop left out; the inner loop tells the outer one
+    where its operations start there, and the pass keeps the schedule
+    placed from the start. With the test hook the inner loop tells the
+    outer one nothing: the start would be written at -956, and the pass
+    fails."""
+    from tests.test_skip_walk_agree import program
+
+    text, cases = program(228)
+    limits = dict(cases)["alap_rcp"]
     monkeypatch.setenv("CUDAQ_PULSE_TEST_FORGET_SKIPPED_STARTS", "1")
-    module = native.MLIRPipeline().parse_to_module(calls_in_rounds_of_rounds(4))
+    module = native.MLIRPipeline().parse_to_module(text)
     with pytest.raises(
         RuntimeError,
-        match="the schedule pass placed this operation before time zero: start -8; the schedule "
-        "that starts every operation as late as possible does not fit here",
+        match="the schedule pass placed this operation before time zero: start -956; the "
+        "schedule that starts every operation as late as possible does not fit here",
     ):
-        module.schedule("alap_rcp", max_drives=2, max_readouts=1)
+        module.schedule("alap_rcp", **limits)
     monkeypatch.delenv("CUDAQ_PULSE_TEST_FORGET_SKIPPED_STARTS")
-    module = native.MLIRPipeline().parse_to_module(calls_in_rounds_of_rounds(4))
-    module.schedule("alap_rcp", max_drives=2, max_readouts=1)
+    module = native.MLIRPipeline().parse_to_module(text)
+    module.schedule("alap_rcp", **limits)
     module.run_passes(["pulse-verify"])
 
 
