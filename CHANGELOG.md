@@ -2197,6 +2197,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
+  drive or readout takes, of the lanes of its kind free when it is ready, the
+  one freed last (`alap_rcp`'s backward pass: the one freed first from its
+  end), and the lane free first only when none is free; calls take their
+  lanes the same way, their pulses in the order of the function's body, as
+  written in place. Before, every op took the lane free first, so a line's
+  ops in a row spread over every lane and an op on another line could wait
+  for a lane that a different program order, or one longer pulse in place
+  of the row, left free: four 8-cycle drives in a row on one line held a
+  drive on another line, ready at cycle 0, to cycle 8. A schedule now
+  depends on when its ops are ready, not on how many ops came before on
+  other lines, and a pass list with `fuse_pulses` no longer changes the
+  simulated state under `rcp`. Many schedules under the two policies now
+  match `asap` and `alap` where the lanes suffice: ops start earlier, programs
+  end sooner, loops stay rolled in fewer operations, and idle fills that
+  were left alone for the lanes are made. Loops whose lanes take turns, or
+  that leave lanes between those they take, are still skipped in bounded
+  time; loops whose groups of lines drift through each other on shared lanes
+  without settling are scheduled round by round.
+
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,
