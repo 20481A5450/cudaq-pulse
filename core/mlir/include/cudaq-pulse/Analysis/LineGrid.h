@@ -141,6 +141,11 @@ public:
   /// The least common multiple of every line's grid: where all can meet.
   int64_t lcm() const { return common; }
 
+  /// The least common multiple of the controllers' grids: a request starts
+  /// there, on a timestep of every controller that issues it, so that each
+  /// controller's export starts it at the same instant.
+  int64_t requests() const { return fallback; }
+
 #if PULSE_COUPLED
   /// Whether some coupling line states a timestep of its own.
   bool couplingTimesteps() const { return ownGrids; }

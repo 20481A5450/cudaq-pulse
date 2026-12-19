@@ -6500,6 +6500,9 @@ private:
     }
     if (op->getNumOperands() > 0 && isLineType(op->getOperand(0).getType()))
       return grid.of(op->getOperand(0), lines);
+    // A request starts on every controller's timestep (onRequestGrid).
+    if (mlir::isa<classical::SubmitOp>(op))
+      return grid.requests();
     return 1;
   }
 
@@ -7689,10 +7692,13 @@ private:
       rounds.grid = grid.lcm();
       if (grid.perLine()) {
         rounds.grid = 1;
-        for (mlir::Operation *op : rounds.ops)
+        for (mlir::Operation *op : rounds.ops) {
+          if (mlir::isa<classical::SubmitOp>(op))
+            rounds.grid = std::lcm(rounds.grid, grid.requests());
           for (mlir::Value operand : op->getOperands())
             if (isLineType(operand.getType()))
               rounds.grid = std::lcm(rounds.grid, grid.of(operand, lines));
+        }
       }
       if (rounds.period % rounds.grid != 0)
         return loop.emitError("this loop states a period of ")
@@ -9256,6 +9262,19 @@ private:
     return ok;
   }
 
+  /// `start` of a request on a timestep of every controller (LineGrid::
+  /// requests), rounded up (forward) or down (backward): each controller
+  /// that issues it starts it at its own timestep, so one on all of theirs
+  /// is exported at the same instant by each.
+  [[gnu::always_inline]] int64_t onRequestGrid(int64_t start,
+                                               bool backward) const {
+    if constexpr (Gridded)
+      if (int64_t step = grid.requests(); step > 1) [[unlikely]]
+        return backward ? pulse::LineGrid::roundDown(start, step)
+                        : pulse::LineGrid::roundUp(start, step);
+    return start;
+  }
+
   /// Take the earliest free slot of a link for a request starting no earlier
   /// than `start`; it is busy until the answer is due.
   int64_t takeSlot(mlir::Operation *submit, int64_t start, int64_t busy) {
@@ -9264,7 +9283,7 @@ private:
     auto later = std::greater<int64_t>();
     std::pop_heap(heap.begin(), heap.end(), later);
     if (heap.back() > start) {
-      start = heap.back();
+      start = onRequestGrid(heap.back(), /*backward=*/false);
       lanesBound = true;
     }
     heap.back() = start + busy;
@@ -9296,7 +9315,7 @@ private:
         if (heap.back() < laneReset)
           slotsOverrun = true;
       } else {
-        start = heap.back() - busy;
+        start = onRequestGrid(heap.back() - busy, /*backward=*/true);
         lanesBound = true;
       }
     }
@@ -9426,7 +9445,8 @@ private:
         start = std::max(start, heldEnds[c]);
     }
     int64_t duration = durationOf(op), budget = budgetOf(op);
-    start = takeSlot(op, start, duration + budget);
+    start = takeSlot(op, onRequestGrid(start, /*backward=*/false),
+                     duration + budget);
     record(op, start);
     readyAt[submit.getUpdatedLink()] = start + duration;
     if (own)
@@ -12049,7 +12069,7 @@ private:
         end = std::min(end, needed - budget);
       // A call ends by the last end, as a pulse does.
       end = capAtLastEnd(op, end);
-      start = end - duration;
+      start = onRequestGrid(end - duration, /*backward=*/true);
     }
     start = takeSlotBackward(op, start, duration + budget, kept);
     record(op, start);

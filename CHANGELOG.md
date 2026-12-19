@@ -3476,6 +3476,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A request starts at one instant on every controller.** A controller on
+  a clock slower than the program's, or with several cycles a timestep,
+  issues a request only at one of its own timesteps, and its export moved a
+  request placed between them to its next one: a request with outcomes of a
+  2 GHz and a 0.5 GHz controller was scheduled at program cycle 258, which
+  the first controller's export gave as 258 and the second's as its cycle
+  65 (program cycle 260), and its answer was counted as due from 258. Every
+  schedule (`asap`, `alap`, `rcp`, `alap_rcp`) now starts each request on
+  the least common multiple of the controllers' timesteps, in program
+  cycles: the next one at or after where it is ready (under `alap`, a lazy
+  request the last one at or before where it is due), also when it waits
+  for a slot of its link. Every export starts it at that instant, and its
+  answer is due from there. A kept loop moves its requests by whole steps
+  of it, so its requests start as in its rounds written out. Programs whose
+  controllers all start operations on every program cycle are unchanged.
+
 - **A kernel that calls definitions on a static qudit and on one bound at
   each call compiles.** With a parameter annotated `Qudit` beside an
   unannotated one, such a kernel raised `InvalidTypeError` ("argument 'c'
