@@ -5917,7 +5917,7 @@ private:
   /// lanesMovedApart to compare lanes over runs of rounds: the rounds in a row
   /// the way the pass runs, at most `rounds` of them, and fewer where a round's
   /// lanes and margins over all timelines are many, so that what it keeps stays
-  /// bounded (kMostInts integers, at least 4 rounds).
+  /// bounded (kMostInts integers, at least kFewest rounds).
   struct GroupLaneHistory {
     llvm::SmallVector<LaneState, 0> lanes;
     llvm::SmallVector<llvm::SmallVector<int64_t>, 0> margins;
@@ -5926,6 +5926,9 @@ private:
     /// The rounds kept, measured on the first round noted after a reset.
     size_t keep = 0;
     static constexpr size_t kMostInts = size_t{1} << 20;
+    /// Enough rounds to compare runs of 2 with the two before
+    /// (lanesMovedApart: 3n - 1 rounds back).
+    static constexpr size_t kFewest = 5;
 
     static size_t ints(const LaneState &state) {
       size_t count = state.driveUses.size() + state.readoutUses.size();
@@ -5943,8 +5946,8 @@ private:
         reset();
       if (lanes.empty()) {
         size_t round = std::max<size_t>(1, ints(state) + noted.size());
-        keep = std::clamp<size_t>(kMostInts / round, 4,
-                                  std::max<size_t>(rounds, 4));
+        keep = std::clamp<size_t>(kMostInts / round, kFewest,
+                                  std::max<size_t>(rounds, kFewest));
       }
       last = k;
       lanes.push_back(std::move(state));
@@ -6049,17 +6052,15 @@ private:
     }
     if (apartAllowed && history && apart && copies >= 2) {
       int64_t kept = static_cast<int64_t>(history->lanes.size());
-      int64_t most = std::min(longestLaneCycle(), (kept + 1) / 3);
+      // The groups moved by the shifts they move by now in each round
+      // compared (3n - 1 rounds back): lanes and margins that repeat every n
+      // rounds while the groups' shifts change within them do not move as
+      // the rounds skipped, each by those shifts, would.
+      int64_t same = 0;
+      while (same < kept && history->shifts[kept - 1 - same] == shifts)
+        ++same;
+      int64_t most = std::min(longestLaneCycle(), (same + 1) / 3);
       for (int64_t n = 2; n <= most; ++n) {
-        // The groups moved by the shifts they move by now in each round
-        // compared: lanes and margins that repeat every n rounds while the
-        // groups' shifts change within them do not move as the rounds
-        // skipped, each by those shifts, would.
-        bool shiftsKept = true;
-        for (int64_t r = 1; r <= std::min(kept, 3 * n - 1) && shiftsKept; ++r)
-          shiftsKept = history->shifts[kept - r] == shifts;
-        if (!shiftsKept)
-          break;
         auto after = [&](int64_t r) -> const LaneState * {
           if (r == 0)
             return &now;
