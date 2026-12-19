@@ -14,6 +14,7 @@ one by one, as in format ``/1`` of the export.
 
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -148,9 +149,10 @@ def detail(lowered: ScheduledKernel, controller: int | None = None) -> Detail:
     # Where a readout line states its qudits' return delays, a window opens
     # its qudit's later, in the export's cycles (_acquire_offsets).
     late = None
-    from . import _system
-
-    if _system._RETURNING:
+    # Only a process that made a controller has loaded _system, which holds
+    # the classes of lines that state them; a plain program does not load it.
+    system = sys.modules.get("cudaq_pulse._system")
+    if system is not None and system._RETURNING:
         from ._acquire_offsets import return_cycles
 
         late = return_cycles(lowered, float(program["clock_ghz"]))

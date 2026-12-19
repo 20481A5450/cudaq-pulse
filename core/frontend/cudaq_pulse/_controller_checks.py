@@ -144,8 +144,11 @@ def _finite(name: str) -> Callable[[Any], Any]:
 
 
 def _step_ns(value: Any) -> Any:
-    # 0, the default, is no step: any fine delay up to the range.
-    return value if value == 0.0 else as_nanoseconds(value)
+    # 0, the default, is no step: any fine delay up to the range. A time
+    # (0.3 * pulse.ns) is converted before it is compared with anything.
+    if value.__class__ in (int, float, bool) and value == 0:
+        return value
+    return as_nanoseconds(value)
 
 
 def _step_within(step: float, most: float) -> float:

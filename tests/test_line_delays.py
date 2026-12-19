@@ -151,6 +151,10 @@ def test_a_fine_delay_comes_in_whole_steps_of_the_controllers_fine_delay_step():
     # The step is the Python view's alone: no export lists it.
     assert "fine_delay_step_ns" not in json.dumps(lowered.export_to_controller())
     assert pulse.Controller().fine_delay_step_ns == 0.0
+    # A time is converted before it is compared with 0.
+    timed = pulse.Controller(fine_delay_step_ns=0.3 * pulse.ns, max_fine_delay_ns=1.0)
+    assert timed.fine_delay_step_ns == 0.3 and type(timed.fine_delay_step_ns) is float
+    assert pulse.Controller(fine_delay_step_ns=0 * pulse.ns).fine_delay_step_ns == 0.0
     with pytest.raises(pulse.InvalidValueError, match="fine_delay_step_ns must be a finite"):
         pulse.Controller(fine_delay_step_ns=float("inf"))
     # The range in whole steps: 3.8 ns past a timestep, with 3.75 ns of range

@@ -14,6 +14,7 @@ states a ``Shot``, or a program is asked for its shot."""
 from __future__ import annotations
 
 import math
+import sys
 from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from fractions import Fraction
@@ -288,9 +289,9 @@ def _windows(program: ScheduledKernel) -> tuple[int, dict[int, int]]:
     # A qudit's return delay opens its windows that much later at the input
     # (_acquire_offsets), in program cycles.
     opened: dict[int, int] = {}
-    from . import _system
-
-    if _system._RETURNING:
+    # A process that has not loaded _system has no line that states one.
+    system = sys.modules.get("cudaq_pulse._system")
+    if system is not None and system._RETURNING:
         from ._acquire_offsets import return_cycles
 
         opened = return_cycles(program, program.quantum_system.clock_ghz) or {}
