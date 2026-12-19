@@ -159,7 +159,8 @@ def unit(lowered: ScheduledKernel, clocks: Any, line: Mapping[str, Any]) -> Frac
         clocks = plan
     if clocks is None:
         return Fraction(step)
-    return step * clocks.controller_of(line["role"], line["qudit"]).ratio
+    ratio: Fraction = clocks.controller_of(line["role"], line["qudit"]).ratio
+    return step * ratio
 
 
 def _cycles(value: Fraction) -> str:
