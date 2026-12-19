@@ -1158,7 +1158,8 @@ def test_a_float_length_that_is_not_whole_is_refused_by_call_and_load(lengths):
     with pytest.raises(CompilationError, match=r"g of gap sets a length, a whole number of cycles"):
         program.rebind({"g": 12.5})
     with pytest.raises(
-        CompilationError, match=r"the value g sets a length, a whole number of cycles, got 12.5"
+        CompilationError,
+        match=r"the value g sets a length, a whole number of cycles from 0 to 2\*\*53, got 12.5",
     ):
         pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 12.5})
     loaded = pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 12.0})
@@ -1250,16 +1251,18 @@ def x_in_an_arm_then_rz_of(qa, qc, f: float):
 
 
 @pytest.mark.parametrize("policy", POLICIES)
-def test_a_schedule_that_fails_with_any_values_fails_at_compile(lengths, policy):
-    """The numbers calls name are fixed: a schedule that fails without a
-    value of the kernel's own fails at compile, saying why. With one, the
-    first use of the program says the same."""
+def test_a_line_a_call_first_fetched_in_an_arm_is_refused_after_the_if(lengths, policy):
+    """A call in an arm of an if that is the first to fetch its qudit's line
+    fetches it for that arm alone: a call after the if that takes the same
+    line is refused as the kernel is traced, with or without values of the
+    kernel's own, saying to fetch the line before the if
+    (tests/test_lines_fetched_in_arms.py)."""
     qa, qc = lengths.qudits[2], lengths.qudits[3]
-    with pytest.raises(RuntimeError, match="drive line is already acquired"):
+    before = r"rz takes the drive line of its qudit 1: .* fetch it before the if"
+    with pytest.raises(CompilationError, match=before):
         pulse.compile(x_in_an_arm_then_rz, schedule=policy).lower(qa, qc)
-    program = pulse.compile(x_in_an_arm_then_rz_of, schedule=policy).lower(qa, qc, 0.3)
-    with pytest.raises(RuntimeError, match="drive line is already acquired"):
-        program.schedule  # noqa: B018
+    with pytest.raises(CompilationError, match=before):
+        pulse.compile(x_in_an_arm_then_rz_of, schedule=policy).lower(qa, qc, 0.3)
 
 
 def test_a_kernel_that_calls_nothing_is_not_compiled_again_for_other_definitions(plain, lengths):
@@ -1443,7 +1446,7 @@ def mix_fixed_numbers(q, r):
     call("x", r, amp=0.3)
 
 
-def as_played(program):
+def as_driven(program):
     """The export of *program* without what names its values and lines: a
     kernel whose qudits are bound at each call names them by slot."""
     out = exported(program)
@@ -1474,7 +1477,7 @@ def test_qudits_bound_at_each_call_place_a_definition_whose_lines_start_apart_wh
         # after x's 40, gap's 16 + 8 + 16).
         mixed = [e for e in events(ours) if e[1] == b]
         assert mixed[0][2] == [e for e in events(ours) if e[1] == a][-1][2] + 4
-        assert as_played(ours) == as_played(theirs)
+        assert as_driven(ours) == as_driven(theirs)
 
 
 @pulse.kernel(schedule="asap")
@@ -1544,7 +1547,7 @@ def test_a_schedule_block_that_calls_a_definition_is_placed_whole(lengths, polic
     ]
     bound = pulse.compile(drive_then_block_then_x_bound, schedule=policy).lower(q, r)
     assert events(bound) == events(fixed)
-    assert as_played(bound) == as_played(fixed)
+    assert as_driven(bound) == as_driven(fixed)
     widths = pulse.compile(drive_then_block_then_x_of, schedule=policy)
     assert events(widths.lower(q, r, 32.0)) == events(fixed)
 
@@ -1607,9 +1610,9 @@ def test_a_kernel_that_calls_a_definition_and_a_classical_function_simulates_its
     q, r = lengths.qudits[2], lengths.qudits[3]
     answered = pulse.compile(mix_then_answer).lower(q, r)
     numbered = pulse.compile(mix_then_number).lower(q, r)
-    played = [e for e in events(answered) if e[0] in ("drive", "readout")]
-    assert played == [e for e in events(numbered) if e[0] in ("drive", "readout")]
-    assert ("drive", 3, 68, 32) in played
+    driven = [e for e in events(answered) if e[0] in ("drive", "readout")]
+    assert driven == [e for e in events(numbered) if e[0] in ("drive", "readout")]
+    assert ("drive", 3, 68, 32) in driven
     ours = pulse.simulate(answered, levels=2, seed=1)
     theirs = pulse.simulate(numbered, levels=2, seed=1)
     assert np.allclose(
@@ -1651,7 +1654,7 @@ def test_qudits_bound_at_each_call_on_lines_the_control_system_lists(lengths, po
         ours = pulse.compile(bound, schedule=policy).lower(q, r, *args)
         theirs = pulse.compile(fixed, schedule=policy).lower(q, r, *args)
         assert events(ours) == events(theirs)
-        assert as_played(ours) == as_played(theirs)
+        assert as_driven(ours) == as_driven(theirs)
 
 
 @pulse.kernel
@@ -1715,6 +1718,55 @@ def test_spacing_on_a_bus_holds_a_call_back_whole(lengths, policy):
     assert _mix_offset(free) == _mix_offset(spaced) == 4
     # A late schedule leaves nothing to space here.
     assert (spaced == free) == (policy in ("alap", "alap_rcp"))
+
+
+@pulse.kernel
+def held_after_an_outcome(a, b):
+    for _ in range(3):
+        m = call("mz", a, amp=0.1)
+        if m:
+            call("rz", b, phi=0.5)
+        call("mix", a, b, n1=24, amp=0.1, n2=32)
+
+
+def _apart(cycles=None):
+    """Qudit a's lines on one controller and b's on another; with *cycles*,
+    each spaces the updates of its drive line's bus."""
+    from cudaq_pulse.controller import UpdateBus
+
+    def controller(line):
+        if cycles is None:
+            return pulse.Controller(drive_lines=[line], readout_lines=[line])
+        bus = UpdateBus(drive_lines=[line], cycles_per_update=cycles)
+        return pulse.Controller(
+            drive_lines=[line], readout_lines=[line], update_buses=[bus], space_updates=True
+        )
+
+    return pulse.ControlSystem(controllers=[controller(0), controller(1)])
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_held_call_after_an_outcome_on_two_controllers(lengths, policy):
+    """mix reads b's tone, which an arm on a's outcome changes in each
+    round: spaced on two controllers, the program has the same operations
+    as unspaced, none earlier, under the forward and the backward pass
+    alike. A smoke test: no spacing found holds this call back (nor the
+    loop-free program with b's line fetched before the if), so the
+    backward pass's hold of a call is not reached here. It also covers rz
+    fetching b's line in an arm inside the kept loop, which the loop
+    fetches once, before it."""
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    held = pulse.compile(held_after_an_outcome, schedule=policy, control_system=_apart(4))
+    try:
+        spaced = events(held.lower(a, b))
+    except CompilationError as refused:
+        if policy in ("alap", "alap_rcp") and "schedule='asap'" in str(refused):
+            pytest.skip("a late schedule of a program that takes values is not spaced")
+        raise
+    free = pulse.compile(held_after_an_outcome, schedule=policy, control_system=_apart())
+    free = events(free.lower(a, b))
+    assert [e[:2] + e[3:] for e in spaced] == [e[:2] + e[3:] for e in free]
+    assert all(s[2] >= f[2] for s, f in zip(spaced, free, strict=True))
 
 
 @pytest.mark.parametrize("policy", POLICIES)
@@ -2052,6 +2104,50 @@ def test_a_call_that_changes_a_tone_after_a_wait_does_so_after_it(
     assert found[0] == found[1]
 
 
+@pulse.kernel
+def xz_then_in_an_arm_by_call(q0, q1):
+    call("xz", q0, q1, amp=0.2, p1=0.5)
+    m = call("mz", q0, amp=0.1)
+    if m:
+        call("xz", q0, q1, amp=0.2, p1=0.5)
+    drive(get_drive_line(q1), square(40, 0.1))
+
+
+@pulse.kernel
+def xz_then_in_an_arm_by_hand(q0, q1):
+    drive(get_drive_line(q0), square(40, 0.2))
+    shift_phase(get_drive_line(q1).tone, 0.5)
+    m = call("mz", q0, amp=0.1)
+    if m:
+        drive(get_drive_line(q0), square(40, 0.2))
+        shift_phase(get_drive_line(q1).tone, 0.5)
+    drive(get_drive_line(q1), square(40, 0.1))
+
+
+def _tone_changes(program):
+    """Each change of a tone the export makes, without its id or start."""
+    return sorted(
+        repr(sorted((k, v) for k, v in u.items() if k not in ("id", "start_cycles")))
+        for e in program.export_to_controller()["events"]
+        for u in e.get("frame_updates", ())
+    )
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_definition_called_in_and_out_of_an_arm_keeps_its_change_in_the_arm(plain, policy):
+    """xz is called once outside a branch, where its change of the second
+    qudit's tone is written in place, and once in an arm, where the call
+    stays a call: that call still makes the change."""
+    system = plain.replace(mlir_definitions={"xz": XZ, "mz": MZ})
+    q = system.qudits[:2]
+    ours, theirs = (
+        pulse.compile(kernel, schedule=policy).lower(*q)
+        for kernel in (xz_then_in_an_arm_by_call, xz_then_in_an_arm_by_hand)
+    )
+    assert len(_tone_changes(theirs)) >= 2
+    assert _tone_changes(ours) == _tone_changes(theirs)
+
+
 _TIMED_CALLEE = "pulse.schedule_state = #pulse.schedule_state<timed>"
 _AT = "<{duration_cycles = 0 : i64, start_cycles = 0 : i64}>"
 
@@ -2178,3 +2274,289 @@ def test_a_loaded_call_changes_a_tone_where_its_line_is(plain, program, policy):
         for form in ("call", "written")
     ]
     assert found[0] == found[1]
+
+
+# ── Times, keyword-only lengths, runtime values, blocks, nesting ───────────
+
+
+@pytest.mark.parametrize("clock_ghz", [1.0, 2.0])
+def test_a_time_for_a_length_is_cycles_of_the_program_clock(lengths, clock_ghz):
+    """A time a call gives a length is that many cycles of the program
+    clock, for an f64 length and an i64 one alike, as a duration takes it."""
+    system = lengths.replace(clock_ghz=clock_ghz)
+    q = system.qudits[10]
+    gap_cycles = 12 * clock_ghz
+    width_cycles = int(28 * clock_ghz)
+
+    @pulse.kernel
+    def timed(q):
+        call("gap", q, g=12 * pulse.ns, amp=0.2)
+        call("wide", q, amp=0.2, width=28 * pulse.ns)
+
+    @pulse.kernel
+    def counted(q):
+        call("gap", q, g=gap_cycles, amp=0.2)
+        call("wide", q, amp=0.2, width=width_cycles)
+
+    ours = pulse.compile(timed, schedule="asap").lower(q)
+    theirs = pulse.compile(counted, schedule="asap").lower(q)
+    assert events(ours) == events(theirs)
+    assert events(ours)[-1][3] == width_cycles
+
+
+def test_a_time_where_a_call_takes_a_plain_number_is_refused(lengths):
+    q = lengths.replace(clock_ghz=1.0).qudits[10]
+
+    @pulse.kernel
+    def amp_in_ns(q):
+        call("x", q, amp=0.2 * pulse.ns)
+
+    @pulse.kernel
+    def half_cycle(q):
+        call("gap", q, g=12.5 * pulse.ns, amp=0.2)
+
+    with pytest.raises(CompilationError, match=r"amp of x is a plain number \(it sets no length\)"):
+        pulse.compile(amp_in_ns).lower(q)
+    with pytest.raises(CompilationError, match=r"round it with pulse.round_duration"):
+        pulse.compile(half_cycle).lower(q)
+
+
+def test_an_i64_takes_a_whole_float(wide):
+    @pulse.kernel
+    def whole(q):
+        call("wide", q, amp=0.2, width=56.0)
+
+    @pulse.kernel
+    def counted(q):
+        call("wide", q, amp=0.2, width=56)
+
+    q = wide.qudits[0]
+    assert events(pulse.compile(whole).lower(q)) == events(pulse.compile(counted).lower(q))
+
+
+def test_load_refuses_a_negative_wait(lengths):
+    """A wait of no cycles is taken, as before; one below it is not."""
+    q = lengths.qudits[10]
+    pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
+    with pytest.raises(
+        CompilationError,
+        match=r"the value g sets a length, a whole number of cycles from 0 to 2\*\*53, got -8",
+    ):
+        pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": -8.0})
+
+
+# An i64 that sets a wait, and one that sets a waveform's width.
+IDLE_SHOT = (
+    _ALIASES
+    + """module attributes {pulse.param_names = ["idle", "width"]} {
+  func.func @shot(%idle: i64, %width: i64, %q: !pulse.qudit) {
+    %d, %t = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+    %amp = arith.constant 0.2 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %width, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %d1, %t1 = pulse.drive %d, %w, %t : !d, !pulse.waveform, !t -> !d, !t
+    %length = pulse.duration_from_int %idle : (i64) -> !pulse.duration
+    %d2 = pulse.wait %d1, %length : (!d, !pulse.duration) -> !d
+    %d3, %t3 = pulse.drive %d2, %w, %t1 : !d, !pulse.waveform, !t -> !d, !t
+    return
+  }
+}"""
+)
+
+
+def test_load_takes_an_i64_wait_of_0_and_refuses_a_width_below_1(lengths):
+    """A wait of no cycles is a length a program may have, an i64 one as an
+    f64 one; a waveform lasts a cycle at least."""
+    q = lengths.qudits[10]
+
+    def loaded(idle, width):
+        return pulse.load(
+            IDLE_SHOT,
+            entry="shot",
+            qudits=[q],
+            schedule="asap",
+            values={"idle": idle, "width": width},
+        )
+
+    drives = [e.start_cycles for e in loaded(0, 16).schedule if e.kind == "drive"]
+    assert drives == [0, 16]
+    with pytest.raises(
+        CompilationError,
+        match=r"the value width sets a length, a whole number of cycles from 1 to 2\*\*53, got 0",
+    ):
+        loaded(8, 0)
+
+
+@pytest.mark.parametrize("g", [math.inf, -math.inf, math.nan, 1e300, 2.0**53 + 2])
+def test_call_and_load_refuse_a_wait_that_is_not_finite_or_past_2_53(lengths, g):
+    q = lengths.qudits[10]
+    with pytest.raises((CompilationError, InvalidValueError)):
+        pulse.compile(gap_keyword).lower(q, g=g)
+    # A value that is not finite is refused before it is read as a length.
+    with pytest.raises((CompilationError, InvalidValueError), match=r"\bg\b"):
+        pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": g})
+
+
+def test_a_call_takes_a_wait_of_0_as_load_does(lengths):
+    q = lengths.qudits[10]
+    program = pulse.compile(gap_keyword).lower(q, g=0.0)
+    loaded = pulse.load(GAP_SHOT, entry="shot", qudits=[q], schedule="asap", values={"g": 0.0})
+    assert events(program) == events(loaded)
+
+
+@pulse.kernel
+def gap_keyword(q, *, g: float):
+    call("gap", q, g=g, amp=0.2)
+
+
+@pulse.kernel
+def gap_star(*qs, g: float):
+    call("gap", qs[0], g=g, amp=0.2)
+
+
+@pytest.mark.parametrize("kernel", [gap_keyword, gap_star], ids=["keyword", "star"])
+def test_a_rebind_of_a_keyword_only_length_compiles_again(lengths, kernel):
+    q = lengths.qudits[10]
+    program = pulse.compile(kernel, schedule="asap").lower(q, g=8.0)
+    fresh = pulse.compile(kernel, schedule="asap").lower(q, g=20.0)
+    assert events(program) != events(fresh)
+    assert events(program.rebind({"g": 20.0})) == events(fresh)
+
+
+@pulse.kernel
+def answered_amp(q):
+    call("x", q, amp=passed_on.submit(0.2).result())
+
+
+@pulse.kernel
+def answered_length(q):
+    call("gap", q, g=passed_on.submit(8.0).result(), amp=0.2)
+
+
+@pulse.kernel
+def chosen_amp(q):
+    m = call("mz", q, amp=0.1)
+    amp = 0.1
+    if m:
+        amp = 0.3
+    call("x", q, amp=amp)
+
+
+@pytest.mark.parametrize("kernel", [answered_amp, answered_length, chosen_amp])
+def test_a_value_the_program_computes_while_it_runs_is_refused(lengths, kernel):
+    """A call's values are numbers the kernel compiles for, or its float
+    arguments: a length and a plain number alike."""
+    with pytest.raises(CompilationError, match=r"computes while it runs") as raised:
+        pulse.compile(kernel).lower(lengths.qudits[10])
+    assert raised.value.code == "runtime_value"
+
+
+@pulse.kernel(schedule="asap")
+def x_amp_block(q, amp: float):
+    call("x", q, amp=amp)
+
+
+@pulse.kernel
+def x_amp_block_alone(q, amp: float):
+    x_amp_block(q, amp)
+
+
+@pulse.kernel
+def x_amp_in_place(q, amp: float):
+    call("x", q, amp=amp)
+
+
+def test_a_float_argument_through_a_block_s_call_has_the_roles_it_has_in_place(lengths):
+    """The roles of a kernel's float arguments are read from the module
+    with its calls written out, also where a schedule block holds them."""
+    q = lengths.qudits[2]
+    blocked = pulse.compile(x_amp_block_alone).lower(q, 0.2)
+    in_place = pulse.compile(x_amp_in_place).lower(q, 0.2)
+    roles = blocked.generic._module.parameter_roles()
+    assert roles == in_place.generic._module.parameter_roles()
+    assert "amplitude" in roles[0]
+
+
+@pulse.kernel
+def x_of(q, amp: float):
+    call("x", q, amp=amp)
+
+
+@pulse.kernel
+def x_twice_nested(q, amp: float):
+    x_of(q, amp)
+    x_of(q, amp)
+
+
+@pulse.kernel
+def x_twice_flat(q, amp: float):
+    call("x", q, amp=amp)
+    call("x", q, amp=amp)
+
+
+def test_a_kernel_that_calls_a_kernel_that_calls_a_definition(lengths):
+    q = lengths.qudits[2]
+    nested = pulse.compile(x_twice_nested).lower(q, 0.2)
+    flat = pulse.compile(x_twice_flat).lower(q, 0.2)
+    same_program(nested, flat)
+    assert exported(nested.rebind({"amp": 0.3})) == exported(flat.rebind({"amp": 0.3}))
+
+
+LOOPED_MZ = (
+    _ALIASES
+    + """module {
+  func.func @mz2(%amp: f64, %q: !pulse.qudit) TIMED {
+    %n = arith.constant 64 : i64
+    %zero = arith.constant 0.0 : f64
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %c2 = arith.constant 2 : index
+    %r, %rt = pulse.get_readout_line %q : (!pulse.qudit) -> (!r, !t)
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform
+    %o:2 = scf.for %i = %c0 to %c2 step %c1 iter_args(%r0 = %r, %t0 = %rt) -> (!r, !t) {
+      %r1, %t1, %m = pulse.readout %r0, %w, %t0, iq
+          <{duration_cycles = 64 : i64, start_cycles = 0 : i64}>
+          : !r, !pulse.waveform, !t -> !r, !t, !pulse.measurement
+      scf.yield %r1, %t1 : !r, !t
+    }
+    return
+  }
+}""".replace("TIMED", _TIMED)
+)
+
+
+def test_a_definition_that_reads_out_in_a_loop_is_refused(plain):
+    """A definition holds no loop or branch, so the readouts a call numbers
+    are those its body lists, in order, as pulse.load numbers them."""
+    from cudaq_pulse import QuantumSystemDefinitionError
+
+    @pulse.kernel
+    def numbered(q):
+        r = get_readout_line(q)
+        for _ in range(2):
+            readout(r, square(64, 0.1))
+        call("mz2", q, amp=0.1)
+
+    with pytest.raises((QuantumSystemDefinitionError, CompilationError)) as raised:
+        looped = plain.replace(mlir_definitions={"mz2": LOOPED_MZ})
+        pulse.compile(numbered).lower(looped.qudits[0])
+    assert "holds a 'scf.for'" in str(raised.value) or any(
+        "holds a 'scf.for'" in p.message for p in getattr(raised.value, "problems", ())
+    )
+
+
+def test_a_definition_on_an_atom(plain):
+    """A definition runs on a qudit of another kind: an atom of a
+    neutral-atom array, on its own 1 GHz clock."""
+    atoms = pulse.systems.atom_array(2).replace(mlir_definitions={"x": X})
+    q = atoms.qudits[1]
+
+    @pulse.kernel
+    def called(q):
+        call("x", q, amp=0.2)
+
+    @pulse.kernel
+    def written(q):
+        drive(get_drive_line(q), square(40, 0.2))
+
+    assert events(pulse.compile(called).lower(q)) == events(pulse.compile(written).lower(q))

@@ -5,7 +5,7 @@
 called from a kernel by name.
 
 On the chip of Krinner et al. (Nature 605, 669 (2022)) a CZ is made with flux
-pulses: the data qubit's coupling line (its flux line) plays a sudden net-zero
+pulses: the data qubit's coupling line drives a sudden net-zero
 pulse (Negirneac et al., PRL 126, 220502 (2021)) and the auxiliary's parks
 it, both drive lines are held, and each drive tone turns by a phase
 correction after the gate. The gate is one definition of the system; a

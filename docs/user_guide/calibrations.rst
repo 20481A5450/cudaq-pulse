@@ -271,10 +271,18 @@ after the call as a literal is. Two calls that give one name the same number sha
 different numbers are refused, naming both calls, and so is one name for
 two values (of other definitions, values or qudits). A number that sets a
 length (an ``i64`` value, or an ``f64`` one the definition waits or plays
-for) is a whole number of cycles from 1 to 2**53, put in when the kernel
+for) is a whole number of cycles up to 2**53, from 0 for a wait and from 1
+for a waveform's width, as ``pulse.load`` takes it, put in when the kernel
 compiles: a ``rebind`` of it, or of a ``float`` argument given as one,
 compiles the kernel again with the new number, as a fresh compile with it
-gives. Every keyword of a call is a value of its definition, ``tone`` and
+gives. A length may be given as a time (``width=28 * pulse.ns``), which is
+that many cycles of the program clock; a value that sets no length is a
+plain number, and a time for it is refused. An ``i64`` takes a whole
+``float`` (``56.0``) as its ``int``. A call's values are known when the
+kernel compiles: a value the program computes while it runs (an answer of
+a classical function, or a value chosen by a measurement) is refused, for
+a length and for any other value; branch on it and give the call in each
+arm its own number. Every keyword of a call is a value of its definition, ``tone`` and
 ``name`` too. A kernel whose qudits are bound at each call (``Qudit``
 parameters) keeps the numbers its calls give as they are: pass a value as
 an argument to rebind it. A program that calls definitions pickles, and

@@ -834,14 +834,16 @@ class CompileOptions:
                 f"Unknown schedule policy {schedule!r}.{hint} "
                 f"Choose from: {', '.join(sorted(_VALID_SCHEDULES))}"
             )
-        for option, flag in (
-            ("flatten_schedules", flatten_schedules),
-            ("unit_warnings", unit_warnings),
-        ):
-            if not isinstance(flag, bool):
-                raise InvalidTypeError(
-                    f"compile({option}=) takes a bool, got {type(flag).__name__} {flag!r}"
-                )
+        # One test of both on each compile; the loop names the one refused.
+        if not (isinstance(flatten_schedules, bool) and isinstance(unit_warnings, bool)):
+            for option, flag in (
+                ("flatten_schedules", flatten_schedules),
+                ("unit_warnings", unit_warnings),
+            ):
+                if not isinstance(flag, bool):
+                    raise InvalidTypeError(
+                        f"compile({option}=) takes a bool, got {type(flag).__name__} {flag!r}"
+                    )
         passes = DEFAULT_PASSES if passes is None else _passes(passes)
         if control_system is None:
             machine = _DEFAULT_MACHINE
@@ -1071,6 +1073,9 @@ class ScheduledKernel:
         # their ``_load._Read`` with the state its rebinds share); unset for
         # a compiled one.
         "_loaded_from",
+        # The lines and links that share hardware (``controller._tied``),
+        # with the module they were found in; unset until an export needs them.
+        "_ties",
     )
 
     # Its controllers' clocks, when one is not the program clock or they
@@ -1093,6 +1098,7 @@ class ScheduledKernel:
     _export_parts: _Parts
     _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
     _loaded_from: Any
+    _ties: tuple[Any, Any]
     # Whether its calls take the module kept for their lengths
     # (``_kept_lengths``).
     _takes_kept: ClassVar[bool] = False
@@ -3119,6 +3125,9 @@ def _results_ready(
         kernel._text = None
         if hasattr(kernel, "_export_parts"):
             del kernel._export_parts
+        # The ties were found in the module replaced: kept, they keep it alive.
+        if hasattr(kernel, "_ties"):
+            del kernel._ties
 
     use(settled(kernel, module, schedule_args, use, asked))
 
