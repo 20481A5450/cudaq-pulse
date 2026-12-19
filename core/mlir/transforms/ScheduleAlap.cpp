@@ -5845,6 +5845,11 @@ private:
   struct LanesApart {
     int64_t by = 0;
     LaneState from;
+    /// Where the lanes moved so but two of them meet within the copies:
+    /// the iterations before (a whole number of runs of `partialBy`), and
+    /// the lanes after the round `partialBy` before the last.
+    int64_t partial = 0, partialBy = 0;
+    LaneState partialFrom;
   };
 
   /// Under resources, whether an iteration of a loop whose groups moved by
@@ -5871,31 +5876,44 @@ private:
                        LanesApart *apart = nullptr) {
     if (!resources.enabled)
       return true;
-    if (apart)
+    if (apart) {
       apart->by = 0;
+      apart->partial = 0;
+    }
     LaneState now = laneState();
-    if (lastMargins && *lastMargins &&
-        lanesMovedApart(
-            groups, shifts,
-            [&](int64_t r) -> const LaneState * {
-              return r == 0 ? &now : r == 1 ? &before : nullptr;
-            },
-            [&](int64_t r) -> const llvm::SmallVector<int64_t> * {
-              return r == 1 ? &**lastMargins : nullptr;
-            },
-            margins, 1, copies, sign)) {
-      if (apart) {
-        apart->by = 1;
-        apart->from = before;
+    // The most iterations found before two lanes meet, for a skip short
+    // of them.
+    auto notePartial = [&](int64_t reach, int64_t n, const LaneState &from) {
+      if (apart && reach > apart->partial) {
+        apart->partial = reach;
+        apart->partialBy = n;
+        apart->partialFrom = from;
       }
-      return true;
+    };
+    int64_t reach = 0;
+    if (lastMargins && *lastMargins) {
+      bool moved = lanesMovedApart(
+          groups, shifts,
+          [&](int64_t r) -> const LaneState * {
+            return r == 0 ? &now : r == 1 ? &before : nullptr;
+          },
+          [&](int64_t r) -> const llvm::SmallVector<int64_t> * {
+            return r == 1 ? &**lastMargins : nullptr;
+          },
+          margins, 1, copies, sign, &reach);
+      if (moved) {
+        if (apart) {
+          apart->by = 1;
+          apart->from = before;
+        }
+        return true;
+      }
+      notePartial(reach, 1, before);
     }
     if (history && apart && copies >= 2) {
       int64_t kept = static_cast<int64_t>(history->lanes.size());
       int64_t most = std::min(longestLaneCycle(), (kept + 1) / 2);
       for (int64_t n = 2; n <= most; ++n) {
-        if (copies % n != 0)
-          continue;
         auto after = [&](int64_t r) -> const LaneState * {
           if (r == 0)
             return &now;
@@ -5947,7 +5965,8 @@ private:
   /// moved by n times the shift of one of them, or is idle; no two lanes,
   /// nor a lane and an op's time (its margin; `noted(r)` the margins of the
   /// round r before the last, `margins` the last's), meet within the
-  /// `copies` more iterations, whole runs of n. Where an op of one
+  /// `copies` more iterations, whole runs of n; else `reach`, the
+  /// iterations, whole runs, before the first two meet. Where an op of one
   /// controller waits after another's on a lane (laneGap), the lanes keep
   /// their owners, and two lanes count as met once they are within the
   /// most either's owner makes another wait.
@@ -5956,16 +5975,20 @@ private:
       llvm::function_ref<const LaneState *(int64_t)> after,
       llvm::function_ref<const llvm::SmallVector<int64_t> *(int64_t)> noted,
       llvm::ArrayRef<int64_t> margins, int64_t n, int64_t copies,
-      int64_t sign) {
-    if (n < 1 || copies < n || copies % n != 0)
+      int64_t sign, int64_t *reach = nullptr) {
+    if (reach)
+      *reach = 0;
+    if (n < 1 || copies < n)
       return false;
     int64_t runs = copies / n;
-    // A `gap` of at least 0 closed by `closing` a run within the runs
-    // left (one of 0 has met already).
+    // The runs before a `gap` of at least 0 closed by `closing` a run
+    // meets (one of 0 has met already), the fewest found.
+    int64_t fewest = runs;
     auto meets = [&](int64_t gap, int64_t closing) {
       if (gap < 0 || closing <= 0)
         return false;
-      return gap == 0 || gap / closing - 1 < runs;
+      fewest = std::min(fewest, gap == 0 ? 0 : gap / closing - 1);
+      return false;
     };
     llvm::SmallVector<int64_t, 8> times, moves, gaps;
     auto kind = [&](const Lanes &was, const Lanes &now, const Lanes &owners,
@@ -6043,7 +6066,55 @@ private:
           return false;
       }
     }
-    return true;
+    if (fewest < 0)
+      fewest = 0;
+    if (reach)
+      *reach = fewest * n;
+    return fewest >= runs && copies % n == 0;
+  }
+
+  /// The samples of iteration `k` of `loop`, whose groups move by
+  /// `shifts`, and the covers in it, moved past the `copies` iterations
+  /// after it the way the pass runs (`sign`), which the pass leaves out and
+  /// notes as a Cover, as LaneCycle::skipIterations does for one shift.
+  void skipGroupRounds(mlir::scf::ForOp loop, int64_t k, int64_t copies,
+                       int64_t sign, const LoopGroups &groups,
+                       const GroupShifts &shifts) {
+    int64_t to = k + sign * copies;
+    llvm::SmallVector<int64_t, 2> outer(iteration.begin(),
+                                        std::prev(iteration.end()));
+    size_t depth = outer.size();
+    covers.push_back({loop, outer, k, sign > 0 ? k : to, sign > 0 ? to : k,
+                      0, opPeriods(groups, shifts, sign)});
+    if (sign > 0)
+      endsSkipped = true;
+    notePicksSkipped();
+    auto inRound = [&](llvm::ArrayRef<int64_t> at, int64_t round) {
+      return at.size() > depth && at.take_front(depth) == llvm::ArrayRef(outer) &&
+             at[depth] == round;
+    };
+    for (mlir::Operation *op : llvm::make_first_range(groups.ofOp)) {
+      auto it = samples.find(op);
+      if (it == samples.end())
+        continue;
+      auto &list = it->second;
+      size_t end = list.size(), begin = end;
+      while (begin > 0 && inRound(list[begin - 1].iteration, k))
+        --begin;
+      int64_t by = copies * shifts[groups.groupOf(op, sign < 0)].value_or(0);
+      for (size_t i = begin; i < end; ++i) {
+        Sample moved = list[i];
+        moved.iteration[depth] = to;
+        moved.start += by;
+        list.push_back(std::move(moved));
+      }
+    }
+    for (size_t i = 0, n = covers.size(); i < n; ++i)
+      if (inRound(covers[i].outer, k)) {
+        Cover moved = covers[i];
+        moved.outer[depth] = to;
+        covers.push_back(std::move(moved));
+      }
   }
 
   /// Move the lanes as the iterations a loop's groups skip `distances`
@@ -10228,6 +10299,7 @@ private:
       } else if (!grouped) {
         unshifted.reset();
       }
+      lanesApart.partial = 0;
       bool mixed = nowGroups && bounded && lastGroups == nowGroups &&
                    groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
                    slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
@@ -10242,6 +10314,16 @@ private:
                                 return requestsShift(loop, *groups, *nowGroups,
                                                      ops, false);
                               });
+      // Where two of its lanes meet within the iterations left, the loop
+      // skips those before they do and goes on from there.
+      int64_t groupSkip = 0;
+      if (!mixed && lanesApart.partial > 0 && !mayJumpHere &&
+          slotsMoved(links, slotsBefore, false,
+                     [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                       return requestsShift(loop, *groups, *nowGroups, ops,
+                                            false);
+                     })) [[unlikely]]
+        groupSkip = lanesApart.partial;
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
@@ -10493,6 +10575,25 @@ private:
         noteRecentLanes(laneHistory, loop, shift, count - 1 - k);
         if (regroup)
           break;
+      }
+      if (groupSkip > 0 && outcomes.empty() && !walkAll &&
+          !(cycle && cycle->skip() > 0)) [[unlikely]] {
+        auto distances = groupDistances(*lastGroups, groupSkip);
+        if (!distances)
+          return tooLong(loop);
+        if (!extrapolateGroups(carried, previous, kinds, *groups, false,
+                               *distances))
+          return tooLong(loop);
+        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups,
+                       *distances, lanesApart.partialBy);
+        moveSlots(links, false, [&](llvm::ArrayRef<mlir::Operation *> ops) {
+          return *requestsShift(loop, *groups, *lastGroups, ops, false) *
+                 groupSkip;
+        });
+        skipGroupRounds(loop, k, groupSkip, 1, *groups, *lastGroups);
+        moveBodyTails(loop, std::nullopt);
+        k += groupSkip;
+        continue;
       }
       // Iterations that play as this one moved, short of lanes the loop
       // has not reached (see LaneCycle).
@@ -10771,6 +10872,7 @@ private:
       } else if (!grouped) {
         unshifted.reset();
       }
+      lanesApart.partial = 0;
       bool mixed = nowGroups && bounded && lastGroups == nowGroups &&
                    groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
                    slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
@@ -10785,6 +10887,16 @@ private:
                                 return requestsShift(loop, *groups, *nowGroups,
                                                      ops, false);
                               });
+      // Where two of its lanes meet within the iterations left, the loop
+      // skips those before they do and goes on from there.
+      int64_t groupSkip = 0;
+      if (!mixed && lanesApart.partial > 0 &&
+          slotsMoved(links, slotsBefore, false,
+                     [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                       return requestsShift(loop, *groups, *nowGroups, ops,
+                                            false);
+                     })) [[unlikely]]
+        groupSkip = lanesApart.partial;
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
@@ -10971,6 +11083,31 @@ private:
         noteRecentLanes(laneHistory, loop, shift, count - 1 - k);
         if (regroup)
           break;
+      }
+      // (Not in a round of a loop that states its period, which places
+      // the iterations of its loops as walked.)
+      if (groupSkip > 0 && !roundCaps && outcomes.empty() && !walkAll &&
+          !(cycle && cycle->skip() > 0)) [[unlikely]] {
+        if constexpr (Stated)
+          for (const std::optional<int64_t> &group : *lastGroups)
+            if (group)
+              noteRoundShift(*stated, *group);
+        auto distances = groupDistances(*lastGroups, groupSkip);
+        if (!distances)
+          return tooLong(loop);
+        if (!extrapolateGroups(carried, previous, kinds, *groups, false,
+                               *distances))
+          return tooLong(loop);
+        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups,
+                       *distances, lanesApart.partialBy);
+        moveSlots(links, false, [&](llvm::ArrayRef<mlir::Operation *> ops) {
+          return *requestsShift(loop, *groups, *lastGroups, ops, false) *
+                 groupSkip;
+        });
+        skipGroupRounds(loop, k, groupSkip, 1, *groups, *lastGroups);
+        moveBodyTails(loop, std::nullopt);
+        k += groupSkip;
+        continue;
       }
       // Iterations that play as this one moved, short of lanes the loop
       // has not reached (see LaneCycle).
@@ -12370,6 +12507,7 @@ private:
                                  return requestsShift(loop, *groups, *nowGroups,
                                                       ops, true);
                                });
+      lanesApart.partial = 0;
       mixed = others &&
               groupLanesMoved(
                   groupLanes, *groups, *nowGroups, groupMargins,
@@ -12378,6 +12516,12 @@ private:
                       ? k - 1
                       : k,
                   -1, &groupHistory, &lanesApart);
+      // Where two of its lanes meet within the iterations left, the loop
+      // skips those before they do and goes on from there.
+      int64_t groupSkip = 0;
+      if (others && !mixed && lanesApart.partial > 0 && !mayJumpHere &&
+          pinned.empty()) [[unlikely]]
+        groupSkip = lanesApart.partial;
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
@@ -12674,6 +12818,32 @@ private:
         noteRecentLanes(laneHistory, loop, shift, k);
         if (regroup)
           break;
+      }
+      if (groupSkip > 0 && outcomes.empty() && !walkAll &&
+          !(cycle && cycle->skip() > 0) &&
+          (!roundCaps || capsRetry.ask(count - 1 - k, [&] {
+            return groupCapsMove(loop, k, groupSkip, true, *groups,
+                                 *lastGroups);
+          }))) [[unlikely]] {
+        if (stated)
+          for (const std::optional<int64_t> &group : *lastGroups)
+            if (group)
+              noteRoundShift(*stated, -*group);
+        auto distances = groupDistances(*lastGroups, groupSkip);
+        if (!distances)
+          return tooLong(loop);
+        if (!extrapolateGroups(carried, previous, kinds, *groups, true,
+                               *distances))
+          return tooLong(loop);
+        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups,
+                       *distances, lanesApart.partialBy);
+        moveSlots(links, true, [&](llvm::ArrayRef<mlir::Operation *> ops) {
+          return *requestsShift(loop, *groups, *lastGroups, ops, true) *
+                 groupSkip;
+        });
+        skipGroupRounds(loop, k, groupSkip, -1, *groups, *lastGroups);
+        k -= groupSkip;
+        continue;
       }
       // Iterations that play as this one moved, short of lanes the loop
       // has not reached (see LaneCycle).
