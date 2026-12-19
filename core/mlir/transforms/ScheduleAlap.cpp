@@ -5063,7 +5063,7 @@ private:
         return false;
       moves = now;
       cycle = 0;
-      if (!isOwned() && movedApart()) {
+      if (movedApart()) {
         // Lanes apart are taken again as the loop reaches them: a lane
         // apart that an op takes leaves the lane it would have taken where
         // it was, so the loop skips only to there and goes on from there.
@@ -5076,6 +5076,9 @@ private:
         } else if (reach >= 1) {
           skipBy = reach;
         }
+        // Owned, lanes found apart are no try spent (OwnedCounts).
+        if (took || skipBy)
+          compared = 0;
       }
       if (!took && !skipBy)
         took = repeats();
@@ -5192,7 +5195,7 @@ private:
           apart.push_back(i);
           continue;
         }
-        if (before == after && sign * (after - *low) < 0) {
+        if (before == after && sign * (after - *low) < -spread()) {
           idle.push_back(i);
           continue;
         }
@@ -5230,6 +5233,10 @@ private:
       if (!now.logged || !before.ok || !before.bounded || !now.bounded ||
           before.key != now.key)
         return false;
+      // Owned, every lane keeps its owner.
+      if (isOwned() && (before.lanes.driveOwners != now.lanes.driveOwners ||
+                        before.lanes.readoutOwners != now.lanes.readoutOwners))
+        return false;
       bool byTime = s.lanesByTime();
       auto kind = [&](const Lanes &was, const Lanes &is, int64_t wasUses,
                       int64_t isUses, llvm::SmallVectorImpl<size_t> &apart,
@@ -5255,6 +5262,7 @@ private:
     int64_t reached() {
       int64_t most = std::numeric_limits<int64_t>::max();
       bool held = step(0).picks.held;
+      int64_t gap = spread();
       // A time `from` that moves by `shift` a round towards `to` (which it
       // has not reached): the rounds before it does.
       auto before = [&](int64_t from, int64_t to, int64_t shift) {
@@ -5269,14 +5277,16 @@ private:
         if (apart.empty() || shift == 0)
           return;
         for (size_t p : apart) {
-          // The lanes that move, short of it; one past it makes it a lane
-          // between those taken, which an op held back may take.
+          // The lanes that move, short of it by more than the lane gaps
+          // (within them, which of two an op takes first may change); one
+          // past it makes it a lane between those taken, which an op held
+          // back may take.
           for (auto [i, lane] : llvm::enumerate(lanes)) {
             if (llvm::is_contained(apart, i) || llvm::is_contained(idle, i))
               continue;
-            if (sign * (lanes[p] - lane) > 0)
-              most = std::min(most, before(lane, lanes[p], shift));
-            else if (held)
+            if (sign * (lanes[p] - lane) > gap)
+              most = std::min(most, before(lane, lanes[p] - sign * gap, shift));
+            else if (held || sign * (lane - lanes[p]) <= gap)
               most = 0;
           }
           // The ops that take lanes, short of it (the times an op of
@@ -5286,7 +5296,7 @@ private:
             int64_t near = sign > 0 ? hi : lo, far = sign > 0 ? lo : hi;
             if (sign * (lanes[p] - near) > 0)
               most = std::min(most, before(near, lanes[p], opShift));
-            else if (sign * (lanes[p] - far) > 0)
+            else if (sign * (far - lanes[p]) < gap)
               most = 0;
           }
         }
@@ -5351,6 +5361,12 @@ private:
 
     /// Whether the lanes are compared with their owners (several
     /// controllers whose starts may differ): never without grids.
+    /// Owned, the most an op of one controller waits after another's on a
+    /// lane (laneGap); else 0.
+    int64_t spread() const {
+      return isOwned() ? s.controllers.spread(-1, -1) : 0;
+    }
+
     bool isOwned() const {
       if constexpr (Gridded)
         return owned;
