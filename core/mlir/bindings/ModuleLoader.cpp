@@ -1074,6 +1074,7 @@ public:
         return;
       llvm::ArrayRef<mlir::StringAttr> own = op->getName().getAttributeNames();
       mlir::NamedAttrList attributes;
+      bool dropped = false;
       for (mlir::NamedAttribute attribute : stated)
         if ((attribute.getName().getValue().starts_with("pulse.") &&
              !(coupled && isToneMark(attribute.getName().getValue()))) ||
@@ -1085,7 +1086,9 @@ public:
             (attribute.getName().getValue().starts_with("simulation.") &&
              mlir::isa<simulation::ExpectationOp>(op)))
           attributes.append(attribute);
-      if (attributes.size() != stated.size())
+        else
+          dropped = true;
+      if (dropped)
         op->setDiscardableAttrs(attributes.getDictionary(op->getContext()));
     });
     // Attributes on the arguments and results are another compiler's too.
