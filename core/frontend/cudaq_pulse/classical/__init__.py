@@ -952,6 +952,10 @@ class ClassicalFunction[**P, R]:
             self(*args, **kwargs)
         return Answer(self(*args))  # type: ignore[call-arg]
 
+    # The submit() a kernel takes as a request, asked of a method's class by
+    # the tracer (kernel._emitter) for the classes in _CLASSES.
+    _kernel_submit = submit
+
     def specialize(self, **lengths: int) -> ClassicalFunction[P, R]:
         """The version of this function for list parameters of *lengths*
         (by parameter name), as a kernel call with lists of those lengths
@@ -1349,6 +1353,9 @@ class Answer:
 # The classes of a classical function, by exact type: this one, and
 # classical._timed's once it is loaded.
 _CLASSES: set[type] = {ClassicalFunction}
+# The classes whose attributes a trace does not keep: these and the ones
+# the tracer adds to this same set when it loads (kernel._emitter).
+_ATTRIBUTES_NOT_KEPT: set[type] = {ClassicalFunction}
 
 
 class _Options(TypedDict, total=False):

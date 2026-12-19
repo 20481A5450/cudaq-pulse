@@ -6,10 +6,9 @@ subclass is made, so a program without one never loads it."""
 
 from __future__ import annotations
 
-import sys
 from typing import TYPE_CHECKING, Any
 
-from . import _CLASSES, Answer, ClassicalFunction
+from . import _ATTRIBUTES_NOT_KEPT, _CLASSES, Answer, ClassicalFunction
 
 if TYPE_CHECKING:
     from .._units import Time
@@ -42,8 +41,7 @@ class _TimedFunction[**P, R](ClassicalFunction[P, R]):
             self(*args, **kwargs)
         return _TimedAnswer(self(*args))  # type: ignore[call-arg]
 
-    # The submit() a kernel takes as a request, as ClassicalFunction's:
-    # the tracer asks a method's class for it (kernel._emitter).
+    # The submit() a kernel takes as a request (ClassicalFunction's).
     _kernel_submit = submit
 
 
@@ -56,10 +54,7 @@ def _submit_by_mode(self: ClassicalFunction[..., Any], *args: Any, **kwargs: Any
     return _TimedAnswer(value) if self.latency_mode == "timeout" else Answer(value)
 
 
-# A classical function by exact type, for the checks that ask; and one whose
-# attributes a trace does not keep, if the tracer is loaded (else it reads
-# _CLASSES when it is).
+# A classical function by exact type, for the checks that ask, and one whose
+# attributes a trace does not keep (the tracer reads the same set).
 _CLASSES.add(_TimedFunction)
-_emitter = sys.modules.get("cudaq_pulse.kernel._emitter")
-if _emitter is not None:
-    _emitter._ATTRIBUTES_NOT_KEPT.add(_TimedFunction)
+_ATTRIBUTES_NOT_KEPT.add(_TimedFunction)

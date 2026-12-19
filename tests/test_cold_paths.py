@@ -775,12 +775,12 @@ _FIRST_COMPILE = {
     # the builder's _arm_lines and, from the first if on, the call of
     # kernel/_arm_lines.first_fetch, loaded there; a kernel without ifs
     # runs the test only.
-    # Less 99 nodes (31,398 -> 31,299): the errors for an attribute an IR
+    # Less 91 nodes (31,398 -> 31,307): the errors for an attribute an IR
     # value does not have and for calling a classical function without
     # submit() are in kernel/_emit_errors.py, loaded there; a submit() a class
     # names as a request (classical._timed, for a function declared with a
     # timeout) is asked of a method's class where its function is at hand.
-    "cudaq_pulse.kernel._emitter": 31_299,
+    "cudaq_pulse.kernel._emitter": 31_307,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

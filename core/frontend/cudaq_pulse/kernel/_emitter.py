@@ -38,7 +38,7 @@ from itertools import compress, count
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
-from ..classical import _CLASSES, ClassicalFunction
+from ..classical import _ATTRIBUTES_NOT_KEPT, _CLASSES, ClassicalFunction
 from . import _bytecode_normalize as bc
 from ._bytecode_normalize import (
     BINARY,
@@ -222,9 +222,10 @@ _RESULT = Future.result
 
 # The classes whose attributes the trace does not keep for the guard: a
 # kernel reads a module's as chains (``math.pi``), a container's are its
-# methods, and a classical function's and its futures' do not change
-# (classical._timed adds its class when it loads after this module).
-_ATTRIBUTES_NOT_KEPT = {types.ModuleType, dict, list, *_CLASSES, Future}
+# methods, and a classical function's and its futures' do not change. One
+# set with classical's, which holds its classes (classical._timed's too,
+# when it loads); the trace's loop binds this same object.
+_ATTRIBUTES_NOT_KEPT.update((types.ModuleType, dict, list, Future))
 
 
 # Whether *value* is a branch condition computed from an answer.
@@ -3743,7 +3744,7 @@ class PulseIREmitter:
             fn = callable_val.__func__
             # A submit() a class of classical function names as a request
             # (classical._timed), off the path of the calls a kernel makes most.
-            if fn is getattr(owner.__class__, "_kernel_submit", None):
+            if owner.__class__ in _CLASSES and fn is owner.__class__._kernel_submit:  # type: ignore[attr-defined]
                 self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
                 return
             if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=owner):
