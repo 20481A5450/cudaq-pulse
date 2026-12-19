@@ -756,9 +756,10 @@ class ClassicalFunction[**P, R]:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         # A subclass of one's own answers by its latency mode, as a
-        # ClassicalFunction does by its class (_TimedFunction).
+        # ClassicalFunction does by its class (_TimedFunction), unless it
+        # has a submit() of its own, its parent's or a mixin's.
         super().__init_subclass__(**kwargs)
-        if "submit" not in cls.__dict__:
+        if cls.submit is ClassicalFunction.__dict__["submit"]:
             cls.submit = _submit_by_mode  # type: ignore[method-assign]
 
     def __init__(
@@ -889,10 +890,10 @@ class ClassicalFunction[**P, R]:
         self.base_name = name
         # A template's list-result lengths per version (classical._infer).
         self._length_rules: Any = None
-        if latency_mode == "timeout" and self.__class__ is ClassicalFunction:
+        if self.__class__ in _CLASSES:
             # One declared with a timeout answers as in a kernel, by its own
             # submit(); the plain one tests nothing.
-            self.__class__ = _TimedFunction
+            self.__class__ = _TimedFunction if latency_mode == "timeout" else ClassicalFunction
 
     # A function of one schema given as wire types, for the functions
     # cudaq-pulse declares itself.

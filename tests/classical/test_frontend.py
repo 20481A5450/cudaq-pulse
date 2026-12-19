@@ -567,7 +567,7 @@ def test_a_classical_function_shows_its_parameters():
     assert {"latency_mode", "timeout_ns", "link"} <= set(names)
 
 
-def test_a_subclass_declared_with_a_timeout_answers_as_in_a_kernel():
+def test_a_subclass_declared_with_a_timeout_answers_outside_a_kernel_as_in_one():
     from cudaq_pulse.classical import ClassicalFunction
 
     class Mine(ClassicalFunction):
@@ -586,6 +586,46 @@ def test_a_subclass_declared_with_a_timeout_answers_as_in_a_kernel():
     assert timed.submit(1.5).result() == (True, 3.0)
     assert timed_list.specialize(xs=2).submit([1.0, 2.0]).result() == (True, 3.0)
     assert plain.submit(1.5).result() == 3.0
+
+
+def test_a_subclass_keeps_a_submit_of_its_parent_or_a_mixin():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    class Parent(ClassicalFunction):
+        def submit(self, *args, **kwargs):
+            return "parent"
+
+    class Child(Parent):
+        pass
+
+    class Mix:
+        def submit(self, *args, **kwargs):
+            return "mixin"
+
+    class Mixed(Mix, ClassicalFunction):
+        pass
+
+    def twice(x: float) -> float:
+        return 2 * x
+
+    options = {"max_latency_ns": 400, "latency_mode": "timeout", "timeout_ns": 250}
+    assert Child(twice, **options).submit(1.5) == "parent"
+    assert Mixed(twice, **options).submit(1.5) == "mixin"
+
+
+def test_declaring_a_function_again_sets_its_class_by_its_latency_mode():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    def twice(x: float) -> float:
+        return 2 * x
+
+    function = ClassicalFunction(twice, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    assert function.submit(1.5).result() == (True, 3.0)
+    function.__init__(twice, max_latency_ns=400)
+    assert type(function) is ClassicalFunction
+    assert function.submit(1.5).result() == 3.0
+    function.__init__(twice, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    assert function.submit(1.5).result() == (True, 3.0)
 
 
 def test_an_answer_shows_its_value_in_its_repr():
