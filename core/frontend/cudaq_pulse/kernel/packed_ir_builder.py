@@ -95,6 +95,8 @@ _STAND_IN = 46
 # pulse.derivative of a waveform: [result, waveform].
 _WF_DERIVATIVE = 55
 # 56 to 58, a complex factor, a probe and an acquisition: kernel/_acquire.py.
+# 59, a call of a definition of the quantum system by name:
+# kernel/_definition_calls.py.
 # 60 and 61, ceil and max of floats: kernel/_rounding.py.
 _LATENCY_MODE = {"bounded": 0, "timeout": 1, "blocking": 2}
 # "and" and "or" take two i1 values only (compare_bits).
@@ -431,6 +433,12 @@ class PackedIRBuilder:
     # Whether the trace emitted a select: lowering then chooses per target
     # how each op that reads one runs.
     selects = False
+    # Whether the trace called a definition of the quantum system by name:
+    # compile() then makes the callees (kernel/_definition_calls.py).
+    definition_calls = False
+    # The lines first fetched in arms of ifs (kernel/_arm_lines.py): a dict
+    # from the first if on.
+    _arm_lines: Any = None
 
     def __init__(
         self,
@@ -940,7 +948,7 @@ class PackedIRBuilder:
             ub = _as_i64(attrs.get("ub", 0), "loop upper bound")
             step = _as_i64(attrs.get("step", 1), "loop step")
             self._record(_FOR_BEGIN, [lb, ub, step])
-            self._regions.append({"cached": len(self._numeric_vids)})
+            self._regions.append({"cached": len(self._numeric_vids), "mark": object()})
             self._open_scope(loop=True)
         elif kind == "scf.for_end":
             self._close_scope()
@@ -955,7 +963,12 @@ class PackedIRBuilder:
             # "if": what the if tests, for a test inside its arms of the same
             # value (``_settled``); the arm is the else arm once the region
             # has an "else".
-            self._regions.append({"cached": len(self._numeric_vids), "if": operands})
+            # "mark": the region's own, which a checkpoint's copy keeps
+            # (kernel/_arm_lines.py).
+            self._regions.append(
+                {"cached": len(self._numeric_vids), "if": operands, "mark": object()}
+            )
+            self._arm_lines = self._arm_lines or {}
             self._open_scope(False)
         elif kind == "scf.else":
             self._record(_ELSE, [])
@@ -1631,11 +1644,12 @@ class PackedIRBuilder:
                     if cls is not int:
                         v = self._shape_time(wf_code, i, v)
                     dtype = "f64"
-                if is_symbolic(v):
-                    if i == 2 and dtypes[2] == "t64":
+                    # A sigma floats set: tested here, not for every symbolic value.
+                    if i == 2 and is_symbolic(v):
                         from .._waits import note_sigma
 
                         note_sigma(self, _WF_NAMES[wf_code], v)
+                if is_symbolic(v):
                     pvid = self._get_numeric_vid(v, dtype)
                     encoded.append(pvid)
                     param_mask |= 1 << (i + 1)  # +1 because slot 0 is the rv
