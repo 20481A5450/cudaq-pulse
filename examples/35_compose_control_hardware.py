@@ -18,7 +18,7 @@ leaves the core on its grid, the wire's latency after the probe ends.
 import math
 
 import cudaq_pulse as pulse
-from cudaq_pulse.controller import ReadoutLine
+from cudaq_pulse.controller import DriveLine, ReadoutLine
 from cudaq_pulse.electronics import (
     ADC,
     DAC,
@@ -126,8 +126,8 @@ assert readout_unit.peer_latency_cycles == {0: 51, 2: 15}
 assert tuple(readout_unit.readout_lines) == (
     ReadoutLine([0, 1, 2], delay_ns=8.0, max_concurrent_tones=3, return_delay_ns=28.0),
 )
-assert core.drive_lines[0].delay_ns == 0.0
-assert [line.delay_ns for line in bespoke.drive_lines] == [10.0, 10.0]
+assert tuple(core.drive_lines) == (DriveLine(0),)
+assert tuple(bespoke.drive_lines) == (DriveLine(1, delay_ns=10.0), DriveLine(2, delay_ns=10.0))
 assert bespoke.waveform_memory == "shared" and bespoke.max_frequencies_per_line == 4
 
 qudits = {
