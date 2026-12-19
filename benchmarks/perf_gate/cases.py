@@ -373,8 +373,8 @@ def _feedback_program(n: int) -> Any:
 
 def _arm_first_fetches() -> Any:
     # Active reset of each qudit: its drive line is first fetched in the
-    # arm of the if on its readout, and moved before the if as the kernel
-    # is traced (kernel/_arm_lines.py).
+    # arm of the if on its readout and used there only, so the fetch stays
+    # in the arm, as the trace writes it (kernel/_arm_lines.py).
     @pulse.kernel
     def resets(qs):
         for q in qs:

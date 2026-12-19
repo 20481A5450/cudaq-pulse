@@ -419,20 +419,16 @@ class JournalLines(_Lines):
     def drop_acquired(self, held_count: int, builder: Any, then: bool = False) -> None:
         """Drop the channels an arm of an if acquired: those after the first
         *held_count*, which the if began with; *then*: as the then arm ends,
-        else as the if does. A line first fetched in the arm is kept by
-        *builder*'s record of such lines, with where the trace is
+        else as the if does. The channel of a line first fetched in an arm
+        is kept in *builder*'s record of such lines, under None, with where
+        the trace is, for a fetch of the line after the if
         (kernel/_arm_lines.py)."""
         held = self.held
+        kept = builder._arm_lines
         # The newest only: the channels of a large program are not listed.
-        keys = list(itertools.islice(reversed(held), len(held) - held_count))
-        kept = getattr(builder, "_arm_lines", None)
-        if kept:
-            lines = [key for key in keys if key in kept]
-            if lines:
-                from ._arm_lines import dropped
-
-                dropped(self, builder, lines, then)
-        for key in keys:
+        for key in list(itertools.islice(reversed(held), len(held) - held_count)):
+            if kept and key in kept:
+                kept.setdefault(None, []).append((builder._cur, key, held[key], then))
             del held[key]
 
     def add(self, key: tuple[Any, ...], values: tuple[IRValue, ...]) -> None:

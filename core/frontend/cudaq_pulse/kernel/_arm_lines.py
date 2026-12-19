@@ -43,8 +43,9 @@ the regions open at the arm's fetch (each one's mark, and whether it was in
 its else arm), the fetch's entry in the tracer's log of acquisitions
 (``_lines.log``) with its place there, where the records of the line's
 fetches in arms begin, and what was kept before (a fetch traced and undone
-leaves it); under None, the channels of such lines that
-the ifs dropped, with where the trace was. A mark is the object the
+leaves it); under None, the channels of such lines that the ifs dropped,
+with where the trace was and whether the then arm or the if ended
+(``_branch_journal``). A mark is the object the
 builder puts in each if's and loop's region record as it opens it
 (``packed_ir_builder``), so a checkpoint's copy of a region carries the
 same mark, and a region rolled back and traced again keeps it. A loop body
@@ -514,20 +515,6 @@ def _opaque(node: _If) -> list[tuple[int, int]]:
     for _, kid in node.kids:
         spans += _opaque(kid)
     return spans
-
-
-def dropped(lines: Any, builder: Any, keys: list[Any], then: bool) -> None:
-    """Keep the channels of lines first fetched in arms that an if drops
-    (*keys*), as its then arm ends (*then*) or as it ends, with where the
-    trace is, for a fetch after the if (``_materialized``)."""
-    kept = builder._arm_lines
-    drops = kept.get(None)
-    if drops is None:
-        drops = kept[None] = []
-    held = lines.held
-    at = builder._cur
-    for key in keys:
-        drops.append((at, key, held[key], then))
 
 
 def _state(b: Any) -> dict[int, tuple[str, int, Any]]:
