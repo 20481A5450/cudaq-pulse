@@ -1377,6 +1377,106 @@ def test_calls_on_a_static_qudit_and_a_qudit_bound_at_each_call(lengths, policy,
 
 
 @pulse.kernel
+def own_values_static_and_bound(a, c: pulse.Qudit, amp: float, w: float):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, w))
+    call("x", c, amp=amp)
+
+
+@pulse.kernel
+def own_values_static(a, c, amp: float, w: float):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, w))
+    call("x", c, amp=amp)
+
+
+@pulse.kernel
+def listed_static_and_bound(a, c: pulse.Qudit, amps: list[float]):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, amps[1]))
+    call("x", c, amp=amps[0])
+
+
+@pulse.kernel
+def listed_static(a, c, amps: list[float]):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, amps[1]))
+    call("x", c, amp=amps[0])
+
+
+def _event_symbols(program):
+    """Of each drive of *program*'s export, its waveform's symbols and the
+    slot of its qudit, if any; and the export's symbol values by name."""
+    out = exported(program)
+    drives = sorted(
+        (
+            tuple(e.get("symbols", {}).get("waveform", ())),
+            e.get("symbols", {}).get("qudit"),
+            tuple(e.get("symbols", {}).get("frequency_hz", ())),
+        )
+        for e in out["events"]
+        if e["kind"] == "drive"
+    )
+    return drives, {s["symbol"]: s.get("value") for s in out["symbols"]}
+
+
+@pytest.mark.parametrize("setup", ["none", "bus"])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("kernel", "twin", "names"),
+    [
+        (own_values_static_and_bound, own_values_static, ("amp", "w")),
+        (listed_static_and_bound, listed_static, ("amps[0]", "amps[1]")),
+    ],
+)
+def test_own_values_beside_calls_on_a_static_qudit_and_a_bound_one(
+    lengths, policy, setup, kernel, twin, names
+):
+    """A kernel with values of its own, a qudit bound at each call and a
+    call on a static qudit: a call of the kernel gives its own values, the
+    number the call on the static qudit names follows them, on each qudit
+    it is placed on and for each set of values, as its static twin; the
+    export names each by its symbol; the program pickles."""
+    options = {"schedule": policy, **_setups()[setup]}
+    compiled = pulse.compile(kernel, **options)
+    q = lengths.qudits
+    for c in (q[3], q[4]):
+        for amp, w in ((0.3, 0.1), (0.25, 0.15)):
+            given = (amp, w) if len(names) == 2 and names[0] == "amp" else ([amp, w],)
+            program = compiled.lower(q[2], c, *given)
+            static = pulse.compile(twin, **options).lower(q[2], c, *given)
+            assert events(program) == events(static)
+            assert program.generic.parameters == (*names, "D3.x.amp")
+            assert program.arguments == (amp, w, 0.2)
+            drives, values = _event_symbols(program)
+            assert values[names[0]] == amp and values[names[1]] == w
+            assert values["D3.x.amp"] == 0.2 and values["s0"] == c.index
+            assert drives == [
+                (("D3.x.amp",), None, ()),
+                ((names[0],), "s0", ("s0.f01",)),
+                ((names[1],), "s0", ("s0.f01",)),
+            ]
+            again = pickle.loads(pickle.dumps(program))
+            assert events(again) == events(program)
+            assert exported(again) == exported(program)
+
+
+@pytest.mark.parametrize("setup", ["none", "plain", "bus"])
+def test_bind_of_a_program_of_calls_takes_every_value(lengths, setup):
+    """``generic.bind`` places the program with every value it takes, the
+    number a call names too, on a controller that checks each call and on
+    one that does not alike: given only the kernel's own, it is refused."""
+    compiled = pulse.compile(own_values_static_and_bound, **_setups()[setup])
+    q = lengths.qudits
+    program = compiled.lower(q[2], q[3], 0.3, 0.1)
+    generic = program.generic
+    with pytest.raises(pulse.InvalidTypeError, match="missing the value of 'D3.x.amp'"):
+        generic.bind([0.3, 0.1], (q[4].index,), lengths)
+    placed = generic.bind([0.3, 0.1, 0.2], (q[4].index,), lengths)
+    assert events(placed) == events(compiled.lower(q[2], q[4], 0.3, 0.1))
+
+
+@pulse.kernel
 def looped_static_and_bound(a, c: pulse.Qudit):
     for _ in range(3):
         call("x", a, amp=0.2)

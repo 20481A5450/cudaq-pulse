@@ -637,9 +637,10 @@ def finished(
         # The numbers the calls name are arguments of the module after the
         # kernel's own floats (a call on a static qudit names one): symbols
         # of the program as those are, before its slots.
-        named = vars(builder).get("call_parameters", ())
+        symbols = role.symbols
+        held = {each[0] for each in symbols}
+        named = [n for n in vars(builder).get("call_parameters", ()) if n not in held]
         if named:
-            symbols = role.symbols
             slots = tuple(each for each in symbols if each[1] == "slot")
             role.symbols = (
                 *(each for each in symbols if each[1] != "slot"),
@@ -703,7 +704,8 @@ def _with_values(self: Any, values: Any) -> Any:
 
 def _bind_call(self: Any, values: Any, carriers: Any = (), target: Any = None) -> Any:
     # A call placed on its qudits gives the kernel's own values; the numbers
-    # the calls name follow them, as in _with_values.
+    # the calls name follow them, as in _with_values. Only a call of the
+    # kernel places through here (_relocate): bind() takes every value.
     if len(values) == self._own:
         values = [*values, *self._defaults]
     base = next(c for c in type(self).__mro__[1:] if "_bind_call" in c.__dict__)
