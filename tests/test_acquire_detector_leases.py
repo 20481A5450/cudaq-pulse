@@ -914,9 +914,8 @@ def test_a_window_known_in_part_has_the_known_part_in_a_slower_controllers_cycle
     windows = _load(_placed_by_an_outcome(offset, length), _on_clock(Controller(clock_ghz=1.0)))
     (window,) = windows.detail().acquisitions
     # The walk gives no length where the offset is not known.
-    assert (window.offset_cycles, window.window_cycles) == (
-        (None, None) if offset == "%chosen" else (5, None)
-    )
+    known = (5, None) if length.endswith("chosen") else (None, None)
+    assert (window.offset_cycles, window.window_cycles) == known
 
 
 @pytest.mark.parametrize("policy", POLICIES)
