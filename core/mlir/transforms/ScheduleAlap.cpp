@@ -4741,8 +4741,11 @@ private:
       // start (cappedHolds), which only the iterations simulated tell.
       if constexpr (Gridded)
         owned = s.ownedLanes() && !(sign < 0 && s.lastEnd != kNever);
-      on = s.resources.enabled && (!s.several() || isOwned()) && !s.classical &&
-           !s.holding() && s.floors.size() == 1;
+      // Several controllers whose starts may not differ make no op wait
+      // after another's (laneGap): their lanes count as one controller's.
+      on = s.resources.enabled &&
+           (!s.several() || isOwned() || !s.startsMayDiffer()) &&
+           !s.classical && !s.holding() && s.floors.size() == 1;
       if (!on)
         return;
       longest = s.longestLaneCycle();
