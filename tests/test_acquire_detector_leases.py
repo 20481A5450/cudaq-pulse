@@ -715,3 +715,116 @@ def test_a_probe_on_an_outcome_from_a_rolled_loop_is_forwarded_like_a_drive(monk
     monkeypatch.setattr(_system.ControlSystem, "_summarized", tested)
     _lowered(_branch_after_rounds(kind), _two_controllers(detectors=False))
     assert taken and all(result is None for result in taken)
+
+
+# ── Return delays: windows open at the input ─────────────────────────────────
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+
+
+def _feed(returns: dict[int, float]) -> Controller:
+    """Qudits 0 and 1 on one feedline whose return delays are *returns* (ns
+    by qudit), both on detector 0 with a recovery of 16 cycles; qudit 2 on
+    a line of its own."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    feed = ReadoutLine([0, 1], max_concurrent_tones=2, return_delay_ns=returns)
+    return Controller(
+        drive_lines=[0, 1, 2],
+        readout_lines=[feed, 2],
+        detectors={0: 0, 1: 0},
+        detector_recovery_cycles=16,
+    )
+
+
+def _on_feed(kernel: Any, limits: Controller, policy: str, threshold: int = 1) -> Any:
+    """*kernel*'s windows (``detail()``) and its detector violations on a
+    system of *limits* alone: () where it compiles."""
+    qpu = _target(ControlSystem(controllers=[limits]))
+    compiled = pulse.compile(
+        kernel, quantum_system=qpu, schedule=policy, unroll_threshold=threshold
+    )
+    try:
+        program = compiled.lower(*qpu.qudits)
+    except ControllerLimitError as error:
+        return None, _detector(error.violations)
+    windows = [(w.probe.qudit, w.window_start_cycles) for w in program.detail().acquisitions]
+    return windows, ()
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("returns", "offset", "found"),
+    [
+        # Qudit 0's window opens 30 cycles (15 ns) late: it holds the
+        # detector over 40 to 70, and 16 more.
+        ({0: 15.0}, 72, "qudit 1 at 72 starts before the detector is free at 86"),
+        ({0: 15.0}, 90, None),
+        # On one feedline each qudit keeps its own: qudit 1's opens 20 late.
+        ({0: 15.0, 1: 10.0}, 72, None),
+        # Without them, the window at 72 is clear of the one over 10 to 40.
+        ({}, 72, None),
+    ],
+)
+def test_a_window_holds_its_detector_from_where_its_qudits_return_delay_opens_it(
+    monkeypatch, policy, returns, offset, found
+):
+    """Each qudit's return delay on its readout line moves where its windows
+    hold the detector, as ``detail()`` places them. The native
+    check, which does not read them, leaves such a controller to the walks,
+    which agree with the check at compile time."""
+    limits = _feed(returns)
+    assert controller._checks_natively(limits, None) == (not returns)
+    windows, violations = _on_feed(_kernel(offset), limits, policy)
+    late = {q: round(ns * QPU.clock_ghz) for q, ns in returns.items()}
+    if found is None:
+        assert violations == ()
+        assert windows == [(0, 10 + late.get(0, 0)), (1, offset + late.get(1, 0))]
+    else:
+        assert violations == [
+            f"detector 0: the acquisition window of {found} (the acquisition window of "
+            "qudit 0 at 40)"
+        ]
+    lowered = _lowered(_kernel(offset))
+    walked = _walked(monkeypatch, lowered, limits, True)
+    assert _walked(monkeypatch, lowered, limits, False) == walked
+    assert walked == list(violations)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_holds_return_delays_as_written_out(monkeypatch, policy):
+    """Three rounds of 100 cycles: qudit 1's window, 10 cycles (5 ns) late,
+    holds the detector over 100 to 130 of each round and 16 more, past the
+    start of qudit 0's in the next, 30 cycles late at 140; 2 cycles (1 ns)
+    late, it is free at 138. The loop kept and written out place and refuse
+    alike."""
+    limits = _feed({0: 15.0, 1: 5.0})
+    kernel = _kernel(90, rounds=3)
+    kept, written = (_on_feed(kernel, limits, policy, t) for t in (1, 1_000_000))
+    assert kept == written
+    assert kept[1] == [
+        f"detector 0: the acquisition window of qudit 0 at {start + 40} starts before the "
+        f"detector is free at {start + 46} (the acquisition window of qudit 1 at {start})"
+        for start in (100, 200)
+    ]
+    free = _feed({0: 15.0, 1: 1.0})
+    kept, written = (_on_feed(kernel, free, policy, t) for t in (1, 1_000_000))
+    assert kept == written
+    assert kept[0] == [(0, 40), (1, 92), (0, 140), (1, 192), (0, 240), (1, 292)]
+    lowered = _lowered(kernel)
+    assert _walked(monkeypatch, lowered, limits, True) == _walked(
+        monkeypatch, lowered, limits, False
+    )
+
+
+def test_a_loop_of_a_million_rounds_holds_return_delays_without_playing_it():
+    lowered = _lowered(_kernel(90, rounds=1_000_000))
+    found = check(lowered, _feed({0: 15.0, 1: 5.0}))
+    assert len(found) == 999_999
+    assert found[999_998] == (
+        f"detector 0: the acquisition window of qudit 0 at {99_999_940} starts before the "
+        f"detector is free at {99_999_946} (the acquisition window of qudit 1 at "
+        f"{99_999_900})"
+    )
+    assert check(lowered, _feed({0: 15.0, 1: 1.0})) == []

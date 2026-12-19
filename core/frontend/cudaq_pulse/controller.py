@@ -72,6 +72,7 @@ from ._errors import (
     UnsupportedError,
     _hide,
 )
+from ._system import _RETURNING
 from .kernel.ir_builder import CompilationError
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -3238,12 +3239,20 @@ def _walks_every(
 
 
 def _checks_natively(limits: Controller, clocks: _clocks.ClockPlan | None) -> bool:
-    """Whether the native check counts every limit of *limits* on *clocks*."""
+    """Whether the native check counts every limit of *limits* on *clocks*:
+    not the holds of detectors that windows open on later than their
+    offsets (``_acquire_offsets.lease_cycles``)."""
     return (
         _one_clock(clocks)
         and not (limits.max_pulses is not None and limits._runs_loops)
         and not limits.blocks_on_calls
+        and not (_RETURNING and limits.detectors and _returns_on(limits))
     )
+
+
+def _returns_on(limits: Controller) -> bool:
+    """Whether a readout line of *limits* states return delays."""
+    return not _RETURNING.isdisjoint(map(type, limits.readout_lines))
 
 
 def _native_check(
@@ -3388,11 +3397,13 @@ def _holder(event: Mapping[str, Any]) -> str:
     return "the acquisition window"
 
 
-def _lease(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
+def _lease(event: Mapping[str, Any], late: int = 0) -> Mapping[str, Any] | None:
     """Timed probe *event* with the cycles its acquisition windows hold its
     qudit's detector as its start and end. The windows of a probe are one
     acquisition: they hold the detector from the first one's start to the
-    last one's end, and the recovery follows the last. ``None`` for a probe
+    last one's end, and the recovery follows the last; each opens *late*
+    cycles after its offset, its qudit's return delay
+    (``_acquire_offsets.lease_cycles``). ``None`` for a probe
     without windows, which holds no detector, or one that is not timed
     (another controller's); *event* itself when a window's offset or length
     is not known (``_unknown_window``)."""
@@ -3408,6 +3419,7 @@ def _lease(event: Mapping[str, Any]) -> Mapping[str, Any] | None:
         first = offset if first is None else min(first, offset)
         last = offset + length if last is None else max(last, offset + length)
     assert first is not None and last is not None
+    start += late
     return {**event, "start_cycles": start + first, "end_cycles": start + last}
 
 
@@ -3684,10 +3696,15 @@ def _violations(
             # system's view of them (another controller's untimed) copies
             # none of the other events.
             leased: list[Mapping[str, Any]] = []
+            late = None
+            if _RETURNING and _returns_on(limits):
+                from ._acquire_offsets import lease_cycles
+
+                late = lease_cycles(limits, clocks, lowered.quantum_system.clock_ghz)
             for k, probe in enumerate(getattr(events, "raw", events)):
                 if probe["kind"] != "probe" or probe["qudit"] not in limits.detectors:
                     continue
-                lease = _lease(events[k])
+                lease = _lease(events[k], late.get(probe["qudit"], 0) if late else 0)
                 if lease is None:
                     continue
                 if not _windows_known(lease):

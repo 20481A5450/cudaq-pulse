@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, overload
 from ._errors import UnsupportedError, _hide
 from .controller import (
     _PLAYED,
+    _RETURNING,
     _UNKNOWN_WINDOW,
     WaveformMemoryScope,
     _checks_pulse_lengths,
@@ -31,6 +32,7 @@ from .controller import (
     _native_clock,
     _peak_amplitude,
     _pulse_length,
+    _returns_on,
     _sample_rates,
     _samples_per_own_cycle,
     _windows_known,
@@ -1485,7 +1487,19 @@ def parts(
             # probe with windows has their cycles in its place; one whose
             # windows are not known waits for the call's values, or is
             # refused.
-            held_by = [(_lease(e) or e) if e["kind"] == "probe" else e for e in events]
+            late = None
+            if _RETURNING and _returns_on(limits):
+                from ._acquire_offsets import lease_cycles
+
+                ghz = lowered.quantum_system.clock_ghz if own is None else own.clock_ghz
+                late = lease_cycles(limits, None, ghz)
+            if late:
+                held_by = [
+                    (_lease(e, late.get(e["qudit"], 0)) or e) if e["kind"] == "probe" else e
+                    for e in events
+                ]
+            else:
+                held_by = [(_lease(e) or e) if e["kind"] == "probe" else e for e in events]
 
             def placed_at_run_time(i: int) -> _Text | None:
                 e = events[i]

@@ -58,6 +58,8 @@ program whose qudits are bound per call), or ``None`` when the controller
 states none for that qudit. The windows of one probe are one acquisition on that detector: it is
 held from the first window's start to the last window's end, gaps between
 windows included, and ``detector_recovery_cycles`` follows the last window.
+A window starts where ``window_start_cycles`` says: its readout line's
+``return_delay_ns`` for its qudit after its offset.
 The controller check refuses a readout or acquisition that starts while
 another holds the same detector.
 
@@ -71,7 +73,8 @@ another holds the same detector.
        weights sampled at sample midpoints."""
        for window in program.detail().acquisitions:
            weights = sample_waveform(window.weights, window.window_cycles, at=0.5)
-           # The start is the probe's start plus the offset.
+           # The start is the probe's start plus the offset, plus the
+           # return delay of the probe's qudit on its readout line.
            yield (
                window.probe.line,
                window.window_start_cycles,

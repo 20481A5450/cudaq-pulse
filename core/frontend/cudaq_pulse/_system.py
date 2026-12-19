@@ -671,7 +671,8 @@ class ReadoutLine(_Line):
     50.0}``, a qudit left out at 0). An acquisition of its probe
     (``pulse.acquire``) opens that qudit's return delay after its offset,
     rounded up to whole cycles: ``ScheduledKernel.detail()`` places each
-    window so, and a shot lasts until the last window so placed ends. The
+    window so, a shot lasts until the last window so placed ends, and the
+    window holds its qudit's detector from there. The
     controller's ``feedback_latency_cycles`` already counts the return, so
     measured branches wait as before. A system file holds it; the export
     does not. 0 by default: the window opens at its offset."""

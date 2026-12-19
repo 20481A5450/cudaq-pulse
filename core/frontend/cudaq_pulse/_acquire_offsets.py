@@ -12,8 +12,11 @@ acquires it, each qudit its own on a feedline shared by several:
 offset_cycles, ...)`` opens its window *offset_cycles* after the probe
 starts at the qudit, and so that qudit's return delay later at the input,
 rounded up to whole cycles: ``ScheduledKernel.detail()`` gives each
-``Acquisition`` its ``window_start_cycles`` so, and a shot lasts until the
-last window so placed ends (``shot_duration``).
+``Acquisition`` its ``window_start_cycles`` so, a shot lasts until the
+last window so placed ends (``shot_duration``), and the window holds its
+qudit's detector from there (``lease_cycles``; the native check does not
+read return delays, so a controller whose readout lines state them is
+checked by the walks).
 
 The controller's feedback latency (``Controller.feedback_latency_cycles``)
 is from the end of a readout to the first operation that may depend on it,
@@ -241,3 +244,27 @@ def return_cycles(program: ScheduledKernel, clock_ghz: float) -> dict[int, int] 
     if not found:
         return None
     return {q: max(0, math.ceil(ns * clock_ghz - 1e-9)) for q, ns in found.items()}
+
+
+def lease_cycles(limits: Any, clocks: Any, program_ghz: float) -> dict[int, int] | None:
+    """By qudit with a detector on controller *limits*, how many cycles after
+    its offset a window of its probe opens at the input that acquires it,
+    so how much later it holds the detector: the return delay its readout
+    lines of *limits* state, the longest of them, rounded up in the cycles
+    the check counts the qudit's events in (its controller's on *clocks*,
+    else those of the program clock *program_ghz*); ``None`` for none."""
+    found: dict[int, int] = {}
+    detectors = limits.detectors
+    for line in limits.readout_lines:
+        if not isinstance(line, _ReturnDelays):
+            continue
+        for qudit, ns in line.__dict__["_returns"]:
+            if not ns or qudit not in detectors:
+                continue
+            ghz = (
+                program_ghz if clocks is None else clocks.controller_of("readout", qudit).clock_ghz
+            )
+            cycles = max(0, math.ceil(ns * ghz - 1e-9))
+            if cycles > found.get(qudit, 0):
+                found[qudit] = cycles
+    return found or None

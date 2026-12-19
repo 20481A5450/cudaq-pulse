@@ -90,7 +90,9 @@ class ToneChange:
 @dataclass(frozen=True)
 class Acquisition:
     """A window of the signal the readout line of ``probe`` receives: from
-    ``window_start_cycles`` (``offset_cycles`` after the probe starts) for
+    ``window_start_cycles`` (``offset_cycles`` after the probe starts, and
+    the return delay of its qudit, ``ReadoutLine.return_delay_ns``, after
+    that) for
     ``window_cycles`` (each ``None`` where the program knows it only when it
     runs), integrated against ``weights`` (a waveform tree) at
     the probe's tone, and discriminated by ``levels``: one row ``(a, b, c)``

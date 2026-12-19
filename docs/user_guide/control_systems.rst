@@ -911,7 +911,9 @@ return_delay_ns={0: 30.0, 1: 50.0})``. A window of ``pulse.acquire`` on the
 line opens its qudit's return delay after its offset, rounded up to whole
 cycles: ``ScheduledKernel.detail()`` gives each ``Acquisition`` its
 ``window_start_cycles`` so, in the cycles of the controller it exports,
-and a shot lasts until the last window so placed ends. A plain
+a shot lasts until the last window so placed ends, and the window holds its
+qudit's detector (``Controller.detectors``) from there: on a shared
+feedline each qudit's windows open at its own time. A plain
 ``readout()`` has no window to place. The controller's
 ``feedback_latency_cycles``, from the end of a readout to the first
 operation that may depend on it, already counts the return, so measured

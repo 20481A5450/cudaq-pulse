@@ -42,6 +42,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of the tones they use at once comes in a later release. `pulse.electronics`
   loads on first use. Guide: "Compose Control Hardware from Parts"; example:
   `examples/35_compose_control_hardware.py`.
+
 - **`Controller.fine_delay_step_ns` and `ReadoutLine.return_delay_ns`.**
   A controller whose fine delay comes in steps states the step (at most
   its `max_fine_delay_ns`), and each line's fine delay is the whole number
@@ -50,10 +51,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   states the time from each qudit it reaches to the input that acquires
   what the qudit sends back, one for all or by qudit
   (`return_delay_ns={0: 30.0, 1: 50.0}`); `ScheduledKernel.detail()` opens
-  each `pulse.acquire` window its qudit's return delay after its offset,
-  and a shot lasts until the last window so placed ends. Both default to
-  0, today's behaviour. A system file holds both, `Controller(**as_dict())`
-  reads them back, and the export does not list them.
+  each `pulse.acquire` window its qudit's return delay after its offset, a
+  shot lasts until the last window so placed ends, and the controller check
+  holds the qudit's detector from there: on a feedline shared by qudits 0
+  and 1, a window of qudit 1 that opens while qudit 0's, opened later by its
+  return delay, still holds their detector is refused. Both default to 0, today's behaviour. A
+  system file holds both, `Controller(**as_dict())` reads them back, and
+  the export does not list them.
+
 - **A kernel runs a calibration definition by name: `call("cz", aux, data,
   amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
   plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
