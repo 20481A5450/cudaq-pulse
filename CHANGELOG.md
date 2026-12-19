@@ -34,7 +34,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   members whose values set a length and a register of more than 4 levels
   without `dt_ns` (whose steps adapt to each member's state) simulate the
   members one by one, with the same results. A call with no swept argument returns a
-  `SimulationResult` as before. A new section of the simulation guide,
+  `SimulationResult` as before. Type checkers see the same from the
+  argument types: `pulse.simulate` is overloaded on the kernel's parameters
+  (`Kernel[P]`, for kernels of up to 12 parameters), so a call whose
+  arguments have their parameters' types is a `SimulationResult` and one
+  that gives an array or a list of numbers for a `float` is a
+  `SweepResult`. A new section of the simulation guide,
   "Sweeps", and a transmon tutorial, "A Rabi Chevron: Sweeping Two
   Values", show both; the tutorials and examples that looped over a value
   now sweep it.
@@ -2232,7 +2237,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the sweep (`pauli_error`, a dict of arrays). The refusals are those of
   the map (a tone set to a value known only at run time, and a program
   whose tones a measurement can change, past 1024 paths of outcomes), and a result simulated with `t_end`, a
-  post-selected result and an unpickled one refuse them. The composition,
+  post-selected result and a deep-copied or unpickled one refuse them (a map
+  read before the copy is kept). A result keeps only what the readers need
+  to simulate the call again: no module of its own. The composition,
   the superoperator and the application of a map to a state are no longer
   public.
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole

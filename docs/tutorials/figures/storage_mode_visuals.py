@@ -10,7 +10,7 @@ next to this file, from the examples the page shows:
 
 - ``loss_wigner-step01.svg`` to ``loss_wigner-step06.svg``, the stills of the
   ``step-figure`` that follows the Wigner function and the photon numbers of
-  the coherent state through the waits of ``idle``;
+  the coherent state through the waits of ``idle_mode``;
 - ``parity_turns-step01.svg`` to ``parity_turns-step09.svg``, the stills of
   the ``step-figure`` that follows the ancilla through ``parity``, with one
   Bloch vector for each photon number of the coherent state;
@@ -89,7 +89,7 @@ def loss_wigner(page) -> None:
     y = np.linspace(-2.21, 2.21, 27)
     stills = []
     for wait_ns in WAITS:
-        idle = page["idle"]
+        idle = page["idle_mode"]
         result = pulse.simulate(idle, storage, float(wait_ns), initial_state=start, dt_ns=1.0)
         rho = np.asarray(result.density_matrix)
         a = complex(np.trace(rho @ lowering))

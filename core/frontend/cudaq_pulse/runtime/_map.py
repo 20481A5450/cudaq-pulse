@@ -468,20 +468,26 @@ def _reference_turns(lowered: ScheduledKernel, simulated: Any, duration_ns: floa
 
 def result_map(result: Any) -> KernelMap:
     """The map of one run of the program *result* simulated, with the
-    options it was simulated with (``simulate._Origin``)."""
+    options it was simulated with (``simulate._ORIGIN_OPTIONS``)."""
+    from .simulate import _ORIGIN_OPTIONS, _Origin
+
     origin = result._origin
-    if origin is None or origin.lowered is None:
+    if origin.__class__ is not _Origin or not origin:
         raise UnsupportedError(
             "this result holds no program to read gate_error, leakage or pauli_error from: a "
-            "post-selected or unpickled result keeps none (a map read before it was "
-            "pickled is kept); read them on the result simulate returned"
+            "post-selected, deep-copied or unpickled result keeps none (a map read before "
+            "it was copied or pickled is kept); read them on the result simulate returned"
         )
-    if origin.t_end is not None:
+    program, values, t_end, *options = origin
+    if t_end is not None:
         raise UnsupportedError(
             "gate_error, leakage and pauli_error read one whole run of the program, and this "
             "result was simulated up to t_end; read them on a result simulated without t_end"
         )
-    return kernel_map(origin.lowered, **origin.options)
+    # The call again: its module without values bound to its values (the
+    # same program, scheduled again where they set lengths), or the call.
+    lowered = program if values is None else program.bind(values)
+    return kernel_map(lowered, **dict(zip(_ORIGIN_OPTIONS, options, strict=True)))
 
 
 def kernel_map(

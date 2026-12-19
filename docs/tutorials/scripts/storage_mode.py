@@ -188,14 +188,14 @@ number = np.diag(np.arange(LEVELS, dtype=float))
 
 
 @pulse.kernel
-def idle(mode, wait_ns: float):
+def idle_mode(mode, wait_ns: float):
     wait(get_drive_line(mode), wait_ns * pulse.ns)
 
 
 # One simulation per wait, from one call: an array sweeps wait_ns.
 waits_ns = np.array([250.0, 500.0, 1000.0])
 idled = pulse.simulate(
-    idle,
+    idle_mode,
     storage,
     waits_ns,
     initial_state=coherent(BETA, LEVELS),

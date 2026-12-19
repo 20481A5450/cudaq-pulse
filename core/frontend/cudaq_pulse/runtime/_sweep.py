@@ -362,7 +362,7 @@ def simulated(program: Any, sweep: _Sweep, **options: Any) -> SweepResult:
     """``simulate(program, *args, **options)`` of a call whose arguments
     sweep: every member's result, simulated together where ``simulate``
     can (``simulate._simulate_members``), else one by one."""
-    from .simulate import _Members, _Origin, _simulate_lowered, _UnbatchedError
+    from .simulate import _ORIGIN_OPTIONS, _Members, _Origin, _simulate_lowered, _UnbatchedError
 
     lowered = lowered_members(program, sweep)
     members = _Members(options["initial_state"], lowered)
@@ -382,7 +382,15 @@ def simulated(program: Any, sweep: _Sweep, **options: Any) -> SweepResult:
         for result in results[1:]:
             for key in added:
                 vars(result)[key] = vars(first)[key]
-    kept = tuple(options[name] for name in _Origin.names)
+    kept = tuple(options[name] for name in _ORIGIN_OPTIONS)
     for each, result in zip(lowered, results, strict=True):
-        result._origin = _Origin(each, options["t_end"], kept)
+        generic = each._generic
+        result._origin = _Origin(
+            (
+                each if generic is None else generic,
+                None if generic is None else each.arguments,
+                options["t_end"],
+                *kept,
+            )
+        )
     return SweepResult(results, sweep.shape)

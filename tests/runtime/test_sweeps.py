@@ -13,6 +13,8 @@ nothing of the sweep."""
 
 from __future__ import annotations
 
+import copy
+import gc
 import math
 import pickle
 import subprocess
@@ -253,6 +255,49 @@ def test_the_process_readers_read_each_member():
     assert sweep.leakage().shape == (2,)
     pauli = sweep.pauli_error(pulse.gates.X)
     assert set(pauli) == {"X", "Y", "Z"} and pauli["X"].shape == (2,)
+
+
+@pulse.kernel
+def wait_then_flip(qudit, wait_ns: float):
+    drive_line = get_drive_line(qudit)
+    wait(drive_line, wait_ns * pulse.ns)
+    drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+
+def test_kept_results_keep_no_module_each():
+    from cudaq_pulse.compiler import ScheduledKernel
+
+    q = _qubit()
+    pulse.simulate(wait_then_flip, q, 1.0)
+    gc.collect()
+    before = sum(isinstance(o, ScheduledKernel) for o in gc.get_objects())
+    # Each wait sets a length: each call is scheduled again, on a module of
+    # its own, which a result must not keep.
+    kept = [pulse.simulate(wait_then_flip, q, float(w)) for w in range(2, 302)]
+    gc.collect()
+    after = sum(isinstance(o, ScheduledKernel) for o in gc.get_objects())
+    assert after - before < 30, after - before
+    # What a result keeps is the program the calls share, and its values.
+    assert kept[0]._origin[0] is kept[-1]._origin[0]
+    assert kept[-1]._origin[1] == (301.0,)
+    # From which the readers simulate the same call again.
+    alone = pulse.simulate(wait_then_flip.lower(q, 301.0))
+    assert kept[-1].gate_error(pulse.gates.X) == pytest.approx(
+        alone.gate_error(pulse.gates.X), abs=1e-12
+    )
+
+
+def test_a_copy_keeps_the_map_read_but_not_the_program():
+    result = pulse.simulate(rabi, _qubit(), 0.16)
+    # A shallow copy shares what the result holds; a deep copy and a pickle
+    # keep no program.
+    assert copy.copy(result)._origin is result._origin
+    for unread in (copy.deepcopy(result), pickle.loads(pickle.dumps(result))):
+        with pytest.raises(pulse.UnsupportedError, match="holds no program"):
+            unread.leakage()
+    error = result.gate_error(pulse.gates.X)
+    for again in (copy.copy(result), copy.deepcopy(result), pickle.loads(pickle.dumps(result))):
+        assert again.gate_error(pulse.gates.X) == error
 
 
 def test_a_sweep_pickles():

@@ -146,9 +146,12 @@ What the readers cost, and what they refuse:
   so that it ends differently on different paths of outcomes, or sets it
   from a value known only at run time, is refused with ``UnsupportedError``
   before any of the states is simulated, as is a result simulated with
-  ``t_end`` (the readers read a whole run), a post-selected result and an
-  unpickled one, which hold no program to simulate. A result that read
-  them before it was pickled keeps what they gave.
+  ``t_end`` (the readers read a whole run), a post-selected result, and a
+  deep-copied or unpickled one, which hold no program to simulate. A result
+  that read them before it was copied or pickled keeps what they gave. A result
+  keeps only what it needs to simulate the call again (the program the
+  call shares with every other call, and the call's values), so results
+  kept in numbers keep no module each.
 
 :doc:`../targets/transmons/tutorials/coherence` reads the error of a gate
 on a qubit whose frequency moved; :doc:`../api/simulation` is the reference
