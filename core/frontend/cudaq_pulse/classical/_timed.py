@@ -52,6 +52,11 @@ def _submit_by_mode(self: ClassicalFunction[..., Any], *args: Any, **kwargs: Any
     return _TimedAnswer(value) if self.latency_mode == "timeout" else Answer(value)
 
 
+# A subclass's submit() is named so (help(), and the tracer, which takes a
+# bound method of that name on a classical function for its submit()).
+_submit_by_mode.__name__ = "submit"
+
+
 # The class a function declared with a timeout takes (ClassicalFunction's
 # __init__ sets it back for another mode), one of the library's classes,
 # one whose attributes a trace does not keep (the tracer reads the same
