@@ -16012,10 +16012,20 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         scheduler = Scheduler<Gridded>(region, resources, classical, grid,
                                        controllers, &timelines);
         prepare(scheduler);
-        scheduler.mayRegroup = false;
-        scheduler.mayPeelHead = false;
         if (mlir::failed(scheduler.forward()))
           return mlir::failure();
+        // Set up as the round's first forward pass, which changed nothing,
+        // it changes nothing either: a pass that would is cut short, and
+        // its schedule is not written.
+        bool changes =
+            scheduler.jumpSplit || scheduler.regroup || scheduler.headPeel;
+        if constexpr (Gridded)
+          changes = changes || scheduler.ownedRegroups.undo;
+        assert(!changes && "the forward pass that stands changed the region");
+        if (changes) [[unlikely]]
+          return region.getParentOp()->emitError(
+              "internal error: the forward schedule scheduled again where the "
+              "backward one cannot be written was cut short");
       }
     }
 
