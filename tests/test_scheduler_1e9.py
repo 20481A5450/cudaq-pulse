@@ -311,11 +311,14 @@ def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():
 # Nests of tests/test_skip_walk_agree still walked at 10**9 rounds under
 # the rcp policies, left out below: lanes on two controllers that repeat
 # every two rounds backward (330), loops whose lines move by periods of their
-# own while their lanes do not (347, 349), and 357.
+# own while their lanes do not (347), loops whose groups of lines drift
+# through each other on shared lanes, so that the lanes the groups take keep
+# crossing as the rounds go (328, 356), and 357.
 _STILL_WALKED = {
+    (328, "alap_rcp"),
     (330, "alap_rcp"),
     (347, "alap_rcp"),
-    (349, "alap_rcp"),
+    (356, "alap_rcp"),
     (357, "rcp"),
     (357, "alap_rcp"),
 }

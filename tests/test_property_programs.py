@@ -291,6 +291,67 @@ def test_every_pass_list_keeps_the_simulated_state_under_each_policy(drawn, poli
     )
 
 
+# The example the test above shrank to under rcp: four drives in a row on one
+# line, then one on another line, both lines ready at 0. An op takes the lane
+# freed last of those free when it is ready, so the four keep one lane and the
+# drive on the other line starts at 0, as where the four are one drive or
+# where it is written first; fusing the four changes nothing. Before, each of
+# the four took the lane freed first and the other drive waited for one.
+_FOUR_THEN_OTHER = """\
+def program(q0, q1):
+    d0 = get_drive_line(q0)
+    d1 = get_drive_line(q1)
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d1, square(8, 0.05))
+"""
+_ONE_LONG_THEN_OTHER = """\
+def program(q0, q1):
+    d0 = get_drive_line(q0)
+    d1 = get_drive_line(q1)
+    drive(d0, square(32, 0.05))
+    drive(d1, square(8, 0.05))
+"""
+_OTHER_FIRST = """\
+def program(q0, q1):
+    d0 = get_drive_line(q0)
+    d1 = get_drive_line(q1)
+    drive(d1, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+    drive(d0, square(8, 0.05))
+"""
+
+
+@pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
+def test_a_drive_takes_a_lane_free_when_it_is_ready_under_the_rcp_policies(policy):
+    group = (0, 10)
+    starts = {
+        source: [
+            event.start_cycles
+            for event in _lower(_kernel(source), group, schedule=policy, passes=()).schedule
+            if event.qudit == 10
+        ]
+        for source in (_FOUR_THEN_OTHER, _ONE_LONG_THEN_OTHER, _OTHER_FIRST)
+    }
+    assert starts[_FOUR_THEN_OTHER] == starts[_ONE_LONG_THEN_OTHER] == starts[_OTHER_FIRST]
+    kernel = _kernel(_FOUR_THEN_OTHER)
+    passes = (
+        pulse.Pass.VERIFY,
+        pulse.Pass.FOLD_CONSTANTS,
+        pulse.Pass.REMOVE_UNUSED,
+        pulse.Pass.FOLD_PHASES,
+        pulse.Pass.FUSE_PULSES,
+    )
+    _assert_same_state(
+        _simulated(kernel, group, schedule=policy, passes=()),
+        _simulated(kernel, group, schedule=policy, passes=passes),
+    )
+
+
 _RESULT = re.compile(r"(%[\w#]+) = pulse\.readout ")
 _IS_SET = re.compile(r"(%[\w#]+) = pulse\.is_set (%[\w#]+)")
 _IF = re.compile(r"scf\.if (%[\w#]+)")
