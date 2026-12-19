@@ -193,8 +193,16 @@ def _numbers(
 def overrides_submit(cls: type) -> bool:
     for klass in cls.__mro__:
         if "submit" in klass.__dict__:
-            found = klass.__dict__["submit"]
-            return not any(found is known for known in _REQUEST_SUBMITS)
+            return not _takes_request(klass.__dict__["submit"])
+    return False
+
+
+# Whether *method* is a submit() a kernel takes as a request. A loop, not
+# a generator: one would make submit()'s argument a cell on every call.
+def _takes_request(method: Any) -> bool:
+    for known in _REQUEST_SUBMITS:
+        if method is known:
+            return True
     return False
 
 
@@ -238,7 +246,7 @@ def submit(
     """Record ``function.submit(*args)``; *method*, the submit() a subclass
     of ClassicalFunction called, must be one a kernel takes as a request
     (classical._REQUEST_SUBMITS): any other is host Python."""
-    if method is not None and not any(method is known for known in _REQUEST_SUBMITS):
+    if method is not None and not _takes_request(method):
         raise overridden_submit(type(function), function)
     _builder_supports(builder)
     if kwargs:
