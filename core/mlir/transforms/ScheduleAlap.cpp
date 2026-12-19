@@ -9564,7 +9564,7 @@ private:
         }
         notePick(isDrive, free, free > start);
         if (!marginWatch.empty()) [[unlikely]]
-          noteLaneMargins(lanes, start, 1,
+          noteLaneMargins(lanes, best, start, 1,
                           isDrive ? driveOwners : readoutOwners, t, owner);
         start = std::max(start, free);
         if (step > 1)
@@ -12060,7 +12060,7 @@ private:
         }
         notePick(!isReadout, free, free < end);
         if (!marginWatch.empty()) [[unlikely]]
-          noteLaneMargins(lanes, end, -1,
+          noteLaneMargins(lanes, best, end, -1,
                           isReadout ? readoutOwners : driveOwners, t, owner);
         end = std::min(end, free);
         if (step > 1)
@@ -13417,26 +13417,46 @@ private:
       margins->push_back(margin);
   }
   /// The margins of an op ready at `ready` (forward, its earliest start;
-  /// backward, its latest end) from each of `lanes` of timeline `t`, the
-  /// way the pass runs (`sign`): how far each lane is free before it is
-  /// ready, below 0 for a lane not free by then. fitLane takes the lane
-  /// freed last of those whose margin is at least 0, else the one freed
-  /// first: which one changes only where a margin crosses 0 or two lanes
-  /// cross (jumpRounds).
-  void noteLaneMargins(llvm::ArrayRef<int64_t> lanes, int64_t ready,
-                       int64_t sign, const Lanes &owners, size_t t,
-                       int64_t owner) {
-    for (size_t i = 0; i < lanes.size(); ++i) {
-      int64_t at = lanes[i];
-      if (at == kNever || at == -kNever || ready == kNever ||
-          ready == -kNever) {
-        noteMargin(kNever);
-        continue;
-      }
-      if (!byHeap)
-        at += sign * laneGap(owners[t][i], owner);
-      noteMargin(sign * (ready - at));
+  /// backward, its latest end) that took lane `best` of `count` lanes, each
+  /// free from `at(i)` (forward; up to it, backward), the way the pass runs
+  /// (`sign`), in `out`: how far each lane is free before it is ready,
+  /// below 0 for a lane not free by then; then how far each other lane is
+  /// free before `best`. fitLane takes the lane freed last of those whose
+  /// margin is at least 0, else the one freed first: which one changes only
+  /// where a margin crosses 0 (jumpRounds, lanesMovedApart). The second
+  /// list sees two lanes cross where a lane's time at the pick is one an
+  /// op of the same round wrote and the next overwrites, which the lanes
+  /// after the round do not show.
+  template <typename At, typename Out>
+  static void laneMargins(size_t count, size_t best, int64_t ready,
+                          int64_t sign, At at, Out out) {
+    auto known = [](int64_t time) { return time != kNever && time != -kNever; };
+    int64_t chosen = at(best);
+    for (size_t i = 0; i < count; ++i) {
+      int64_t time = at(i);
+      out(known(time) && known(ready) ? sign * (ready - time) : kNever);
     }
+    for (size_t i = 0; i < count; ++i) {
+      if (i == best)
+        continue;
+      int64_t time = at(i);
+      out(known(time) && known(chosen) ? sign * (chosen - time) : kNever);
+    }
+  }
+  /// laneMargins of an op of timeline `t` that took lane `best` of
+  /// `lanes`, of controller `owner` (noteMargin).
+  void noteLaneMargins(llvm::ArrayRef<int64_t> lanes, size_t best,
+                       int64_t ready, int64_t sign, const Lanes &owners,
+                       size_t t, int64_t owner) {
+    laneMargins(
+        lanes.size(), best, ready, sign,
+        [&](size_t i) {
+          int64_t time = lanes[i];
+          if (!byHeap && time != kNever && time != -kNever)
+            time += sign * laneGap(owners[t][i], owner);
+          return time;
+        },
+        [&](int64_t margin) { noteMargin(margin); });
   }
 };
 

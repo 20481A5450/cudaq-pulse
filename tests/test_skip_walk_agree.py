@@ -66,6 +66,7 @@ _DIFFERED = {
     "inner_steady_still": ("alap", {"readout_latency": 30}),
     "inner_steady_moved": ("alap", {"readout_latency": 30}),
     "inner_carried_measurement": ("alap", {"readout_latency": 30}),
+    "lane_order_in_a_round": ("rcp", {"max_drives": 2, "max_readouts": 1}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
