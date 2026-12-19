@@ -19,9 +19,9 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, overload
 
 from ._errors import UnsupportedError, _hide
+from ._system import _RETURNING
 from .controller import (
     _PLAYED,
-    _RETURNING,
     _UNKNOWN_WINDOW,
     WaveformMemoryScope,
     _checks_pulse_lengths,
