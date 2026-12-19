@@ -890,10 +890,15 @@ class ClassicalFunction[**P, R]:
         self.base_name = name
         # A template's list-result lengths per version (classical._infer).
         self._length_rules: Any = None
-        if self.__class__ in _CLASSES:
-            # One declared with a timeout answers as in a kernel, by its own
-            # submit(); the plain one tests nothing.
-            self.__class__ = _TimedFunction if latency_mode == "timeout" else ClassicalFunction
+        # One declared with a timeout answers as in a kernel, by its own
+        # submit(); the plain one tests nothing. The class is set only when it
+        # changes: setting it makes the instance's attributes a dict of their
+        # own, slower to read.
+        if latency_mode == "timeout":
+            if self.__class__ is ClassicalFunction:
+                self.__class__ = _TimedFunction
+        elif self.__class__ is _TimedFunction:
+            self.__class__ = ClassicalFunction  # type: ignore[assignment]
 
     # A function of one schema given as wire types, for the functions
     # cudaq-pulse declares itself.
