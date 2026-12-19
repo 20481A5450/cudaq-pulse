@@ -4414,16 +4414,16 @@ private:
             .wasInterrupted();
       };
       lanesOnSeveral = several();
+      armsMergeLanes = region
+                           ->walk([&](mlir::scf::IfOp branch) {
+                             return takesLanes(branch.getThenRegion()) &&
+                                            takesLanes(branch.getElseRegion())
+                                        ? mlir::WalkResult::interrupt()
+                                        : mlir::WalkResult::advance();
+                           })
+                           .wasInterrupted();
       lanesInterchangeable =
-          (!several() || !startsMayDiffer()) &&
-          !region
-               ->walk([&](mlir::scf::IfOp branch) {
-                 return takesLanes(branch.getThenRegion()) &&
-                                takesLanes(branch.getElseRegion())
-                            ? mlir::WalkResult::interrupt()
-                            : mlir::WalkResult::advance();
-               })
-               .wasInterrupted();
+          (!several() || !startsMayDiffer()) && !armsMergeLanes;
     }
     return lanesInterchangeable &&
            (!lanesOnSeveral || lanesLeft >= kFewestOwnGridSkipped);
@@ -5313,8 +5313,9 @@ private:
       int64_t k = step(0).k;
       for (mlir::Operation *op : ops) {
         bool call = mlir::isa<pulse::ScheduleBlockOp>(op);
-        if (!call && !pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp,
-                                     pulse::ProbeOp>(op))
+        if (!call &&
+            !pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp>(
+                op))
           continue;
         auto it = s.samples.find(op);
         if (it == s.samples.end())
@@ -5324,8 +5325,8 @@ private:
         for (size_t i = begin; i < end; ++i) {
           int64_t start = it->second[i].start;
           int64_t ready = sign > 0 ? start : start + length;
-          spans.push_back({call ? start : ready,
-                           call ? start + length : ready, opShift(op)});
+          spans.push_back({call ? start : ready, call ? start + length : ready,
+                           opShift(op)});
         }
       }
     }
@@ -5866,14 +5867,12 @@ private:
   /// (`history`, n up to longestLaneCycle), each lane by n times the shift
   /// of one of the groups, from each of the last n rounds; the copies then
   /// whole runs (`apart`). True without resources.
-  bool groupLanesMoved(const LaneState &before, const LoopGroups &groups,
-                       const GroupShifts &shifts,
-                       llvm::ArrayRef<int64_t> margins = {},
-                       const std::optional<llvm::SmallVector<int64_t>>
-                           *lastMargins = nullptr,
-                       int64_t copies = 0, int64_t sign = 1,
-                       const GroupLaneHistory *history = nullptr,
-                       LanesApart *apart = nullptr) {
+  bool groupLanesMoved(
+      const LaneState &before, const LoopGroups &groups,
+      const GroupShifts &shifts, llvm::ArrayRef<int64_t> margins = {},
+      const std::optional<llvm::SmallVector<int64_t>> *lastMargins = nullptr,
+      int64_t copies = 0, int64_t sign = 1,
+      const GroupLaneHistory *history = nullptr, LanesApart *apart = nullptr) {
     if (!resources.enabled)
       return true;
     if (apart) {
@@ -5881,6 +5880,12 @@ private:
       apart->partial = 0;
     }
     LaneState now = laneState();
+    // Where the arms of a branch both take lanes, the lanes after a round
+    // are the two arms' merged lane by lane, and which arm's time a lane
+    // keeps may change as groups move apart without any two lanes or an
+    // op and a lane meeting: the lanes must move by one shift per kind.
+    lanesByTime();
+    bool apartAllowed = !armsMergeLanes;
     // The most iterations found before two lanes meet, for a skip short
     // of them.
     auto notePartial = [&](int64_t reach, int64_t n, const LaneState &from) {
@@ -5891,7 +5896,7 @@ private:
       }
     };
     int64_t reach = 0;
-    if (lastMargins && *lastMargins) {
+    if (apartAllowed && lastMargins && *lastMargins) {
       bool moved = lanesMovedApart(
           groups, shifts,
           [&](int64_t r) -> const LaneState * {
@@ -5910,7 +5915,7 @@ private:
       }
       notePartial(reach, 1, before);
     }
-    if (history && apart && copies >= 2) {
+    if (apartAllowed && history && apart && copies >= 2) {
       int64_t kept = static_cast<int64_t>(history->lanes.size());
       int64_t most = std::min(longestLaneCycle(), (kept + 1) / 2);
       for (int64_t n = 2; n <= most; ++n) {
@@ -5974,8 +5979,8 @@ private:
       const LoopGroups &groups, const GroupShifts &shifts,
       llvm::function_ref<const LaneState *(int64_t)> after,
       llvm::function_ref<const llvm::SmallVector<int64_t> *(int64_t)> noted,
-      llvm::ArrayRef<int64_t> margins, int64_t n, int64_t copies,
-      int64_t sign, int64_t *reach = nullptr) {
+      llvm::ArrayRef<int64_t> margins, int64_t n, int64_t copies, int64_t sign,
+      int64_t *reach = nullptr) {
     if (reach)
       *reach = 0;
     if (n < 1 || copies < n)
@@ -6061,8 +6066,8 @@ private:
         int64_t move = nowMargin - wasMargin;
         if (move == 0)
           continue;
-        if (nowMargin == 0 || (nowMargin > 0 ? meets(nowMargin, -move)
-                                             : meets(-nowMargin, move)))
+        if (nowMargin == 0 ||
+            (nowMargin > 0 ? meets(nowMargin, -move) : meets(-nowMargin, move)))
           return false;
       }
     }
@@ -6084,13 +6089,14 @@ private:
     llvm::SmallVector<int64_t, 2> outer(iteration.begin(),
                                         std::prev(iteration.end()));
     size_t depth = outer.size();
-    covers.push_back({loop, outer, k, sign > 0 ? k : to, sign > 0 ? to : k,
-                      0, opPeriods(groups, shifts, sign)});
+    covers.push_back({loop, outer, k, sign > 0 ? k : to, sign > 0 ? to : k, 0,
+                      opPeriods(groups, shifts, sign)});
     if (sign > 0)
       endsSkipped = true;
     notePicksSkipped();
     auto inRound = [&](llvm::ArrayRef<int64_t> at, int64_t round) {
-      return at.size() > depth && at.take_front(depth) == llvm::ArrayRef(outer) &&
+      return at.size() > depth &&
+             at.take_front(depth) == llvm::ArrayRef(outer) &&
              at[depth] == round;
     };
     for (mlir::Operation *op : llvm::make_first_range(groups.ofOp)) {
@@ -9486,9 +9492,10 @@ private:
           // Another controller's op ends a lane only as surely as the two
           // starts are known.
           auto &owners = isDrive ? driveOwners[t] : readoutOwners[t];
-          best = fitLane(
-              lanes.size(), start, /*backward=*/false,
-              [&](size_t i) { return lanes[i] + laneGap(owners[i], owner); });
+          best =
+              fitLane(lanes.size(), start, /*backward=*/false, [&](size_t i) {
+                return lanes[i] + laneGap(owners[i], owner);
+              });
           free = lanes[best] + laneGap(owners[best], owner);
         }
         notePick(isDrive, free, free > start);
@@ -10305,20 +10312,18 @@ private:
         unshifted.reset();
       }
       lanesApart.partial = 0;
-      bool mixed = nowGroups && bounded && lastGroups == nowGroups &&
-                   groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
-                   slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-                   groupLanesMoved(groupLanes, *groups, *nowGroups,
-                                   groupMargins,
-                                   groupMarginsAt == k - 1 ? &lastGroupMargins
-                                                           : nullptr,
-                                   count - 1 - k, 1, &groupHistory,
-                                   &lanesApart) &&
-                   slotsMoved(links, slotsBefore, false,
-                              [&](llvm::ArrayRef<mlir::Operation *> ops) {
-                                return requestsShift(loop, *groups, *nowGroups,
-                                                     ops, false);
-                              });
+      bool mixed =
+          nowGroups && bounded && lastGroups == nowGroups &&
+          groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
+          slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
+          groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
+                          groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
+                          count - 1 - k, 1, &groupHistory, &lanesApart) &&
+          slotsMoved(links, slotsBefore, false,
+                     [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                       return requestsShift(loop, *groups, *nowGroups, ops,
+                                            false);
+                     });
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
@@ -10589,8 +10594,8 @@ private:
         if (!extrapolateGroups(carried, previous, kinds, *groups, false,
                                *distances))
           return tooLong(loop);
-        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups,
-                       *distances, lanesApart.partialBy);
+        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups, *distances,
+                       lanesApart.partialBy);
         moveSlots(links, false, [&](llvm::ArrayRef<mlir::Operation *> ops) {
           return *requestsShift(loop, *groups, *lastGroups, ops, false) *
                  groupSkip;
@@ -10878,20 +10883,18 @@ private:
         unshifted.reset();
       }
       lanesApart.partial = 0;
-      bool mixed = nowGroups && bounded && lastGroups == nowGroups &&
-                   groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
-                   slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-                   groupLanesMoved(groupLanes, *groups, *nowGroups,
-                                   groupMargins,
-                                   groupMarginsAt == k - 1 ? &lastGroupMargins
-                                                           : nullptr,
-                                   count - 1 - k, 1, &groupHistory,
-                                   &lanesApart) &&
-                   slotsMoved(links, slotsBefore, false,
-                              [&](llvm::ArrayRef<mlir::Operation *> ops) {
-                                return requestsShift(loop, *groups, *nowGroups,
-                                                     ops, false);
-                              });
+      bool mixed =
+          nowGroups && bounded && lastGroups == nowGroups &&
+          groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
+          slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
+          groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
+                          groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
+                          count - 1 - k, 1, &groupHistory, &lanesApart) &&
+          slotsMoved(links, slotsBefore, false,
+                     [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                       return requestsShift(loop, *groups, *nowGroups, ops,
+                                            false);
+                     });
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
@@ -11103,8 +11106,8 @@ private:
         if (!extrapolateGroups(carried, previous, kinds, *groups, false,
                                *distances))
           return tooLong(loop);
-        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups,
-                       *distances, lanesApart.partialBy);
+        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups, *distances,
+                       lanesApart.partialBy);
         moveSlots(links, false, [&](llvm::ArrayRef<mlir::Operation *> ops) {
           return *requestsShift(loop, *groups, *lastGroups, ops, false) *
                  groupSkip;
@@ -11964,9 +11967,9 @@ private:
           free = lanes[best];
         } else {
           auto &owners = isReadout ? readoutOwners[t] : driveOwners[t];
-          best = fitLane(
-              lanes.size(), end, /*backward=*/true,
-              [&](size_t i) { return lanes[i] - laneGap(owners[i], owner); });
+          best = fitLane(lanes.size(), end, /*backward=*/true, [&](size_t i) {
+            return lanes[i] - laneGap(owners[i], owner);
+          });
           free = lanes[best] - laneGap(owners[best], owner);
         }
         notePick(!isReadout, free, free < end);
@@ -12513,14 +12516,14 @@ private:
                                                       ops, true);
                                });
       lanesApart.partial = 0;
-      mixed = others &&
-              groupLanesMoved(
-                  groupLanes, *groups, *nowGroups, groupMargins,
-                  groupMarginsAt == k + 1 ? &lastGroupMargins : nullptr,
-                  groups->outside || (classical && readsAnswerBefore(loop))
-                      ? k - 1
-                      : k,
-                  -1, &groupHistory, &lanesApart);
+      mixed =
+          others &&
+          groupLanesMoved(
+              groupLanes, *groups, *nowGroups, groupMargins,
+              groupMarginsAt == k + 1 ? &lastGroupMargins : nullptr,
+              groups->outside || (classical && readsAnswerBefore(loop)) ? k - 1
+                                                                        : k,
+              -1, &groupHistory, &lanesApart);
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
@@ -12840,8 +12843,8 @@ private:
         if (!extrapolateGroups(carried, previous, kinds, *groups, true,
                                *distances))
           return tooLong(loop);
-        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups,
-                       *distances, lanesApart.partialBy);
+        moveGroupLanes(lanesApart.partialFrom, *groups, *lastGroups, *distances,
+                       lanesApart.partialBy);
         moveSlots(links, true, [&](llvm::ArrayRef<mlir::Operation *> ops) {
           return *requestsShift(loop, *groups, *lastGroups, ops, true) *
                  groupSkip;
@@ -13309,6 +13312,8 @@ private:
   /// Per timeline, how many ops have taken its drive and readout lanes.
   llvm::SmallVector<int64_t, 1> driveUses, readoutUses;
   bool lanesKnown = false, lanesInterchangeable = false, lanesOnSeveral = false;
+  /// Whether some branch has arms that both take lanes (lanesByTime).
+  bool armsMergeLanes = false;
   /// The iterations left to skip of the loop whose lanes are being checked
   /// (lanesByTime).
   int64_t lanesLeft = 0;
