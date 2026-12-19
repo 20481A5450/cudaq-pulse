@@ -176,7 +176,7 @@ def _splice(emitter: Any, key: tuple[Any, str], outermost: dict[str, Any], kept:
     for gone in [i for i, moving in _MOVING.items() if moving[2]() is None]:
         del _MOVING[gone]
     _MOVING[id(lines)] = (lines, key, weakref.ref(b), b._cur, to, seq, mark)
-    cls = lines.__class__
+    cls: Any = lines.__class__
     if cls.add is _added:
         # A fetch refused after this was asked for it left its class here.
         return True

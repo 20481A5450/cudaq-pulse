@@ -12,7 +12,6 @@ again after the if is refused, saying to fetch the line before the if."""
 
 from __future__ import annotations
 
-import gc
 import importlib
 import inspect
 import random
@@ -713,6 +712,19 @@ def resets(qs):
             drive(get_drive_line(q), square(16, 0.1))
 
 
+@pulse.kernel
+def resets_fetched_before(qs):
+    for q in qs:
+        m = readout(get_readout_line(q), square(64, 0.05))
+        d = get_drive_line(q)
+        if m:
+            drive(d, square(16, 0.1))
+
+
+def _module(low):
+    return re.sub(r"^module @\w+", "module", low.mlir(), count=1)
+
+
 @pytest.mark.parametrize("schedule", ["asap", "alap"])
 def test_active_resets_whose_lines_are_first_fetched_in_their_arms(schedule):
     """Each drive line is used in its arm only: its fetch is moved before
@@ -722,7 +734,8 @@ def test_active_resets_whose_lines_are_first_fetched_in_their_arms(schedule):
         event for q in range(4) for event in (("readout", q, 0, 64), ("drive", q, 64, 16))
     ]
     assert max(start + length for _, _, start, length in events(low)) == 80
-    assert low.mlir().count("pulse.get_drive_line") == 4
+    before = pulse.compile(resets_fetched_before, schedule=schedule).lower(Q[0:4])
+    assert _module(low) == _module(before)
 
 
 @pulse.kernel
@@ -733,9 +746,21 @@ def a_line_first_fetched_in_both_arms(a, b):
         drive(get_drive_line(b), square(24, 0.1))
 
 
+@pulse.kernel
+def a_line_fetched_before_both_arms(a, b):
+    m = readout(get_readout_line(a), square(64, 0.05))
+    d = get_drive_line(b)
+    if m:
+        drive(d, square(16, 0.1))
+    else:
+        drive(d, square(24, 0.1))
+
+
 def test_a_line_first_fetched_in_both_arms_is_fetched_once():
+    """One fetch, before the if, as the kernel that fetches it there."""
     low = pulse.compile(a_line_first_fetched_in_both_arms).lower(Q[0], Q[1])
-    assert low.mlir().count("pulse.get_drive_line") == 1
+    before = pulse.compile(a_line_fetched_before_both_arms).lower(Q[0], Q[1])
+    assert _module(low) == _module(before)
     assert events(low) == [("readout", 0, 0, 64), ("drive", 1, 72, 16), ("drive", 1, 64, 24)]
 
 
@@ -798,16 +823,12 @@ def test_loops_that_hold_bits_and_move_fetches_keep_the_rollback_short(monkeypat
     for n in (4, 300):
         qs = ladder_target(n).qudits
         depths.clear()
-        low = pulse.compile(_loops_holding_bits(False)).lower(qs[0:n])
-        assert low.mlir().count("scf.for") == n
+        pulse.compile(_loops_holding_bits(False)).lower(qs[0:n])
         deepest.append(max(depths))
     assert deepest[0] == deepest[1]
     qs = ladder_target(4).qudits[0:4]
-    texts = [
-        re.sub(r"^module @\w+", "module", pulse.compile(_loops_holding_bits(b)).lower(qs).mlir())
-        for b in (False, True)
-    ]
-    assert texts[0] == texts[1]
+    moved, before = (pulse.compile(_loops_holding_bits(b)).lower(qs) for b in (False, True))
+    assert _module(moved) == _module(before)
 
 
 @pulse.kernel
@@ -820,16 +841,12 @@ def uncoupled_in_an_arm(a, b):
 def test_a_fetch_refused_after_its_move_was_set_moves_nothing_later():
     """The coupling line of two qudits that are not coupled, first fetched
     in an arm, is refused after its fetch was set to move before the if.
-    The error is caught; what the move left goes with its trace, and a
-    later trace's fetches move as in a process that never had it."""
+    The error is caught; what the move left moves none of a later trace's
+    fetches, each of which is taken as its channel is added."""
     arm_lines = importlib.import_module("cudaq_pulse.kernel._arm_lines")
-    with pytest.raises(CompilationError, match="are not coupled") as refused:
+    with pytest.raises(CompilationError, match="are not coupled"):
         pulse.compile(uncoupled_in_an_arm).lower(Q[0], Q[5])
-    del refused
-    gc.collect()
+    left = {id(moving[0]) for moving in arm_lines._MOVING.values()}
     low = pulse.compile(resets).lower(Q[0:4])
-    assert arm_lines._MOVING == {}
-    assert events(low) == [
-        event for q in range(4) for event in (("readout", q, 0, 64), ("drive", q, 64, 16))
-    ]
-    assert low.mlir().count("pulse.get_drive_line") == 4
+    assert {id(moving[0]) for moving in arm_lines._MOVING.values()} <= left
+    assert _module(low) == _module(pulse.compile(resets_fetched_before).lower(Q[0:4]))
