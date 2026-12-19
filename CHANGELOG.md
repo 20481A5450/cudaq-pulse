@@ -3472,6 +3472,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     rounds walked still hold, and start earlier (under all four policies:
     in an arm, nested, or in a loop). The rounds moved now take the link's
     slots as they do walked.
+  - A request that slots delayed in the forward pass had the backward pass
+    walk every round of every loop after, so a loop around such a kept loop,
+    or one over many slots, took time growing with its rounds (a loop of
+    10**9 rounds did not finish). Each pass now notes only its own delays.
+    A time past the 64-bit range while rounds are moved refuses the loop
+    as too long instead of dropping that time.
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is
   spaced instead of refused.** On a controller that spaces the updates of
