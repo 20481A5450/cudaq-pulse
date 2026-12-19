@@ -888,8 +888,9 @@ _OTHER_FILES = (
 #: (252 and 199 when written; 182 for the first once the examples swept
 #: their waits and durations as float values, one program for every value),
 #: programs made by the tests that run no example script (43 and 199, in a
-#: whole tree and in a wheel's copy of the tests alike), and node kinds; together at least 300 programs and every
-#: kind of node a tree has. A wheel's copy holds only the examples
+#: whole tree and in a wheel's copy of the tests alike), and node kinds;
+#: together at least 300 programs and every kind of node a tree has. A
+#: wheel's copy holds only the examples
 #: test-sources lists, so it is held to the second count alone. The structured export of the
 #: flux CZ example is left out: its programs all hold a coupling line, which
 #: the Recorder passes over, and it took 500 to 860 s of the 600 to 960.
