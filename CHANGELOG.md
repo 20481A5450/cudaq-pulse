@@ -19,14 +19,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `Input` parts; a `Component` is a class whose class attributes are parts,
   declared once and copied by each call, with `Cls(name=part)` and
   `pulse.electronics.replace(obj, selector, part)` to swap a part everywhere
-  it is used, the wires beside it included. One object passed to two places
+  it is used, the wires beside it included; `replace` copies the part it
+  is given, and replacing inside a leaf (an `Output`) keeps the leaf's
+  other parts, those of its component. A component's lists of parts are
+  tuples. One object passed to two places
   is shared, and a `Wire` carries a measured bit between instruments. A
-  `Line` runs through `Cable`, `Attenuator`, `Amplifier` and `Stage` parts:
+  `Line` runs through `Cable`, `Attenuator`, `Amplifier` and `Stage` parts
+  (each a frozen dataclass with an optional `band_hz`):
   from an output to `QuantumElement(k).drive`, or, for a readout, from an
   output to `QuantumElement(k).readout` (the probe) and from there to an
   input (the return). `pulse.electronics.System(parts=, lines=, wires=,
   measured=)` derives a `pulse.ControlSystem` (each controller's clock,
-  sample rate, timestep, shortest pulse, memory, tones per line, line
+  sample rate, timestep, shortest pulse in whole timesteps, memory, tones per line, line
   delays split between the timestep grid and fine delay, feedback latency
   and per-wire peer latency) and `explain()` says where each number comes
   from. A measured wire latency, readout round trip or probe half
@@ -34,7 +38,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   error naming the wire or the element; one above it is used and the gap
   reported. Each element's return half becomes its line's
   `return_delay_ns`. A line delay neither the timestep grid nor the
-  output's `FineDelay` can reach is refused when the system is made. The
+  output's `FineDelay` can reach is refused when the system is made, as
+  are a DAC or ADC that two sequencers use and a system without lines. The
   clock rules (a sequencer's clock a whole
   multiple of its reference, a DAC's rate a ratio of small whole numbers to
   its sequencer's clock) are checked when the system is made. Lines that

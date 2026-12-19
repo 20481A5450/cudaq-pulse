@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import copy
 import math
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any
 
@@ -363,50 +363,57 @@ class Stage(Part):
             _set(self, "band_hz", (float(low), float(high)))
 
 
+@dataclass(frozen=True, eq=False, repr=False)
 class Cable(Stage):
-    """A cable: ``delay_ns`` long, losing ``loss_db``."""
+    """A cable: ``delay_ns`` long, losing ``loss_db``; ``band_hz`` as a
+    ``Stage``'s. ``dataclasses.replace`` takes its own fields."""
 
-    __slots__ = ()
+    gain_db: float = field(init=False, default=0.0)
+    loss_db: float = 0.0
+    band_hz: tuple[float, float] | None = field(default=None, kw_only=True)
 
-    def __init__(self, delay_ns: float, loss_db: float = 0.0) -> None:
-        super().__init__(delay_ns, -_number("Cable", "loss_db", loss_db))
-
-    @property
-    def loss_db(self) -> float:
-        """What it loses, in dB."""
-        return -self.gain_db
+    def __post_init__(self) -> None:
+        _set(self, "loss_db", _number("Cable", "loss_db", self.loss_db))
+        _set(self, "gain_db", -self.loss_db)
+        super().__post_init__()
 
     def __repr__(self) -> str:
-        return f"Cable(delay_ns={self.delay_ns}, loss_db={self.loss_db})"
+        band = "" if self.band_hz is None else f", band_hz={self.band_hz}"
+        return f"Cable(delay_ns={self.delay_ns}, loss_db={self.loss_db}{band})"
 
 
+@dataclass(frozen=True, eq=False, repr=False)
 class Attenuator(Stage):
-    """An attenuator of ``db`` dB, with no delay."""
+    """An attenuator of ``db`` dB, with no delay; ``band_hz`` as a
+    ``Stage``'s."""
 
-    __slots__ = ()
+    delay_ns: float = field(init=False, default=0.0)
+    gain_db: float = field(init=False, default=0.0)
+    db: float = 0.0
+    band_hz: tuple[float, float] | None = field(default=None, kw_only=True)
 
-    def __init__(self, db: float) -> None:
-        super().__init__(0.0, -_number("Attenuator", "db", db))
-
-    @property
-    def db(self) -> float:
-        """Its attenuation, in dB."""
-        return -self.gain_db
+    def __post_init__(self) -> None:
+        _set(self, "db", _number("Attenuator", "db", self.db))
+        _set(self, "gain_db", -self.db)
+        super().__post_init__()
 
     def __repr__(self) -> str:
-        return f"Attenuator(db={self.db})"
+        band = "" if self.band_hz is None else f", band_hz={self.band_hz}"
+        return f"Attenuator(db={self.db}{band})"
 
 
+@dataclass(frozen=True, eq=False, repr=False)
 class Amplifier(Stage):
-    """An amplifier of ``gain_db`` dB, ``delay_ns`` from input to output."""
+    """An amplifier of ``gain_db`` dB, ``delay_ns`` from input to output;
+    ``band_hz`` as a ``Stage``'s."""
 
-    __slots__ = ()
-
-    def __init__(self, gain_db: float, delay_ns: float = 0.0) -> None:
-        super().__init__(delay_ns, gain_db)
+    delay_ns: float = field(default=0.0, kw_only=True)
+    gain_db: float = 0.0
+    band_hz: tuple[float, float] | None = field(default=None, kw_only=True)
 
     def __repr__(self) -> str:
-        return f"Amplifier(gain_db={self.gain_db}, delay_ns={self.delay_ns})"
+        band = "" if self.band_hz is None else f", band_hz={self.band_hz}"
+        return f"Amplifier(gain_db={self.gain_db}, delay_ns={self.delay_ns}{band})"
 
 
 # ---- the quantum side ----------------------------------------------------------
@@ -701,15 +708,20 @@ def _follow_swaps(
                     )
 
 
-def _copy(values: dict[str, Any], swaps: dict[int, Any], where: str = "") -> dict[str, Any]:
+def _copy(
+    values: dict[str, Any],
+    swaps: dict[int, Any],
+    where: str = "",
+    kept: Mapping[int, Any] | None = None,
+) -> dict[str, Any]:
     """Copies of *values*: of every part they own, keeping the sharing among
     them; a part they only refer to stays the same object, and a part whose
     id *swaps* names is replaced by its value there (not copied), as is
     each part inside it that a part beside it uses, by the part at the same
-    address in the swap."""
+    address in the swap. A part whose id *kept* names stays that part."""
     roots = list(values.values())
     owned = _owned(roots)
-    memo: dict[int, Any] = {}
+    memo: dict[int, Any] = dict(kept or {})
     for part in _reachable(roots):
         if id(part) not in owned:
             memo[id(part)] = part
@@ -750,6 +762,12 @@ def _placed(new: Any, owned: set[int], memo: dict[int, Any]) -> Any:
     return list(new) if isinstance(new, list) else new
 
 
+def _fixed(value: Any) -> Any:
+    """A list of parts as a tuple, so that a component's parts stay as
+    they were made: ``hd.cores.append(...)`` is an ``AttributeError``."""
+    return tuple(value) if isinstance(value, list) else value
+
+
 class Component(Part):
     """A part made of parts: a class whose class attributes are parts (or
     lists of parts), declared once::
@@ -772,7 +790,8 @@ class Component(Part):
     from the class's parts, ``AWGCore(out=Output(AWGCore.sequencer, ...))``,
     is copied with each instance and uses the instance's parts; one that
     uses none of them is used as given, and a list given is copied into a
-    list of the instance's own. A component is read-only:
+    tuple of the instance's own; a list the class declares is a tuple on
+    each instance. A component is read-only:
     ``pulse.electronics.replace`` makes a changed copy."""
 
     def __init__(self, **swaps: Part | Sequence[Part]) -> None:
@@ -788,7 +807,7 @@ class Component(Part):
             replaced[id(declared[name])] = new
         where = f"{type(self).__name__}({', '.join(f'{n}=...' for n in swaps)})"
         for name, value in _copy(declared, replaced, where).items():
-            object.__setattr__(self, name, value)
+            object.__setattr__(self, name, _fixed(value))
 
     def __setattr__(self, name: str, value: Any) -> None:
         raise AttributeError(
@@ -830,11 +849,15 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
 
         big = pulse.electronics.replace(hd, lambda h: h.cores[2].tones, Tones(16))
 
-    The copy is made as ``Cls()`` makes one: the parts *obj* owns are
-    copied, keeping their sharing, and the parts it only refers to stay the
-    same objects; *new* is used as it is given, unless it uses parts of
-    *obj* (``Output(hd.sequencer, ...)``): then it is copied with the copy
-    and uses the copy's parts. A selector that returns a
+    The copy of a component is made as ``Cls()`` makes one: the parts *obj*
+    owns are copied, keeping their sharing, and the parts it only refers to
+    stay the same objects. The copy of a leaf part (an ``Output``) is new
+    only along the way to the replaced part; the parts beside it (its
+    sequencer, DACs and memory) stay the same objects, those of the
+    component it sits in. *new* is copied, so that two calls given one part
+    do not share it, and the parts it only refers to stay the same objects;
+    where it uses parts of *obj* (``Output(hd.sequencer, ...)``) its copy
+    uses the copy's parts. A selector that returns a
     list or tuple replaces each part in it: given one *new* part, each gets
     its own copy of it, and given a list of as many, the part at the same
     place (the same object twice to share it). A selected part must be one
@@ -852,14 +875,14 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
                 "swapped where it is declared, Cls(name=[...]), as in replace(obj, lambda o: "
                 "o.inner, Inner(name=[...]))"
             )
-        news = list(new)
-    elif several:
-        # Each spot its own copy of *new*; a part of *obj* it uses stays
-        # that part (then the copy's, as _placed makes it).
-        kept = {id(part): part for part in _reachable([obj])}
-        news = [_fresh(new, kept) for _ in spots]
+    # Each spot its own copy of *new*, so that two calls given one part do
+    # not share it; a part of *obj* it uses stays that part (then the
+    # copy's, as _placed makes it), as does a part it only refers to.
+    kept = {id(part): part for part in _reachable([obj])}
+    if isinstance(new, list):
+        news = list(_fresh(list(new), kept))
     else:
-        news = [new]
+        news = [_fresh(new, kept) for _ in spots]
     owned = _owned([obj])
     homes = _homes(
         {name: getattr(obj, name) for name in declared_parts(type(obj))}
@@ -896,9 +919,18 @@ def replace[T](obj: T, select: Callable[[T], Any], new: Any) -> T:
         values = {name: getattr(obj, name) for name in declared_parts(type(obj))}
         made = object.__new__(type(obj))
         for name, value in _copy(values, swaps, "replace").items():
-            object.__setattr__(made, name, value)
+            object.__setattr__(made, name, _fixed(value))
         return made
-    copied = _copy({"": obj}, swaps, "replace")[""]
+    # A leaf is copied only along the way to what is replaced: the parts
+    # beside it (an output's sequencer, DACs and memory) are its
+    # component's, and stay the same objects.
+    way = {address[:n] for address in addresses for n in range(len(address))}
+    beside = {
+        key: part
+        for key, (address, part) in homes.items()
+        if isinstance(part, Part) and key not in swaps and address not in way
+    }
+    copied = _copy({"": obj}, swaps, "replace", beside)[""]
     return copied  # type: ignore[no-any-return]
 
 

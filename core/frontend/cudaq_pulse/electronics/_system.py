@@ -155,8 +155,15 @@ class System:
         for name in parts:
             if not isinstance(name, str) or not name:
                 raise InvalidTypeError(f"System.parts is keyed by name, got {name!r}")
-        self._parts = MappingProxyType(dict(parts))
+        self._parts = MappingProxyType(
+            {name: tuple(p) if isinstance(p, list) else p for name, p in parts.items()}
+        )
         self._lines = tuple(lines)
+        if not self._lines:
+            raise InvalidValueError(
+                "a System needs lines, got none: give a Line from an output of its parts to "
+                "each element it drives or probes"
+            )
         for line in self._lines:
             if not isinstance(line, Line):
                 raise InvalidTypeError(f"System.lines holds Line objects, got {short(line)}")
@@ -294,7 +301,20 @@ class System:
                         f"whole multiple of its {part.reference.ghz:g} GHz reference "
                         f"{self._named(part.reference)}"
                     )
+        # A converter samples for one sequencer: a DAC or an ADC that the
+        # outputs or inputs of two use would be issued by both.
+        issued_by: dict[int, tuple[Sequencer, Output | Input]] = {}
         for part in everything:
+            if isinstance(part, Output | Input):
+                for converter in part.dacs if isinstance(part, Output) else (part.adc,):
+                    first = issued_by.setdefault(id(converter), (part.sequencer, part))
+                    if first[0] is not part.sequencer:
+                        raise InvalidValueError(
+                            f"{self._named(converter)} is in {self._named(first[1])} on "
+                            f"{self._named(first[0])} and in {self._named(part)} on "
+                            f"{self._named(part.sequencer)}; a {type(converter).__name__} "
+                            "samples for one sequencer: give each sequencer its own"
+                        )
             if isinstance(part, Output):
                 for dac in part.dacs:
                     self._grid_cycles(dac, part.sequencer)
@@ -625,10 +645,19 @@ class System:
             )
             if shortest_from is not None:
                 dac, per_cycle = shortest_from
-                kw["min_pulse_cycles"] = shortest
+                # A pulse lasts whole timesteps: the fewest that hold the
+                # DAC's least samples.
+                whole = -(-shortest // step) * step
+                kw["min_pulse_cycles"] = whole
+                rounded = ""
+                if whole != shortest:
+                    rounded = (
+                        f", rounded up to whole {step}-cycle timesteps "
+                        f"({_fraction_text(whole * per_cycle)} samples)"
+                    )
                 explained.append(
-                    f"  shortest pulse {shortest} cycles <- {dac.min_samples} samples of "
-                    f"{self._named(dac)} at {_fraction_text(per_cycle)} samples per cycle"
+                    f"  shortest pulse {whole} cycles <- {dac.min_samples} samples of "
+                    f"{self._named(dac)} at {_fraction_text(per_cycle)} samples per cycle" + rounded
                 )
 
             if outs:

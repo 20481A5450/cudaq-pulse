@@ -154,8 +154,10 @@ def test_a_selector_that_returns_a_list_replaces_each_part():
     assert each.cores[0].tones is not each.cores[1].tones
     bank = Tones(8)
     shared = replace(awg, lambda h: [c.tones for c in h.cores[:2]], [bank, bank])
-    assert shared.cores[0].tones is shared.cores[1].tones is bank
-    assert shared.cores[1].out.tones is bank
+    assert shared.cores[0].tones is shared.cores[1].tones
+    # A copy of the given part: another call given it does not share it.
+    assert shared.cores[0].tones is not bank
+    assert shared.cores[1].out.tones is shared.cores[1].tones
 
 
 def test_the_selector_must_pick_a_part_the_object_owns():
@@ -229,7 +231,7 @@ def test_a_line_takes_its_kind_and_delay_from_its_ends_and_stages():
     read = Line(
         QuantumElement(1).readout,
         Stage(delay_ns=2.0, band_hz=(4e9, 8e9)),
-        Amplifier(30, 1.5),
+        Amplifier(30, delay_ns=1.5),
         qa.read,
     )
     assert (read.kind, read.element, read.delay_ns) == ("return", 1, 3.5)
@@ -1005,10 +1007,10 @@ def test_a_swap_built_from_the_class_parts_uses_each_copys_parts():
     assert AWGCore(tones=bank).tones is bank
 
 
-def test_a_list_given_to_a_swap_is_a_list_of_the_instances_own():
+def test_a_list_given_to_a_swap_is_a_tuple_of_the_instances_own():
     cores = [AWGCore(), AWGCore(), AWGCore()]
     awg = FourCoreAWG(cores=cores)
-    assert awg.cores is not cores and awg.cores == cores
+    assert awg.cores == tuple(cores)
     cores.append(AWGCore())
     assert len(awg.cores) == 3
 
@@ -1183,3 +1185,92 @@ def test_a_window_opens_its_elements_return_delay_later_in_the_controllers_cycle
     assert detail.clock_ghz == 0.5
     assert window.window_start_cycles - before.window_start_cycles == 8
     assert float(late.shot_duration()) - float(early.shot_duration()) == pytest.approx(16.0)
+
+
+def test_the_shortest_pulse_is_whole_timesteps_of_the_dac_grid():
+    """20 samples at 8 per cycle is 2.5 cycles, but a pulse lasts whole
+    2-cycle timesteps (the 16-sample grid): 4 cycles, 32 samples."""
+    core = Sequencer(0.3)
+    out = Output(core, (DAC(2.4, grid_samples=16, min_samples=20),), Tones(1), Memory(64))
+    system = System(parts={"out": out}, lines=[Line(out, QuantumElement(0).drive)])
+    (controller,) = system.control_system.controllers
+    assert (controller.cycles_per_timestep, controller.min_pulse_cycles) == (2, 4)
+    assert (
+        "  shortest pulse 4 cycles <- 20 samples of out.dacs[0] at 8 samples per cycle, "
+        "rounded up to whole 2-cycle timesteps (32 samples)"
+    ) in system.explain().splitlines()
+
+
+def test_a_components_lists_of_parts_are_tuples():
+    awg = FourCoreAWG()
+    assert isinstance(awg.cores, tuple)
+    with pytest.raises(AttributeError):
+        awg.cores.append(AWGCore())  # type: ignore[attr-defined]
+    bigger = replace(awg, lambda h: h.cores[0].tones, Tones(8))
+    assert isinstance(bigger.cores, tuple)
+    cores = [AWGCore()]
+    system = System(
+        parts={"cores": cores},
+        lines=[Line(cores[0].out, Cable(20.0), QuantumElement(0).drive)],
+    )
+    assert isinstance(system.parts["cores"], tuple)
+
+
+def test_one_dac_in_outputs_of_two_sequencers_is_refused():
+    dac = DAC(2.4, grid_samples=16)
+
+    class Two(Component):
+        one = Sequencer(0.3)
+        two = Sequencer(0.3)
+        tones = Tones(4)
+        a = Output(one, (dac,), tones, Memory(1 << 20))
+        b = Output(two, (dac,), tones, Memory(1 << 20))
+
+    two = Two()
+    with pytest.raises(pulse.InvalidValueError, match="samples for one sequencer"):
+        System(
+            parts={"two": two},
+            lines=[
+                Line(two.a, Cable(1.0), QuantumElement(0).drive),
+                Line(two.b, Cable(1.0), QuantumElement(1).drive),
+            ],
+        )
+
+
+def test_replacing_inside_an_output_keeps_its_components_sequencer():
+    core = AWGCore()
+    out = replace(core.out, lambda o: o.tones, Tones(8))
+    assert out is not core.out and out.tones.count == 8
+    assert out.sequencer is core.sequencer and out.memory is core.memory
+    assert out.dacs == core.out.dacs
+
+
+def test_a_part_given_to_replace_is_copied_for_each_call():
+    bank = Tones(8)
+    one = replace(AWGCore(), lambda c: c.tones, bank)
+    two = replace(AWGCore(), lambda c: c.tones, bank)
+    assert one.tones is not bank and two.tones is not bank and one.tones is not two.tones
+    assert one.out.tones is one.tones and one.tones.count == 8
+    # What the given part only refers to stays the same object.
+    clocked = replace(AWGCore(), lambda c: c.sequencer, Sequencer(0.3, reference=LAB_CLOCK))
+    assert clocked.sequencer.reference is LAB_CLOCK
+
+
+def test_a_system_without_lines_is_refused():
+    with pytest.raises(pulse.InvalidValueError, match="a System needs lines"):
+        System(parts={}, lines=[])
+    with pytest.raises(pulse.InvalidValueError, match="a System needs lines"):
+        System(parts={"core": AWGCore()}, lines=[])
+
+
+def test_stages_take_dataclasses_replace_and_a_band():
+    import dataclasses
+
+    cable = Cable(14.0, loss_db=3.0, band_hz=(4e9, 8e9))
+    longer = dataclasses.replace(cable, delay_ns=20.0)
+    assert (longer.delay_ns, longer.gain_db, longer.band_hz) == (20.0, -3.0, (4e9, 8e9))
+    attenuator = dataclasses.replace(Attenuator(20, band_hz=(0.0, 18e9)), db=10)
+    assert (attenuator.gain_db, attenuator.delay_ns, attenuator.band_hz) == (-10, 0.0, (0.0, 18e9))
+    amplifier = dataclasses.replace(Amplifier(40, delay_ns=1.5), gain_db=30)
+    assert (amplifier.gain_db, amplifier.delay_ns) == (30, 1.5)
+    assert repr(cable).startswith("Cable(")
