@@ -13,6 +13,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.simulate` sweeps: an array for a `float` parameter simulates the
+  program once per value, in one call.** `pulse.simulate(rabi, qubit,
+  np.linspace(0, 0.4, 41))` compiles the kernel once, binds each member's
+  value, and returns a `SweepResult` whose readers give arrays over the
+  sweep: `level_population(1)` is 41 numbers, `sweep[7]` is member 7's
+  `SimulationResult`. Several swept arguments broadcast as a NumPy ufunc's
+  do, so two arrays from `np.meshgrid` (or `a[:, None]` against `b`) make a
+  grid, and every reader keeps its 2-D shape. A Python list or tuple of
+  numbers for a `float` parameter sweeps too; a `list[float]` parameter
+  takes a list as one value and sweeps over an array whose last axis is the
+  list. Qudits, ints and parameters not annotated `float` stay fixed.
+  Shapes that do not broadcast, an empty sweep and values that are not real
+  numbers raise, naming each swept parameter. On the CPU backend the
+  members evolve stacked, one integrator step for all of them, up to the
+  program's first measurement, and each then branches and draws its shots
+  as its own simulation does; every member's result is its simulation alone
+  to the integrator's error. The GPU backend, readout models,
+  expectations, classical calls, coupling lines, trajectory models and
+  members whose values set a length simulate the members one by one, with
+  the same results. A call with no swept argument returns a
+  `SimulationResult` as before. A new section of the simulation guide,
+  "Sweeps", and a transmon tutorial, "A Rabi Chevron: Sweeping Two
+  Values", show both; the tutorials and examples that looped over a value
+  now sweep it.
 - **A kernel runs a calibration definition by name: `call("cz", aux, data,
   amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
   plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
@@ -2197,6 +2221,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`pulse.simulate_map` and `KernelMap` are removed; the result of
+  `pulse.simulate` reads the gate's error itself.** `result.gate_error(gate)`
+  (was `KernelMap.error`), `result.leakage()` and `result.pauli_error(gate)`
+  simulate the program again from the L**2 states that fix its map, stacked
+  and with the options the result was simulated with, the first time one
+  of them is read, and keep the map for the others; a `simulate` whose
+  result reads none costs nothing more. On a sweep they give an array over
+  the sweep (`pauli_error`, a dict of arrays). The refusals are those of
+  the map (a tone set to a value known only at run time, and a program
+  whose tones a measurement can change, past 1024 paths of outcomes), and a result simulated with `t_end`, a
+  post-selected result and an unpickled one refuse them. The composition,
+  the superoperator and the application of a map to a state are no longer
+  public.
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,

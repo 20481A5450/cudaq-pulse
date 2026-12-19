@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from ..kernel._kernel import CompiledKernel, Kernel
     from ..quantum_systems.models import SimulationModel
     from ._expectations import CodeState
+    from ._map import KernelMap
 
 __all__ = ["Branch", "BranchCoverage", "CallRecord", "Measurement", "SimulationResult", "simulate"]
 
@@ -177,13 +178,14 @@ class SimulationResult:
     turns at the qudit's frequency in the simulated system, not in the
     reference of the program's tones: a qudit the simulated system moves
     away from its tone shows no phase from that move (an idle shows none),
-    while the next pulse on the tone would see it. ``pulse.simulate_map``
-    gives the map seen from the tones. Qudits the program does not use are
-    left out, with their couplings, as classical spectators in their ground
-    state. ``measurements`` lists every measurement any path made, in the order of
-    their end times; ``branches`` holds one ``Branch`` per path, with its
-    measured levels (one per entry of ``measurements``, -1 where that path
-    did not measure), its probability and its classical calls.
+    while the next pulse on the tone would see it. ``gate_error``,
+    ``leakage`` and ``pauli_error`` read the map seen from the tones.
+    Qudits the program does not use are left out, with their couplings, as
+    classical spectators in their ground state. ``measurements`` lists
+    every measurement any path made, in the order of their end times;
+    ``branches`` holds one ``Branch`` per path, with its measured levels
+    (one per entry of ``measurements``, -1 where that path did not
+    measure), its probability and its classical calls.
     ``records`` holds one row of levels per shot, -1 where the shot did not
     take the measurement, and ``returned`` what the kernel returned, for all
     shots. The levels are those reported: with a readout model
@@ -345,6 +347,105 @@ class SimulationResult:
         def iq(self) -> npt.NDArray[np.complex128]: ...
         def iq_trace(self, measurement: int | Measurement) -> npt.NDArray[np.complex64]: ...
 
+    def gate_error(self, gate: Any) -> float:
+        """1 - the average gate fidelity of one run of the program against
+        *gate* on the computational subspace (levels 0 and 1 of each
+        qudit), with the population that leaves it counted:
+        ``1 - (d F_pro + 1 - L) / (d + 1)``, ``F_pro`` the process fidelity,
+        ``L`` the leakage and d 2 for one qudit, 4 for two. *gate* is a gate
+        of ``pulse.gates`` (``X``, ``X90``, ``Y``, ``Y90``, ``Z``, ``S``,
+        ``T`` on one qudit, ``CZ`` on two) or a unitary on that subspace.
+
+        The run is seen from the program's tones (see ``leakage``). The
+        first of ``gate_error``, ``leakage`` and ``pauli_error`` read on a
+        result simulates the program from L**2 states, L the levels of its
+        qudits multiplied together (9 for one transmon at three levels, 81
+        for two), with the options of the simulation that made the result,
+        stacked in one simulation where the program allows; the result
+        keeps what they give, and the other readers read it.
+
+        Example::
+
+            @pulse.kernel
+            def x_gate(qubit):
+                drive_line = get_drive_line(qubit)
+                drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+            system = pulse.quantum_system("transmon_surface17")
+            result = pulse.simulate(x_gate, system.qudits[0])
+            print(f"{result.gate_error(pulse.gates.X):.2e}")  # 7.57e-04"""
+        return self._process_map().gate_error(gate)
+
+    def leakage(self) -> float:
+        """The mean population that leaves the computational subspace
+        (levels 0 and 1 of each qudit) in one run of the program, from its
+        maximally mixed state.
+
+        ``gate_error``, ``leakage`` and ``pauli_error`` read what one run
+        does to any state of the program's qudits, seen from its tones: each
+        qudit's output from the tone of the drive line that reaches it as
+        that tone is at the end of the program, the phase the next pulse on
+        it sees, where ``density_matrix`` is in each qudit's own reference.
+        A measurement inside the program is kept unread: they read the run
+        averaged over its outcomes. A program whose tone changes on a
+        branch of a measurement so that it ends differently on different
+        paths of outcomes, or is set from a value known only at run time,
+        or that changes it on a branch when its measurements have more than
+        1024 paths of outcomes, is refused with ``UnsupportedError``; so is
+        a result simulated with ``t_end``, a post-selected result and an
+        unpickled one, which hold no program to read.
+
+        Example::
+
+            @pulse.kernel
+            def x_gate(qubit):
+                drive_line = get_drive_line(qubit)
+                drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+            system = pulse.quantum_system("transmon_surface17")
+            result = pulse.simulate(x_gate, system.qudits[0])
+            print(f"{result.leakage():.2e}")  # 1.45e-04"""
+        return self._process_map().leakage()
+
+    def pauli_error(self, gate: Any) -> dict[str, float]:
+        """The probabilities of the Pauli errors that follow *gate* in one
+        run of the program (the Pauli twirl of the run with *gate* undone,
+        on the computational subspace), by label: ``"X"``, ``"Y"``, ``"Z"``
+        for one qudit, ``"IX"`` to ``"ZZ"`` for two, the first letter the
+        program's first qudit, in the order ``cudaq.Pauli1`` and
+        ``cudaq.Pauli2`` take them. With the identity's share they sum to
+        ``1 - leakage()``. *gate* is as for ``gate_error``.
+
+        Example::
+
+            @pulse.kernel
+            def x_gate(qubit):
+                drive_line = get_drive_line(qubit)
+                drive(drive_line, drive_line.get_calibration(pulse.gates.X))
+
+            system = pulse.quantum_system("transmon_surface17")
+            result = pulse.simulate(x_gate, system.qudits[0])
+            for label, p in result.pauli_error(pulse.gates.X).items():
+                print(f"{label}: {p:.2e}")  # X: 3.45e-04, Y: 3.05e-04, Z: 2.68e-04"""
+        return self._process_map().pauli_error(gate)
+
+    def _process_map(self) -> KernelMap:
+        """The map of one run that the process readers read, simulated when
+        first asked for and kept on the result."""
+        found = self.__dict__.get("_process")
+        if found is None:
+            from ._map import result_map
+
+            # An error leaves with the caller's own lines.
+            try:
+                found = result_map(self)
+            except PulseError as error:
+                _short_traceback(error)
+                raise
+            self.__dict__["_process"] = found
+        kept: KernelMap = found
+        return kept
+
     def level_populations(self, qudit: int | Qudit | None = None) -> list[float]:
         """The probability of each level of *qudit*, from level 0 up: the
         diagonal of its reduced density matrix, summing to 1.
@@ -479,7 +580,7 @@ def _check_seed(seed: Any) -> None:
         raise InvalidValueError(f"seed must be a non-negative int, got {seed!r}")
 
 
-# Refuse an option *name* of ``simulate`` or ``simulate_map`` whose *value*
+# Refuse an option *name* of ``simulate`` whose *value*
 # is not a string: it takes one of *choices*.
 def _check_string(name: str, value: Any, choices: Sequence[str]) -> None:
     if not isinstance(value, str):
@@ -487,8 +588,8 @@ def _check_string(name: str, value: Any, choices: Sequence[str]) -> None:
         raise InvalidTypeError(f"{name} must be {named}, got {value!r}")
 
 
-# Refuse a *backend*, *integrator* or *dephasing* that ``simulate`` and
-# ``simulate_map`` do not take, before anything is lowered or simulated.
+# Refuse a *backend*, *integrator* or *dephasing* that ``simulate`` does
+# not take, before anything is lowered or simulated.
 def _check_backend_options(backend: Any, integrator: Any, dephasing: Any) -> None:
     if backend.__class__ is not str or backend not in ("cpu", "gpu"):
         _check_string("backend", backend, ("cpu", "gpu"))
@@ -635,6 +736,16 @@ def simulate(
     ``simulate(program, *values)`` binds the values of its run-time float
     parameters as ``program.bind(values)`` does.
 
+    An array (or a list or tuple of numbers) given for a ``float``
+    parameter sweeps it: the program compiles once and is simulated once
+    per value, and the call returns a ``SweepResult`` whose readers give
+    arrays over the sweep. Several swept arguments broadcast together as a
+    NumPy ufunc's do (``np.meshgrid`` makes a grid); a ``list[float]``
+    parameter sweeps over an array whose last axis is each member's list.
+    On the CPU backend the members are evolved stacked; see "Sweeps" in the
+    simulation guide for what runs together and what runs one by one. A
+    call with no swept argument returns a ``SimulationResult``.
+
     Example::
 
         @pulse.kernel
@@ -656,7 +767,8 @@ def simulate(
     args:
         For a kernel, its arguments by position: the qudit handles, then its
         other parameters. For a module with run-time parameters, their
-        values, in the order of ``program.parameters``.
+        values, in the order of ``program.parameters``. An array for a
+        ``float`` parameter (any of a module's) sweeps it.
     levels:
         Levels per qudit. By default each qudit has the levels its quantum system's
         simulation model declares for it (``QuantumSystem.model``; 3 for
@@ -701,7 +813,7 @@ def simulate(
         held to an error of at most 1e-12 plus 1e-10 times the state's
         largest entry, from the default step up, ending on the edges of
         pulses and of the clock cycles they play in. Its steps follow the
-        state: ``simulate_map`` runs its states, in batches or one at a
+        state: the process readers (``gate_error``) run their states, in batches or one at a
         time, on the fixed default step, so a state's column of a map may
         differ from ``simulate`` of that state alone by about that error;
         and results that differ by a small change of a parameter may
@@ -816,6 +928,36 @@ def simulate(
         )
         if iq is not False:
             _check_iq(iq, shots_count)
+        for value in args:
+            # A list, a tuple or an array may sweep a float parameter
+            # (runtime._sweep); any other argument is one value.
+            if isinstance(value, (list, tuple, np.ndarray)):
+                from . import _sweep
+
+                sweep = _sweep.swept(program, args)
+                if sweep is not None:
+                    # Type checkers see SimulationResult: the arguments do not
+                    # say whether they sweep.
+                    return _sweep.simulated(  # type: ignore[return-value]
+                        program,
+                        sweep,
+                        levels=levels,
+                        initial_state=initial_state,
+                        shots_count=shots_count,
+                        seed=seed,
+                        backend=backend,
+                        t_end=t_end,
+                        dt_ns=dt_ns,
+                        integrator=integrator,
+                        dephasing=dephasing,
+                        handlers=handlers,
+                        readout=readout,
+                        latency_branching=latency_branching,
+                        quantum_system=quantum_system,
+                        branches=branches,
+                        iq=iq,
+                    )
+                break
 
         if isinstance(program, ScheduledKernel):
             if not args:
@@ -841,7 +983,7 @@ def simulate(
                     f"got {type(program).__name__}"
                 )
             lowered = program.lower(*args)
-        return _simulate_lowered(
+        result = _simulate_lowered(
             lowered,
             levels=levels,
             initial_state=initial_state,
@@ -859,9 +1001,65 @@ def simulate(
             branches=branches,
             iq=iq,
         )
+        # What the process readers (gate_error, leakage, pauli_error)
+        # simulate the program again with, if one is read.
+        vars(result)["_origin"] = _Origin(
+            lowered,
+            t_end,
+            (
+                levels,
+                quantum_system,
+                backend,
+                dt_ns,
+                integrator,
+                dephasing,
+                handlers,
+                readout,
+                latency_branching,
+            ),
+        )
+        return result
     except PulseError as error:
         _short_traceback(error)
         raise
+
+
+class _Origin:
+    """The program a result simulated and the options its map is
+    simulated with (``runtime._map.result_map``), kept on the result as
+    ``vars(result)["_origin"]`` by ``simulate``. A result that is pickled or
+    deep-copied keeps none of it: a copy holds the map, once read, but not
+    the program."""
+
+    __slots__ = ("lowered", "t_end", "values")
+
+    # The options the map is simulated with, in the order ``values`` holds them.
+    names = (
+        "levels",
+        "quantum_system",
+        "backend",
+        "dt_ns",
+        "integrator",
+        "dephasing",
+        "handlers",
+        "readout",
+        "latency_branching",
+    )
+
+    def __init__(self, lowered: Any, t_end: Any, values: tuple[Any, ...]) -> None:
+        self.lowered = lowered
+        self.t_end = t_end
+        self.values = values
+
+    @property
+    def options(self) -> dict[str, Any]:
+        return dict(zip(self.names, self.values, strict=True))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return _Origin, (None, None, ())
+
+    def __deepcopy__(self, memo: Any) -> _Origin:
+        return self
 
 
 def _simulate_lowered(
@@ -1158,7 +1356,7 @@ _MAX_STEPS = 256
 # dt_ns was given (dt_given), which a model that shortens the default step
 # reads (NeutralAtomModel, whose steps are never kept in _STEPS).
 _FOUND = threading.local()
-# Set while simulate_map runs its states: a map is linear in the state only
+# Set while a process map (runtime._map) runs its states: a map is linear in the state only
 # if every state takes the same steps, which steps adapted to each state's
 # error do not, so its states take the fixed default step (as a batch of
 # them does).
@@ -1394,7 +1592,7 @@ def _warn_coarse_step(
 
 class _Batch:
     """Initial density matrices stacked (batch x dim x dim), which
-    ``simulate_map`` passes as ``initial_state`` so that one run of the
+    a process map (``runtime._map``) passes as ``initial_state`` so that one run of the
     stepper evolves them all: only a program without measurements, calls
     or expectations on the CPU backend is run so (``_simulate_compiled``);
     any other refuses it with ``_UnbatchedError``, and its states run one by
@@ -1406,12 +1604,30 @@ class _Batch:
         self.states = states
 
 
+class _Members(_Batch):
+    """The members of a sweep (``runtime._sweep``), which ``_simulate_members``
+    simulates together: each member's program (a call of one compiled
+    program with its own values), and the initial state every member starts
+    from (``initial_state`` of ``simulate``), in ``states``. Passed as
+    ``initial_state`` to the simulation of the first member; where that
+    simulation is one ``_simulate_members`` runs, it fills ``results`` with
+    every member's. Any other simulation refuses it with ``_UnbatchedError``
+    (as it does a ``_Batch``), and the members are simulated one by one."""
+
+    __slots__ = ("lowered", "results")
+
+    def __init__(self, states: Any, lowered: list[Any]) -> None:
+        super().__init__(states)
+        self.lowered = lowered
+        self.results: list[SimulationResult] | None = None
+
+
 class _UnbatchedError(Exception):
     """A simulation that does not run a ``_Batch`` of states at once."""
 
 
 def _batch_refused(lowered: Any, backend: str) -> bool:
-    """Whether ``simulate_map`` runs the states of *lowered* one at a time
+    """Whether a process map (``runtime._map``) runs the states of *lowered* one at a time
     without trying a batch: on the GPU, and for a program that calls
     functions, measures or takes expectations (what ``_simulate_compiled``
     refuses a ``_Batch`` for), found from its module without a simulation.
@@ -1695,6 +1911,82 @@ def _with_values(compiled: Any, arguments: Sequence[Any]) -> Any:
     return made
 
 
+def _module_for(
+    compiled: Any,
+    arguments: list[Any],
+    functions: tuple[Any, ...],
+    backend: str,
+    values_put_in: bool,
+) -> tuple[Any, list[Any], Any]:
+    """The module *compiled* is simulated with, the arguments its lowering
+    takes and the lock its intervals take."""
+    lock = compiled._lock
+    if functions:
+        # Calls are bound one execution at a time, on the concrete module
+        # with loops that hold calls unrolled.
+        from .._programs import _schedule_args
+
+        module = compiled._concrete().simulation_module(
+            *_schedule_args(compiled.options, compiled.clocks)
+        )
+        arguments = []
+        lock = threading.RLock()
+    elif (values_put_in and not compiled.waits and arguments) or (
+        _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
+    ):
+        # A waveform value's samples are put in: the simulator reads a
+        # waveform from its ops, not from an argument.
+        module = _with_values(compiled, arguments)
+        arguments = []
+    elif backend == "gpu" or compiled.waits:
+        module = compiled._concrete()
+    elif compiled.carriers:
+        from .._programs import _placement
+
+        # With float values, the placement's module evaluated at them: no
+        # copy of the module per value.
+        module = _placement(compiled) if compiled.arguments else compiled._concrete()
+    else:
+        module = compiled._module
+    if compiled.runtime_selects:
+        # A path plays the values its measurements select: on a copy, each op
+        # that reads a run-time value runs in both arms of an if on the
+        # measurement, at the time the schedule gave it.
+        module = module.resolve_selects()
+        lock = threading.RLock()
+    return module, arguments, lock
+
+
+def _program_end(module: Any, clock_ghz: float) -> float:
+    """When the program of *module* ends, in ns."""
+    # The latest end of the events that have a start and a length. Past
+    # _LISTED_EVENTS of them a loop kept as a loop comes as a loop, whose
+    # latest end is that of its last iteration: its events are not listed
+    # once per iteration.
+    events = module.event_tree(_LISTED_EVENTS)
+    if events.__class__ is list:
+        ends = [
+            start + length
+            for _, _, _, start, length in events
+            if start is not None and length is not None
+        ]
+        latest = max(ends, default=0)
+    else:
+        from .._loops import Schedule
+
+        end = Schedule(events[0], ScheduledEvent).latest_end(timed_only=True)
+        assert end is not None
+        latest = end
+    if module.moves:
+        # The moves and the waits on move lines, which no event lists: a
+        # program that ends with a move ends when that move does.
+        from .._move_lines import latest_end
+
+        latest = max(latest, latest_end(module))
+    end_ns: float = latest / clock_ghz
+    return end_ns
+
+
 def _simulate_compiled(
     compiled: Any,
     target: Any,
@@ -1731,7 +2023,6 @@ def _simulate_compiled(
     # reads the lowering under the module's lock, in one step. The GPU path,
     # and a call whose values set wait lengths, bind the float arguments into
     # a private copy of the module.
-    lock = compiled._lock
     arguments = list(compiled.arguments)
     for v in arguments:
         if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
@@ -1740,46 +2031,39 @@ def _simulate_compiled(
     functions = tuple(getattr(compiled, "classical", ()))
     tree = bool(functions) or readout != "ideal"
     batch = isinstance(initial_state, _Batch)
+    if batch and isinstance(initial_state, _Members):
+        # The members of a sweep (runtime._sweep), simulated together.
+        return _simulate_members(
+            initial_state,
+            compiled,
+            target,
+            levels=levels,
+            shots_count=shots_count,
+            seed=seed,
+            backend=backend,
+            t_start=t_start,
+            t_end=t_end,
+            dt_ns=dt_ns,
+            integrator=integrator,
+            clock_ghz=clock_ghz,
+            dephasing=dephasing,
+            handlers=handlers,
+            readout=readout,
+            latency_branching=latency_branching,
+            sampled=sampled,
+            cpu_backend=cpu_backend,
+            values_put_in=values_put_in,
+            iq=iq,
+            tree=tree,
+        )
     if batch and (tree or backend != "cpu"):
-        # simulate_map's states run one at a time: refused before any module
+        # A process map's states run one at a time: refused before any module
         # is made for them.
         raise _UnbatchedError
-    if functions:
-        # Calls are bound one execution at a time, on the concrete module
-        # with loops that hold calls unrolled.
-        from .._programs import _schedule_args
-
-        module = compiled._concrete().simulation_module(
-            *_schedule_args(compiled.options, compiled.clocks)
-        )
-        arguments = []
-        lock = threading.RLock()
-    elif (values_put_in and not compiled.waits and arguments) or (
-        _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
-    ):
-        # A waveform value's samples are put in: the simulator reads a
-        # waveform from its ops, not from an argument.
-        module = _with_values(compiled, arguments)
-        arguments = []
-    elif backend == "gpu" or compiled.waits:
-        module = compiled._concrete()
-    elif compiled.carriers:
-        from .._programs import _placement
-
-        # With float values, the placement's module evaluated at them: no
-        # copy of the module per value.
-        module = _placement(compiled) if compiled.arguments else compiled._concrete()
-    else:
-        module = compiled._module
-    if compiled.runtime_selects:
-        # A path plays the values its measurements select: on a copy, each op
-        # that reads a run-time value runs in both arms of an if on the
-        # measurement, at the time the schedule gave it.
-        module = module.resolve_selects()
-        lock = threading.RLock()
+    module, arguments, lock = _module_for(compiled, arguments, functions, backend, values_put_in)
     if batch:
         # A program that takes expectations, or measures before it ends,
-        # runs simulate_map's states one at a time: refused as soon as its
+        # runs a process map's states one at a time: refused as soon as its
         # module is chosen.
         try:
             found = module.next_measurement([])
@@ -1802,31 +2086,7 @@ def _simulate_compiled(
 
     path_end = t_end is None and bool(functions)
     if t_end is None:
-        # The latest end of the events that have a start and a length. Past
-        # _LISTED_EVENTS of them a loop kept as a loop comes as a loop, whose
-        # latest end is that of its last iteration: its events are not
-        # listed once per iteration.
-        events = module.event_tree(_LISTED_EVENTS)
-        if events.__class__ is list:
-            ends = [
-                start + length
-                for _, _, _, start, length in events
-                if start is not None and length is not None
-            ]
-            latest = max(ends, default=0)
-        else:
-            from .._loops import Schedule
-
-            end = Schedule(events[0], ScheduledEvent).latest_end(timed_only=True)
-            assert end is not None
-            latest = end
-        if module.moves:
-            # The moves and the waits on move lines, which no event lists: a
-            # program that ends with a move ends when that move does.
-            from .._move_lines import latest_end
-
-            latest = max(latest, latest_end(module))
-        t_end = latest / clock_ghz
+        t_end = _program_end(module, clock_ghz)
     if t_end < t_start:
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
 
@@ -1994,6 +2254,382 @@ def _batched(
         branches=[],
         times_ns=(t_start, t_end),
     )
+
+
+def _simulate_members(
+    members: _Members,
+    compiled: Any,
+    target: Any,
+    *,
+    levels: int | dict[int, int] | None,
+    shots_count: int | None,
+    seed: int | None,
+    backend: str,
+    t_start: float,
+    t_end: float | None,
+    dt_ns: float,
+    integrator: str,
+    clock_ghz: float,
+    dephasing: str,
+    handlers: Mapping[str, Callable[..., Any]] | None,
+    readout: str | Mapping[Any, Any],
+    latency_branching: bool,
+    sampled: bool,
+    cpu_backend: Callable[..., _Backend],
+    values_put_in: bool,
+    iq: bool,
+    tree: bool,
+) -> SimulationResult:
+    """The members of a sweep simulated together; their results go to
+    ``members.results``, and the first member's is returned.
+
+    Members whose programs share a module (calls of one compiled program
+    with their own values) evolve together, their states stacked, from the
+    start to the program's first measurement or its end
+    (``_evolve_members``); each member then goes on alone from its own
+    state there, as ``simulate`` of it alone does: it measures, branches and
+    draws its shots from its own seed. A member whose module is its own (a
+    call whose values are put into a copy of the module, or set lengths) is
+    simulated alone. The GPU backend, a program that calls functions or
+    takes expectations, a readout model and a backend of its own (a coupled
+    program's) refuse the members with ``_UnbatchedError``: each is then
+    simulated alone by ``simulate``."""
+    lowered = members.lowered
+    if (
+        tree
+        or backend != "cpu"
+        or cpu_backend is not _CpuBackend
+        or compiled is not lowered[0]
+        or members.results is not None
+        or any(getattr(c, "classical", ()) for c in lowered)
+    ):
+        raise _UnbatchedError
+    options: dict[str, Any] = {
+        "levels": levels,
+        "shots_count": shots_count,
+        "seed": seed,
+        "backend": backend,
+        "t_end": t_end,
+        "dt_ns": dt_ns,
+        "integrator": integrator,
+        "clock_ghz": clock_ghz,
+        "dephasing": dephasing,
+        "handlers": handlers,
+        "readout": readout,
+        "latency_branching": latency_branching,
+        "sampled": sampled,
+        "values_put_in": values_put_in,
+        "iq": iq,
+    }
+
+    def alone(member: Any, state: Any, start: float) -> SimulationResult:
+        return _simulate_compiled(member, target, initial_state=state, t_start=start, **options)
+
+    # The members by the module each is simulated with.
+    chosen = []
+    groups: dict[int, list[int]] = {}
+    for k, member in enumerate(lowered):
+        arguments = list(member.arguments)
+        for v in arguments:
+            if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
+                arguments = member._checked_arguments()
+                break
+        found = _module_for(member, arguments, (), backend, values_put_in)
+        chosen.append(found)
+        groups.setdefault(id(found[0]), []).append(k)
+    results: list[Any] = [None] * len(lowered)
+    for group in groups.values():
+        first = lowered[group[0]]
+        module, _, lock = chosen[group[0]]
+        qudits = first.qudits
+        if len(group) == 1 or not qudits or first.runtime_selects:
+            for k in group:
+                results[k] = alone(lowered[k], members.states, t_start)
+            continue
+        dims, level_fields = _level_attributes(target, qudits, levels)
+        base = target._simulation_attributes(
+            qudits,
+            integrator=integrator,
+            dephasing=dephasing,
+            levels=level_fields,
+            module=module,
+        )
+        try:
+            found = module.next_measurement([])
+        except _ExpectationsHeldError:
+            raise _UnbatchedError from None
+        end = _program_end(module, clock_ghz) if t_end is None else t_end
+        if end < t_start:
+            raise InvalidValueError(f"t_end ({end}) must not precede t_start ({t_start})")
+        # Together up to the first measurement, or to the end.
+        boundary = end if found is None or found[4] > end else max(found[4], t_start)
+        dim = math.prod(dims)
+        state = _initial_state(members.states, dim)
+        if members.states is None:
+            state = _thermal_state(target, qudits, dims, state)
+        stack = np.array(np.broadcast_to(_Backend.density(state), (len(group), dim, dim)))
+        if boundary > t_start:
+            stack = _evolve_members(
+                module,
+                dims,
+                dt_ns,
+                base,
+                lock,
+                [chosen[k][1] for k in group],
+                stack,
+                t_start,
+                boundary,
+            )
+        for k, rho in zip(group, stack, strict=True):
+            result = alone(lowered[k], rho, boundary)
+            result.times_ns = (t_start, result.times_ns[1])
+            results[k] = result
+    members.results = results
+    first_result: SimulationResult = results[0]
+    return first_result
+
+
+def _evolve_members(
+    module: Any,
+    dims: tuple[int, ...],
+    dt_ns: float,
+    base: str,
+    lock: Any,
+    arguments: list[list[float]],
+    states: npt.NDArray[np.complex128],
+    t0: float,
+    t1: float,
+) -> npt.NDArray[np.complex128]:
+    """*states* (members x dim x dim), each member's evolved by the CPU
+    backend from *t0* to *t1* with its own *arguments*, as
+    ``_CpuBackend.evolve`` evolves one, on the fixed step.
+
+    Members whose Hamiltonians and jumps have the same operators (their
+    values differ only in the drive terms' coefficients) step together:
+    idle stretches by one propagator for all, a stretch of constant
+    coefficients by each member's exact propagator (the same for members of
+    the same values), and the other drive stretches by one RK4 step of all
+    of them at a time, each with its own coefficients. A program whose
+    couplings play throughout (``_idle.step_through``) steps each member as
+    ``_CpuBackend.evolve`` does."""
+    engine = _Backend(module, dims, dt_ns, base, lock)
+    steps = engine.steps(t0, t1)
+    with lock:
+        module.set_attributes(engine.base, _interval_attributes([], t0, t1, steps))
+        programs = [module.operator_program(a) for a in arguments]
+    if t1 <= t0:
+        return states
+    # The members by their operators: what a program holds but its drive
+    # terms' parameters.
+    shapes: list[tuple[Any, list[int]]] = []
+    for k, program in enumerate(programs):
+        hamiltonian, collapse = program[1], program[2]
+        shape = (
+            [(re, im, kind, factors) for re, im, kind, _, factors in hamiltonian if not kind],
+            [(kind, factors) for _, _, kind, _, factors in hamiltonian if kind],
+            [(re, im, factors) for re, im, _, _, factors in collapse],
+        )
+        for held, group in shapes:
+            try:
+                same = bool(held == shape)
+            except ValueError:
+                same = False
+            if same:
+                group.append(k)
+                break
+        else:
+            shapes.append((shape, [k]))
+    h = (t1 - t0) / steps
+    out = np.array(states)
+    for _, group in shapes:
+        hamiltonian, collapse = programs[group[0]][1], programs[group[0]][2]
+        static = np.zeros((engine.dim, engine.dim), dtype=np.complex128)
+        driven = []
+        for re, im, kind, params, factors in hamiltonian:
+            if kind:
+                driven.append((kind, params, _full_operator(factors, dims)))
+            else:
+                static += (re + 1j * im) * _full_operator(factors, dims)
+        jumps = [(re + 1j * im) * _full_operator(f, dims) for re, im, _, _, f in collapse]
+        decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
+        # Each member's drive terms' parameters, in the operators' order,
+        # and the ranges of steps where they play.
+        params = [[p for _, _, kind, p, _ in programs[k][1] if kind] for k in group]
+        supports = [[_propagate.support(p) for p in member] for member in params]
+        throughout = any(
+            kind == 1 and p[1] >= 1e300 and not (end <= t0 or start >= t1)
+            for member, spans in zip(params, supports, strict=True)
+            for (kind, _, _), p, (start, end) in zip(driven, member, spans, strict=True)
+        )
+        if dims[1:] and throughout:
+            for k in group:
+                alone = _CpuBackend(module, dims, dt_ns, base, lock, arguments[k])
+                out[k] = alone.evolve(out[k], [], t0, t1)
+            continue
+        stepper = _Stepper(dims, static, driven, jumps, decay, h)
+        by_ranges: dict[tuple[tuple[int, int], ...], list[int]] = {}
+        for position in range(len(group)):
+            stepper.supports = supports[position]
+            by_ranges.setdefault(tuple(stepper.ranges(t0, steps)), []).append(position)
+        for ranges, positions in by_ranges.items():
+            rows = [group[p] for p in positions]
+            rho = out[rows]
+            stepper.done = 0
+            for lo, hi in ranges:
+                rho = stepper.idle(rho, lo - stepper.done)
+                values = np.zeros((len(rows), len(stepper.operators), hi - lo, 3))
+                for m, position in enumerate(positions):
+                    for (kind, _, _), row, p, support in zip(
+                        driven, stepper.row_of, params[position], supports[position], strict=True
+                    ):
+                        a, b = _step_range(support, t0, h, hi)
+                        a = max(a, lo)
+                        if b <= a:
+                            continue
+                        times = _step_times(t0, h, a, b).tolist()
+                        values[m, row, a - lo : b - lo, :] += np.asarray(
+                            evaluate_callback(kind, p, times), dtype=float
+                        ).reshape(b - a, 3)
+                rho = _play_members(stepper, rho, values)
+                stepper.done = hi
+            rho = stepper.idle(rho, steps - stepper.done)
+            out[rows] = rho
+    return out
+
+
+def _segments(flat: Any, same: Any) -> tuple[tuple[int, int, bool], ...]:
+    """The stretches ``_Stepper.play`` steps a range in, from its steps'
+    *flat* and *same* (as ``play`` finds them): (first, past the last,
+    whether its coefficients are constant)."""
+    count = len(flat)
+    if not flat.any():
+        return ((0, count, False),)
+    found = []
+    j = 0
+    pending = 0
+    while j < count:
+        k = j + 1
+        if flat[j]:
+            while k < count and same[k]:
+                k += 1
+        if flat[j] and k - j >= 2:
+            if pending < j:
+                found.append((pending, j, False))
+            found.append((j, k, True))
+            pending = k
+        j = k
+    if pending < count:
+        found.append((pending, count, False))
+    return tuple(found)
+
+
+def _play_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
+    """``_Stepper.play`` of each member of *rho* (members x dim x dim) over
+    one range of steps, its coefficients *values* (members x terms x steps
+    x 3): its stretches of constant coefficients by its exact propagator,
+    and the others by RK4 for every member whose stretches are the same at
+    once (``_rk4_members``)."""
+    flat = np.all(values[:, :, :, 0] == values[:, :, :, 1], axis=1) & np.all(
+        values[:, :, :, 1] == values[:, :, :, 2], axis=1
+    )
+    same = np.zeros(flat.shape, dtype=bool)
+    same[:, 1:] = (
+        flat[:, 1:] & flat[:, :-1] & np.all(values[:, :, 1:, 0] == values[:, :, :-1, 0], axis=1)
+    )
+    by_segments: dict[tuple[tuple[int, int, bool], ...], list[int]] = {}
+    for m in range(len(rho)):
+        by_segments.setdefault(_segments(flat[m], same[m]), []).append(m)
+    out = np.array(rho)
+    done = stepper.done
+    for segments, members in by_segments.items():
+        part = out[members]
+        for j, k, constant in segments:
+            if constant:
+                for i, m in enumerate(members):
+                    stepper.done = done
+                    part[i] = stepper.constant(
+                        part[i], k - j, np.ascontiguousarray(values[m, :, j, 0])
+                    )
+            else:
+                part = _rk4_members(stepper, part, values[members][:, :, j:k, :])
+        out[members] = part
+    return out
+
+
+def _rk4_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
+    """RK4 steps of each member of *rho* (members x dim x dim) under its own
+    coefficients *values* (members x terms x steps x 3), every member one
+    step at a time.
+
+    A member's Lindbladian at a time is the static part plus each drive
+    term's part times the member's coefficient, so each stage applies the
+    static part and every term's part to all members at once, and adds the
+    term's parts with each member's coefficients: on a register small
+    enough for kept maps, as the superoperators those maps are built from
+    (``_propagate.rk4_map``) on the flattened states; otherwise on the
+    matrices, as ``_Stepper._rk4`` does."""
+    count, terms, n = values.shape[0], values.shape[1], values.shape[2]
+    h = stepper.h
+    dim = stepper.dim
+    start = rho
+    # Each member's coefficients at the start, middle and end of each step,
+    # the static part's (1) first: samples x members x (1 + terms).
+    weights = np.ones((n * 3, count, 1 + terms))
+    weights[:, :, 1:] = values.transpose(2, 3, 0, 1).reshape(n * 3, count, terms)
+    weights = weights[:, :, None, :]
+    with np.errstate(over="ignore", invalid="ignore"):
+        if dim <= _propagate.MAX_MAPPED_DIM:
+            if stepper._dissipator is None:
+                stepper._dissipator = _propagate.dissipator(stepper.jumps, dim, stepper.key[3])
+            if stepper._terms is None:
+                stepper._terms = _propagate.commutators(stepper.operators)
+            size = dim * dim
+            static = _propagate.liouvillian(stepper.static, stepper._dissipator)
+            # Every part's superoperator, transposed and side by side: a
+            # state's row times it is every part applied to the state.
+            parts = np.ascontiguousarray(
+                np.concatenate([static[None], stepper._terms]).transpose(2, 0, 1)
+            ).reshape(size, (1 + terms) * size)
+
+            def apply(v: Any, w: Any) -> Any:
+                applied = (v @ parts).reshape(count, 1 + terms, size)
+                return (w @ applied)[:, 0, :]
+
+            v = rho.reshape(count, size)
+            for i in range(0, 3 * n, 3):
+                k1 = apply(v, weights[i])
+                k2 = apply(v + (0.5 * h) * k1, weights[i + 1])
+                k3 = apply(v + (0.5 * h) * k2, weights[i + 1])
+                k4 = apply(v + h * k3, weights[i + 2])
+                v = v + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+            rho = v.reshape(count, dim, dim)
+        else:
+            hermitian = np.concatenate([stepper.static[None], stepper.operators])
+            pairs = [(c, c.conj().T) for c in stepper.jumps]
+            half_decay = 0.5 * stepper.decay
+
+            def lindblad(r: Any, w: Any) -> Any:
+                inner = r[:, None]
+                commutators = (hermitian @ inner - inner @ hermitian).reshape(
+                    count, 1 + terms, dim * dim
+                )
+                out = (-1j * (w @ commutators)).reshape(count, dim, dim)
+                if pairs:
+                    out -= half_decay @ r
+                    out -= r @ half_decay
+                    for c, cd in pairs:
+                        out += c @ r @ cd
+                return out
+
+            for i in range(0, 3 * n, 3):
+                k1 = lindblad(rho, weights[i])
+                k2 = lindblad(rho + 0.5 * h * k1, weights[i + 1])
+                k3 = lindblad(rho + 0.5 * h * k2, weights[i + 1])
+                k4 = lindblad(rho + h * k3, weights[i + 2])
+                rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+    if not _bounded(rho, start):
+        raise _DivergedError(h)
+    return rho
 
 
 def _kernel_numbered(
@@ -2769,7 +3405,7 @@ class _Stepper:
 
         # The Lindbladian chosen once, before the steps: without jumps; with
         # them on one state, as one stack; on a batch of states
-        # (simulate_map), one jump at a time, so that no stack of a jump per
+        # (a process map), one jump at a time, so that no stack of a jump per
         # state is formed.
         if jumps is None or adjoints is None:
 

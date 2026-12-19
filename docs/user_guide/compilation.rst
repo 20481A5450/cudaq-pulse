@@ -756,8 +756,8 @@ quantum system gives the coupling of two of them, ``qs.coupling(a, b)``.
 .. code-block:: python
 
    program = rabi.lower(q, 0.3, duration, sigma).generic
-   for amplitude in (0.1, 0.2, 0.3):
-       result = pulse.simulate(program, amplitude, t_end=20 * pulse.ns)
+   amplitudes = np.array([0.1, 0.2, 0.3])  # an array sweeps the value
+   results = pulse.simulate(program, amplitudes, t_end=20 * pulse.ns)
 
 ``.rebind(values)``
    The program with new numbers for some of its float values, by name

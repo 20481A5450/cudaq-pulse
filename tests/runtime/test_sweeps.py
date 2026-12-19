@@ -1,0 +1,297 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Sweeps: ``simulate`` given arrays for float parameters.
+
+Each member of a sweep is what ``simulate`` gives for its values alone, to
+the integrator's own error: the members that evolve together (stacked, one
+RK4 step for all) against a loop of single simulations, on one qudit and
+two, through a measurement, with shots, on a grid and for a ``list[float]``
+parameter; the members that are simulated one by one (a readout model, the
+GPU) the same. Which arguments sweep, the broadcasting of several and its
+errors, and the readers' shapes. A call without a swept argument loads
+nothing of the sweep."""
+
+from __future__ import annotations
+
+import math
+import pickle
+import subprocess
+import sys
+
+import cudaq_pulse as pulse
+import numpy as np
+import pytest
+from cudaq_pulse.quantum_systems import PhysicalQudit
+from cudaq_pulse.runtime import simulate as simulate_module
+
+# What a member may differ by from its simulation alone: rounding, where the
+# two take the same steps.
+_ROUNDING = 1e-12
+
+
+@pulse.kernel
+def rabi(qudit, amplitude: float):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    flip = gaussian(duration=32 * pulse.ns, amplitude=amplitude, sigma=8 * pulse.ns)
+    drive(drive_line, flip)
+    sync(drive_line, readout_line)
+    return readout(readout_line, square(300 * pulse.ns, 0.05))
+
+
+@pulse.kernel
+def chevron(qudit, amplitude: float, detuning_hz: float):
+    drive_line = get_drive_line(qudit)
+    shift_frequency(drive_line.tone, detuning_hz)
+    drive(drive_line, square(40 * pulse.ns, amplitude))
+
+
+@pulse.kernel
+def train(qudit, amplitudes: list[float]):
+    drive_line = get_drive_line(qudit)
+    for amplitude in amplitudes:
+        drive(drive_line, gaussian(16 * pulse.ns, amplitude, 4 * pulse.ns))
+
+
+@pulse.kernel
+def flip_on_one(qudit, amplitude: float):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    drive(drive_line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+    sync(drive_line, readout_line)
+    if readout(readout_line, square(100 * pulse.ns, 0.05)):
+        sync(drive_line, readout_line)
+        drive(drive_line, gaussian(32 * pulse.ns, 0.16, 8 * pulse.ns))
+
+
+@pulse.kernel
+def pair_drive(a, b, amplitude: float):
+    da, db = get_drive_line(a), get_drive_line(b)
+    drive(da, gaussian(24 * pulse.ns, amplitude, 6 * pulse.ns))
+    drive(db, gaussian(24 * pulse.ns, 0.5 * amplitude, 6 * pulse.ns))
+
+
+def _system():
+    return pulse.quantum_system("transmon_surface17")
+
+
+def _qubit():
+    return _system().qudits[0]
+
+
+def _together(monkeypatch):
+    """The member counts of each stacked evolution, as they come."""
+    counts: list[int] = []
+    evolve = simulate_module._evolve_members
+
+    def counted(module, dims, dt_ns, base, lock, arguments, *rest):
+        counts.append(len(arguments))
+        return evolve(module, dims, dt_ns, base, lock, arguments, *rest)
+
+    monkeypatch.setattr(simulate_module, "_evolve_members", counted)
+    return counts
+
+
+def _assert_members(sweep, alone, tolerance=_ROUNDING):
+    assert sweep.size == len(alone)
+    for member, single in zip(np.asarray(sweep._members).reshape(-1), alone, strict=True):
+        assert isinstance(member, pulse.SimulationResult)
+        assert member.dims == single.dims and member.qudits == single.qudits
+        assert member.times_ns == single.times_ns
+        assert np.abs(member.density_matrix - single.density_matrix).max() <= tolerance
+        assert [b.levels for b in member.branches] == [b.levels for b in single.branches]
+        assert [b.probability for b in member.branches] == pytest.approx(
+            [b.probability for b in single.branches], abs=tolerance
+        )
+
+
+def test_an_amplitude_sweep_is_a_loop_of_simulations(monkeypatch):
+    q = _qubit()
+    amplitudes = np.linspace(0, 0.4, 41)
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(rabi, q, amplitudes)
+    assert counts == [41]
+    assert isinstance(sweep, pulse.SweepResult)
+    assert sweep.shape == (41,) and len(sweep) == 41 and sweep.ndim == 1
+    alone = [pulse.simulate(rabi, q, a) for a in amplitudes]
+    _assert_members(sweep, alone)
+    population = sweep.level_population(1)
+    assert population.shape == (41,)
+    assert population == pytest.approx([r.level_population(1) for r in alone], abs=_ROUNDING)
+    assert sweep.level_populations().shape == (41, 3)
+    assert sweep.density_matrix.shape == (41, 3, 3)
+    assert isinstance(sweep[16], pulse.SimulationResult)
+    assert sweep[16].level_population(1) == pytest.approx(alone[16].level_population(1))
+    assert sweep[:3].shape == (3,) and isinstance(sweep[:3], pulse.SweepResult)
+    assert [m.level_population(1) for m in sweep] == pytest.approx(list(population))
+    assert sweep.qudits == (0,) and sweep.dims == (3,)
+    assert repr(sweep) == "<SweepResult of 41 members, shape (41,), qudits (0,), dims (3,)>"
+
+
+def test_shots_are_drawn_from_each_member_s_own_seed():
+    q = _qubit()
+    amplitudes = [0.05, 0.16, 0.3]
+    sweep = pulse.simulate(rabi, q, amplitudes, shots_count=200, seed=11)
+    for member, amplitude in zip(sweep, amplitudes, strict=True):
+        alone = pulse.simulate(rabi, q, amplitude, shots_count=200, seed=11)
+        assert (member.records == alone.records).all()
+    assert sweep.records.shape == (3, 200, 1)
+    assert sweep.returned.shape == (3, 200)
+
+
+def test_a_measured_branch_goes_on_member_by_member_from_the_stacked_state(monkeypatch):
+    q = _qubit()
+    amplitudes = np.linspace(0.05, 0.3, 6)
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(flip_on_one, q, amplitudes)
+    assert counts == [6]
+    _assert_members(sweep, [pulse.simulate(flip_on_one, q, a) for a in amplitudes])
+
+
+def test_a_grid_of_two_parameters_broadcasts_as_numpy_does(monkeypatch):
+    q = _qubit()
+    amplitudes = np.linspace(0.02, 0.08, 3)
+    detunings = np.linspace(-20e6, 20e6, 4)
+    a, d = np.meshgrid(amplitudes, detunings, indexing="ij")
+    counts = _together(monkeypatch)
+    grid = pulse.simulate(chevron, q, a, d)
+    assert counts == [12]
+    assert grid.shape == (3, 4)
+    assert grid.level_population(1).shape == (3, 4)
+    alone = [pulse.simulate(chevron, q, x, y) for x in amplitudes for y in detunings]
+    _assert_members(grid, alone)
+    assert grid[1, 2].level_population(1) == pytest.approx(alone[6].level_population(1))
+    # An axis against another is the same grid, and a scalar stays fixed.
+    crossed = pulse.simulate(chevron, q, amplitudes[:, None], detunings)
+    assert np.abs(crossed.level_population(1) - grid.level_population(1)).max() <= _ROUNDING
+    row = pulse.simulate(chevron, q, 0.05, detunings)
+    assert row.shape == (4,)
+
+
+def test_a_square_pulse_sweep_takes_each_member_s_exact_propagator():
+    q = _qubit()
+    amplitudes = np.linspace(0, 0.1, 5)
+    sweep = pulse.simulate(chevron, q, amplitudes, 0.0, initial_state=[0.6, 0.8, 0])
+    alone = [pulse.simulate(chevron, q, a, 0.0, initial_state=[0.6, 0.8, 0]) for a in amplitudes]
+    _assert_members(sweep, alone)
+
+
+def test_two_qudits_step_together_as_matrices(monkeypatch):
+    system = _system()
+    a, b = system.qudits[0], system.qudits[1]
+    amplitudes = np.linspace(0.02, 0.2, 4)
+    counts = _together(monkeypatch)
+    # On the fixed step a member is its simulation to rounding; on the
+    # adaptive one, which follows each member's own state alone, to its error.
+    sweep = pulse.simulate(pair_drive, a, b, amplitudes, dt_ns=0.05)
+    _assert_members(sweep, [pulse.simulate(pair_drive, a, b, x, dt_ns=0.05) for x in amplitudes])
+    adaptive = pulse.simulate(pair_drive, a, b, amplitudes)
+    _assert_members(adaptive, [pulse.simulate(pair_drive, a, b, x) for x in amplitudes], 1e-8)
+    assert counts == [4, 4]
+
+
+def test_a_list_parameter_takes_a_list_as_one_value_and_sweeps_an_array_of_lists():
+    q = _qubit()
+    one = pulse.simulate(train, q, [0.05, 0.1])
+    assert isinstance(one, pulse.SimulationResult)
+    lists = np.array([[0.05, 0.1], [0.1, 0.05], [0.0, 0.2]])
+    sweep = pulse.simulate(train, q, lists)
+    assert sweep.shape == (3,)
+    _assert_members(sweep, [pulse.simulate(train, q, list(row)) for row in lists])
+
+
+def test_which_arguments_sweep():
+    q = _qubit()
+    # A list or a tuple of numbers for a float parameter sweeps it.
+    assert pulse.simulate(rabi, q, [0.1, 0.2]).shape == (2,)
+    assert pulse.simulate(rabi, q, (0.1, 0.2, 0.3)).shape == (3,)
+    # An array of no dimensions is one value.
+    assert isinstance(pulse.simulate(rabi, q, np.float64(0.1)), pulse.SimulationResult)
+    assert isinstance(pulse.simulate(rabi, q, np.array(0.1)), pulse.SimulationResult)
+    # A module's float parameters sweep too.
+    generic = rabi.lower(q, 0.1).generic
+    assert pulse.simulate(generic, np.array([0.1, 0.2])).shape == (2,)
+
+
+def test_shapes_that_do_not_broadcast_are_refused():
+    q = _qubit()
+    with pytest.raises(pulse.InvalidValueError, match="do not broadcast together: amplitude"):
+        pulse.simulate(chevron, q, np.zeros(3), np.zeros(4))
+    with pytest.raises(pulse.InvalidValueError, match="the sweep has no members"):
+        pulse.simulate(rabi, q, np.array([]))
+    with pytest.raises(pulse.InvalidTypeError, match="takes real numbers"):
+        pulse.simulate(rabi, q, np.array([0.1 + 1j]))
+    with pytest.raises(pulse.InvalidTypeError, match="takes real numbers"):
+        pulse.simulate(rabi, q, ["a", "b"])
+    with pytest.raises(pulse.InvalidValueError, match="do not broadcast together"):
+        pulse.simulate(chevron, q, np.zeros((2, 3)), np.zeros(2))
+
+
+def test_members_a_readout_model_simulates_one_by_one(monkeypatch):
+    q = _qubit()
+    amplitudes = [0.1, 0.16]
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(rabi, q, amplitudes, readout="model", shots_count=50, seed=3)
+    assert counts == []
+    for member, amplitude in zip(sweep, amplitudes, strict=True):
+        alone = pulse.simulate(rabi, q, amplitude, readout="model", shots_count=50, seed=3)
+        assert (member.records == alone.records).all()
+        assert np.abs(member.density_matrix - alone.density_matrix).max() <= _ROUNDING
+
+
+def test_the_process_readers_read_each_member():
+    q = _qubit()
+    amplitudes = np.array([0.15, 0.16])
+    sweep = pulse.simulate(rabi, q, amplitudes)
+    errors = sweep.gate_error(pulse.gates.X)
+    assert errors.shape == (2,)
+    for k, amplitude in enumerate(amplitudes):
+        alone = pulse.simulate(rabi, q, amplitude)
+        assert errors[k] == pytest.approx(alone.gate_error(pulse.gates.X), abs=1e-12)
+    assert sweep.leakage().shape == (2,)
+    pauli = sweep.pauli_error(pulse.gates.X)
+    assert set(pauli) == {"X", "Y", "Z"} and pauli["X"].shape == (2,)
+
+
+def test_a_sweep_pickles():
+    sweep = pulse.simulate(rabi, _qubit(), [0.1, 0.2])
+    again = pickle.loads(pickle.dumps(sweep))
+    assert again.shape == (2,)
+    assert np.abs(again.density_matrix - sweep.density_matrix).max() == 0.0
+
+
+def test_a_call_without_a_sweep_loads_nothing_of_it():
+    code = (
+        "import sys, cudaq_pulse as pulse\n"
+        "@pulse.kernel\n"
+        "def k(q, a: float):\n"
+        "    drive(get_drive_line(q), square(8, a))\n"
+        "r = pulse.simulate(k, pulse.quantum_system('transmon_surface17').qudits[0], 0.1)\n"
+        "assert type(r) is pulse.SimulationResult\n"
+        "assert 'cudaq_pulse.runtime._sweep' not in sys.modules\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+@pytest.mark.gpu
+def test_a_sweep_on_the_gpu_is_its_members_simulations():
+    q = _qubit()
+    amplitudes = np.linspace(0.05, 0.3, 3)
+    sweep = pulse.simulate(chevron, q, amplitudes, 0.0, backend="gpu")
+    alone = [pulse.simulate(chevron, q, a, 0.0, backend="gpu") for a in amplitudes]
+    _assert_members(sweep, alone, 1e-9)
+
+
+def test_a_custom_system_sweeps_as_a_named_one():
+    system = pulse.quantum_system(
+        name="sweep",
+        qudits={
+            0: PhysicalQudit(
+                index=0, frequency_hz=5e9, anharmonicity_hz=-2e8, t1_us=20.0, t2_star_us=15.0
+            )
+        },
+    )
+    q = system.qudits[0]
+    amplitudes = np.linspace(0, math.pi / 20, 4)
+    sweep = pulse.simulate(chevron, q, amplitudes, 1e6, levels=2)
+    _assert_members(sweep, [pulse.simulate(chevron, q, a, 1e6, levels=2) for a in amplitudes])

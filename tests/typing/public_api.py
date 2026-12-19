@@ -214,6 +214,21 @@ assert_type(pulse.simulate(lowered, t_end=40 * pulse.ns, dt_ns=0.5), pulse.Simul
 assert_type(pulse.simulate(rabi, dev.qudits[0], 0.5), pulse.SimulationResult)
 assert_type(pulse.simulate(compiled, dev.qudits[0], 0.5), pulse.SimulationResult)
 simulated = pulse.simulate(lowered, shots_count=10)
+# What one run does, seen from the tones: read from the result.
+assert_type(simulated.gate_error(pulse.gates.X), float)
+assert_type(simulated.gate_error(np.eye(2)), float)
+assert_type(simulated.leakage(), float)
+assert_type(simulated.pauli_error(pulse.gates.X), dict[str, float])
+# A sweep: an array for a float parameter. Type checkers see the result
+# simulate declares, so a sweep's result is named as one.
+sweep = pulse.SweepResult([simulated], (1,))
+assert_type(sweep.shape, tuple[int, ...])
+assert_type(sweep.level_population(1), npt.NDArray[np.float64])
+assert_type(sweep.level_populations(), npt.NDArray[np.float64])
+assert_type(sweep.gate_error(pulse.gates.X), npt.NDArray[np.float64])
+assert_type(sweep.pauli_error(pulse.gates.X), dict[str, npt.NDArray[np.float64]])
+assert_type(sweep.density_matrix, npt.NDArray[np.complex128])
+assert_type(sweep[0], Any)
 kept = simulated.postselect(lambda branch: branch.levels[0] == 0)
 assert_type(kept, pulse.SimulationResult)
 assert_type(kept.acceptance, float)
