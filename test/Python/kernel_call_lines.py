@@ -12,7 +12,7 @@
 #   test_two_calls_that_acquire_the_same_drive_line_play_in_sequence
 #   test_a_callee_shares_the_line_its_caller_holds
 #   test_a_callee_acquiring_the_line_in_a_rolled_loop_is_hoisted
-#   test_each_arm_of_a_branch_acquires_a_line_it_first_uses
+#   test_a_line_first_used_in_the_arms_of_a_branch_is_fetched_before_it
 
 import os
 import sys
@@ -202,7 +202,7 @@ case("hoisted_order", text)
 # CHECK:       scf.for
 
 
-# test_each_arm_of_a_branch_acquires_a_line_it_first_uses
+# test_a_line_first_used_in_the_arms_of_a_branch_is_fetched_before_it
 @pulse.kernel
 def feedback(q0, q1):
     r = get_readout_line(q0)
@@ -216,5 +216,7 @@ def feedback(q0, q1):
 h = _device().qudits
 case("each_arm", pulse.compile(feedback, passes=()).lower(h[0], h[1]).mlir())
 # CHECK-LABEL: // CASE: each_arm{{$}}
-# CHECK-COUNT-2: pulse.get_drive_line
+# CHECK:       pulse.get_drive_line
+# CHECK-NOT:   pulse.get_drive_line
+# CHECK:       scf.if
 # CHECK-NOT:   pulse.get_drive_line
