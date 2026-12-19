@@ -191,7 +191,12 @@ def _as_it_is(
         # Once at most: the body ends with the name bound here unbound, so
         # the tracer goes back without tracing the body again.
         nonlocal left
-        at = _getframe(1).f_locals
+        # The tracer's frame, past any rollback put over this one since
+        # (``_arm_lines._hook``, ``_coupling._MadeByFills.hook``).
+        frame: Any = _getframe(1)
+        while frame.f_code.co_name == "rolled_back":
+            frame = frame.f_back
+        at = frame.f_locals
         if (
             "rebound" in at
             and at.get("self") is emitter
@@ -201,6 +206,8 @@ def _as_it_is(
             left = dict(local_vars)
         rollback(checkpoint)
 
+    # What it is put over (``_arm_lines._hook``).
+    rolled_back.wraps = rollback  # type: ignore[attr-defined]
     local_vars[_UNDONE] = None
     builder._record = recording
     builder.rollback = rolled_back

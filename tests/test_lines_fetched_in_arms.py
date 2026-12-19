@@ -12,10 +12,12 @@ again after the if is refused, saying to fetch the line before the if."""
 
 from __future__ import annotations
 
+import gc
 import importlib
 import inspect
 import random
 import re
+import sys
 from types import SimpleNamespace
 
 import cudaq_pulse as pulse
@@ -35,7 +37,8 @@ from cudaq_pulse.ops import (
 )
 
 from tests._coupling_definition_cases import Definition, control_system_of, system_of
-from tests._handles import Q
+from tests._handles import Q, ladder_target
+from tests.kernel.test_settled_tests import _five as five
 from tests.test_kernel_calls import events, lengths, plain  # noqa: F401
 from tests.test_qudit_handles_in_kernels import CS
 
@@ -327,7 +330,8 @@ def test_a_kernel_whose_arms_fetch_no_line_first_moves_nothing(
     assert events(pulse.compile(fetched_before).lower(a, b))
     assert builders
     for builder in builders:
-        assert not {"_splices", "get_buffer", "_splice_rollback"} & set(vars(builder))
+        assert not {"_splices", "get_buffer"} & set(vars(builder))
+        assert not hasattr(vars(builder).get("rollback"), "drops_moved")
 
 
 # A kernel whose arm runs Python of its own as it first fetches a line, and
@@ -700,3 +704,132 @@ def test_a_line_of_a_qudit_made_in_the_arm_fetched_again_after_the_if_is_refused
     with pytest.raises(CompilationError, match=REFUSED) as refused:
         first_fetch(emitter, (7, "get_drive_line"), "get_drive_line")
     assert refused.value.code == "unsupported_construct"
+
+
+@pulse.kernel
+def resets(qs):
+    for q in qs:
+        if readout(get_readout_line(q), square(64, 0.05)):
+            drive(get_drive_line(q), square(16, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_active_resets_whose_lines_are_first_fetched_in_their_arms(schedule):
+    """Each drive line is used in its arm only: its fetch is moved before
+    the if, and the program is the one before the move (taken on main)."""
+    low = pulse.compile(resets, schedule=schedule).lower(Q[0:4])
+    assert events(low) == [
+        event for q in range(4) for event in (("readout", q, 0, 64), ("drive", q, 64, 16))
+    ]
+    assert max(start + length for _, _, start, length in events(low)) == 80
+    assert low.mlir().count("pulse.get_drive_line") == 4
+
+
+@pulse.kernel
+def a_line_first_fetched_in_both_arms(a, b):
+    if readout(get_readout_line(a), square(64, 0.05)):
+        drive(get_drive_line(b), square(16, 0.1))
+    else:
+        drive(get_drive_line(b), square(24, 0.1))
+
+
+def test_a_line_first_fetched_in_both_arms_is_fetched_once():
+    low = pulse.compile(a_line_first_fetched_in_both_arms).lower(Q[0], Q[1])
+    assert low.mlir().count("pulse.get_drive_line") == 1
+    assert events(low) == [("readout", 0, 0, 64), ("drive", 1, 72, 16), ("drive", 1, 64, 24)]
+
+
+def _loops_holding_bits(fetched_before):
+    # Each qudit's loop rebinds a bit held by a second name too (the truth
+    # of a condition on a classical call's answer), so the tracer traces
+    # the body once as it is and undoes it (kernel/_loop_bits.py); the
+    # drive line is first fetched in the arm.
+    if fetched_before:
+
+        @pulse.kernel
+        def kernel(qs):
+            for q in qs:
+                nx = not (five.submit().result() == 5)
+                x = not nx
+                y = x
+                for _ in range(3):
+                    nx = not (five.submit().result() == 5)
+                    x = not nx
+                    get_drive_line(q)
+                    if y:
+                        drive(get_drive_line(q), square(40, 0.12))
+
+    else:
+
+        @pulse.kernel
+        def kernel(qs):
+            for q in qs:
+                nx = not (five.submit().result() == 5)
+                x = not nx
+                y = x
+                for _ in range(3):
+                    nx = not (five.submit().result() == 5)
+                    x = not nx
+                    if y:
+                        drive(get_drive_line(q), square(40, 0.12))
+
+    return kernel
+
+
+def test_loops_that_hold_bits_and_move_fetches_keep_the_rollback_short(monkeypatch):
+    """Every loop puts its rollback over the builder's and back, and every
+    fetch moved before an if needs one that drops it: the one already under
+    the builder's serves, so the chain of rollbacks does not grow with the
+    loops. Each loop is kept, and the program is the kernel's that fetches
+    the line before the if."""
+    packed = importlib.import_module("cudaq_pulse.kernel.packed_ir_builder")
+    rollback = packed.PackedIRBuilder.rollback
+    depths: list[int] = []
+
+    def measured(self, checkpoint):
+        frame, depth = sys._getframe(), 0
+        while frame is not None:
+            frame, depth = frame.f_back, depth + 1
+        depths.append(depth)
+        return rollback(self, checkpoint)
+
+    monkeypatch.setattr(packed.PackedIRBuilder, "rollback", measured)
+    deepest = []
+    for n in (4, 300):
+        qs = ladder_target(n).qudits
+        depths.clear()
+        low = pulse.compile(_loops_holding_bits(False)).lower(qs[0:n])
+        assert low.mlir().count("scf.for") == n
+        deepest.append(max(depths))
+    assert deepest[0] == deepest[1]
+    qs = ladder_target(4).qudits[0:4]
+    texts = [
+        re.sub(r"^module @\w+", "module", pulse.compile(_loops_holding_bits(b)).lower(qs).mlir())
+        for b in (False, True)
+    ]
+    assert texts[0] == texts[1]
+
+
+@pulse.kernel
+def uncoupled_in_an_arm(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        drive(get_coupling_line(a, b), square(16, 0.1))
+
+
+def test_a_fetch_refused_after_its_move_was_set_moves_nothing_later():
+    """The coupling line of two qudits that are not coupled, first fetched
+    in an arm, is refused after its fetch was set to move before the if.
+    The error is caught; what the move left goes with its trace, and a
+    later trace's fetches move as in a process that never had it."""
+    arm_lines = importlib.import_module("cudaq_pulse.kernel._arm_lines")
+    with pytest.raises(CompilationError, match="are not coupled") as refused:
+        pulse.compile(uncoupled_in_an_arm).lower(Q[0], Q[5])
+    del refused
+    gc.collect()
+    low = pulse.compile(resets).lower(Q[0:4])
+    assert arm_lines._MOVING == {}
+    assert events(low) == [
+        event for q in range(4) for event in (("readout", q, 0, 64), ("drive", q, 64, 16))
+    ]
+    assert low.mlir().count("pulse.get_drive_line") == 4

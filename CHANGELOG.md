@@ -2208,7 +2208,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kernel's own Python in the arm runs once. A kernel that uses a line only
   inside an arm now gets the fetch before the if too: its MLIR differs
   (the `get_*_line` op comes before the `scf.if`, which yields the line),
-  and its program is the same.
+  and its program is the same. A line first fetched in both arms of an if
+  now gets one fetch op, before the if, instead of one in each arm.
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,

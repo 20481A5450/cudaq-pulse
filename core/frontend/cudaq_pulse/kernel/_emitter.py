@@ -1308,6 +1308,8 @@ class _Lines:
     # records every slot of the lists it puts back (code may have moved
     # their items since the last one). ``sites``: from the trace's first
     # move on, where its qudits are (``_sites.Sites``), read with getattr.
+    # ``before_if``: from the trace's first if on, the number of channels
+    # held as the last if outside every arm began (``_arm_lines``).
     __slots__ = (
         "held",
         "shared",
@@ -1323,6 +1325,7 @@ class _Lines:
         "unwatched",
         "entering",
         "sites",
+        "before_if",
     )
 
     if TYPE_CHECKING:
@@ -2584,6 +2587,9 @@ class PulseIREmitter:
                 lazy = journal_class.logged(self, containers, lazy, backed, repeats)
 
         held_count = len(held)
+        if outer is None:
+            # Where a line first fetched in an arm goes (_arm_lines).
+            lines.before_if = held_count
         # The arms stop at join: written into the function's instructions
         # until the finally below.
         if returns:

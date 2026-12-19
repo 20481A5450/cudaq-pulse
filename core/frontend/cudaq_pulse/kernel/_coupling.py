@@ -527,6 +527,8 @@ class _MadeByFills:
                     key, held = taken.pop()
                     self.held[key] = held
 
+            # What it is put over (``_arm_lines._hook``).
+            rolled_back.wraps = rollback  # type: ignore[attr-defined]
             self.rollback = b.rollback = rolled_back
         if self.checkpoint is None or b.__dict__.get("checkpoint") is not self.checkpoint:
             checkpoint = b.checkpoint

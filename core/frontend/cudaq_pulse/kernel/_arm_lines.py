@@ -54,7 +54,6 @@ has no ``_arm_lines`` and refuses nothing here."""
 from __future__ import annotations
 
 import math
-import sys
 import weakref
 from array import array
 from typing import Any
@@ -116,18 +115,22 @@ def first_fetch(
                     f"takes the same line",
                     code="unsupported_construct",
                 )
-    arm_region = next((region for region in reversed(regions) if "if" in region), None)
-    if arm_region is None:
+    for outermost in regions:
+        if "if" in outermost:
+            break
+    else:
         return
     assert kept is not None
-    outermost = next(region for region in regions if "if" in region)
     # A kernel's qudits are made as its trace begins, before any value an if
     # tests (bytecode_bridge._trace): one made after it is made in the if.
     tested = outermost["if"][0].vid
     if qudits is None:
-        qudits = [emitter._lines.log[-1][1]]
-    if all(q.vid < tested for q in qudits) and _splice(emitter, key, outermost, kept):
+        made_before = emitter._lines.log[-1][1].vid < tested
+    else:
+        made_before = all(q.vid < tested for q in qudits)
+    if made_before and _splice(emitter, key, outermost, kept):
         return
+    arm_region = next(region for region in reversed(regions) if "if" in region)
     loop_region = next((region for region in reversed(regions) if "if" not in region), None)
     loop = None if loop_region is None else loop_region["mark"]
     if log:
@@ -136,13 +139,14 @@ def first_fetch(
         kept[key] = (arm_region["mark"], loop, 0, None)
 
 
-# The fetch being written, by id of the tracer's channels: the line's key,
-# the builder (weakly), where its records begin, where they go and its
-# channel's place.
+# The fetch being written, by id of the tracer's channels: the channels,
+# the line's key, the builder (weakly), where the fetch's records begin,
+# where they go, its channel's place and the if's mark.
 _MOVING: dict[int, tuple[Any, ...]] = {}
 # Per class of the tracer's channels, the one that moves the fetch being
-# written as its channel is added.
+# written as its channel is added; and back.
 _ADDING: dict[type, type] = {}
+_BASE: dict[type, type] = {}
 
 
 def _splice(emitter: Any, key: tuple[Any, str], outermost: dict[str, Any], kept: Any) -> bool:
@@ -157,9 +161,9 @@ def _splice(emitter: Any, key: tuple[Any, str], outermost: dict[str, Any], kept:
     # The if's record is its header and the value it tests.
     from .packed_ir_builder import _IF_BEGIN
 
-    to = outermost["mark"][0] - 2
-    assert b._buf[to] & 0xFF == _IF_BEGIN
     mark = outermost["mark"]
+    to = mark[0] - 2
+    assert b._buf[to] & 0xFF == _IF_BEGIN
     moved = kept.get(None)
     count = moved[1] + 1 if moved is not None and moved[0] is mark else 0
     kept[None] = (mark, count)
@@ -167,27 +171,38 @@ def _splice(emitter: Any, key: tuple[Any, str], outermost: dict[str, Any], kept:
     # at held_count - 1 at most, and before the first an arm acquired, at
     # held_count; after those moved before the same if earlier.
     seq = held_count - 1 / (count + 2)
-    _MOVING[id(lines)] = (key, weakref.ref(b), b._cur, to, seq)
+    # What a fetch refused after this was asked for it left, of a trace
+    # that ended (``_added``).
+    for gone in [i for i, moving in _MOVING.items() if moving[2]() is None]:
+        del _MOVING[gone]
+    _MOVING[id(lines)] = (lines, key, weakref.ref(b), b._cur, to, seq, mark)
     cls = lines.__class__
+    if cls.add is _added:
+        # A fetch refused after this was asked for it left its class here.
+        return True
     adding = _ADDING.get(cls)
     if adding is None:
         adding = _ADDING[cls] = type(cls.__name__, (cls,), {"__slots__": (), "add": _added})
+        _BASE[adding] = cls
     lines.__class__ = adding
     return True
 
 
 def _added(lines: Any, key: tuple[Any, ...], values: tuple[Any, ...]) -> None:
     """The channel of the fetch just written is added: the fetch's records
-    are moved before the if (``_splice``), and the channel takes its place."""
-    base = lines.__class__.__mro__[1]
+    are moved before the if (``_splice``), and the channel takes its place.
+    What a fetch refused after ``_splice`` left (an error between, that a
+    caller caught) moves nothing: another line's, or one whose if is no
+    longer open or whose records are not after the if's."""
+    base = _BASE[lines.__class__]
     lines.__class__ = base
     base.add(lines, key, values)
     moving = _MOVING.pop(id(lines), None)
-    if moving is None or moving[0] != key:
+    if moving is None or moving[1] != key:
         return
-    _, builder, start, to, seq = moving
+    _, _, builder, start, to, seq, mark = moving
     b = builder()
-    if b is None:
+    if b is None or not to < start < b._cur or not _open(b._regions, mark):
         return
     channel = lines.held[key]
     channel.seq = seq
@@ -199,11 +214,16 @@ def _added(lines: Any, key: tuple[Any, ...], values: tuple[Any, ...]) -> None:
 
 
 def _hook(b: Any) -> None:
-    """Puts *b*'s rollback and buffer through the fetches moved, again if
-    a tracer put its own rollback back since (``_loop_bits._as_it_is``)."""
+    """Puts *b*'s rollback and buffer through the fetches moved. A rollback
+    put over another names it (``wraps``): where none of those *b*'s
+    rollback goes through is one of these, as after a tracer put its own
+    rollback back (``_loop_bits._as_it_is``), one is put over them all."""
     own = b.__dict__
     held = weakref.ref(b)
-    if "_splice_rollback" not in own or own.get("rollback") is not own["_splice_rollback"]:
+    top = own.get("rollback")
+    while top is not None and not hasattr(top, "drops_moved"):
+        top = getattr(top, "wraps", None)
+    if top is None:
         before = own.get("rollback")
 
         def rolled_back(checkpoint: tuple[Any, ...]) -> None:
@@ -221,7 +241,9 @@ def _hook(b: Any) -> None:
             while splices and splices[-1][1] >= cursor:
                 splices.pop()[3].seq = math.inf
 
-        b.rollback = b._splice_rollback = rolled_back
+        rolled_back.drops_moved = True  # type: ignore[attr-defined]
+        rolled_back.wraps = before  # type: ignore[attr-defined]
+        b.rollback = rolled_back
     if "_splice_buffer" not in own:
         written = own.get("get_buffer")
 
@@ -244,6 +266,10 @@ def _runs(splices: list[tuple[int, int, int, Any]], end: int) -> list[tuple[int,
     """The words of a buffer of *end* words as the builder gives them, as
     (where they were written, how many) in order: each moved fetch's before
     the if it goes before, in the order they were written."""
+    if len(splices) == 1:
+        ((to, start, stop, _),) = splices
+        pieces = ((0, to), (start, stop - start), (to, start - to), (stop, end - stop))
+        return [piece for piece in pieces if piece[1] > 0]
     events = sorted(
         [(splice[0], 0, i) for i, splice in enumerate(splices)]
         + [(splice[1], 1, i) for i, splice in enumerate(splices)]
@@ -281,17 +307,9 @@ def traced_word(builder: Any, word: int) -> int:
 
 def _entering(lines: Any) -> int | None:
     """The number of channels *lines* held as the outermost if being traced
-    began: its tracer's ``held_count``, read from its frame. None where no
-    if of these channels is being traced."""
-    from ._emitter import PulseIREmitter
-
-    code = PulseIREmitter._runtime_branch.__code__
-    found = None
-    frame: Any = sys._getframe(2)
-    while frame is not None:
-        if frame.f_code is code:
-            local = frame.f_locals
-            if local.get("lines") is lines and local.get("outer") is None:
-                found = local.get("held_count")
-        frame = frame.f_back
-    return found
+    began (``before_if``, which the tracer sets as it begins one). None
+    outside the arms of every if the tracer traces: an if that chooses an
+    op's operand is none of those (``_emitter._emit_per_arm``)."""
+    if lines.journal is None:
+        return None
+    return lines.before_if  # type: ignore[no-any-return]
