@@ -2878,12 +2878,12 @@ private:
     return 2 * (drives * readouts + drives + readouts) + 2;
   }
 
-  /// The most rounds of a loop's groups GroupLaneHistory keeps: two of the
-  /// longest lane cycle, so that a run of any length up to it is compared
-  /// with the one before (GroupLaneHistory::note keeps fewer where the
-  /// rounds are large).
+  /// The most rounds of a loop's groups GroupLaneHistory keeps: three of
+  /// the longest lane cycle, so that a run of any length up to it is
+  /// compared with the two before (lanesMovedApart; GroupLaneHistory::note
+  /// keeps fewer where the rounds are large).
   size_t groupHistoryRounds() const {
-    return static_cast<size_t>(2 * longestLaneCycle());
+    return static_cast<size_t>(3 * longestLaneCycle());
   }
 
   /// Give lane `lane` of a kind on timeline `t` the time `time` and owner
@@ -6023,6 +6023,8 @@ private:
       bool moved = lanesMovedApart(
           groups, shifts,
           [&](int64_t r) -> const LaneState * {
+            if (r == 2 && history && history->lanes.size() >= 2)
+              return &history->lanes[history->lanes.size() - 2];
             return r == 0 ? &now : r == 1 ? &before : nullptr;
           },
           [&](int64_t r) -> const llvm::SmallVector<int64_t> * {
@@ -6040,7 +6042,7 @@ private:
     }
     if (apartAllowed && history && apart && copies >= 2) {
       int64_t kept = static_cast<int64_t>(history->lanes.size());
-      int64_t most = std::min(longestLaneCycle(), (kept + 1) / 2);
+      int64_t most = std::min(longestLaneCycle(), (kept + 1) / 3);
       for (int64_t n = 2; n <= most; ++n) {
         auto after = [&](int64_t r) -> const LaneState * {
           if (r == 0)
@@ -6098,6 +6100,13 @@ private:
   /// controller waits after another's on a lane (laneGap), the lanes keep
   /// their owners, and two lanes count as met once they are within the
   /// most either's owner makes another wait.
+  ///
+  /// Each lane also moved as much over the run before (`after(r + 2n)`):
+  /// an op of a round reads the lanes the round before left, so its
+  /// margins over the last run moved as the lanes did over the run before
+  /// it, and they move on as they did only where the lanes do too. (An op
+  /// held back by a lane that another group's op took over moves with
+  /// that group from the round after.)
   bool lanesMovedApart(
       const LoopGroups &groups, const GroupShifts &shifts,
       llvm::function_ref<const LaneState *(int64_t)> after,
@@ -6188,8 +6197,27 @@ private:
       }
       return true;
     };
+    // Each lane of a timeline the run took lanes of moved as much over the
+    // run before.
+    auto steady = [](const Lanes &now, const Lanes &was, const Lanes &older,
+                     llvm::ArrayRef<int64_t> wasUses,
+                     llvm::ArrayRef<int64_t> nowUses) {
+      for (size_t t = 0; t < now.size(); ++t)
+        if (wasUses[t] != nowUses[t])
+          for (size_t i = 0; i < now[t].size(); ++i)
+            if (now[t][i] - was[t][i] != was[t][i] - older[t][i])
+              return false;
+      return true;
+    };
     for (int64_t r = 0; r < n; ++r) {
       const LaneState *now = after(r), *was = after(r + n);
+      const LaneState *older = after(r + 2 * n);
+      if (!now || !was || !older ||
+          !steady(now->drives, was->drives, older->drives, was->driveUses,
+                  now->driveUses) ||
+          !steady(now->readouts, was->readouts, older->readouts,
+                  was->readoutUses, now->readoutUses))
+        return false;
       const llvm::SmallVector<int64_t> *wasMargins = noted(r + n);
       llvm::ArrayRef<int64_t> nowMargins =
           r == 0 ? margins
