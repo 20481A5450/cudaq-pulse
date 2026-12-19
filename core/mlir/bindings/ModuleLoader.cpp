@@ -469,7 +469,8 @@ public:
     std::optional<int64_t> stated = call.getDurationCycles();
     if (!stated)
       return;
-    auto runs = source.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+    auto runs =
+        source.lookupSymbol<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
     auto length =
         runs ? runs->getAttrOfType<mlir::IntegerAttr>(pulse::kLengthCyclesAttr)
              : mlir::IntegerAttr();
@@ -622,7 +623,8 @@ public:
         std::string name = call.getCallee().str();
         if (!kept.insert(name).second)
           return;
-        auto callee = symbols.lookup<mlir::func::FuncOp>(name);
+        auto callee =
+            symbols.lookup<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
         if (!callee || callee.isDeclaration())
           throw std::invalid_argument("load: " + caller + " calls " + name +
                                       ", which the module does not define");
@@ -1063,9 +1065,11 @@ public:
     main.walk([&](mlir::Operation *op) {
       if (op == main.getOperation())
         return;
-      // Read once: an operation that keeps some in its properties builds
-      // the list each time. One without attributes has none to drop.
-      llvm::ArrayRef<mlir::NamedAttribute> stated = op->getAttrs();
+      // An operation's own attributes are all kept: only those beside
+      // them are read (an operation that keeps its own in its properties
+      // would build the whole list each time), and set again only when one
+      // is dropped. One without them has none to drop.
+      mlir::DictionaryAttr stated = op->getDiscardableAttrDictionary();
       if (stated.empty())
         return;
       llvm::ArrayRef<mlir::StringAttr> own = op->getName().getAttributeNames();
@@ -1081,7 +1085,8 @@ public:
             (attribute.getName().getValue().starts_with("simulation.") &&
              mlir::isa<simulation::ExpectationOp>(op)))
           attributes.append(attribute);
-      op->setAttrs(attributes);
+      if (attributes.size() != stated.size())
+        op->setDiscardableAttrs(attributes.getDictionary(op->getContext()));
     });
     // Attributes on the arguments and results are another compiler's too.
     main.removeArgAttrsAttr();
@@ -1277,8 +1282,8 @@ private:
           continue;
         }
         if (auto call = mlir::dyn_cast<pulse::CallOp>(user)) {
-          auto callee =
-              module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+          auto callee = module.lookupSymbol<mlir::func::FuncOp>(
+              call.getCalleeAttr().getAttr());
           if (callee && !callee.isDeclaration() &&
               use.getOperandNumber() < callee.getNumArguments())
             open.push_back(callee.getArgument(use.getOperandNumber()));
@@ -1487,7 +1492,8 @@ public:
                    const std::string &entry) {
     mlir::SymbolTable symbols(module);
     main.walk([&](pulse::CallOp call) {
-      auto runs = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+      auto runs =
+          symbols.lookup<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
       if (!runs || !call.getStartCycles())
         return;
       auto length =
@@ -2742,7 +2748,8 @@ const char *besideCouplingLines(mlir::ModuleOp module) {
       } else if (auto loop = mlir::dyn_cast<mlir::scf::WhileOp>(user)) {
         reach(loop.getBeforeArguments()[at]);
       } else if (auto call = mlir::dyn_cast<pulse::CallOp>(user)) {
-        auto callee = module.lookupSymbol<mlir::func::FuncOp>(call.getCallee());
+        auto callee = module.lookupSymbol<mlir::func::FuncOp>(
+            call.getCalleeAttr().getAttr());
         if (callee && !callee.isDeclaration() && at < callee.getNumArguments())
           reach(callee.getArgument(at));
       }
