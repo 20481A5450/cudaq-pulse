@@ -276,8 +276,6 @@ def test_a_call_in_rounds_of_rounds_starts_no_earlier_than_time_zero(shape, oute
     module = native.MLIRPipeline().parse_to_module(program)
     module.schedule("alap_rcp", max_drives=drives, max_readouts=1)
     module.run_passes(["pulse-verify"])
-    if outer > 5:
-        return
     forward = native.MLIRPipeline().parse_to_module(program)
     forward.schedule("rcp", max_drives=drives, max_readouts=1)
     for scheduled in (module, forward):

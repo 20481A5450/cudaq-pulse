@@ -351,7 +351,11 @@ def test_under_limits_a_call_keeps_each_controllers_lane_gap(policy):
         moved += seen(written_out(scheduled(text, policy))) != seen(
             written_out(scheduled(known, policy))
         )
-    assert moved > 25, moved
+    # The programs and machines are fixed, so the counts are too: those of
+    # the schedules today. Before ops took the lane freed last of those free
+    # they were over 40; an op that follows one of its own controller now
+    # keeps that controller's lane, and waits for no gap.
+    assert moved >= {"rcp": 31, "alap_rcp": 36}[policy], moved
 
 
 def test_a_call_takes_the_lane_its_gate_written_out_takes_where_it_must_wait():
