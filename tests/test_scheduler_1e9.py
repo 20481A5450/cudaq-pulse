@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -284,12 +285,22 @@ def _bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> list[str]:
 def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     """pulse-verify's verdict on each case of `spec` (see _bounded) at
     `rounds` rounds, or a seed's at its own (None)."""
-    from tests.test_skip_walk_agree import program, verdict
+    from tests.test_skip_walk_agree import _DIFFERED, CASES, program, verdict
 
     found = []
     for kind, arg, *only in spec:
         if kind == "shape":
             cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
+        elif kind == "case":
+            # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
+            # under the rcp policies with the limits it differed under.
+            text = re.sub(
+                r"%cn = arith.constant \d+ : index",
+                f"%cn = arith.constant {rounds} : index",
+                (CASES / f"{arg}.mlir").read_text(),
+            )
+            lim = _DIFFERED[arg][1]
+            cases = [(text, policy, lim) for policy in ("rcp", "alap_rcp")]
         else:
             # At scale, as tests/test_skip_walk_agree writes them: a measured
             # branch only in a loop not in a loop.
@@ -322,6 +333,23 @@ _STILL_WALKED = {
     (357, "rcp"),
     (357, "alap_rcp"),
 }
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "lane_order_in_a_round",
+        "margin_crosses_zero",
+        "forward_pass_that_stands",
+        "lane_taken_over_by_another_group",
+        "group_shifts_change_within_a_run",
+    ],
+)
+def test_lane_cases_schedule_10_9_rounds_in_bounded_time_and_memory(name):
+    """The loops of tests/skip_walk_cases built on lanes that move apart,
+    take turns or are taken over, at 10**9 rounds under rcp and alap_rcp."""
+    found = _bounded([["case", name]])
+    assert all(line.endswith(": accepted") for line in found), found
 
 
 def test_nests_of_10_9_rounds_schedule_in_bounded_time_and_memory_under_every_policy():
