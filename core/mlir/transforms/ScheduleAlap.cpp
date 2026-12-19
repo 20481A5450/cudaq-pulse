@@ -5993,9 +5993,10 @@ private:
   /// moved by its group's shift, the way the pass runs (`sign`). Where the
   /// lanes of groups apart take turns (an op of a group takes one lane in
   /// one round and another in the next), the same over runs of n rounds
-  /// (`history`, n up to longestLaneCycle), each lane by n times the shift
-  /// of one of the groups, from each of the last n rounds; the copies then
-  /// whole runs (`apart`). True without resources.
+  /// (`history`, the rounds right before this one, none where the pass
+  /// left rounds out since; n up to longestLaneCycle), each lane by n times
+  /// the shift of one of the groups, from each of the last n rounds; the
+  /// copies then whole runs (`apart`). True without resources.
   bool groupLanesMoved(
       const LaneState &before, const LoopGroups &groups,
       const GroupShifts &shifts, llvm::ArrayRef<int64_t> margins = {},
@@ -10553,7 +10554,9 @@ private:
           slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
           groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
                           groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
-                          count - 1 - k, 1, &groupHistory, &lanesApart) &&
+                          count - 1 - k, 1,
+                          groupHistory.last == k - 1 ? &groupHistory : nullptr,
+                          &lanesApart) &&
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *> ops) {
                        return requestsShift(loop, *groups, *nowGroups, ops,
@@ -11132,7 +11135,9 @@ private:
           slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
           groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
                           groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
-                          count - 1 - k, 1, &groupHistory, &lanesApart) &&
+                          count - 1 - k, 1,
+                          groupHistory.last == k - 1 ? &groupHistory : nullptr,
+                          &lanesApart) &&
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *> ops) {
                        return requestsShift(loop, *groups, *nowGroups, ops,
@@ -12806,7 +12811,8 @@ private:
               groupMarginsAt == k + 1 ? &lastGroupMargins : nullptr,
               groups->outside || (classical && readsAnswerBefore(loop)) ? k - 1
                                                                         : k,
-              -1, &groupHistory, &lanesApart);
+              -1, groupHistory.last == k + 1 ? &groupHistory : nullptr,
+              &lanesApart);
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
