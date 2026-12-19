@@ -1883,6 +1883,101 @@ def test_calls_spaced_on_a_bus_keep_their_places_when_values_change(lengths, pol
 
 
 @pulse.kernel
+def held_past_an_outcome_by_call(a, b, c):
+    m = call("mz", a, amp=0.1)
+    drive(get_drive_line(b), square(16, 0.2))
+    shift_phase(get_drive_line(b).tone, 0.5)
+    wait(get_drive_line(c), 62)
+    shift_phase(get_drive_line(c).tone, 0.5)
+    if m:
+        call("x", b, amp=0.2)
+
+
+@pulse.kernel
+def held_past_an_outcome_by_hand(a, b, c):
+    m = call("mz", a, amp=0.1)
+    drive(get_drive_line(b), square(16, 0.2))
+    shift_phase(get_drive_line(b).tone, 0.5)
+    wait(get_drive_line(c), 62)
+    shift_phase(get_drive_line(c).tone, 0.5)
+    if m:
+        drive(get_drive_line(b), square(40, 0.2))
+
+
+def _updates(program):
+    return [
+        (e["kind"], e["line"], e["start_cycles"])
+        for e in program.export_to_controller()["events"]
+        if e["kind"] in ("drive", "frame_update")
+    ]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_an_update_an_outcome_starts_is_held_past_the_slack_of_its_line(lengths, policy):
+    """x in the arm on a's outcome (T = 64) is an update of b's tone 2
+    cycles after c's at T - 2, on a bus of 8 cycles; b's line has been idle
+    since cycle 16, so holding x back 6 cycles keeps it at T. Spacing holds
+    it back further until it moves, then back to T + 6, as the same drive
+    written out by hand. A late schedule leaves nothing to space here."""
+    from cudaq_pulse.controller import UpdateBus, check
+
+    bus = UpdateBus(drive_lines=[1, 2], cycles_per_update=8)
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(update_buses=[bus], space_updates=True)]
+    )
+    q = lengths.qudits[:3]
+    ours, theirs = (
+        pulse.compile(k, schedule=policy, control_system=machine).lower(*q)
+        for k in (held_past_an_outcome_by_call, held_past_an_outcome_by_hand)
+    )
+    free = _updates(pulse.compile(held_past_an_outcome_by_call, schedule=policy).lower(*q))
+    assert _updates(ours) == _updates(theirs)
+    assert check(ours, machine.controllers[0]) == check(theirs, machine.controllers[0]) == []
+    if policy in ("alap", "alap_rcp"):
+        assert _updates(ours) == free
+        return
+    held = [u for u in _updates(ours) if u[0] == "drive" and u[2] >= 64]
+    assert held == [("drive", 2, 70)]
+    assert ("drive", 2, 64) in free
+
+
+@pulse.kernel
+def bus_calls_bound(a: pulse.Qudit, b: pulse.Qudit):
+    call("x", a, amp=0.2)
+    call("x", b, amp=0.2)
+    call("rz", a, phi=0.5)
+    call("rz", b, phi=0.5)
+    call("gap", a, g=8.0, amp=0.2)
+    call("gap", b, g=8.0, amp=0.2)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_of_qudits_bound_at_each_call_meet_the_bus_of_those_qudits(lengths, policy):
+    """A kernel compiled once for qudits bound at each call is placed on
+    each call's qudits: off every bus it is the program the qudits give
+    unspaced; on a bus, of 8 cycles or of 16, it is refused naming that
+    bus, which its placement does not space."""
+    from cudaq_pulse.controller import ControllerLimitError, UpdateBus, check
+
+    buses = [
+        UpdateBus(drive_lines=[0, 1], cycles_per_update=8),
+        UpdateBus(drive_lines=[2, 3], cycles_per_update=16),
+    ]
+    controller = pulse.Controller(update_buses=buses, space_updates=True)
+    machine = pulse.ControlSystem(controllers=[controller])
+    compiled = pulse.compile(bus_calls_bound, schedule=policy, control_system=machine)
+    q = lengths.qudits
+    off = compiled.lower(q[4], q[5])
+    assert check(off, controller) == []
+    assert events(off) == events(pulse.compile(bus_calls, schedule=policy).lower(q[4], q[5]))
+    for pair, (index, cycles) in (((q[0], q[1]), (0, 8)), ((q[2], q[3]), (1, 16))):
+        with pytest.raises(
+            ControllerLimitError, match=rf"update bus {index} .* per {cycles} cycles"
+        ):
+            compiled.lower(*pair)
+
+
+@pulse.kernel
 def looped_on_a_bus(q0, q1, q2, q3):
     for _ in range(3):
         drive(get_drive_line(q2), square(16, 0.1))
