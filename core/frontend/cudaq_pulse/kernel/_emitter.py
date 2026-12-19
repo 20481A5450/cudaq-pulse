@@ -1343,6 +1343,7 @@ class _Lines:
         unwatched: bool
         entering: Any
         sites: Any
+        before_if: int
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
