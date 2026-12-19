@@ -28,11 +28,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   numbers raise, naming each swept parameter. On the CPU backend the
   members evolve stacked, one integrator step for all of them, up to the
   program's first measurement, and each then branches and draws its shots
-  as its own simulation does; every member's result is its simulation alone
-  to the integrator's error. The GPU backend, readout models,
-  expectations, classical calls, coupling lines, trajectory models and
-  members whose values set a length simulate the members one by one, with
-  the same results. A call with no swept argument returns a
+  as its own simulation does; every member's result is its simulation alone,
+  to rounding. The GPU backend, readout models,
+  expectations, classical calls, coupling lines, trajectory models,
+  members whose values set a length and a register of more than 4 levels
+  without `dt_ns` (whose steps adapt to each member's state) simulate the
+  members one by one, with the same results. A call with no swept argument returns a
   `SimulationResult` as before. A new section of the simulation guide,
   "Sweeps", and a transmon tutorial, "A Rabi Chevron: Sweeping Two
   Values", show both; the tutorials and examples that looped over a value

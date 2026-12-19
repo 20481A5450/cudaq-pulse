@@ -1027,9 +1027,9 @@ def simulate(
 class _Origin:
     """The program a result simulated and the options its map is
     simulated with (``runtime._map.result_map``), kept on the result as
-    ``vars(result)["_origin"]`` by ``simulate``. A result that is pickled or
-    deep-copied keeps none of it: a copy holds the map, once read, but not
-    the program."""
+    ``vars(result)["_origin"]`` by ``simulate``. A pickled result keeps none
+    of it (it holds the map, once read, but not the program); a copy or a
+    deep copy shares it."""
 
     __slots__ = ("lowered", "t_end", "values")
 
@@ -2347,6 +2347,17 @@ def _simulate_members(
                 results[k] = alone(lowered[k], members.states, t_start)
             continue
         dims, level_fields = _level_attributes(target, qudits, levels)
+        if (
+            math.prod(dims) > _propagate.MAX_MAPPED_DIM
+            and not getattr(_FOUND, "dt_given", True)
+            and not _FIXED_STEPS.get()
+        ):
+            # Alone, a register of more than 4 levels without a dt_ns takes
+            # steps adapted to its own state; stacked members would take the
+            # fixed step, and differ from it by that step's error.
+            for k in group:
+                results[k] = alone(lowered[k], members.states, t_start)
+            continue
         base = target._simulation_attributes(
             qudits,
             integrator=integrator,
@@ -2456,6 +2467,17 @@ def _evolve_members(
         # and the ranges of steps where they play.
         params = [[p for _, _, kind, p, _ in programs[k][1] if kind] for k in group]
         supports = [[_propagate.support(p) for p in member] for member in params]
+        # As in _CpuBackend.evolve, only the drive terms that overlap the
+        # interval act in it (for some member).
+        keep = [
+            i
+            for i in range(len(driven))
+            if any(not (spans[i][1] <= t0 or spans[i][0] >= t1) for spans in supports)
+        ]
+        if len(keep) < len(driven):
+            driven = [driven[i] for i in keep]
+            params = [[member[i] for i in keep] for member in params]
+            supports = [[spans[i] for i in keep] for spans in supports]
         throughout = any(
             kind == 1 and p[1] >= 1e300 and not (end <= t0 or start >= t1)
             for member, spans in zip(params, supports, strict=True)

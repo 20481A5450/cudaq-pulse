@@ -819,19 +819,17 @@ propagator for all of them, and members whose coefficients are equal share
 their work. The members go together up to the program's first measurement
 and then each goes on alone from its own state there, so it branches and
 draws its shots as its own simulation does. Each member's result is its
-simulation alone to the integrator's own error: to rounding where both take
-the same steps, and to the adaptive step's error (about 1e-10) for a
-register of more than 4 levels simulated without ``dt_ns``, where a member
-alone adapts its steps to its own state and the stacked members take the
-fixed step. On the CPU, a sweep of the kernel above runs in about half the
+simulation alone, to rounding. On the CPU, a sweep of the kernel above runs in about half the
 time of a loop of ``pulse.simulate`` calls over 41 amplitudes, and about a
 third of it over 401. The members are simulated one by one, with the same
 results, where a simulation already runs its own way: the GPU backend
 (cuDensityMat evolves a batch of states under one operator, and the members'
 coefficients differ), a program that calls classical functions, a readout
 model, a program that takes expectations or holds a coupling line, a model
-simulated by trajectories, and members whose values set a length, which
-schedules each member's program on its own.
+simulated by trajectories, members whose values set a length, which
+schedules each member's program on its own, and a register of more than 4
+levels simulated without ``dt_ns``, whose steps adapt to each member's own
+state (give ``dt_ns`` to run such members together).
 
 How simulation lowers a program
 -------------------------------

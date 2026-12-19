@@ -473,8 +473,8 @@ def result_map(result: Any) -> KernelMap:
     if origin is None or origin.lowered is None:
         raise UnsupportedError(
             "this result holds no program to read gate_error, leakage or pauli_error from: a "
-            "post-selected, unpickled or copied result keeps none (a map read before it was "
-            "copied is kept); read them on the result simulate returned"
+            "post-selected or unpickled result keeps none (a map read before it was "
+            "pickled is kept); read them on the result simulate returned"
         )
     if origin.t_end is not None:
         raise UnsupportedError(

@@ -181,13 +181,15 @@ def test_two_qudits_step_together_as_matrices(monkeypatch):
     a, b = system.qudits[0], system.qudits[1]
     amplitudes = np.linspace(0.02, 0.2, 4)
     counts = _together(monkeypatch)
-    # On the fixed step a member is its simulation to rounding; on the
-    # adaptive one, which follows each member's own state alone, to its error.
+    # On a given step a member is its simulation to rounding.
     sweep = pulse.simulate(pair_drive, a, b, amplitudes, dt_ns=0.05)
     _assert_members(sweep, [pulse.simulate(pair_drive, a, b, x, dt_ns=0.05) for x in amplitudes])
+    assert counts == [4]
+    # Without a dt_ns, a register of more than 4 levels adapts its steps to
+    # each member's own state: the members run alone, as their simulations.
     adaptive = pulse.simulate(pair_drive, a, b, amplitudes)
-    _assert_members(adaptive, [pulse.simulate(pair_drive, a, b, x) for x in amplitudes], 1e-8)
-    assert counts == [4, 4]
+    _assert_members(adaptive, [pulse.simulate(pair_drive, a, b, x) for x in amplitudes])
+    assert counts == [4]
 
 
 def test_a_list_parameter_takes_a_list_as_one_value_and_sweeps_an_array_of_lists():

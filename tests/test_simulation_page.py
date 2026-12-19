@@ -19,7 +19,6 @@ import contextlib
 import io
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 from tests.test_tutorials import code_block_lines, code_blocks
