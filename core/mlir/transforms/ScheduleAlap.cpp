@@ -2135,6 +2135,7 @@ public:
             forwardStarts[op][sample.iteration] = sample.start;
       forwardExtrapolations = extrapolations;
       forwardExtrapolationsByLoop = ExtrapolationsByLoop(extrapolations);
+      noteForwardCovers();
     }
     // The backward pass ends no operation after the forward schedule's last
     // operation (lastEnd): the makespan may end later, at a readout line's
@@ -2174,7 +2175,16 @@ public:
         forwardStarts[op][sample.iteration] = sample.start;
     forwardExtrapolations = extrapolations;
     forwardExtrapolationsByLoop = ExtrapolationsByLoop(extrapolations);
+    noteForwardCovers();
     lastEnd = writtenLastEnd() - testShrinkLastEnd();
+  }
+
+  /// The iterations the forward pass left out (its covers), by loop, for
+  /// forwardStartAt.
+  void noteForwardCovers() {
+    forwardCovers.clear();
+    for (const Cover &cover : covers)
+      forwardCovers[cover.loop].push_back(cover);
   }
 
   /// Test only: CUDAQ_PULSE_TEST_SHRINK_LAST_END moves the last end that
@@ -11693,6 +11703,28 @@ private:
     auto it = byIteration.find(key);
     if (it != byIteration.end())
       return it->second;
+    // An iteration the forward pass left out, between the one it moved
+    // from and the one it moved to: that one's start moved by the op's
+    // period in them.
+    for (int64_t level = static_cast<int64_t>(at.size()) - 1; level >= 0;
+         --level) {
+      if (level >= static_cast<int64_t>(loops.size()))
+        continue;
+      auto found = forwardCovers.find(loops[level]);
+      if (found == forwardCovers.end())
+        continue;
+      for (const Cover &cover : found->second) {
+        if (static_cast<int64_t>(cover.outer.size()) != level ||
+            !std::equal(cover.outer.begin(), cover.outer.end(), at.begin()) ||
+            at[level] <= cover.lo || at[level] >= cover.hi ||
+            at[level] == cover.anchor)
+          continue;
+        llvm::SmallVector<int64_t, 2> moved(at);
+        moved[level] = cover.anchor;
+        return forwardStartAt(op, moved, loops) +
+               (at[level] - cover.anchor) * cover.periodOf(op);
+      }
+    }
     // The latest iteration simulated before this one of the innermost loop
     // the forward pass extrapolated, in the same iteration of the loops
     // around it, shifted by its period.
@@ -13277,6 +13309,7 @@ private:
   llvm::SmallPtrSet<mlir::Operation *, 8> pinned;
   llvm::SmallVector<Extrapolation> forwardExtrapolations;
   ExtrapolationsByLoop forwardExtrapolationsByLoop;
+  llvm::DenseMap<mlir::Operation *, llvm::SmallVector<Cover, 1>> forwardCovers;
   // Lines whose controllers start operations only every few program cycles.
   pulse::LineGrid grid;
   /// By loop, the grid every op of its body starts on (loopGrid).
