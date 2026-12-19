@@ -715,3 +715,159 @@ def test_a_probe_on_an_outcome_from_a_rolled_loop_is_forwarded_like_a_drive(monk
     monkeypatch.setattr(_system.ControlSystem, "_summarized", tested)
     _lowered(_branch_after_rounds(kind), _two_controllers(detectors=False))
     assert taken and all(result is None for result in taken)
+
+
+# ── A controller on another clock ────────────────────────────────────────────
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+W = ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0))
+
+
+def _on_clock(*controllers: Controller) -> Any:
+    """The three qudits at a program clock of 2 GHz, on *controllers*."""
+    qudits = {
+        k: PhysicalQudit(k, 4.5e9 + 0.1e9 * k, 37.7, 9.2, anharmonicity_hz=-215e6)
+        for k in range(QUDITS)
+    }
+    system = ControlSystem(controllers=list(controllers), reference_clock_ghz=0.01)
+    return pulse.quantum_system(name="three", qudits=qudits, clock_ghz=2.0, control_system=system)
+
+
+def _held_on(windows: Any, recovery: int) -> list[tuple[int, int]]:
+    """The (qudit, start) of each window of *windows* (``Acquisition``s on
+    one detector, one window per probe) that starts before the detector is
+    free of the one before it."""
+    found = []
+    ordered = sorted(windows, key=lambda w: w.window_start_cycles)
+    for previous, window in zip(ordered, ordered[1:], strict=False):
+        free = previous.window_start_cycles + previous.window_cycles + recovery
+        if window.window_start_cycles < free:
+            found.append((window.probe.qudit, window.window_start_cycles))
+    return found
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("offset", [60, 72, 81])
+def test_windows_on_a_controller_of_half_the_program_clock_are_in_its_cycles(policy, offset):
+    """A controller counting one cycle every two of the program's: each
+    window's start and end rounded up to its cycles, as its probe's are, its
+    weights' times too, and the detector held over those cycles. Qudit 0's
+    window over program cycles 10 to 40 holds the detector over the
+    controller's 5 to 20, and 16 more."""
+    half = dict(detector_recovery_cycles=16, clock_ghz=1.0)
+    free = _on_clock(Controller(**half))
+    program = pulse.compile(_kernel(offset), quantum_system=free, schedule=policy)
+    detail = program.lower(*free.qudits).detail()
+    assert detail.clock_ghz == 1.0
+    windows = detail.acquisitions
+    for window, written in zip(windows, (10, offset), strict=True):
+        assert window.probe.duration_cycles == 50
+        assert window.probe.waveform["params"]["duration"] == 50.0
+        assert window.offset_cycles == -(-written // 2)
+        assert window.window_cycles == -(-(written + 30) // 2) - window.offset_cycles
+        assert window.window_start_cycles == window.probe.start_cycles + window.offset_cycles
+        assert window.weights["of"][0]["params"]["duration"] == 15.0
+    held = _held_on(windows, 16)
+    if policy in ("asap", "rcp"):
+        # Both probes start at 0: qudit 1's window opens at 30, 36 or 41.
+        assert held == ([(1, 30)] if offset == 60 else [])
+    shared = _on_clock(Controller(detectors={0: 0, 1: 0}, **half))
+    compiled = pulse.compile(_kernel(offset), quantum_system=shared, schedule=policy)
+    if not held:
+        compiled.lower(*shared.qudits)
+        return
+    with pytest.raises(ControllerLimitError) as error:
+        compiled.lower(*shared.qudits)
+    ((qudit, start),) = held
+    first = min(windows, key=lambda w: w.window_start_cycles)
+    assert _detector(error.value.violations) == [
+        f"detector 0: the acquisition window of qudit {qudit} at {start} starts before the "
+        f"detector is free at {first.window_start_cycles + first.window_cycles + 16} (the "
+        f"acquisition window of qudit {first.probe.qudit} at {first.window_start_cycles})"
+    ]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_of_windows_on_a_slower_controller_is_held_as_written_out(policy):
+    """Three rounds of the probes of 100 program cycles: qudit 1's window
+    over the controller's 36 to 51 of each round holds the detector into
+    the next round, whose qudit 0 window opens 5 cycles after its start at
+    50. The loop kept and written out give the same windows and the same
+    violations."""
+    half = dict(detector_recovery_cycles=16, clock_ghz=1.0)
+    free = _on_clock(Controller(**half))
+    shared = _on_clock(Controller(detectors={0: 0, 1: 0}, **half))
+    kernel = _kernel(72, rounds=3)
+    found = []
+    for threshold in (1, 1_000_000):
+        options = dict(schedule=policy, unroll_threshold=threshold)
+        compiled = pulse.compile(kernel, quantum_system=free, **options)
+        windows = compiled.lower(*free.qudits).detail().acquisitions
+        placed = [(w.probe.qudit, w.window_start_cycles, w.window_cycles) for w in windows]
+        compiled = pulse.compile(kernel, quantum_system=shared, **options)
+        with pytest.raises(ControllerLimitError) as error:
+            compiled.lower(*shared.qudits)
+        found.append((placed, _detector(error.value.violations)))
+    assert found[0] == found[1]
+    placed, violations = found[0]
+    assert len(placed) == 6 and len(violations) == 2
+    if policy in ("asap", "rcp"):
+        assert [start for _, start, _ in placed] == [5, 36, 55, 86, 105, 136]
+        assert violations[0] == (
+            "detector 0: the acquisition window of qudit 0 at 55 starts before the detector "
+            "is free at 67 (the acquisition window of qudit 1 at 36)"
+        )
+
+
+def _beside(late: int) -> Any:
+    """Qudit 1's window of 30 cycles 10 cycles into its probe, and qudit 2's
+    30 cycles from the start of its probe, *late* cycles in."""
+
+    @pulse.kernel
+    def beside(q0, q1, q2):
+        r1, r2 = get_readout_line(q1), get_readout_line(q2)
+        first = probe(r1, square(100, 0.05))
+        acquire(first, 10, (square(30, 1.0), square(30, 0.0)), W)
+        wait(r2, late)
+        second = probe(r2, square(100, 0.05))
+        acquire(second, 0, (square(30, 1.0), square(30, 0.0)), W)
+
+    return beside
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("late", [50, 60])
+def test_each_controller_counts_its_own_probes_in_its_own_cycles(policy, late):
+    """On a system whose first controller runs at half the program clock,
+    the second's probes and windows stay in the program's cycles, which are
+    its own, in its program and its check alike; the first's program has
+    nothing of them."""
+    slow = Controller(drive_lines=[0], readout_lines=[0], clock_ghz=1.0)
+    lines = dict(drive_lines=[1, 2], readout_lines=[1, 2], detector_recovery_cycles=16)
+    free = _on_clock(slow, Controller(**lines))
+    program = pulse.compile(_beside(late), quantum_system=free, schedule=policy)
+    lowered = program.lower(*free.qudits)
+    assert lowered.detail(controller=0).acquisitions == ()
+    windows = lowered.detail(controller=1).acquisitions
+    assert [(w.probe.duration_cycles, w.offset_cycles, w.window_cycles) for w in windows] == [
+        (100, 10, 30),
+        (100, 0, 30),
+    ]
+    held = _held_on(windows, 16)
+    if policy in ("asap", "rcp"):
+        assert [w.window_start_cycles for w in windows] == [10, late]
+        assert held == ([(2, 50)] if late == 50 else [])
+    shared = _on_clock(slow, Controller(detectors={1: 7, 2: 7}, **lines))
+    compiled = pulse.compile(_beside(late), quantum_system=shared, schedule=policy)
+    if not held:
+        compiled.lower(*shared.qudits)
+        return
+    with pytest.raises(ControllerLimitError) as error:
+        compiled.lower(*shared.qudits)
+    ((qudit, start),) = held
+    first = min(windows, key=lambda w: w.window_start_cycles)
+    assert [v for v in error.value.violations if "detector" in v] == [
+        f"controllers[1]: detector 7: the acquisition window of qudit {qudit} at {start} starts "
+        f"before the detector is free at {first.window_start_cycles + first.window_cycles + 16} "
+        f"(the acquisition window of qudit {first.probe.qudit} at {first.window_start_cycles})"
+    ]

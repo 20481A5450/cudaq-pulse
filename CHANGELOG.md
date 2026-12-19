@@ -3456,6 +3456,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Acquisition windows on a controller of another clock are in its
+  cycles.** On a controller whose clock is not the program's,
+  `ScheduledKernel.detail()` gave a probe's start and length in the
+  controller's cycles but its windows' offsets and lengths, its envelope's
+  and its weights' times in the program's, and the detector check held each
+  detector over those mixed numbers: a window that opened while another
+  held its detector could pass, and one that did not could be refused. On
+  a system of several controllers, a probe was converted by the first
+  controller's clock instead of its line's. A window's start (its probe's
+  start plus its offset) and end are now rounded up to the controller's
+  cycles, as its probe's are, and the check holds the detector over them:
+  at 2 GHz on a controller of 1 GHz, a window 10 program cycles into a
+  probe for 30 opens 5 cycles in and lasts 15. The export's format is
+  unchanged.
+
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is
   spaced instead of refused.** On a controller that spaces the updates of

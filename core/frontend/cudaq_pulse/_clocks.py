@@ -479,7 +479,8 @@ def off_grid(
         # A submit's or an answer's "line" is its link.
         line = event["line"] if event["kind"] in _GRIDDED else None
         if single is None:
-            on = event["line"] if event["kind"] == "frame_update" else line
+            # A probe is timed on its line as well, by the line's controller.
+            on = event["line"] if event["kind"] in ("frame_update", "probe") else line
             controller = (
                 plan.controllers[0]
                 if on is None
@@ -514,7 +515,29 @@ def off_grid(
             tree = event.get("waveform") if waveforms else None
             if tree is not None:
                 _scale(tree, a / b, scaled)
+            if event["kind"] == "probe":
+                own_windows(event, a, b, scaled if waveforms else None)
     return found
+
+
+def own_windows(event: Mapping[str, Any], a: int, b: int, scaled: set[int] | None = None) -> None:
+    """Convert the acquisition windows of probe *event* to the cycles of a
+    controller counting *a* of its cycles every *b* program cycles, in
+    place, by the rule for its start and end: each window's start (its
+    probe's start plus its offset) and end rounded up, the probe's start
+    being on the controller's cycles. An offset or a length known only when
+    the program runs stays ``None``. With *scaled*, the time parameters of
+    the windows' weights are scaled too, as ``_scale`` does with it."""
+    for window in event.get("acquisitions", ()):
+        offset = window["offset_cycles"]
+        if offset is not None:
+            opens = -((-offset * a) // b)
+            window["offset_cycles"] = opens
+            length = window["window_cycles"]
+            if length is not None:
+                window["window_cycles"] = -((-(offset + length) * a) // b) - opens
+        if scaled is not None:
+            _scale(window["weights"], a / b, scaled)
 
 
 _GRIDDED = frozenset({"drive", "readout", "wait"})
