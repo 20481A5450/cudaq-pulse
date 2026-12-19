@@ -2188,7 +2188,7 @@ public:
       forwardCovers[cover.loop].push_back(cover);
     for (auto &entry : forwardCovers)
       if (entry.second.size() > 1)
-        llvm::sort(entry.second, [](const Cover &a, const Cover &b) {
+        llvm::stable_sort(entry.second, [](const Cover &a, const Cover &b) {
           return coverBefore(a, b.outer, b.lo);
         });
   }
