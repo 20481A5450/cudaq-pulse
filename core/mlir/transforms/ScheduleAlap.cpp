@@ -6166,7 +6166,8 @@ private:
         }
         // Lane i before lane j by more than their owners' gaps, closing on
         // it; within them, which one an op of some controller sees first
-        // may change as they move apart too.
+        // may change as they move apart too. O(lanes^2) per run length: only
+        // on controllers whose starts may differ, which have few lanes.
         for (size_t i = 0; i < times.size(); ++i)
           for (size_t j = 0; j < times.size(); ++j) {
             if (i == j || moves[i] == moves[j])
