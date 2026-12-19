@@ -5911,15 +5911,16 @@ private:
   }
 
   /// The lanes after each of the last rounds of a loop whose groups move
-  /// by periods of their own, and the margins each round noted
-  /// (noteLaneMargins), the latest last, for lanesMovedApart to compare
-  /// lanes over runs of rounds: the rounds in a row the way the pass runs,
-  /// at most `rounds` of them, and fewer where a round's lanes and margins
-  /// over all timelines are many, so that what it keeps stays bounded
-  /// (kMostInts integers, at least 4 rounds).
+  /// by periods of their own, the margins each round noted
+  /// (noteLaneMargins) and the groups' shifts in it, the latest last, for
+  /// lanesMovedApart to compare lanes over runs of rounds: the rounds in a row
+  /// the way the pass runs, at most `rounds` of them, and fewer where a round's
+  /// lanes and margins over all timelines are many, so that what it keeps stays
+  /// bounded (kMostInts integers, at least 4 rounds).
   struct GroupLaneHistory {
     llvm::SmallVector<LaneState, 0> lanes;
     llvm::SmallVector<llvm::SmallVector<int64_t>, 0> margins;
+    llvm::SmallVector<GroupShifts, 0> shifts;
     int64_t last = kNever;
     /// The rounds kept, measured on the first round noted after a reset.
     size_t keep = 0;
@@ -5935,7 +5936,8 @@ private:
     }
 
     void note(int64_t k, int64_t sign, LaneState state,
-              llvm::SmallVector<int64_t> noted, size_t rounds) {
+              llvm::SmallVector<int64_t> noted, const GroupShifts &moved,
+              size_t rounds) {
       if (last == kNever || k != last + sign)
         reset();
       if (lanes.empty()) {
@@ -5946,14 +5948,17 @@ private:
       last = k;
       lanes.push_back(std::move(state));
       margins.push_back(std::move(noted));
+      shifts.push_back(moved);
       if (lanes.size() > keep) {
         lanes.erase(lanes.begin());
         margins.erase(margins.begin());
+        shifts.erase(shifts.begin());
       }
     }
     void reset() {
       lanes.clear();
       margins.clear();
+      shifts.clear();
       last = kNever;
     }
     /// reset, where it keeps any round: a loop without resources keeps
@@ -6044,6 +6049,15 @@ private:
       int64_t kept = static_cast<int64_t>(history->lanes.size());
       int64_t most = std::min(longestLaneCycle(), (kept + 1) / 3);
       for (int64_t n = 2; n <= most; ++n) {
+        // The groups moved by the shifts they move by now in each round
+        // compared: lanes and margins that repeat every n rounds while the
+        // groups' shifts change within them do not move as the rounds
+        // skipped, each by those shifts, would.
+        bool shiftsKept = true;
+        for (int64_t r = 1; r <= std::min(kept, 3 * n - 1) && shiftsKept; ++r)
+          shiftsKept = history->shifts[kept - r] == shifts;
+        if (!shiftsKept)
+          break;
         auto after = [&](int64_t r) -> const LaneState * {
           if (r == 0)
             return &now;
@@ -10575,7 +10589,7 @@ private:
             k, *groups, others ? &*nowGroups : nullptr, bounded);
       }
       if (watchingGroups && nowGroups)
-        groupHistory.note(k, 1, laneState(), groupMargins,
+        groupHistory.note(k, 1, laneState(), groupMargins, *nowGroups,
                           groupHistoryRounds());
       else
         groupHistory.resetIfKept();
@@ -11154,7 +11168,7 @@ private:
             k, *groups, others ? &*nowGroups : nullptr, bounded);
       }
       if (watchingGroups && nowGroups)
-        groupHistory.note(k, 1, laneState(), groupMargins,
+        groupHistory.note(k, 1, laneState(), groupMargins, *nowGroups,
                           groupHistoryRounds());
       else
         groupHistory.resetIfKept();
@@ -12847,7 +12861,7 @@ private:
         mixed = head == 0;
       }
       if (watchingGroups && nowGroups)
-        groupHistory.note(k, -1, laneState(), groupMargins,
+        groupHistory.note(k, -1, laneState(), groupMargins, *nowGroups,
                           groupHistoryRounds());
       else
         groupHistory.resetIfKept();
