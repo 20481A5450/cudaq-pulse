@@ -342,7 +342,7 @@ _LANE_CASES = [
     pytest.param(
         name,
         policy,
-        marks=[pytest.mark.xfail(reason="walked at 10**9 rounds")]
+        marks=[pytest.mark.xfail(reason="walked at 10**9 rounds", strict=True)]
         if name == "group_shifts_change_within_a_run"
         else [],
     )

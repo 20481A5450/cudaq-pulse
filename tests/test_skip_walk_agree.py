@@ -683,13 +683,11 @@ def test_programs_that_differed_schedule_alike_skipped_and_walked(name):
 
 
 # Cases built to need a skip that went wrong: each must still skip, or it
-# shows nothing. A case whose one skip at its own trip count is the one now
-# refused runs at the rounds given: margin_crosses_zero's 120 rounds leave
-# no skip once the margin's crossing refuses it.
+# shows nothing. margin_crosses_zero is not among them: its skip is the one
+# now refused, and no counted skip is left at 120 or 10**4 rounds.
 _MUST_SKIP = {
     "lane_order_in_a_round": None,
     "off_grid_call_apart": None,
-    "margin_crosses_zero": 10**4,
     "forward_pass_that_stands": None,
     "lane_taken_over_by_another_group": None,
     "group_shifts_change_within_a_run": None,
@@ -726,7 +724,8 @@ def _skips_of(name: str, rounds: int | None) -> int:
 
 def test_cases_built_to_skip_do_skip():
     counts = skips(_MUST_SKIP)
-    assert not [name for name in _MUST_SKIP if counts[name] == 0], counts
+    none = [name for name in _MUST_SKIP if counts[name] == 0]
+    assert not none, f"no skip in {none}: {counts}"
 
 
 def test_stated_loop_in_a_stated_loop_keeps_both_periods():
