@@ -2867,6 +2867,17 @@ private:
   /// The most iterations a LaneCycle finds lanes repeat after: each kind of
   /// lane repeats after at most as many iterations as it has lanes, both
   /// after the product.
+  /// How many rounds of a loop's groups GroupLaneHistory keeps: two of the
+  /// longest lane cycle, so that a run of any length up to it is compared
+  /// with the one before; with many lanes, fewer, so that what it keeps,
+  /// each round's lanes and margins, and the runs compared stay bounded.
+  size_t groupHistoryRounds() const {
+    auto rounds = static_cast<size_t>(2 * longestLaneCycle());
+    size_t lanes = driveLanes[0].size() + readoutLanes[0].size();
+    constexpr size_t kMostLaneRounds = size_t{1} << 16;
+    return std::clamp<size_t>(kMostLaneRounds / lanes, 4, rounds);
+  }
+
   int64_t longestLaneCycle() const {
     int64_t drives = static_cast<int64_t>(driveLanes[0].size()),
             readouts = static_cast<int64_t>(readoutLanes[0].size());
@@ -5340,19 +5351,26 @@ private:
                       int64_t shift) {
         if (apart.empty() || shift == 0)
           return;
+        // The lanes that move, by time the way the pass runs.
+        llvm::SmallBitVector still = stillLanes(lanes.size(), apart, idle);
+        llvm::SmallVector<int64_t, 8> moving;
+        for (auto [i, lane] : llvm::enumerate(lanes))
+          if (!still.test(i))
+            moving.push_back(sign * lane);
+        llvm::sort(moving);
         for (size_t p : apart) {
           // The lanes that move, short of it by more than the lane gaps
           // (within them, which of two an op takes first may change); one
           // past it makes it a lane between those taken, which an op held
-          // back may take.
-          for (auto [i, lane] : llvm::enumerate(lanes)) {
-            if (llvm::is_contained(apart, i) || llvm::is_contained(idle, i))
-              continue;
-            if (sign * (lanes[p] - lane) > gap)
-              most = std::min(most, before(lane, lanes[p] - sign * gap, shift));
-            else if (held || sign * (lane - lanes[p]) <= gap)
-              most = 0;
-          }
+          // back may take. Of those short of it, the latest is the first
+          // to come within the gaps.
+          int64_t at = sign * lanes[p];
+          auto within = llvm::lower_bound(moving, at - gap);
+          if (within != moving.begin())
+            most = std::min(most, before(sign * *std::prev(within),
+                                         lanes[p] - sign * gap, shift));
+          if (within != moving.end() && (held || *within <= at + gap))
+            most = 0;
           // The ops that take lanes, short of it (the times an op of
           // them may be ready at, forward its start, backward its end; a
           // call any of its span): an op on both sides of it may take it.
@@ -5419,9 +5437,23 @@ private:
                           llvm::ArrayRef<size_t> apart,
                           llvm::ArrayRef<size_t> idle, int64_t copies,
                           int64_t shift) {
+      llvm::SmallBitVector still = stillLanes(lanes.size(), apart, idle);
       for (auto [i, lane] : llvm::enumerate(lanes))
-        if (!llvm::is_contained(apart, i) && !llvm::is_contained(idle, i))
+        if (!still.test(i))
           lane += copies * shift;
+    }
+
+    /// The lanes, of `count`, in `apart` or `idle`, which stay where they
+    /// are.
+    static llvm::SmallBitVector stillLanes(size_t count,
+                                           llvm::ArrayRef<size_t> apart,
+                                           llvm::ArrayRef<size_t> idle) {
+      llvm::SmallBitVector still(count);
+      for (size_t i : apart)
+        still.set(i);
+      for (size_t i : idle)
+        still.set(i);
+      return still;
     }
 
     /// Whether the lanes are compared with their owners (several
@@ -6060,6 +6092,7 @@ private:
       return false;
     };
     llvm::SmallVector<int64_t, 8> times, moves, gaps;
+    llvm::SmallVector<size_t, 8> order;
     auto kind = [&](const Lanes &was, const Lanes &now, const Lanes &owners,
                     llvm::ArrayRef<int64_t> wasUses,
                     llvm::ArrayRef<int64_t> nowUses,
@@ -6086,6 +6119,27 @@ private:
           times.push_back(y);
           moves.push_back(move);
           gaps.push_back(maxLaneGap(owner));
+        }
+        // Without gaps, the first two lanes to meet are next to each other
+        // in time (one between them would meet one of them first): each
+        // lane against the next.
+        if (llvm::all_of(gaps, [](int64_t g) { return g == 0; })) {
+          order.resize(times.size());
+          std::iota(order.begin(), order.end(), size_t(0));
+          llvm::sort(order, [&](size_t a, size_t b) {
+            int64_t x = sign * times[a], y = sign * times[b];
+            return x != y ? x < y : moves[a] < moves[b];
+          });
+          for (size_t r = 1; r < order.size(); ++r) {
+            size_t i = order[r - 1], j = order[r];
+            if (moves[i] == moves[j])
+              continue;
+            int64_t ahead = sign * (times[j] - times[i]);
+            int64_t closing = sign * (moves[i] - moves[j]);
+            if (meets(ahead, ahead == 0 ? std::abs(closing) : closing))
+              return false;
+          }
+          continue;
         }
         // Lane i before lane j by more than their owners' gaps, closing on
         // it; within them, which one an op of some controller sees first
@@ -10312,7 +10366,10 @@ private:
         marginWatch.push_back(&margins);
       // Lanes that move by the shifts of groups apart (lanesMovedApart).
       llvm::SmallVector<int64_t> groupMargins;
-      bool watchingGroups = resources.enabled && groupsApply();
+      // Only where the loop's groups may move apart (found, or not looked
+      // for yet).
+      bool watchingGroups =
+          resources.enabled && groupsApply() && (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
       mlir::LogicalResult simulatedRound = forwardBlock(*loop.getBody());
@@ -10448,7 +10505,7 @@ private:
       }
       if (watchingGroups && nowGroups)
         groupHistory.note(k, 1, laneState(), groupMargins,
-                          2 * static_cast<size_t>(longestLaneCycle()));
+                          groupHistoryRounds());
       else
         groupHistory.reset();
       if (watchingGroups) {
@@ -10875,7 +10932,10 @@ private:
       }
       // Lanes that move by the shifts of groups apart (lanesMovedApart).
       llvm::SmallVector<int64_t> groupMargins;
-      bool watchingGroups = resources.enabled && groupsApply();
+      // Only where the loop's groups may move apart (found, or not looked
+      // for yet).
+      bool watchingGroups =
+          resources.enabled && groupsApply() && (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
       mlir::LogicalResult simulated = InRound
@@ -11019,7 +11079,7 @@ private:
       }
       if (watchingGroups && nowGroups)
         groupHistory.note(k, 1, laneState(), groupMargins,
-                          2 * static_cast<size_t>(longestLaneCycle()));
+                          groupHistoryRounds());
       else
         groupHistory.reset();
       if (watchingGroups) {
@@ -12506,7 +12566,10 @@ private:
         marginWatch.push_back(&margins);
       // Lanes that move by the shifts of groups apart (lanesMovedApart).
       llvm::SmallVector<int64_t> groupMargins;
-      bool watchingGroups = resources.enabled && groupsApply();
+      // Only where the loop's groups may move apart (found, or not looked
+      // for yet).
+      bool watchingGroups =
+          resources.enabled && groupsApply() && (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
       mlir::LogicalResult simulated = backwardBlock(*loop.getBody());
@@ -12693,7 +12756,7 @@ private:
       }
       if (watchingGroups && nowGroups)
         groupHistory.note(k, -1, laneState(), groupMargins,
-                          2 * static_cast<size_t>(longestLaneCycle()));
+                          groupHistoryRounds());
       else
         groupHistory.reset();
       if (watchingGroups) {

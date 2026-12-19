@@ -187,6 +187,61 @@ def grouped_in_a_round(trips: int) -> str:
 """
 
 
+def many_lanes(lines: int, lanes: int, trips: int) -> str:
+    """A loop of `trips` rounds on `lines` drive lines, each its own group:
+    line i drives 16 cycles and waits i % 3 more, so the lines move apart
+    by 16, 17 and 18 cycles a round, on `lanes` drive lanes (the limits of
+    the case); four drives on each of the first two lines follow it."""
+    head = "".join(
+        f"    %q{i} = pulse.qudit_alloc {{qudit = {i} : i64}} : !pulse.qudit\n"
+        f"    %l{i}, %t{i} = pulse.get_drive_line %q{i} : (!pulse.qudit) -> ({_D}, {_T})\n"
+        for i in range(lines)
+    )
+    carried = ", ".join(f"%a{i} = %l{i}, %b{i} = %t{i}" for i in range(lines))
+    types = ", ".join(f"{_D}, {_T}" for _ in range(lines))
+    body = "".join(
+        f"      %d{i}, %u{i} = pulse.drive %a{i}, %w16, %b{i} : {_D}, {_W}, {_T} -> {_D}, {_T}\n"
+        f"      %e{i} = pulse.wait %d{i}, %p{i % 3} : ({_D}, !pulse.duration) -> {_D}\n"
+        for i in range(lines)
+    )
+    yielded = ", ".join(f"%e{i}, %u{i}" for i in range(lines))
+    after = ""
+    for i in range(2):
+        line, tone = f"%o#{2 * i}", f"%o#{2 * i + 1}"
+        for n in range(4):
+            after += (
+                f"    %f{i}_{n}, %g{i}_{n} = pulse.drive {line}, %w16, {tone}"
+                f" : {_D}, {_W}, {_T} -> {_D}, {_T}\n"
+            )
+            line, tone = f"%f{i}_{n}", f"%g{i}_{n}"
+    lines_attr = ", ".join(
+        f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(lines)
+    )
+    return f"""{_ALIASES}module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000, lines = [{lines_attr}]>}} {{
+  func.func @kernel() {{
+{head}    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %cn = arith.constant {trips} : index
+    %n16 = arith.constant 16 : i64
+    %amp = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %w16 = pulse.square %n16, %amp, %z : i64, f64, f64 -> {_W}
+    %i0 = arith.constant 0 : i64
+    %i1 = arith.constant 1 : i64
+    %i2 = arith.constant 2 : i64
+    %p0 = pulse.duration_from_int %i0 : (i64) -> !pulse.duration
+    %p1 = pulse.duration_from_int %i1 : (i64) -> !pulse.duration
+    %p2 = pulse.duration_from_int %i2 : (i64) -> !pulse.duration
+    %o:{2 * lines} = scf.for %i = %c0 to %cn step %c1 iter_args({carried}) -> ({types}) {{
+{body}      scf.yield {yielded} : {types}
+    }}
+{after}    return
+  }}
+}}
+"""
+
+
 def held_long(trips: int) -> str:
     """A loop of `trips` rounds, each a drive and a wait of 10**10 cycles on
     one drive line and a readout on another."""
@@ -535,7 +590,8 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
     ["huge", n] (seed n, each loop not in a loop of 10**9 rounds, asap and
     alap), ["huge-few", n] (those cases at their own rounds), ["long", n]
     (held_long(n)) or
-    ["grouped", n] (grouped_in_a_round(n))."""
+    ["grouped", n] (grouped_in_a_round(n)) or ["lanes", lines, lanes, n]
+    (many_lanes(lines, lanes, n), under the rcp policies)."""
     out = []
     for kind, *args in spec:
         if kind in ("file", "file-huge"):
@@ -554,6 +610,11 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
         elif kind == "grouped":
             text = grouped_in_a_round(args[0])
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "lanes":
+            lines, lanes, trips = args
+            text = many_lanes(lines, lanes, trips)
+            limits = {"max_drives": lanes, "max_readouts": 1}
+            out += [(text, policy, limits) for policy in ("rcp", "alap_rcp")]
         else:
             huge = kind in ("huge", "huge-few")
             text, cases = program(args[0], 10**9 if kind == "huge" else None, huge)
@@ -626,6 +687,15 @@ def test_stated_loop_in_a_stated_loop_keeps_both_periods():
 
 def test_groups_in_a_round_schedule_alike_skipped_and_walked():
     compare([["grouped", trips] for trips in (7, 40, 300)])
+
+
+def test_loops_on_more_lanes_than_a_heap_keeps_schedule_alike_skipped_and_walked():
+    """Loops on more than 64 drive lanes, which the passes keep in order by
+    time apart from a heap: 70 lines whose groups move apart on 68 lanes,
+    which bind, and on 80; and 3 such lines on 70 lanes, whose lanes meet
+    within the rounds left, so the loop skips the rounds before they do and
+    goes on from there (as the cases t464 and u3510 do on few lanes)."""
+    compare([["lanes", 70, 68, 300], ["lanes", 70, 80, 40], ["lanes", 3, 70, 40]])
 
 
 def bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> tuple[list[str], float]:
