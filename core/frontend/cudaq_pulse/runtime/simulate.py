@@ -1050,9 +1050,7 @@ class _Origin:
         "latency_branching",
     )
 
-    def __init__(
-        self, lowered: Any, t_end: Any, values: tuple[Any, ...], map: Any = None
-    ) -> None:
+    def __init__(self, lowered: Any, t_end: Any, values: tuple[Any, ...], map: Any = None) -> None:
         self.lowered = lowered
         self.t_end = t_end
         self.values = values
