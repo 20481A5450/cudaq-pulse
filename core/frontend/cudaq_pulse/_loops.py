@@ -590,6 +590,8 @@ class _Pairs:
         self.events, self.pair, self.budget = events, pair, budget
         self.lines = tuple(lines)
         self.windows: dict[int, tuple[int, int]] = {}
+        # The two events ``pair`` is called with, where they are (_At).
+        self.at: tuple[Any, Any] = ((), ())
 
     def period(self, rep: _Rep) -> int:
         return _period(rep, self.lines)
@@ -671,6 +673,7 @@ class _Pairs:
                 at = (node, dt, path)
                 for mate in reversed(seen):
                     if not self.apart(mate, at):
+                        self.at = (mate, at)
                         part = self.pair(events[mate[0]], mate[1], event, dt)
                         if part is not None:
                             parts.append(part)
@@ -1363,12 +1366,57 @@ def parts(
     stored_each = 0
     unknown_stored = 0
 
+    # A wait whose length a run gives can start two operations of a line
+    # further apart than the lowest lengths do (_run_time_spacing).
+    moving = bool(lowered.classical) and limits.min_idle_cycles > 1
+    moves: list[Any] = []
+    walker: list[_Pairs] = []
+
+    def segment(at: _At) -> int:
+        # The segment of event at[0] in the copies at[2] places it in: a
+        # copy of a loop opens as many segments as the copy before it, so
+        # copy j is j times that many on from its first.
+        index, _, path = at
+        found: int = events[index]["segment"]
+        for rep, place in zip(chains[index], path, strict=False):
+            if type(place) is tuple and place[1]:
+                found += place[1] * (
+                    events[index]["segment"] - events[index - (rep.end - rep.begin)]["segment"]
+                )
+        return found
+
     def spacing(
         previous: Mapping[str, Any], dp: int, event: Mapping[str, Any], de: int
     ) -> _Text | None:
         distance = event["start_cycles"] + de - previous["start_cycles"] - dp
         if distance == issue or distance >= gap:
-            return None
+            if not moving:
+                return None
+            from . import _run_time_spacing
+
+            if own is not None:
+                unit = _run_time_spacing.step(lowered) * own.ratio
+            else:
+                unit = _run_time_spacing.unit(lowered, None, lines[event["line"]])
+            if distance + unit >= gap:
+                return None
+            mate, at = walker[0].at
+            before, after = segment(mate), segment(at)
+            if before == after:
+                return None
+            if not moves:
+                moves.append(_run_time_spacing.moves(lowered))
+            longer = _run_time_spacing.text(moves[0], before, after, distance, issue, gap, unit)
+            if longer is None:
+                return None
+            return _Text(
+                f"line {event['line']}: {event['kind']} at ",
+                event["start_cycles"] + de,
+                f" starts {distance} cycles after the {previous['kind']} at ",
+                previous["start_cycles"] + dp,
+                f" with the waits of run-time length at their lowest lengths, and {longer}; "
+                f"the controller needs exactly {issue} or at least {gap}",
+            )
         return _Text(
             f"line {event['line']}: {event['kind']} at ",
             event["start_cycles"] + de,
@@ -1379,9 +1427,8 @@ def parts(
 
     for line in on_lines:
         items = _keep(timed, lambda i: events[i]["line"] == line)  # noqa: B023
-        found.extend(
-            _Pairs(events, spacing, budget, (line,)).walk([(n, 0, ()) for n in items], [])[0]
-        )
+        walker[:] = [_Pairs(events, spacing, budget, (line,))]
+        found.extend(walker[0].walk([(n, 0, ()) for n in items], [])[0])
         templates = list(_events_of(items))
         if limits.max_frequencies_per_line is not None:
             tones = {

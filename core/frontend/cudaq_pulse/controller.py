@@ -3604,7 +3604,12 @@ def _violations(
     unknown_stored = 0
     if peaks is None:
         peaks = {}
+    # A wait whose length a run gives can start two operations of a line
+    # further apart than the lowest lengths do (_run_time_spacing).
+    moving = bool(lowered.classical) and limits.min_idle_cycles > 1
+    moves: Any = None
     for line, items in sorted(by_line.items()):
+        unit: Any = None
         for previous, event in _pairs(items):
             distance = event["start_cycles"] - previous["start_cycles"]
             if distance != issue and distance < gap:
@@ -3614,6 +3619,26 @@ def _violations(
                     f"{previous['start_cycles']}; the controller "
                     f"needs exactly {issue} or at least {gap}"
                 )
+            elif moving and previous["segment"] != event["segment"]:
+                from . import _run_time_spacing
+
+                if unit is None:
+                    unit = _run_time_spacing.unit(lowered, clocks, lines[line])
+                if distance + unit >= gap:
+                    continue
+                if moves is None:
+                    moves = _run_time_spacing.moves(lowered)
+                longer = _run_time_spacing.text(
+                    moves, previous["segment"], event["segment"], distance, issue, gap, unit
+                )
+                if longer is not None:
+                    found.append(
+                        f"line {line}: {event['kind']} at {event['start_cycles']} starts "
+                        f"{distance} cycles after the {previous['kind']} at "
+                        f"{previous['start_cycles']} with the waits of run-time length at "
+                        f"their lowest lengths, and {longer}; the controller needs exactly "
+                        f"{issue} or at least {gap}"
+                    )
         if limits.max_frequencies_per_line is not None:
             tones = {e["frequency_hz"] for e in items if e.get("frequency_hz") is not None}
             if len(tones) > limits.max_frequencies_per_line:
@@ -4683,7 +4708,15 @@ def _compile_check(
         if _checks_natively(limits, clocks) and not _found_natively(
             lowered, limits, maybe if lowered.parameters else None
         ):
-            return [], not maybe
+            # The native check measures the spacing with each wait whose
+            # length a run gives at its lowest length; the walk below
+            # measures the longer lengths too (_run_time_spacing).
+            if not (lowered.classical and limits.min_idle_cycles > 1):
+                return [], not maybe
+            from ._run_time_spacing import possible
+
+            if not possible(lowered, limits.min_idle_cycles):
+                return [], not maybe
     # Held lines are checked call by call, every iteration walked.
     repeats: list[tuple[int, ...]] | None = (
         None if limits is not None and _walks_every(lowered, limits, clocks) else []

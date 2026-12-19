@@ -46,7 +46,8 @@ limit is in its own clock cycles.
      - 1
      - The controller issues one instruction per this many cycles: two
        operations on one line start exactly this far apart, or at least
-       ``instruction_cycles + min_idle_cycles`` apart.
+       ``instruction_cycles + min_idle_cycles`` apart; across a wait whose
+       length a run gives, at every length within its bounds.
    * - ``min_idle_cycles``
      - 0
      - The least the controller idles between two operations on one line.
