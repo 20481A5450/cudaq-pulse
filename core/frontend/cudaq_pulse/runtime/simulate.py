@@ -46,7 +46,7 @@ from .._errors import (
 )
 from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
-from ..compiler import _LISTED_EVENTS, ScheduledEvent
+from ..compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel
 from . import _propagate
 from ._attributes import (
     _VALID_INTEGRATORS,
@@ -71,7 +71,6 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
     from .._device import Qudit
-    from ..compiler import ScheduledKernel
     from ..kernel._kernel import CompiledKernel, Kernel
     from ..quantum_systems.models import SimulationModel
     from ._expectations import CodeState
@@ -1745,8 +1744,6 @@ def simulate(
         size), a cat model whose buffer is eliminated, a program that takes
         expectations, and a program that holds a coupling line.
     """
-    from ..compiler import ScheduledKernel
-
     # An error leaves with the caller's own lines.
     try:
         shots_count = _checked_options(
