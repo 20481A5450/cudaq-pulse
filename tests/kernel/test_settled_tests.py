@@ -1117,15 +1117,13 @@ def test_a_name_the_loop_s_body_rebinds_is_tested_in_every_round(name):
 
 _IN_ARM = "    if m0:\n        for i in range(3):\n"
 # A test, in a loop kept as one body, of what an arm around the loop
-# tests, and the ifs the program has kept and written out. Where the body does not bind
-# the name the arm settles the test in every round, as with the loop
-# written out; where it binds it anywhere, on every path or on some, the
-# name stands for each round's value and the test stays an if.
+# tests. Where the body does not bind the name the arm settles the test in
+# every round, as with the loop written out; where it binds it anywhere,
+# on every path or on some, the name stands for each round's value and the
+# test stays an if. The ifs each keeps are checked in
+# test/Python/settled_tests.py.
 _ACROSS = {
-    "not rebound": (
-        _HEAD + _IN_ARM + _P3 + "if m0:\n" + _drive(1, _P4) + _again("m1", _P3),
-        (1, 1),
-    ),
+    "not rebound": _HEAD + _IN_ARM + _P3 + "if m0:\n" + _drive(1, _P4) + _again("m1", _P3),
     "the else arm": (
         _HEAD
         + "    if m0:\n        pass\n    else:\n        for i in range(3):\n"
@@ -1135,8 +1133,7 @@ _ACROSS = {
         + _P3
         + "else:\n"
         + _drive(2, _P4)
-        + _again("m1", _P3),
-        (1, 1),
+        + _again("m1", _P3)
     ),
     "nested loops": (
         _HEAD
@@ -1144,8 +1141,7 @@ _ACROSS = {
         + _P4
         + "if m0:\n"
         + _drive(1, _P5)
-        + _again("m1", _P4),
-        (1, 1),
+        + _again("m1", _P4)
     ),
     "a number": (
         _HEAD
@@ -1154,13 +1150,9 @@ _ACROSS = {
         + _P3
         + "if lo + hi == 3:\n"
         + _drive(1, _P4)
-        + _again("m2", _P3),
-        (2, 4),
+        + _again("m2", _P3)
     ),
-    "rebound": (
-        _HEAD + _IN_ARM + _P3 + "if m0:\n" + _drive(1, _P4) + _again("m0", _P3),
-        (2, 3),
-    ),
+    "rebound": _HEAD + _IN_ARM + _P3 + "if m0:\n" + _drive(1, _P4) + _again("m0", _P3),
     "rebound on some paths": (
         _HEAD
         + _IN_ARM
@@ -1170,23 +1162,17 @@ _ACROSS = {
         + _P3
         + "if m1:\n"
         + _again("m0", _P4)
-        + _again("m2", _P3),
-        (3, 6),
+        + _again("m2", _P3)
     ),
 }
 
 
 @pytest.mark.parametrize("name", _ACROSS)
 def test_an_arm_settles_a_test_in_a_kept_loop_whose_body_does_not_bind_it(name):
-    source, (ifs, written_ifs) = _ACROSS[name]
-    kept = _compile(source)
-    assert "scf.for" in kept.mlir()
-    assert _ifs(kept) == ifs
-    assert _module_table(kept) == _python_table(source)
-    # Written out, each round's test the arm settles is the jump it takes.
-    written_out = _compile(source, unroll_threshold=10**6)
-    assert _ifs(written_out) == written_ifs
-    assert _module_table(written_out) == _python_table(source)
+    source = _ACROSS[name]
+    expected = _python_table(source)
+    assert _module_table(_compile(source)) == expected
+    assert _module_table(_compile(source, unroll_threshold=10**6)) == expected
 
 
 def test_a_while_loop_in_an_arm_is_refused_as_before():

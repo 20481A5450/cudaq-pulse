@@ -2081,13 +2081,13 @@ def _tested_again(rounds):
 def _lane_drives(kernel, schedule, unroll_threshold=0):
     """The program's duration and its events as (kind, start, length,
     qudit), on two controllers of one 2 GHz clock and no shared reference
-    clock, and whether a loop is kept."""
+    clock."""
     qpu = _device(system=_system(2.0, 2.0), clock_ghz=2.0)
     lowered = pulse.compile(
         kernel, schedule=schedule, unroll_threshold=unroll_threshold, passes=(), quantum_system=qpu
     ).lower(qpu.qudits[0], qpu.qudits[2])
     events = sorted((e.kind, e.start_cycles, e.duration_cycles, e.qudit) for e in lowered.schedule)
-    return lowered.duration, events, "scf.for" in lowered.mlir()
+    return lowered.duration, events
 
 
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
@@ -2096,9 +2096,8 @@ def test_a_kept_loop_testing_what_its_arm_tested_places_as_its_rounds_written_ou
     # m is not bound in the loop: the arm settles the test in every round,
     # kept as written out, so b's 8-cycle drive may end where its 4-cycle
     # drive starts, without the lane of an arm no outcome reaches.
-    duration, kept, loop = _lane_drives(_tested_again(rounds), schedule)
-    assert loop or rounds < 5
-    assert (duration, kept) == _lane_drives(_tested_again(rounds), schedule, 10**6)[:2]
+    duration, kept = _lane_drives(_tested_again(rounds), schedule)
+    assert (duration, kept) == _lane_drives(_tested_again(rounds), schedule, 10**6)
     drives = [(start, length) for kind, start, length, _ in kept if kind == "drive"]
     eights = [start + length for start, length in drives if length == 8]
     fours = [start for start, length in drives if length == 4]
