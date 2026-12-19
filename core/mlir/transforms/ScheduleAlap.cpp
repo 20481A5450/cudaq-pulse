@@ -13542,11 +13542,11 @@ private:
   /// free from `at(i)` (forward; up to it, backward), the way the pass runs
   /// (`sign`), in `out`: how far each lane is free before it is ready,
   /// below 0 for a lane not free by then; then how far each other lane is
-  /// free before `best`. fitLane takes the lane freed last of those whose
-  /// margin is at least 0, else the one freed first: which one changes only
-  /// where a margin crosses 0 (jumpRounds, lanesMovedApart). The second
-  /// list sees two lanes cross where a lane's time at the pick is one an
-  /// op of the same round wrote and the next overwrites, which the lanes
+  /// free before `best`, `best` itself included. fitLane takes the lane freed
+  /// last of those whose margin is at least 0, else the one freed first: which
+  /// one changes only where a margin crosses 0 (jumpRounds, lanesMovedApart).
+  /// The second list sees two lanes cross where a lane's time at the pick is
+  /// one an op of the same round wrote and the next overwrites, which the lanes
   /// after the round do not show.
   template <typename At, typename Out>
   static void laneMargins(size_t count, size_t best, int64_t ready,
@@ -13557,9 +13557,10 @@ private:
       int64_t time = at(i);
       out(known(time) && known(ready) ? sign * (ready - time) : kNever);
     }
+    // Each lane in its own place, `best` too (0 there), so that a round
+    // that took another lane than the one compared with shows a margin
+    // that moved to 0 where the lane taken is.
     for (size_t i = 0; i < count; ++i) {
-      if (i == best)
-        continue;
       int64_t time = at(i);
       out(known(time) && known(chosen) ? sign * (chosen - time) : kNever);
     }
