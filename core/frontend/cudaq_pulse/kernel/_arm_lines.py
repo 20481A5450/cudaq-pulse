@@ -194,7 +194,7 @@ def _added(lines: Any, key: tuple[Any, ...], values: tuple[Any, ...]) -> None:
     What a fetch refused after ``_splice`` left (an error between, that a
     caller caught) moves nothing: another line's, or one whose if is no
     longer open or whose records are not after the if's."""
-    base = _BASE[lines.__class__]
+    base: Any = _BASE[lines.__class__]
     lines.__class__ = base
     base.add(lines, key, values)
     moving = _MOVING.pop(id(lines), None)
