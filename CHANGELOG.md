@@ -3447,6 +3447,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
+  drives before the schedule gave the fused drive a length but no start, so
+  `verify` or `hoist_loop_invariants` after it failed with "a scheduled
+  operation needs start_cycles". The fused drive is now unscheduled like
+  the drives it replaces. On a scheduled program, two drives fuse only
+  where the second starts as the first ends: one pulse would play through
+  a gap between them.
 - **Loops of 10^9 rounds schedule in constant time under `rcp` and
   `alap_rcp` as well.** A loop around one that states its period, on two
   controllers, was walked round by round under the rcp policies (41 s at

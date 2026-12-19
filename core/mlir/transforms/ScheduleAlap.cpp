@@ -14700,13 +14700,14 @@ static void writeShape(pulse::ScheduleBlockOp block, bool classical,
       length = std::max(length, s.source >= 0 ? 0 : std::min(s.time, held));
   }
   mlir::MLIRContext *context = block.getContext();
-  block->setAttr(
-      "length_cycles",
-      mlir::IntegerAttr::get(mlir::IntegerType::get(context, 64), length));
-  block->setAttr("in_offset_cycles", mlir::DenseI64ArrayAttr::get(context, in));
-  block->setAttr("out_offset_cycles",
-                 mlir::DenseI64ArrayAttr::get(context, out));
-  block->setAttr("out_source", mlir::DenseI64ArrayAttr::get(context, source));
+  // The four set at once: one dictionary made, not four.
+  mlir::NamedAttrList attrs(block->getDiscardableAttrDictionary());
+  attrs.set("length_cycles", mlir::IntegerAttr::get(
+                                 mlir::IntegerType::get(context, 64), length));
+  attrs.set("in_offset_cycles", mlir::DenseI64ArrayAttr::get(context, in));
+  attrs.set("out_offset_cycles", mlir::DenseI64ArrayAttr::get(context, out));
+  attrs.set("out_source", mlir::DenseI64ArrayAttr::get(context, source));
+  block->setDiscardableAttrs(attrs.getDictionary(context));
 }
 
 /// Replace `block` by its body.

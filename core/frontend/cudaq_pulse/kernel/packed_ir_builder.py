@@ -1631,11 +1631,12 @@ class PackedIRBuilder:
                     if cls is not int:
                         v = self._shape_time(wf_code, i, v)
                     dtype = "f64"
-                if is_symbolic(v):
-                    if i == 2 and dtypes[2] == "t64":
+                    # A sigma floats set: tested here, not for every symbolic value.
+                    if i == 2 and is_symbolic(v):
                         from .._waits import note_sigma
 
                         note_sigma(self, _WF_NAMES[wf_code], v)
+                if is_symbolic(v):
                     pvid = self._get_numeric_vid(v, dtype)
                     encoded.append(pvid)
                     param_mask |= 1 << (i + 1)  # +1 because slot 0 is the rv
