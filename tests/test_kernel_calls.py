@@ -1305,6 +1305,123 @@ def test_a_kernel_that_calls_nothing_is_not_compiled_again_for_other_definitions
 
 
 @pulse.kernel
+def calls_static_and_bound(a, c: pulse.Qudit):
+    call("x", a, amp=0.2)
+    call("x", c, amp=0.3)
+
+
+@pulse.kernel
+def calls_bound(a: pulse.Qudit, c: pulse.Qudit):
+    call("x", a, amp=0.2)
+    call("x", c, amp=0.3)
+
+
+@pulse.kernel
+def calls_static(a, c):
+    call("x", a, amp=0.2)
+    call("x", c, amp=0.3)
+
+
+@pulse.kernel
+def drives_static_and_bound(a, c: pulse.Qudit):
+    drive(get_drive_line(a), square(40, 0.2))
+    drive(get_drive_line(c), square(40, 0.3))
+
+
+def _setups():
+    from cudaq_pulse.controller import UpdateBus
+
+    def bus(spaced):
+        buses = [UpdateBus(drive_lines=[2, 3, 4], cycles_per_update=8)]
+        controller = pulse.Controller(update_buses=buses, space_updates=spaced)
+        return pulse.ControlSystem(controllers=[controller])
+
+    return {
+        "none": {},
+        "plain": {"control_system": pulse.ControlSystem(controllers=[pulse.Controller()])},
+        "bus": {"control_system": bus(False)},
+        "spaced": {"control_system": bus(True)},
+    }
+
+
+def _drives(program):
+    return [e for e in events(program) if e[0] == "drive"]
+
+
+@pytest.mark.parametrize("setup", ["none", "plain", "bus", "spaced"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_on_a_static_qudit_and_a_qudit_bound_at_each_call(lengths, policy, setup):
+    """A kernel that calls definitions on a static qudit and on one bound
+    at each call lowers as the kernel with both qudits static, the kernel
+    with both bound at each call, and its drives written out by hand do,
+    on each qudit it is placed on. The number the call on the static qudit
+    names is the program's value, which its export names."""
+    options = {"schedule": policy, **_setups()[setup]}
+    compiled = pulse.compile(calls_static_and_bound, **options)
+    q = lengths.qudits
+    for c in (q[3], q[4]):
+        program = compiled.lower(q[2], c)
+        static = pulse.compile(calls_static, **options).lower(q[2], c)
+        assert events(program) == events(static)
+        assert events(program) == events(pulse.compile(calls_bound, **options).lower(q[2], c))
+        by_hand = pulse.compile(drives_static_and_bound, **options).lower(q[2], c)
+        assert _drives(program) == _drives(by_hand)
+        assert program.generic.parameters == ("D3.x.amp",)
+        assert program.arguments == (0.2,)
+    out = exported(program)
+    named = {s["symbol"]: s.get("value") for s in out["symbols"]}
+    assert named["D3.x.amp"] == 0.2 and named["s0"] == q[4].index
+    drives = [e for e in out["events"] if e["kind"] == "drive"]
+    assert drives[0]["symbols"] == {"waveform": ["D3.x.amp"]}
+    assert drives[1]["symbols"]["frequency_hz"] == ["s0.f01"]
+
+
+@pulse.kernel
+def looped_static_and_bound(a, c: pulse.Qudit):
+    for _ in range(3):
+        call("x", a, amp=0.2)
+        m = call("mz", c, amp=0.1)
+        if m:
+            call("x", a, amp=0.2)
+
+
+@pulse.kernel
+def looped_static(a, c):
+    for _ in range(3):
+        call("x", a, amp=0.2)
+        m = call("mz", c, amp=0.1)
+        if m:
+            call("x", a, amp=0.2)
+
+
+@pytest.mark.parametrize("setup", ["none", "bus"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_of_calls_with_a_measured_if_on_a_qudit_bound_at_each_call(lengths, policy, setup):
+    """A rolled loop of calls on a static qudit and one bound at each call,
+    an arm on the bound qudit's measurement: the program and its export
+    are those of the kernel with both qudits static, its waveforms named
+    after the value the calls name."""
+    options = {"schedule": policy, **_setups()[setup]}
+    compiled = pulse.compile(looped_static_and_bound, **options)
+    q = lengths.qudits
+    for c in (q[3], q[4]):
+        program = compiled.lower(q[2], c)
+        static = pulse.compile(looped_static, **options).lower(q[2], c)
+        assert events(program) == events(static)
+        ours, theirs = exported(program), exported(static)
+        assert [(e["kind"], e["start_cycles"]) for e in ours["events"]] == [
+            (e["kind"], e["start_cycles"]) for e in theirs["events"]
+        ]
+        waveforms = {
+            name
+            for e in ours["events"]
+            if e["kind"] == "drive"
+            for name in e.get("symbols", {}).get("waveform", ())
+        }
+        assert waveforms == {"D3.x.amp"}
+
+
+@pulse.kernel
 def x_then_swapped_lines(q, r):
     call("x", q, amp=0.2)
     a = get_drive_line(q)
