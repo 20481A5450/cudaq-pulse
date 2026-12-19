@@ -9665,6 +9665,10 @@ private:
       else
         return at;
     };
+    // Each pulse picks its lane as written in place would, by when it is
+    // ready where the call was asked to start; the call then moves to
+    // where that lane holds it.
+    const int64_t ready = start;
     start = onGrid(start);
     const int64_t asked = start;
     auto refuse = [&](bool readout) {
@@ -9722,9 +9726,10 @@ private:
                                                             : from - at);
           }
         // The lane a pulse written in place takes (fitLane).
-        size_t best =
-            fitLane(lanes.size(), backward ? to : from, backward,
-                    [&](size_t lane) { return heldUntil(readout, lane, i); });
+        int64_t readyFrom = ready + pulses[3 * i + 1];
+        size_t best = fitLane(
+            lanes.size(), backward ? readyFrom + pulses[3 * i + 2] : readyFrom,
+            backward, [&](size_t lane) { return heldUntil(readout, lane, i); });
         int64_t held = heldUntil(readout, best, i);
         shift = backward ? to - held : held - from;
         if (shift > 0) {
