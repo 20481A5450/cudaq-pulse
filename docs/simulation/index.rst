@@ -819,9 +819,11 @@ propagator for all of them, and members whose coefficients are equal share
 their work. The members go together up to the program's first measurement
 and then each goes on alone from its own state there, so it branches and
 draws its shots as its own simulation does. Each member's result is its
-simulation alone, to rounding. On the CPU, a sweep of the kernel above runs in about half the
-time of a loop of ``pulse.simulate`` calls over 41 amplitudes, and about a
-third of it over 401. The members are simulated one by one, with the same
+simulation alone, to rounding. On the CPU, a sweep of the kernel above took about a third of
+the time of a loop of ``pulse.simulate`` calls over 41 amplitudes, and
+about a fifth of it over 401, on a CI runner
+(``benchmarks/simulation/sweep_batching.py``); the ratio depends on the
+machine. The members are simulated one by one, with the same
 results, where a simulation already runs its own way: the GPU backend
 (cuDensityMat evolves a batch of states under one operator, and the members'
 coefficients differ), a program that calls classical functions, a readout
