@@ -25,7 +25,7 @@ from . import ops as _operations
 from ._device import Qudit, Register
 from ._errors import CompilationError, Problem, _hide
 from ._units import Time
-from .classical import ClassicalFunction
+from .classical import ClassicalFunction, _TimedFunction
 from .kernel import _bytecode_normalize as bc
 from .kernel._emitter import _PULSE_OP_NAMES, tracing_frames
 from .kernel._kernel import Kernel
@@ -39,6 +39,9 @@ from .kernel.packed_ir_builder import (
     _RecordFinder,
     _Stop,
 )
+
+# The classes of a classical function, by exact type.
+_FUNCTIONS = (ClassicalFunction, _TimedFunction)
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -366,11 +369,11 @@ def _self_contained(fn: Any, trace_args: Sequence[Any]) -> bool:
                         pass
                     elif type(value) is types.FunctionType or type(value) is Kernel:
                         pending.append(value)
-                    elif type(value) is ClassicalFunction:
+                    elif type(value) in _FUNCTIONS:
                         held = value
                     else:
                         values.append(value)
-                elif type(holder) is ClassicalFunction:
+                elif type(holder) in _FUNCTIONS:
                     if arg != "submit":
                         return False
                 elif arg == "tone":
@@ -396,7 +399,7 @@ def _self_contained(fn: Any, trace_args: Sequence[Any]) -> bool:
                         pass
                     elif type(value) is types.FunctionType or type(value) is Kernel:
                         pending.append(value)
-                    elif value is math or value is ours or type(value) is ClassicalFunction:
+                    elif value is math or value is ours or type(value) in _FUNCTIONS:
                         held = value
                     else:
                         values.append(value)

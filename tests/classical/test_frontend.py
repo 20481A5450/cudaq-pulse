@@ -532,6 +532,32 @@ def test_an_answer_of_a_function_with_a_timeout_says_it_came_in_time():
     assert pair.submit(1.5).result(timeout=20) == (True, 3.0, 1)
 
 
+def test_a_function_with_a_timeout_is_a_classical_function_as_any_other():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def timed(x: float) -> float:
+        return 2 * x
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def timed_list(xs: list[float]) -> float:
+        return sum(xs)
+
+    @pulse.classical(max_latency_ns=400)
+    def plain(x: float) -> float:
+        return 2 * x
+
+    assert isinstance(timed, ClassicalFunction) and type(plain) is ClassicalFunction
+    assert repr(timed).startswith("<classical function timed")
+    assert (timed.latency_mode, timed.timeout_ns) == ("timeout", 250.0)
+    assert plain.submit(1.5).result() == 3.0
+    # A version by list lengths answers as its template does.
+    assert timed_list.specialize(xs=2).submit([1.0, 2.0]).result() == (True, 3.0)
+    # Made again as pickling by value makes it: of its own class.
+    make, args = object.__reduce_ex__(timed, 2)[:2]
+    assert type(make(*args)) is type(timed)
+
+
 def test_an_answer_shows_its_value_in_its_repr():
     @pulse.classical(max_latency_ns=100)
     def pair(x: float) -> tuple[float, int]:
