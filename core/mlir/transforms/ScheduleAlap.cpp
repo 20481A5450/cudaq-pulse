@@ -2868,21 +2868,18 @@ private:
   /// The most iterations a LaneCycle finds lanes repeat after: each kind of
   /// lane repeats after at most as many iterations as it has lanes, both
   /// after the product.
-  /// How many rounds of a loop's groups GroupLaneHistory keeps: two of the
-  /// longest lane cycle, so that a run of any length up to it is compared
-  /// with the one before; with many lanes, fewer, so that what it keeps,
-  /// each round's lanes and margins, and the runs compared stay bounded.
-  size_t groupHistoryRounds() const {
-    auto rounds = static_cast<size_t>(2 * longestLaneCycle());
-    size_t lanes = driveLanes[0].size() + readoutLanes[0].size();
-    constexpr size_t kMostLaneRounds = size_t{1} << 16;
-    return std::clamp<size_t>(kMostLaneRounds / lanes, 4, rounds);
-  }
-
   int64_t longestLaneCycle() const {
     int64_t drives = static_cast<int64_t>(driveLanes[0].size()),
             readouts = static_cast<int64_t>(readoutLanes[0].size());
     return 2 * (drives * readouts + drives + readouts) + 2;
+  }
+
+  /// The most rounds of a loop's groups GroupLaneHistory keeps: two of the
+  /// longest lane cycle, so that a run of any length up to it is compared
+  /// with the one before (GroupLaneHistory::note keeps fewer where the
+  /// rounds are large).
+  size_t groupHistoryRounds() const {
+    return static_cast<size_t>(2 * longestLaneCycle());
   }
 
   /// Give lane `lane` of a kind on timeline `t` the time `time` and owner
@@ -5913,16 +5910,35 @@ private:
   /// by periods of their own, and the margins each round noted
   /// (noteLaneMargins), the latest last, for lanesMovedApart to compare
   /// lanes over runs of rounds: the rounds in a row the way the pass runs,
-  /// at most `keep` of them.
+  /// at most `rounds` of them, and fewer where a round's lanes and margins
+  /// over all timelines are many, so that what it keeps stays bounded
+  /// (kMostInts integers, at least 4 rounds).
   struct GroupLaneHistory {
     llvm::SmallVector<LaneState, 0> lanes;
     llvm::SmallVector<llvm::SmallVector<int64_t>, 0> margins;
     int64_t last = kNever;
+    /// The rounds kept, measured on the first round noted after a reset.
+    size_t keep = 0;
+    static constexpr size_t kMostInts = size_t{1} << 20;
+
+    static size_t ints(const LaneState &state) {
+      size_t count = state.driveUses.size() + state.readoutUses.size();
+      for (const Lanes *kind : {&state.drives, &state.readouts,
+                                &state.driveOwners, &state.readoutOwners})
+        for (const auto &timeline : *kind)
+          count += timeline.size();
+      return count;
+    }
 
     void note(int64_t k, int64_t sign, LaneState state,
-              llvm::SmallVector<int64_t> noted, size_t keep) {
+              llvm::SmallVector<int64_t> noted, size_t rounds) {
       if (last == kNever || k != last + sign)
         reset();
+      if (lanes.empty()) {
+        size_t round = std::max<size_t>(1, ints(state) + noted.size());
+        keep = std::clamp<size_t>(kMostInts / round, 4,
+                                  std::max<size_t>(rounds, 4));
+      }
       last = k;
       lanes.push_back(std::move(state));
       margins.push_back(std::move(noted));
