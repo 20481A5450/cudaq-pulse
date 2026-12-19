@@ -190,8 +190,19 @@ def submit(
     function: ClassicalFunction[..., Any],
     args: Sequence[Any],
     kwargs: dict[str, Any] | None,
+    method: Any = None,
 ) -> Future:
-    """Record ``function.submit(*args)``."""
+    """Record ``function.submit(*args)``; *method*, the submit() a subclass
+    of ClassicalFunction called, must be the one a kernel takes as a request
+    (``_kernel_submit``): one it overrides is host Python."""
+    if method is not None and method is not type(function)._kernel_submit:
+        raise CompilationError(
+            f"{type(function).__name__} overrides submit(): an overridden submit() is host "
+            "Python and cannot run on the controller; call "
+            f"ClassicalFunction.submit({function.name}, ...) in the kernel, or drop the "
+            "override",
+            code="unsupported_construct",
+        )
     _builder_supports(builder)
     if kwargs:
         raise CompilationError(

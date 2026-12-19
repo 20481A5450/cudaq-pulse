@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from . import _ATTRIBUTES_NOT_KEPT, _CLASSES, Answer, ClassicalFunction
+from .. import classical
+from . import _ATTRIBUTES_NOT_KEPT, Answer, ClassicalFunction
 
 if TYPE_CHECKING:
     from .._units import Time
@@ -54,7 +55,9 @@ def _submit_by_mode(self: ClassicalFunction[..., Any], *args: Any, **kwargs: Any
     return _TimedAnswer(value) if self.latency_mode == "timeout" else Answer(value)
 
 
-# A classical function by exact type, for the checks that ask, and one whose
-# attributes a trace does not keep (the tracer reads the same set).
-_CLASSES.add(_TimedFunction)
+# The class a function declared with a timeout takes (ClassicalFunction's
+# __init__ sets it back for another mode), and one whose attributes a trace
+# does not keep (the tracer reads the same set). __init_subclass__ made it
+# one of classical._CLASSES.
+classical._TIMED = _TimedFunction
 _ATTRIBUTES_NOT_KEPT.add(_TimedFunction)

@@ -755,14 +755,17 @@ class ClassicalFunction[**P, R]:
     reaction_deadline_ns: float | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        # A subclass of one's own answers by its latency mode, as a
-        # ClassicalFunction does by its class (_TimedFunction), unless it
-        # has a submit() of its own, its parent's or a mixin's.
+        # A subclass is a class of classical function (_CLASSES). One of
+        # one's own answers by its latency mode, as a ClassicalFunction does
+        # by its class (_TimedFunction), and a kernel takes its submit() as
+        # its parent's, unless it has a submit() of its own, its parent's or
+        # a mixin's: that one is host Python, refused in a kernel.
         super().__init_subclass__(**kwargs)
+        _CLASSES.add(cls)
         if cls.submit is ClassicalFunction.__dict__["submit"]:
             from ._timed import _submit_by_mode
 
-            cls.submit = _submit_by_mode  # type: ignore[method-assign]
+            cls.submit = cls._kernel_submit = _submit_by_mode  # type: ignore[method-assign]
 
     def __init__(
         self,
@@ -901,7 +904,7 @@ class ClassicalFunction[**P, R]:
                 from ._timed import _TimedFunction
 
                 self.__class__ = _TimedFunction
-        elif self.__class__ is not ClassicalFunction and self.__class__ in _CLASSES:
+        elif self.__class__ is _TIMED:
             self.__class__ = ClassicalFunction
 
     # A function of one schema given as wire types, for the functions
@@ -1350,9 +1353,11 @@ class Answer:
         return f"<Answer {self._value!r}>"
 
 
-# The classes of a classical function, by exact type: this one, and
-# classical._timed's once it is loaded.
+# The classes of a classical function, by exact type: this one and every
+# subclass, classical._timed's among them once it is loaded.
 _CLASSES: set[type] = {ClassicalFunction}
+# classical._timed's class, once it is loaded.
+_TIMED: type | None = None
 # The classes whose attributes a trace does not keep: these and the ones
 # the tracer adds to this same set when it loads (kernel._emitter).
 _ATTRIBUTES_NOT_KEPT: set[type] = {ClassicalFunction}

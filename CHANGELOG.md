@@ -3456,6 +3456,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A subclass of `ClassicalFunction` sends a request from a kernel.** In a
+  kernel, `submit()` on an instance of a subclass ran its host
+  implementation while the kernel was traced, on the traced values, and the
+  program compiled with no classical call; calling the instance directly
+  was not refused either. A subclass that keeps `ClassicalFunction`'s
+  `submit()` now sends a request as its parent class does, plain or
+  declared with a timeout, and compiles to the same program; so does a
+  subclass of that subclass. A subclass whose `submit()` is its own, its
+  parent's or a mixin's is refused in a kernel, naming the class: that
+  `submit()` is host Python and cannot run on the controller.
+  `ClassicalFunction.submit(function, ...)` sends the request for any
+  classical function, also one whose `submit()` is overridden. Calling a
+  subclass's instance directly in a kernel is refused as for a
+  `ClassicalFunction`. Outside a kernel nothing changes.
+
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is
   spaced instead of refused.** On a controller that spaces the updates of

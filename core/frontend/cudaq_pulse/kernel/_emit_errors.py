@@ -246,6 +246,30 @@ def bind_error(fn: Any, kwargs: dict[str, Any], error: TypeError) -> Compilation
     return CompilationError(f"{name}: {error}", code="wrong_argument")
 
 
+def symbolic_call_error(
+    fname: str, call_args: list[Any], kwargs: dict[str, Any] | None
+) -> SymbolicValueError:
+    """The error for a Python call given values of kernel parameters."""
+    names = [n for a in [*call_args, *(kwargs or {}).values()] for n in _parameter_names(a)]
+    return SymbolicValueError(
+        f"Cannot call {fname}() with symbolic parameter "
+        "expressions. Only int(), float(), arithmetic, and pulse "
+        "numeric arguments are supported.",
+        tuple(dict.fromkeys(names)),
+        f"{fname}()",
+    )
+
+
+def pulse_op_in_host_call(fname: str, op: str | None) -> CompilationError:
+    """The error for a Python call that ran a pulse op as plain Python."""
+    return CompilationError(
+        f"{fname}() calls the pulse op {op}() but ran as plain Python: "
+        "only functions, methods and kernels are inlined into a kernel; "
+        f"call {op}() from a module-level function instead",
+        code="unsupported_construct",
+    )
+
+
 def kernel_arity_error(fn: Any, expected: int, got: int) -> CompilationError:
     # A kernel traced with a count of arguments its parameters do not take.
     return CompilationError(
