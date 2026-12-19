@@ -67,7 +67,10 @@ bool cudaq_pulse::waitAfterCall(mlir::Operation *call,
   mlir::OpBuilder builder(call->getContext());
   builder.setInsertionPointAfter(call);
   for (auto [result, given] : llvm::zip(call->getResults(), returned)) {
-    if (!mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType>(
+    // The scheduler's lines (isLineType): a coupling line is one only in a
+    // coupled build, which alone gives a program one.
+    if (!mlir::isa<pulse::DriveLineType, pulse::ReadoutLineType,
+                   pulse::MoveLineType, pulse::CouplingLineType>(
             result.getType()) ||
         mlir::isa<mlir::BlockArgument>(given))
       continue;

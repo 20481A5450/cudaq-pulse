@@ -31,10 +31,10 @@ namespace cudaq_pulse {
 bool waitAfterHeld(mlir::ModuleOp module,
                    const std::map<int64_t, int64_t> &holds);
 
-/// A wait of `cycles` after `call` on each line it uses (a line `callee`
-/// does not hand back as it was given), marked as waitAfterHeld() marks
-/// one: under a late schedule the call then ends that much earlier. Whether
-/// it inserted any.
+/// A wait of `cycles` after `call` on each line it uses (a drive, readout,
+/// move or coupling line `callee` does not hand back as it was given),
+/// marked as waitAfterHeld() marks one: under a late schedule the call then
+/// ends that much earlier. Whether it inserted any.
 bool waitAfterCall(mlir::Operation *call, mlir::func::FuncOp callee,
                    int64_t cycles);
 
