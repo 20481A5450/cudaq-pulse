@@ -279,7 +279,8 @@ static mlir::LogicalResult expandAllCalls(
         llvm::SmallVector<pulse::CallOp> calls;
         function.walk([&](pulse::CallOp call) { calls.push_back(call); });
         for (pulse::CallOp call : calls) {
-          auto callee = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+          auto callee = symbols.lookup<mlir::func::FuncOp>(
+              call.getCalleeAttr().getAttr());
           if (!callee || callee.isExternal()) {
             call.emitOpError("calls '")
                 << call.getCallee() << "', which has no body here";

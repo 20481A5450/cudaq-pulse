@@ -10114,7 +10114,8 @@ public:
     std::vector<int64_t> spans;
     main.walk([&](mlir::Operation *op) {
       if (auto call = mlir::dyn_cast<pulse::CallOp>(op)) {
-        auto callee = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+        auto callee =
+            symbols.lookup<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
         int64_t count = callee ? countOf(callee) : 0;
         int64_t most = 0;
         llvm::SmallVector<int64_t> locals;
@@ -11329,6 +11330,8 @@ public:
     if (auto attr =
             module->getAttrOfType<mlir::IntegerAttr>("pulse.qudit_count"))
       n = attr.getInt();
+    // The names each line fetch is given, uniqued once, at the first.
+    mlir::StringAttr frequencyName, slotName;
     for (unsigned i = 0; i < entryBlock.getNumArguments(); ++i) {
       auto slot = funcOp.getArgAttrOfType<mlir::IntegerAttr>(i, "pulse.slot");
       if (!slot)
@@ -11354,10 +11357,17 @@ public:
               : frequency;
       for (mlir::Operation *user : arg.getUsers())
         if (mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(user)) {
-          user->setAttr("frequency_hz", mlir::isa<pulse::GetReadoutLineOp>(user)
-                                            ? readoutFrequency
-                                            : frequency);
-          user->setAttr("pulse.slot", slot);
+          if (!frequencyName) {
+            frequencyName = builder.getStringAttr("frequency_hz");
+            slotName = builder.getStringAttr("pulse.slot");
+          }
+          // Both set at once: one dictionary made, not two.
+          mlir::NamedAttrList attrs(user->getDiscardableAttrDictionary());
+          attrs.set(frequencyName, mlir::isa<pulse::GetReadoutLineOp>(user)
+                                       ? readoutFrequency
+                                       : frequency);
+          attrs.set(slotName, slot);
+          user->setDiscardableAttrs(attrs.getDictionary(module.getContext()));
         }
       auto alloc = pulse::QuditAllocOp::create(
           builder, funcOp.getLoc(), pulse::QuditType::get(module.getContext()),
@@ -16414,12 +16424,12 @@ public:
           op->setAttr(name, builder_->getI64IntegerAttr(number));
       // A call's readouts take theirs when it is written out
       // (pulse.readout_numbers, PulseExpandCalls.cpp).
+      auto numbersName = builder_->getStringAttr("pulse.readout_numbers");
       for (auto [call, first, count] : calledReadouts) {
         llvm::SmallVector<int64_t> numbers;
         for (int64_t k = 0; k < count; ++k)
           numbers.push_back(first + k);
-        call->setAttr("pulse.readout_numbers",
-                      builder_->getDenseI64ArrayAttr(numbers));
+        call->setAttr(numbersName, builder_->getDenseI64ArrayAttr(numbers));
       }
     }
     PulseModule result(ctx_, std::move(owningModule));

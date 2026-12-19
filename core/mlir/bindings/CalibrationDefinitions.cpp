@@ -681,7 +681,8 @@ bool resolveIn(mlir::ModuleOp module, const Definitions &given,
   mlir::SymbolTable symbols(module);
   std::vector<pulse::CallOp> calls;
   module->walk([&](pulse::CallOp call) {
-    auto held = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+    auto held =
+        symbols.lookup<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
     if (!held || held.isExternal() || given.count(call.getCallee().str()))
       calls.push_back(call);
   });
@@ -1072,7 +1073,8 @@ bool swapDefinitionsIn(mlir::ModuleOp module, const Definitions &changed,
   llvm::SetVector<mlir::Operation *> old;
   for (auto [call, before] : calls) {
     old.insert(before);
-    auto now = symbols.lookup<mlir::func::FuncOp>(call.getCallee());
+    auto now =
+        symbols.lookup<mlir::func::FuncOp>(call.getCalleeAttr().getAttr());
     if (now && now != before && moved.insert(now).second) {
       now->moveBefore(before);
       // The rest of the module was verified when it was read, and the
