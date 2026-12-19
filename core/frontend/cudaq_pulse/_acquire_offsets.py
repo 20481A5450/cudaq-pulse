@@ -3,26 +3,28 @@
 """``ReadoutLine(..., return_delay_ns=...)``: where an acquisition of a
 readout line's probe opens.
 
-A schedule's times are times at the qudit: a line's ``delay_ns`` moves its
-output so that its probe reaches the qudit when the program says. What the
-qudit sends back then takes the line's return delay to reach the input that
-acquires it, each qudit its own on a feedline shared by several:
-``return_delay_ns=30.0`` for every qudit of the line, or ``{0: 30.0, 1:
-50.0}`` by qudit (a qudit left out returns at once). ``pulse.acquire(probe,
-offset_cycles, ...)`` opens its window *offset_cycles* after the probe
-starts at the qudit, and so that qudit's return delay later at the input,
-rounded up to whole cycles: ``ScheduledKernel.detail()`` gives each
-``Acquisition`` its ``window_start_cycles`` so, a shot lasts until the
-last window so placed ends (``shot_duration``), and the window holds its
-qudit's detector from there (``lease_cycles``; the native check does not
-read return delays, so a controller whose readout lines state them is
-checked by the walks).
+A line's ``delay_ns`` is what its controller adds: every operation on it
+leaves that much later than scheduled, the whole timesteps of it in the
+operation's start and the rest as the line's fine delay. The return delay
+is the time from the probe leaving its output to what the qudit sends back
+reaching the input that acquires it, the probe line's own delay and the
+return's (the round trip), each qudit its own on a feedline shared by
+several: ``return_delay_ns=30.0`` for every qudit of the line, or ``{0:
+30.0, 1: 50.0}`` by qudit (a qudit left out returns at once).
+``pulse.acquire(probe, offset_cycles, ...)`` opens its window
+*offset_cycles* after the probe starts, and so the line's fine delay and
+that qudit's return delay later at the input, rounded up to whole cycles:
+``ScheduledKernel.detail()`` gives each ``Acquisition`` its
+``window_start_cycles`` so, a shot lasts until the last window so placed
+ends (``shot_duration``), and the window holds its qudit's detector from
+there (``lease_cycles``, which the native check and the walks are given).
 
 The controller's feedback latency (``Controller.feedback_latency_cycles``)
-is from the end of a readout to the first operation that may depend on it,
-the return included, so the waits of measured branches are as before. The
-export, which is frozen, does not carry the return delays; a backend reads
-them from ``detail()`` or from the line. A system file holds them.
+is from the end of a readout to the first operation that may depend on it:
+it counts the round trip and what follows it at the input (an ADC's
+pipeline, a discriminator), which do not move the window. The export, which
+is frozen, does not carry the return delays; a backend reads them from
+``detail()`` or from the line. A system file holds them.
 
 A line that states one is of a class of its own, made here; only a process
 that states one loads this module, and only a program compiled for a
@@ -233,8 +235,9 @@ def returns_by_qudit(machine: Any, controllers: Any) -> dict[int, float]:
 
 def return_cycles(program: ScheduledKernel, clock_ghz: float) -> dict[int, int] | None:
     """By qudit, the cycles of *clock_ghz* after its window's offset that an
-    acquisition opens at the input: its return delay, rounded up; ``None``
-    where no readout line of the program's control system states one."""
+    acquisition opens at the input: its readout line's fine delay and its
+    return delay, rounded up; ``None`` where no readout line of the
+    program's control system states one."""
     from . import _system
     from ._shot_time import _controllers
 
@@ -243,16 +246,29 @@ def return_cycles(program: ScheduledKernel, clock_ghz: float) -> dict[int, int] 
     found = returns_by_qudit(program.options.machine, _controllers(program))
     if not found:
         return None
-    return {q: max(0, math.ceil(ns * clock_ghz - 1e-9)) for q, ns in found.items()}
+    fine = _fine(program)
+    return {
+        q: max(0, math.ceil((ns + fine.get(("readout", q), 0.0)) * clock_ghz - 1e-9))
+        for q, ns in found.items()
+    }
 
 
-def lease_cycles(limits: Any, clocks: Any, program_ghz: float) -> dict[int, int] | None:
+def _fine(program: Any) -> Mapping[tuple[str, int], float]:
+    """The fine delay of each line of *program*, by (role, qudit), in ns."""
+    return getattr(program, "fine_delays", None) or {}
+
+
+def lease_cycles(
+    limits: Any, clocks: Any, program_ghz: float, program: Any = None
+) -> dict[int, int] | None:
     """By qudit with a detector on controller *limits*, how many cycles after
     its offset a window of its probe opens at the input that acquires it,
-    so how much later it holds the detector: the return delay its readout
-    lines of *limits* state, the longest of them, rounded up in the cycles
-    the check counts the qudit's events in (its controller's on *clocks*,
-    else those of the program clock *program_ghz*); ``None`` for none."""
+    so how much later it holds the detector: the fine delay of its readout
+    line in *program* and the return delay its readout lines of *limits*
+    state, the longest of them, rounded up in the cycles the check counts
+    the qudit's events in (its controller's on *clocks*, else those of the
+    program clock *program_ghz*); ``None`` for none."""
+    fine = _fine(program)
     found: dict[int, int] = {}
     detectors = limits.detectors
     for line in limits.readout_lines:
@@ -264,7 +280,7 @@ def lease_cycles(limits: Any, clocks: Any, program_ghz: float) -> dict[int, int]
             ghz = (
                 program_ghz if clocks is None else clocks.controller_of("readout", qudit).clock_ghz
             )
-            cycles = max(0, math.ceil(ns * ghz - 1e-9))
+            cycles = max(0, math.ceil((ns + fine.get(("readout", qudit), 0.0)) * ghz - 1e-9))
             if cycles > found.get(qudit, 0):
                 found[qudit] = cycles
     return found or None

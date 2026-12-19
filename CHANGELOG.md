@@ -30,16 +30,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   output to `QuantumElement(k).readout` (the probe) and from there to an
   input (the return). `pulse.electronics.System(parts=, lines=, wires=,
   measured=)` derives a `pulse.ControlSystem` (each controller's clock,
-  sample rate, timestep, shortest pulse in whole timesteps, memory, tones per line, line
-  delays split between the timestep grid and fine delay, feedback latency
-  and per-wire peer latency) and `explain()` says where each number comes
-  from. A measured wire latency, readout round trip or probe half
+  sample rate, timestep, shortest pulse in whole timesteps, memory, tones
+  per line, line delays, feedback latency and per-wire peer latency) and
+  `explain()` says where each number comes from. Each line's `delay_ns` is
+  what its controller adds so that every line reaches its element at once:
+  the longest drive or probe line's delay minus its own, split between the
+  timestep grid and fine delay. A measured wire latency, readout round trip or probe half
   (`QuantumElement(k).readout.probe`) below what the parts add up to is an
   error naming the wire or the element; one above it is used and the gap
-  reported. Each element's return half becomes its line's
-  `return_delay_ns`. A line delay neither the timestep grid nor the
+  reported. Each element's round trip, probe and return, becomes its
+  line's `return_delay_ns`; the feedback latency counts the round trip,
+  the ADC's pipeline and the discriminator, and the pipeline does not move
+  the window. A line delay neither the sequencer's timestep grid nor the
   output's `FineDelay` can reach is refused when the system is made, as
-  are a DAC or ADC that two sequencers use and a system without lines. The
+  are a DAC or ADC that two sequencers use and a system without lines; the
+  split holds at program clocks on which a timestep is whole program
+  cycles, and at another the program compiles the delays on the fewest
+  whole program cycles that are whole timesteps, refusing one that does
+  not fit with an error naming the program clocks that keep the timestep. The
   clock rules (a sequencer's clock a whole
   multiple of its reference, a DAC's rate a ratio of small whole numbers to
   its sequencer's clock) are checked when the system is made. Lines that
@@ -53,10 +61,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   its `max_fine_delay_ns`), and each line's fine delay is the whole number
   of steps nearest the rest of its delay, up to the range in whole steps;
   a rest more than half a step from those is refused. A readout line
-  states the time from each qudit it reaches to the input that acquires
-  what the qudit sends back, one for all or by qudit
-  (`return_delay_ns={0: 30.0, 1: 50.0}`); `ScheduledKernel.detail()` opens
-  each `pulse.acquire` window its qudit's return delay after its offset, a
+  states the time from its probe leaving the output to what each qudit it
+  reaches sends back reaching the input that acquires it, one for all or
+  by qudit (`return_delay_ns={0: 30.0, 1: 50.0}`);
+  `ScheduledKernel.detail()` opens each `pulse.acquire` window the line's
+  fine delay and its qudit's return delay after its offset, a
   shot lasts until the last window so placed ends, and the controller check
   holds the qudit's detector from there: on a feedline shared by qudits 0
   and 1, a window of qudit 1 that opens while qudit 0's, opened later by its

@@ -656,26 +656,29 @@ class DriveLine(_Line):
 
 class ReadoutLine(_Line):
     """A readout line of a controller (``Controller.readout_lines``):
-    ``ReadoutLine(5, delay_ns=12.0)`` reads out qudit 5 over a line that
-    takes 12 ns to reach it: every operation on it starts that much later
-    than scheduled (see "Line delays" in the control systems guide). A bare
+    ``ReadoutLine(5, delay_ns=12.0)`` reads out qudit 5 over a line its
+    controller delays 12 ns: every operation on it starts that much later
+    than scheduled (see "Line delays" in the control systems guide), to
+    line it up with lines that take longer to reach their qudits. A bare
     carrier index in ``readout_lines`` is an undelayed ``ReadoutLine``. A
     feedline reading out several qudits is shared:
     ``ReadoutLine([0, 1, 2, 3], max_concurrent_tones=4)`` plays up to four
     readout tones at once (1 by default, at most the qudits it reaches).
     ``name=`` names it, as a ``DriveLine``'s: ``get_readout_line(q,
     line="feed")``; ``transition=`` says which levels its probe
-    distinguishes. ``return_delay_ns=`` is the time from each qudit it
-    reaches to the input that acquires what the qudit sends back: one time
-    for all (``return_delay_ns=30.0``) or by qudit (``{0: 30.0, 1:
-    50.0}``, a qudit left out at 0). An acquisition of its probe
-    (``pulse.acquire``) opens that qudit's return delay after its offset,
-    rounded up to whole cycles: ``ScheduledKernel.detail()`` places each
-    window so, a shot lasts until the last window so placed ends, and the
-    window holds its qudit's detector from there. The
-    controller's ``feedback_latency_cycles`` already counts the return, so
-    measured branches wait as before. A system file holds it; the export
-    does not. 0 by default: the window opens at its offset."""
+    distinguishes. ``return_delay_ns=`` is the time from its probe leaving
+    the output to what each qudit it reaches sends back reaching the input
+    that acquires it (the probe's travel and the return's): one time for
+    all (``return_delay_ns=30.0``) or by qudit (``{0: 30.0, 1: 50.0}``, a
+    qudit left out at 0). An acquisition of its probe (``pulse.acquire``)
+    opens the line's fine delay and that qudit's return delay after its
+    offset, rounded up to whole cycles: ``ScheduledKernel.detail()`` places
+    each window so, a shot lasts until the last window so placed ends, and
+    the window holds its qudit's detector from there. The controller's
+    ``feedback_latency_cycles`` counts the round trip and what follows it
+    at the input, so measured branches wait as before. A system file holds
+    it; the export does not. 0 by default: the window opens at its
+    offset."""
 
     __slots__ = ()
     _role = "readout"

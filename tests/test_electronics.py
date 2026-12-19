@@ -78,7 +78,7 @@ def _system(measured_ns=330.0):
             Line(awg.cores[0].out, Attenuator(20), Cable(20.0, loss_db=3), q[0].drive),
             Line(tile.a, Cable(10.0), q[1].drive),
             Line(tile.b, Cable(10.0), q[2].drive),
-            *[Line(qa.probe, Cable(16.0), q[k].readout) for k in range(3)],
+            *[Line(qa.probe, Cable(12.0), q[k].readout) for k in range(3)],
             *[Line(q[k].readout, Cable(16.0), Amplifier(40), qa.read) for k in range(3)],
         ],
         wires=[dio, serdes],
@@ -176,7 +176,7 @@ def test_sharing_and_wires_are_in_one_graph_listing():
     assert "  qa.read -> awg.cores[0].sequencer via link 100 ns" in text
     assert "  qa.discriminator -> tile.sequencer via link 30 ns" in text
     assert "  awg.cores[0].out -> element 0 drive via Attenuator 0, Cable 20: 20 ns, -23 dB" in text
-    assert "  qa.probe -> element 1 readout via Cable 16: 16 ns, +0 dB" in text
+    assert "  qa.probe -> element 1 readout via Cable 12: 12 ns, +0 dB" in text
     assert "  element 2 readout -> qa.read via Cable 16, Amplifier 0: 16 ns, +40 dB" in text
 
 
@@ -337,7 +337,8 @@ def test_one_output_to_several_elements_is_one_shared_line_of_one_delay():
         ],
     )
     (line,) = system.control_system.controllers[0].drive_lines
-    assert line == DriveLine([0, 1], delay_ns=20.0, max_concurrent_tones=2)
+    # The longest line: its controller adds no delay.
+    assert line == DriveLine([0, 1], max_concurrent_tones=2)
     with pytest.raises(
         pulse.InvalidValueError, match=r"over drive lines of different delays \(20 ns, 10 ns\)"
     ):
@@ -357,23 +358,23 @@ def test_a_measured_latency_below_the_derived_bound_is_an_error_naming_the_wire(
     with pytest.raises(
         pulse.InvalidValueError,
         match=r"wire qa\.read -> awg\.cores\[0\]\.sequencer via link 100 ns: measured 250 ns, "
-        r"below the 316 ns its parts take \(return line 16 \+ ADC 60 \+ discriminator 140 \+ "
-        r"link 100\)",
+        r"below the 328 ns its parts take \(probe line 12 \+ return line 16 \+ ADC 60 \+ "
+        r"discriminator 140 \+ link 100\)",
     ):
         _system(measured_ns=250.0)
 
 
 def test_a_measured_latency_above_the_bound_is_used_and_the_gap_reported():
     system, dio, _ = _system(measured_ns=330.0)
-    assert "measured 330 ns, 14 ns above the 316 ns derived" in system.explain()
+    assert "measured 330 ns, 2 ns above the 328 ns derived" in system.explain()
     qa = system.control_system.controllers[1]
-    # 330 ns at 0.5 GHz is 165 cycles, 108 of them the feedback latency
-    # (216 ns: the return line, the ADC and the discriminator).
-    assert qa.feedback_latency_cycles == 108
-    assert qa.peer_latency_cycles == {0: 57, 2: 15}
+    # 330 ns at 0.5 GHz is 165 cycles, 114 of them the feedback latency
+    # (228 ns: the round trip, the ADC and the discriminator).
+    assert qa.feedback_latency_cycles == 114
+    assert qa.peer_latency_cycles == {0: 51, 2: 15}
     # Re-measured: the same system derived again.
     later = system.with_measured({dio: 340.0})
-    assert later.control_system.controllers[1].peer_latency_cycles == {0: 62, 2: 15}
+    assert later.control_system.controllers[1].peer_latency_cycles == {0: 56, 2: 15}
     assert system.measured == {dio: 330.0}
 
 
@@ -400,12 +401,16 @@ def test_every_derived_number_says_where_it_comes_from():
         "  timestep 2 cycles <- lcm of 16-sample grid of awg.cores[0].i at 8 samples per cycle "
         "= 2; 16-sample grid of awg.cores[0].q at 8 samples per cycle = 2; issue every 1",
         "  shortest pulse 4 cycles <- 32 samples of awg.cores[0].i at 8 samples per cycle",
-        "  drive line of element 0: delay 20 ns <- Attenuator 0 + Cable 20 = 3 timesteps of "
-        "6.66667 ns",
-        "  probe line of elements 0, 1, 2: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns",
-        "    round trip of element 1: 32 ns = probe 16 ns derived + return 16 ns derived; "
-        "return delay 16 ns",
-        "  feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)",
+        "line delays: each controller adds to a line the longest line's 20 ns (drive line of "
+        "element 0) minus its own, so that every line reaches its element at once",
+        "  drive line of element 0: 20 ns <- Attenuator 0 + Cable 20; delay 0 ns = 20 ns - 20 ns",
+        "  probe line of elements 0, 1, 2: 12 ns <- Cable 12; delay 8 ns = 20 ns - 12 ns = 1 "
+        "timesteps of 8 ns",
+        "    round trip of element 1: 28 ns = probe 12 ns derived + return 16 ns derived; "
+        "return delay 28 ns",
+        "  feedback 228 ns = 114 cycles <- round trip 28 + ADC 60 + discriminator 140 (qa.read)",
+        "  drive line of element 1: 10 ns <- Cable 10; delay 10 ns = 20 ns - 10 ns = 3 timesteps "
+        "of 3.33333 ns",
         "  waveform memory shared, 1048576 samples <- tile.memory used by tile.a, tile.b",
         "reference clock 0.1 GHz <- lab_clock, shared by every sequencer",
     ):
@@ -427,11 +432,12 @@ def test_the_system_lowers_to_todays_controllers():
     assert (core.clock_ghz, core.sample_rate_ghz, core.cycles_per_timestep) == (0.3, 2.4, 2)
     assert (core.min_pulse_cycles, core.max_frequencies_per_line) == (4, 4)
     assert (core.waveform_memory, core.waveform_memory_samples) == ("per_line", 64_000_000)
-    assert tuple(core.drive_lines) == (DriveLine(0, delay_ns=20.0),)
+    # Each line is delayed to the longest, the core's 20 ns.
+    assert tuple(core.drive_lines) == (DriveLine(0),)
     assert core.max_fine_delay_ns == 0
     assert (qa.clock_ghz, qa.sample_rate_ghz, qa.cycles_per_timestep) == (0.5, 2.0, 4)
     assert tuple(qa.readout_lines) == (
-        ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3, return_delay_ns=16.0),
+        ReadoutLine([0, 1, 2], delay_ns=8.0, max_concurrent_tones=3, return_delay_ns=28.0),
     )
     assert tile.waveform_memory == "shared" and tile.max_frequencies_per_line == 4
     assert tuple(tile.drive_lines) == (DriveLine(1, delay_ns=10.0), DriveLine(2, delay_ns=10.0))
@@ -492,10 +498,12 @@ def _reset(system, target):
     ("measured_ns", "target", "latency_ns", "delay_ns", "grid"),
     [
         # The core's grid: 2 cycles at 0.3 GHz, 20 program cycles at 3 GHz.
-        pytest.param(330.0, 0, 330.0, 20.0, 20, id="core-measured"),
-        pytest.param(None, 0, 316.0, 20.0, 20, id="core-derived"),
-        # The tile's: 2 cycles at 0.6 GHz, 10 program cycles.
-        pytest.param(None, 2, 246.0, 10.0, 10, id="tile-derived"),
+        # Its line is the longest, so its controller adds no delay to it.
+        pytest.param(330.0, 0, 330.0, 0.0, 20, id="core-measured"),
+        pytest.param(None, 0, 328.0, 0.0, 20, id="core-derived"),
+        # The tile's: 2 cycles at 0.6 GHz, 10 program cycles; its 10 ns
+        # line is delayed 10 ns to the longest's 20.
+        pytest.param(None, 2, 258.0, 10.0, 10, id="tile-derived"),
     ],
 )
 def test_a_cross_instrument_reset_waits_the_wire_latency_on_the_grid(
@@ -503,11 +511,12 @@ def test_a_cross_instrument_reset_waits_the_wire_latency_on_the_grid(
 ):
     system, _, _ = _system(measured_ns)
     ended, conditional = _reset(system, target)
-    # Program cycles at 3 GHz. The drive reaches the qudit its line's delay
-    # after it leaves its output, and leaves on the first step of its
-    # sequencer's grid at least the wire's latency after the readout ends.
-    leaves = conditional.start - round(delay_ns * 3)
-    assert leaves == math.ceil((ended.end + latency_ns * 3) / grid) * grid
+    # Program cycles at 3 GHz. A start is when the pulse leaves its output,
+    # its line's delay added to the time it is scheduled at: the first step
+    # of its sequencer's grid at least the wire's latency after the probe
+    # ends at its output.
+    scheduled = conditional.start - round(delay_ns * 3)
+    assert scheduled == math.ceil((ended.end + latency_ns * 3) / grid) * grid
 
 
 # ---- loading -------------------------------------------------------------------
@@ -631,7 +640,7 @@ def test_with_measured_merges_into_the_measured_values():
     system, dio, serdes = _system(measured_ns=330.0)
     later = system.with_measured({serdes: 260.0})
     assert later.measured == {dio: 330.0, serdes: 260.0}
-    assert later.control_system.controllers[1].peer_latency_cycles == {0: 57, 2: 22}
+    assert later.control_system.controllers[1].peer_latency_cycles == {0: 51, 2: 16}
 
 
 # ---- one controller, one count of tones and its own memory ---------------------
@@ -690,7 +699,7 @@ def test_a_line_delay_does_not_depend_on_the_order_of_its_stages():
 # ---- a readout's probe and return ----------------------------------------------
 
 
-def test_a_readout_line_takes_its_delay_from_the_probe_and_its_feedback_from_the_return():
+def test_a_readout_line_takes_its_return_delay_and_its_feedback_from_the_round_trip():
     qa = ReadoutUnit()
     q0 = QuantumElement(0)
     system = System(
@@ -698,9 +707,11 @@ def test_a_readout_line_takes_its_delay_from_the_probe_and_its_feedback_from_the
         lines=[Line(qa.probe, Cable(24.0), q0.readout), Line(q0.readout, Cable(40.0), qa.read)],
     )
     (unit,) = system.control_system.controllers
-    # The return half: what the qudit sends back takes 40 ns to the input.
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, return_delay_ns=40.0),)
-    assert unit.feedback_latency_cycles == 120  # 40 + 60 + 140 ns at 0.5 GHz
+    # The round trip: what the qudit sends back reaches the input 24 + 40 ns
+    # after the probe leaves its output. Its only line is the longest, so it
+    # is not delayed.
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, return_delay_ns=64.0),)
+    assert unit.feedback_latency_cycles == 132  # 64 + 60 + 140 ns at 0.5 GHz
     assert (
         "round trip of element 0: 64 ns = probe 24 ns derived + return 40 ns derived"
         in system.explain()
@@ -719,8 +730,8 @@ def test_a_measured_round_trip_is_a_lower_bound_and_its_gap_goes_to_the_return()
         System(parts={"qa": qa}, lines=lines, measured={q0.readout: 60.0})
     system = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 84.0})
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=24.0, return_delay_ns=60.0),)
-    assert unit.feedback_latency_cycles == 130  # a 60 ns return
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, return_delay_ns=84.0),)
+    assert unit.feedback_latency_cycles == 142  # an 84 ns round trip
     assert (
         "probe 24 ns derived + return 60 ns of the measured round trip 84 ns, 20 ns above "
         "the 40 ns derived" in system.explain()
@@ -736,10 +747,13 @@ def test_a_measured_probe_half_sets_the_probe_and_the_round_trip_the_return():
         parts={"qa": qa}, lines=lines, measured={q0.readout.probe: 32.0, q0.readout: 84.0}
     )
     (unit,) = system.control_system.controllers
-    assert tuple(unit.readout_lines) == (ReadoutLine(0, delay_ns=32.0, return_delay_ns=52.0),)
-    assert unit.feedback_latency_cycles == 126  # a 52 ns return
+    assert tuple(unit.readout_lines) == (ReadoutLine(0, return_delay_ns=84.0),)
+    assert unit.feedback_latency_cycles == 142  # an 84 ns round trip
     text = system.explain()
-    assert "probe line of element 0: delay 32 ns <- measured (its stages derive 24 ns)" in text
+    assert (
+        "probe line of element 0: 32 ns <- measured (its stages derive 24 ns); delay 0 ns = "
+        "32 ns - 32 ns" in text
+    )
     assert (
         "round trip of element 0: 84 ns = probe 32 ns measured, 8 ns above the 24 ns derived "
         "+ return 52 ns of the measured round trip 84 ns, 12 ns above the 40 ns derived"
@@ -804,24 +818,34 @@ def test_an_output_drives_or_probes_not_both():
 
 
 def _fine(delay_ns, fine=None):
+    """A line its controller delays *delay_ns*: one of no stages beside a
+    line of *delay_ns* from an instrument of its own."""
     out = Output(Sequencer(0.3), (DAC(2.4, grid_samples=16),), Tones(2), Memory(1 << 20), fine)
-    return System(parts={"out": out}, lines=[Line(out, Cable(delay_ns), QuantumElement(0).drive)])
+    far = Output(Sequencer(1.0), (DAC(1.0),), Tones(2), Memory(64))
+    return System(
+        parts={"out": out, "far": far},
+        lines=[
+            Line(out, QuantumElement(0).drive),
+            Line(far, Cable(delay_ns), QuantumElement(1).drive),
+        ],
+    )
 
 
 def test_a_line_delay_goes_on_the_grid_and_the_rest_into_fine_delay():
     system = _fine(21.5, FineDelay(0.5, 4.0))
-    (made,) = system.control_system.controllers
+    made = system.control_system.controllers[0]
     assert (made.max_fine_delay_ns, made.fine_delay_step_ns) == (4.0, 0.5)
     assert (
-        "  drive line of element 0: delay 21.5 ns <- Cable 21.5 = 3 timesteps of 6.66667 ns + "
-        "1.5 ns fine delay (out.fine_delay)" in system.explain().splitlines()
+        "  drive line of element 0: 0 ns <- no stages; delay 21.5 ns = 21.5 ns - 0 ns = 3 "
+        "timesteps of 6.66667 ns + 1.5 ns fine delay (out.fine_delay)"
+        in system.explain().splitlines()
     )
 
 
 def test_a_fine_delay_takes_its_nearest_step_and_refuses_only_past_its_range():
     text = _fine(21.7, FineDelay(0.5, 4.0)).explain()
     assert (
-        "delay 21.7 ns <- Cable 21.7 = 3 timesteps of 6.66667 ns + 1.5 ns fine delay "
+        "delay 21.7 ns = 21.7 ns - 0 ns = 3 timesteps of 6.66667 ns + 1.5 ns fine delay "
         "(out.fine_delay), 0.2 ns from the delay at its nearest step of 0.5 ns" in text
     )
     # A step that is no round number of ns: 14.2 ns is 2 timesteps and 0.866667
@@ -871,16 +895,16 @@ def test_a_controller_adds_fine_delay_to_all_its_lines_or_none():
         System(
             parts={"tuned": tuned, "plain": plain},
             lines=[
-                Line(tuned, QuantumElement(0).drive),
-                Line(plain, Cable(21.5), QuantumElement(1).drive),
+                Line(tuned, Cable(21.5), QuantumElement(0).drive),
+                Line(plain, QuantumElement(1).drive),
             ],
         )
     # On the grid, an output without one is fine beside it.
     System(
         parts={"tuned": tuned, "plain": plain},
         lines=[
-            Line(tuned, QuantumElement(0).drive),
-            Line(plain, Cable(20.0), QuantumElement(1).drive),
+            Line(tuned, Cable(20.0), QuantumElement(0).drive),
+            Line(plain, QuantumElement(1).drive),
         ],
     )
 
@@ -891,14 +915,21 @@ def test_a_probe_line_takes_fine_delay_too():
     probe = Output(sequencer, (DAC(2.0),), tones, Memory(64), FineDelay(0.25, 1.5))
     read = Input(sequencer, ADC(2.0), Discriminator(10.0), tones)
     q0 = QuantumElement(0)
+    # Beside a drive line of 5.25 ns, the probe line is delayed 5.25 ns.
+    far = Output(Sequencer(1.0), (DAC(1.0),), Tones(2), Memory(64))
     system = System(
-        parts={"probe": probe, "read": read},
-        lines=[Line(probe, Cable(5.25), q0.readout), Line(q0.readout, read)],
+        parts={"probe": probe, "read": read, "far": far},
+        lines=[
+            Line(probe, q0.readout),
+            Line(q0.readout, read),
+            Line(far, Cable(5.25), QuantumElement(1).drive),
+        ],
     )
-    (made,) = system.control_system.controllers
+    made = system.control_system.controllers[0]
     assert (made.readout_lines[0].delay_ns, made.max_fine_delay_ns) == (5.25, 1.5)
-    assert "probe line of element 0: delay 5.25 ns <- Cable 5.25 = 2 timesteps of 2 ns + " in (
-        system.explain()
+    assert (
+        "probe line of element 0: 0 ns <- no stages; delay 5.25 ns = 5.25 ns - 0 ns = 2 "
+        "timesteps of 2 ns + " in system.explain()
     )
 
 
@@ -925,13 +956,12 @@ def test_return_lines_into_one_input_may_differ_and_feedback_takes_the_longest()
         Line(q1.readout, Cable(40.0), qa.read),
     ]
     system = System(parts={"qa": qa}, lines=lines)
-    assert system.control_system.controllers[0].feedback_latency_cycles == 120  # 240 ns
-    # Measured round trips per element: the longest return counts.
+    # The longest round trip, 16 + 40 ns, the ADC and the discriminator: 256 ns.
+    assert system.control_system.controllers[0].feedback_latency_cycles == 128
+    # Measured round trips per element: the longest counts.
     measured = System(parts={"qa": qa}, lines=lines, measured={q0.readout: 80.0, q1.readout: 60.0})
-    assert measured.control_system.controllers[0].feedback_latency_cycles == 132  # 64 ns return
-    assert "return 64 of the measured round trip + ADC 60 + discriminator 140" in (
-        measured.explain()
-    )
+    assert measured.control_system.controllers[0].feedback_latency_cycles == 140  # 280 ns
+    assert "round trip 80 + ADC 60 + discriminator 140" in measured.explain()
 
 
 def test_fine_delays_of_one_sequencer_come_in_one_step():
@@ -957,8 +987,11 @@ def test_without_fine_delay_an_off_grid_delay_is_refused_when_the_system_is_made
     def lowered(system):
         qs = pulse.quantum_system(
             name="fine",
-            qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8)},
-            clock_ghz=0.3,
+            qudits={
+                k: PhysicalQudit(k, 5.0e9 + k * 1e8, 50.0, 30.0, anharmonicity_hz=-2.0e8)
+                for k in range(2)
+            },
+            clock_ghz=3.0,
             control_system=system.control_system,
         )
         return pulse_once.lower(qs.qudits[0])
@@ -1048,16 +1081,16 @@ def test_a_measured_round_trip_does_not_raise_the_bound_of_a_measured_wire():
     system = System(
         parts={"core": core, "qa": qa},
         lines=[
-            Line(core.out, q0.drive),
+            Line(core.out, Cable(16.0), q0.drive),
             Line(qa.probe, Cable(16.0), q0.readout),
             Line(q0.readout, Cable(18.5), qa.read),
         ],
         wires=[dio],
         # The round trip leaves the return 24 ns; the wire's bound counts
-        # the return line's 18.5 ns: 318.5 ns.
-        measured={q0.readout: 40.0, dio: 320.0},
+        # the lines' 16 + 18.5 ns: 334.5 ns.
+        measured={q0.readout: 40.0, dio: 336.0},
     )
-    assert "measured 320 ns, 1.5 ns above the 318.5 ns derived" in system.explain()
+    assert "measured 336 ns, 1.5 ns above the 334.5 ns derived" in system.explain()
 
 
 def test_a_wire_from_a_discriminator_no_input_uses_is_refused():
@@ -1121,9 +1154,7 @@ def test_each_element_on_a_shared_feedline_keeps_its_own_return_delay():
     )
     (unit,) = system.control_system.controllers
     assert tuple(unit.readout_lines) == (
-        ReadoutLine(
-            [0, 1], delay_ns=16.0, max_concurrent_tones=2, return_delay_ns={0: 30.0, 1: 50.0}
-        ),
+        ReadoutLine([0, 1], max_concurrent_tones=2, return_delay_ns={0: 46.0, 1: 66.0}),
     )
     assert "round trip of element 1: 66 ns = probe 16 ns derived + return 50 ns derived; " in (
         system.explain()
@@ -1174,17 +1205,18 @@ def test_a_window_opens_its_elements_return_delay_later_in_the_controllers_cycle
 
     readout = control.controllers[1]
     plain = dataclasses.replace(
-        readout, readout_lines=[ReadoutLine([0, 1, 2], delay_ns=16.0, max_concurrent_tones=3)]
+        readout, readout_lines=[ReadoutLine([0, 1, 2], delay_ns=8.0, max_concurrent_tones=3)]
     )
     late = measured(list(control.controllers))
     early = measured([control.controllers[0], plain, control.controllers[2]])
     detail = late.detail(controller=1)
     (window,) = detail.acquisitions
     (before,) = early.detail(controller=1).acquisitions
-    # The 16 ns return at the readout unit's 0.5 GHz clock: 8 of its cycles.
+    # The 28 ns round trip at the readout unit's 0.5 GHz clock: 14 of its
+    # cycles.
     assert detail.clock_ghz == 0.5
-    assert window.window_start_cycles - before.window_start_cycles == 8
-    assert float(late.shot_duration()) - float(early.shot_duration()) == pytest.approx(16.0)
+    assert window.window_start_cycles - before.window_start_cycles == 14
+    assert float(late.shot_duration()) - float(early.shot_duration()) == pytest.approx(28.0)
 
 
 def test_the_shortest_pulse_is_whole_timesteps_of_the_dac_grid():
@@ -1274,3 +1306,100 @@ def test_stages_take_dataclasses_replace_and_a_band():
     amplifier = dataclasses.replace(Amplifier(40, delay_ns=1.5), gain_db=30)
     assert (amplifier.gain_db, amplifier.delay_ns) == (30, 1.5)
     assert repr(cable).startswith("Cable(")
+
+
+def test_a_synced_drive_and_probe_meet_at_the_element_over_cables_of_different_delays():
+    """A 20 ns drive line and a 12 ns probe line: the readout unit adds 8 ns
+    to its line, so a drive and a probe synced to start together reach the
+    element at once."""
+    core, qa = AWGCore(), ReadoutUnit()
+    q0 = QuantumElement(0)
+    system = System(
+        parts={"core": core, "qa": qa},
+        lines=[
+            Line(core.out, Cable(20.0), q0.drive),
+            Line(qa.probe, Cable(12.0), q0.readout),
+            Line(q0.readout, Cable(16.0), qa.read),
+        ],
+    )
+    drives, reads = system.control_system.controllers
+    assert drives.drive_lines[0].delay_ns == 0.0 and reads.readout_lines[0].delay_ns == 8.0
+    qs = pulse.quantum_system(
+        name="meet",
+        qudits={0: PhysicalQudit(0, 5.0e9, 50.0, 30.0, anharmonicity_hz=-2.0e8)},
+        clock_ghz=3.0,
+        control_system=system.control_system,
+    )
+
+    @pulse.kernel
+    def together(q):
+        d, r = get_drive_line(q), get_readout_line(q)  # noqa: F821
+        sync(d, r)  # noqa: F821
+        drive(d, gaussian(40 * pulse.ns, 0.5, 10.0))  # noqa: F821
+        readout(r, square(40 * pulse.ns, 0.05))  # noqa: F821
+
+    drive_event, probe_event = sorted(together.lower(qs.qudits[0]).schedule, key=lambda e: e.kind)
+    assert (drive_event.kind, probe_event.kind) == ("drive", "readout")
+    # Program cycles at 3 GHz: each leaves its output at its start and
+    # takes its cable's delay to the element.
+    assert probe_event.start - drive_event.start == 8 * 3
+    assert drive_event.start + 20 * 3 == probe_event.start + 12 * 3
+
+
+def test_an_adcs_pipeline_is_in_the_feedback_latency_and_not_the_window():
+    q0 = QuantumElement(0)
+
+    def unit(pipeline_ns):
+        qa = ReadoutUnit(
+            read=Input(
+                ReadoutUnit.sequencer,
+                ADC(2.0, pipeline_ns=pipeline_ns),
+                ReadoutUnit.discriminator,
+                ReadoutUnit.tones,
+            )
+        )
+        lines = [Line(qa.probe, Cable(12.0), q0.readout), Line(q0.readout, Cable(16.0), qa.read)]
+        (made,) = System(parts={"qa": qa}, lines=lines).control_system.controllers
+        return made
+
+    fast, slow = unit(20.0), unit(60.0)
+    assert fast.readout_lines == slow.readout_lines == (ReadoutLine(0, return_delay_ns=28.0),)
+    # 40 ns more of pipeline: 20 cycles at 0.5 GHz more to wait for the bit.
+    assert slow.feedback_latency_cycles - fast.feedback_latency_cycles == 20
+
+
+def test_line_delays_hold_at_program_clocks_that_keep_the_timestep():
+    """Delays split on the sequencer's 6.67 ns timestep hold at program
+    clocks of whole multiples of 0.15 GHz; at 1 GHz a timestep is 20
+    program cycles and the program refuses the 14 ns delay, saying why."""
+    system = _fine(14.0, FineDelay(0.5, 2.0))
+    assert (
+        "  line delays on timesteps of 6.66667 ns at a program clock that is a whole multiple "
+        "of 0.15 GHz; at another, the program compiles them on the fewest whole program cycles "
+        "that are whole timesteps"
+    ) in system.explain().splitlines()
+
+    @pulse.kernel
+    def once(q):
+        drive(get_drive_line(q), gaussian(40 * pulse.ns, 0.5, 10.0))  # noqa: F821
+
+    def lowered(ghz):
+        qs = pulse.quantum_system(
+            name="clocks",
+            qudits={
+                k: PhysicalQudit(k, 5.0e9 + k * 1e8, 50.0, 30.0, anharmonicity_hz=-2.0e8)
+                for k in range(2)
+            },
+            clock_ghz=ghz,
+            control_system=system.control_system,
+        )
+        return once.lower(qs.qudits[0])
+
+    assert lowered(3.0).schedule
+    with pytest.raises(
+        pulse.PulseError,
+        match=r"its controller's timestep of 2 cycles at 0\.3 GHz, 6\.66667 ns, is 20 program "
+        r"cycles at the 1 GHz program clock, 20 ns; a program clock that is a whole multiple of "
+        r"0\.15 GHz keeps it its own",
+    ):
+        lowered(1.0)

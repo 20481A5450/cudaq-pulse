@@ -3238,14 +3238,13 @@ def _walks_every(
 
 
 def _checks_natively(limits: Controller, clocks: _clocks.ClockPlan | None) -> bool:
-    """Whether the native check counts every limit of *limits* on *clocks*:
-    not the holds of detectors that windows open on later than their
-    offsets (``_acquire_offsets.lease_cycles``)."""
+    """Whether the native check counts every limit of *limits* on *clocks*;
+    it is given the cycles after their offsets that windows open on
+    (``_acquire_offsets.lease_cycles``)."""
     return (
         _one_clock(clocks)
         and not (limits.max_pulses is not None and limits._runs_loops)
         and not limits.blocks_on_calls
-        and not (limits.detectors and _returns_on(limits))
     )
 
 
@@ -3272,6 +3271,11 @@ def _native_check(
     num, den = _samples_per_own_cycle(limits, lowered.quantum_system.clock_ghz)
     module = lowered._concrete()
     found: list[str]
+    late: dict[int, int] = {}
+    if limits.detectors and _returns_on(limits):
+        from ._acquire_offsets import lease_cycles
+
+        late = lease_cycles(limits, None, lowered.quantum_system.clock_ghz, lowered) or {}
     with lowered._lock:
         found, maybe = module.controller_check(
             limits.instruction_cycles,
@@ -3287,6 +3291,7 @@ def _native_check(
             limits.supports_timeouts,
             [fn.name for fn in lowered.classical if fn.latency_mode == "timeout"],
             unresolved is not None,
+            **({"detector_late": late} if late else {}),
         )
     if maybe and unresolved is not None:
         # Each under its own label: "tone frequencies or waveform memory",
@@ -3705,7 +3710,7 @@ def _violations(
             if _returns_on(limits):
                 from ._acquire_offsets import lease_cycles
 
-                late = lease_cycles(limits, clocks, lowered.quantum_system.clock_ghz)
+                late = lease_cycles(limits, clocks, lowered.quantum_system.clock_ghz, lowered)
             for k, probe in enumerate(getattr(events, "raw", events)):
                 if probe["kind"] != "probe" or probe["qudit"] not in limits.detectors:
                     continue

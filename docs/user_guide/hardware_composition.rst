@@ -39,7 +39,8 @@ plays a line, with these fields.
        2.4 GSa/s DAC on a 1 GHz sequencer) and the sequencer's
        ``issue_cycles``.
    * - ``min_pulse_cycles``
-     - The largest ``min_samples`` of its DACs, in cycles, rounded up.
+     - The largest ``min_samples`` of its DACs, in cycles, rounded up to
+       whole timesteps.
    * - ``waveform_memory_samples`` and ``waveform_memory``
      - The smallest ``Memory`` of its outputs; ``"shared"`` when two of its
        lines read one ``Memory`` object.
@@ -48,19 +49,23 @@ plays a line, with these fields.
        one count.
    * - ``drive_lines`` and ``readout_lines``
      - A ``DriveLine`` for each output that drives and a ``ReadoutLine``
-       for each output that probes, whose ``delay_ns`` is the sum of the
-       line's stages. A ``ReadoutLine``'s ``return_delay_ns`` holds each
-       element's return half, the return line (or what a measured round
-       trip leaves it), each element of a shared line its own.
+       for each output that probes, whose ``delay_ns`` is the delay its
+       controller adds so that every line reaches its element at once: the
+       longest drive or probe line's delay minus the line's own (the sum of
+       its stages, or a measured probe half). A ``ReadoutLine``'s
+       ``return_delay_ns`` holds each element's round trip, its probe line
+       and its return line (or a measured round trip), each element of a
+       shared line its own.
    * - ``max_fine_delay_ns`` and ``fine_delay_step_ns``
      - The range and the step of its outputs' ``FineDelay`` parts (0
        without one).
    * - ``feedback_latency_cycles``
-     - The return line, the ADC's ``pipeline_ns`` and the
+     - From the end of a probe at its output: the round trip, the probe
+       output's ``FineDelay`` range, the ADC's ``pipeline_ns`` and the
        ``Discriminator``'s ``latency_ns``, in cycles, rounded up.
    * - ``peer_latency_cycles``
-     - Per ``Wire``: the cycles from the readout's end to the target's
-       first chance to act, beyond the feedback latency.
+     - Per ``Wire``: the cycles from the end of the probe at its output to
+       the target's first chance to act, beyond the feedback latency.
 
 The control system's ``reference_clock_ghz`` is the ``Reference`` that all
 the sequencers share, when they share one. ``model`` of each controller is
@@ -186,15 +191,22 @@ is reached through ``QuantumElement(k)``, whose ports are ``drive`` and
 A ``Line`` runs through stages between an output or input and an element's
 port. Its kind comes from its ends:
 
-- ``"drive"``: from an ``Output`` to an element's drive port. The sum of
-  its stages' delays is the ``delay_ns`` of its ``DriveLine``.
+- ``"drive"``: from an ``Output`` to an element's drive port.
 - ``"probe"``: from an ``Output`` to an element's readout port, the
-  outgoing half of a readout. Its delay is the ``delay_ns`` of its
-  ``ReadoutLine``.
+  outgoing half of a readout.
 - ``"return"``: from an element's readout port to an ``Input``, the half
-  that comes back. Its delay is part of the feedback latency: the bit is
-  known after the signal returns, the ADC's pipeline and the
-  discriminator.
+  that comes back.
+
+The sum of a line's stages' delays is the time a signal takes along it.
+Each controller adds to a drive or probe line the longest such line's delay
+minus its own, its ``DriveLine``'s or ``ReadoutLine``'s ``delay_ns``, so
+that operations scheduled together reach their elements together: every
+line arrives the longest line's delay after it is scheduled. A probe and
+its return are the readout's round trip, the ``return_delay_ns`` of its
+``ReadoutLine``: a window of ``pulse.acquire`` opens that long after its
+offset, when what the element sends back reaches the input. The bit is
+known after the round trip, the ADC's pipeline and the discriminator: the
+feedback latency. The pipeline does not move the window.
 
 An element read out has one probe line and one return line, on one
 sequencer, and an output drives or probes, not both. The stages are
@@ -217,7 +229,7 @@ Its latency is per wire, not per controller:
        parts={"lab_clock": lab_clock, "awg": awg, "qa": qa},
        lines=[
            Line(awg.cores[0].out, Attenuator(20), Cable(20.0, loss_db=3), QuantumElement(0).drive),
-           Line(qa.probe, Cable(16.0), QuantumElement(0).readout),
+           Line(qa.probe, Cable(12.0), QuantumElement(0).readout),
            Line(QuantumElement(0).readout, Cable(16.0), Amplifier(40), qa.read),
        ],
        wires=[dio],
@@ -243,19 +255,33 @@ Where each number comes from
 
 .. code-block:: text
 
+   line delays: each controller adds to a line the longest line's 20 ns (drive line of
+   element 0) minus its own, so that every line reaches its element at once
    awg.cores[0].sequencer -> controllers[0] at 0.3 GHz
      sample rate 2.4 GHz <- awg.cores[0].i, awg.cores[0].q
      timestep 2 cycles <- lcm of 16-sample grid of awg.cores[0].i at 8 samples per cycle = 2; ...
+     line delays on timesteps of 6.66667 ns at a program clock that is a whole multiple of
+     0.15 GHz; at another, the program compiles them on the fewest whole program cycles that
+     are whole timesteps
      shortest pulse 4 cycles <- 32 samples of awg.cores[0].i at 8 samples per cycle
      ...
+     drive line of element 0: 20 ns <- Attenuator 0 + Cable 20; delay 0 ns = 20 ns - 20 ns
    qa.sequencer -> controllers[1] at 0.5 GHz
      ...
-     probe line of element 0: delay 16 ns <- Cable 16 = 2 timesteps of 8 ns
-       round trip of element 0: 32 ns = probe 16 ns derived + return 16 ns derived; return delay 16 ns
-     feedback 216 ns = 108 cycles <- return line 16 + ADC 60 + discriminator 140 (qa.read)
-     wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 330 ns, 14 ns above the
-     316 ns derived (return line 16 + ADC 60 + discriminator 140 + link 100); using 330 ns =
-     165 cycles
+     probe line of element 0: 12 ns <- Cable 12; delay 8 ns = 20 ns - 12 ns = 1 timesteps of 8 ns
+       round trip of element 0: 28 ns = probe 12 ns derived + return 16 ns derived; return delay 28 ns
+     feedback 228 ns = 114 cycles <- round trip 28 + ADC 60 + discriminator 140 (qa.read)
+     wire qa.read -> awg.cores[0].sequencer via link 100 ns: measured 330 ns, 2 ns above the
+     328 ns derived (probe line 12 + return line 16 + ADC 60 + discriminator 140 + link 100);
+     using 330 ns = 165 cycles
+
+The compiler moves a line by whole program cycles, so the split of a
+line's delay on its sequencer's timestep holds at a program clock on which
+a timestep is whole program cycles. At another, the timestep in program
+cycles is the fewest whole program cycles that are whole timesteps (2
+cycles at 0.3 GHz are 20 program cycles at 1 GHz), and a delay that does
+not fit that grid and the fine delay fails to compile, with an error that
+says so and names the program clocks that keep the timestep.
 
 ``control_system`` plugs into a quantum system as any control system does:
 
@@ -280,21 +306,22 @@ Where each number comes from
            drive(drive_line, pi)
 
 
-   events = active_reset.lower(qs.qudits[0]).schedule
-   ended = next(e for e in events if e.kind == "readout").end
-   conditional = [e for e in events if e.kind == "drive"][-1]
-   leaves = conditional.start - 20 * 3  # the drive line's 20 ns, in 3 GHz cycles
-   assert leaves == math.ceil((ended + 330 * 3) / 20) * 20
+   first, probe, conditional = active_reset.lower(qs.qudits[0]).schedule
+   # Program cycles at 3 GHz: the probe leaves 8 ns (its line's delay) after
+   # the drive ends, and both reach the element 20 ns after they are scheduled.
+   assert probe.start == first.end + 8 * 3
+   assert conditional.start == math.ceil((probe.end + 330 * 3) / 20) * 20
 
+A start is when the operation leaves its output, its line's delay added.
 The conditional drive leaves the core on its grid (2 cycles at 0.3 GHz,
-20 program cycles), the wire's measured 330 ns after the readout ends.
+20 program cycles), the wire's measured 330 ns after the probe ends.
 
 Measured latencies
 ------------------
 
 What the parts add up to is a lower bound. ``measured`` maps a wire to the
-time from the end of a readout to the first cycle the wire's target can act
-on its bit; an element's readout port, ``QuantumElement(k).readout``, to
+time from the end of a probe at its output to the first cycle the wire's
+target can act on its bit; an element's readout port, ``QuantumElement(k).readout``, to
 the readout's round trip from the probe output to the input; and its probe
 half, ``QuantumElement(k).readout.probe``, to the delay of the probe line
 alone. Each must be a finite number of ns:
@@ -304,33 +331,33 @@ alone. Each must be a finite number of ns:
 - above it, the measured value is used, and ``explain()`` reports the gap.
 
 Every measured wire is checked, also one whose input reads no line. A
-measured probe half is the probe line's delay, the ``ReadoutLine``'s. A
-round trip cannot tell its two halves apart: the probe keeps its delay,
-measured or derived, and the return line takes the rest, which the
-feedback latency and the wires from that input then count. Neither half may
-fall below its line's bound, and ``explain()`` says which halves were
-measured and which derived:
+measured probe half is the probe line's own delay, from which its
+controller's delay to the longest line follows. A round trip cannot tell
+its two halves apart: the probe keeps its delay, measured or derived, and
+the return line takes the rest. Neither half may fall below its line's
+bound, and ``explain()`` says which halves were measured and which derived:
 
 .. code-block:: python
 
    q0 = QuantumElement(0)
-   halves = system.with_measured({q0.readout.probe: 24.0, q0.readout: 44.0})
+   halves = system.with_measured({q0.readout.probe: 20.0, q0.readout: 44.0})
    assert tuple(halves.control_system.controllers[1].readout_lines) == (
-       ReadoutLine(0, delay_ns=24.0, return_delay_ns=20.0),
+       ReadoutLine(0, return_delay_ns=44.0),
    )
 
 .. code-block:: text
 
-   round trip of element 0: 44 ns = probe 24 ns measured, 8 ns above the 16 ns derived
-   + return 20 ns of the measured round trip 44 ns, 4 ns above the 16 ns derived;
-   return delay 20 ns
+   round trip of element 0: 44 ns = probe 20 ns measured, 8 ns above the 12 ns derived
+   + return 24 ns of the measured round trip 44 ns, 8 ns above the 16 ns derived;
+   return delay 44 ns
 
-The return half, measured or derived, is the element's ``return_delay_ns``
-on the ``ReadoutLine``. A schedule's times are times at the element, the
-probe's delay already in them, so a window of ``pulse.acquire`` opens the
-return delay after its offset, at the input: ``ScheduledKernel.detail()``
-places it so. A plain ``readout()`` has no window to place, and the
-feedback latency already counts the return.
+The probe now takes as long as the drive line, so neither is delayed. The
+round trip, measured or derived, is the element's ``return_delay_ns`` on
+the ``ReadoutLine``: a window of ``pulse.acquire`` opens the line's fine
+delay and the return delay after its offset, when what the element sends
+back reaches the input, and ``ScheduledKernel.detail()`` places it so. A
+plain ``readout()`` has no window to place, and the feedback latency
+already counts the round trip.
 
 Latencies drift: ``system.with_measured({wire: ns})`` is the same system
 derived again with these values merged into its own. Re-measuring them as
@@ -342,7 +369,8 @@ Fine delay
 An output may hold a ``FineDelay(step_ns, range_ns)``: a delay below its
 sequencer's timestep, in steps of ``step_ns`` up to ``range_ns``. A line's
 delay goes on the timestep grid in whole timesteps and the rest into the
-fine delay, and ``explain()`` shows the split:
+fine delay, and ``explain()`` shows the split. Beside a 31.5 ns line of
+another instrument, a 10 ns line is delayed 21.5 ns:
 
 .. code-block:: python
 
@@ -350,14 +378,21 @@ fine delay, and ``explain()`` shows the split:
        Sequencer(0.3), (DAC(2.4, grid_samples=16),), Tones(2), Memory(1 << 20),
        FineDelay(0.5, 4.0),
    )
-   fine = System(parts={"tuned": tuned}, lines=[Line(tuned, Cable(21.5), QuantumElement(0).drive)])
+   far = Output(Sequencer(1.0), (DAC(1.0),), Tones(2), Memory(64))
+   fine = System(
+       parts={"tuned": tuned, "far": far},
+       lines=[
+           Line(tuned, Cable(10.0), QuantumElement(0).drive),
+           Line(far, Cable(31.5), QuantumElement(1).drive),
+       ],
+   )
    assert fine.control_system.controllers[0].max_fine_delay_ns == 4.0
    print(fine.explain())
 
 .. code-block:: text
 
-   drive line of element 0: delay 21.5 ns <- Cable 21.5 = 3 timesteps of 6.66667 ns + 1.5 ns
-   fine delay (tuned.fine_delay)
+   drive line of element 0: 10 ns <- Cable 10; delay 21.5 ns = 31.5 ns - 10 ns = 3 timesteps
+   of 6.66667 ns + 1.5 ns fine delay (tuned.fine_delay)
 
 The fine delay is the whole number of steps nearest the rest, up to the
 range in whole steps, and ``explain()`` shows what is left over. A rest

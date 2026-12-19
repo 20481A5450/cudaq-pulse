@@ -83,14 +83,14 @@ class System:
     wire from a ``Discriminator`` needs an ``Input`` among them that uses
     it.
     ``measured`` maps a wire to its measured latency in ns, from the end of
-    a readout at the element to the first cycle the wire's target can act
-    on its bit; an element's readout port (``QuantumElement(k).readout``)
+    a readout's probe at its output to the first cycle the wire's target
+    can act on its bit; an element's readout port (``QuantumElement(k).readout``)
     to the readout's measured round trip in ns, from the probe output to
     the input; and its probe half (``QuantumElement(k).readout.probe``) to
     the measured delay of the probe line alone.
 
     The derivation is a lower bound: a wire's latency is at least what its
-    parts add up to (the return line, the ADC's pipeline, the
+    parts add up to (the round trip, the ADC's pipeline, the
     discriminator, the link), and a round trip at least its probe and
     return lines. A measured value below that bound is an
     ``InvalidValueError`` naming the wire or the element and both values;
@@ -118,22 +118,29 @@ class System:
     * the tones each of its lines may use, from its ``Tones`` banks, which
       must hold one count;
     * a ``DriveLine`` for each output that drives and a ``ReadoutLine`` for
-      each output that probes, whose delay is the sum of the line's stages,
-      on the timestep grid in whole timesteps and the rest in the output's
-      ``FineDelay``, whose range is ``max_fine_delay_ns`` and whose step
-      is ``fine_delay_step_ns``;
-    * its feedback latency, the return line, the ADC's pipeline and the
-      discriminator's latency, and the latency to each controller its wires
-      reach.
+      each output that probes, whose ``delay_ns`` is the delay its
+      controller adds so that every line reaches its element at once: the
+      longest drive or probe line of the system (the sum of its stages, or
+      a measured probe half) minus the line's own, on the timestep grid in
+      whole timesteps and the rest in the output's ``FineDelay``, whose
+      range is ``max_fine_delay_ns`` and whose step is
+      ``fine_delay_step_ns``;
+    * its feedback latency, from the end of a readout's probe at its
+      output: the round trip, the probe output's fine delay range, the
+      ADC's pipeline and the discriminator's latency; and the latency to
+      each controller its wires reach.
 
     Lines that share a ``Tones`` bank are each held to the bank's count of
     tones (``max_frequencies_per_line``). The bank-wide check, of the tones
     that all its lines use at once, comes in a later release, as does any
     check of what one ``Memory`` holds for several lines beyond the
     controller's ``waveform_memory_samples``; a ``Memory`` used by outputs
-    of two sequencers is refused until then. Each element's return half,
-    measured or derived, is its ``return_delay_ns`` on the ``ReadoutLine``,
-    each element of a shared line its own.
+    of two sequencers is refused until then. Each element's round trip,
+    from its probe's output to its input, measured or derived, is its
+    ``return_delay_ns`` on the ``ReadoutLine``, each element of a shared
+    line its own: a window of ``pulse.acquire`` opens when what the
+    element sends back reaches the input. The ADC's pipeline is in the
+    feedback latency, not the window.
 
     The clock rules are checked when the system is made, and an error names
     the part: a sequencer's clock must be a whole multiple of its
@@ -433,7 +440,6 @@ class System:
         # (readout), whose return is what it leaves after the probe.
         probe_ns: dict[int, float] = {}
         back_ns: dict[int, float] = {}
-        back_why: dict[int, str] = {}
         trip_text: dict[int, str] = {}
         for k, probe in probes.items():
             back = returns[k]
@@ -457,7 +463,6 @@ class System:
             trip = self._measured_value(port, f"round trip of element {k}")
             if trip is None:
                 back_ns[k] = back.delay_ns
-                back_why[k] = f"return line {back.delay_ns:g}"
                 back_text = f"return {_ns(back.delay_ns)} derived"
             else:
                 least = probe_ns[k] + back.delay_ns
@@ -469,31 +474,56 @@ class System:
                         "what its halves take: check the measurements or the lines"
                     )
                 back_ns[k] = max(back.delay_ns, trip - probe_ns[k])
-                back_why[k] = f"return {back_ns[k]:g} of the measured round trip"
                 back_text = (
                     f"return {_ns(back_ns[k])} of the measured round trip {_ns(trip)}, "
                     f"{_ns(back_ns[k] - back.delay_ns)} above the {_ns(back.delay_ns)} derived"
                 )
             trip_text[k] = f"{_ns(probe_ns[k] + back_ns[k])} = {probe_text} + {back_text}"
 
+        # The time from the end of a readout's probe at its output to the
+        # end of what comes back at its input: the fine delay its output
+        # may add (a FineDelay's range, at most), the round trip (measured,
+        # or derived where *derived*), by element.
+        def back_at_input(k: int, derived: bool) -> tuple[float, str]:
+            probe = probes[k]
+            output = probe.hardware
+            assert isinstance(output, Output)
+            fine = output.fine_delay
+            ns = probe.delay_ns + returns[k].delay_ns if derived else probe_ns[k] + back_ns[k]
+            why = (
+                f"probe line {probe.delay_ns:g} + return line {returns[k].delay_ns:g}"
+                if derived
+                else f"round trip {probe_ns[k] + back_ns[k]:g}"
+            )
+            if fine is not None:
+                ns += fine.range_ns
+                why += f" + fine delay up to {fine.range_ns:g}"
+            return ns, why
+
         all_inputs = [p for p in everything if isinstance(p, Input)]
-        returned: dict[int, tuple[float, str]] = {}
-        for i in all_inputs:
-            lines = by_input.get(id(i), [])
-            if lines:
-                latest = max((line.element for line in lines), key=lambda k: back_ns[k])
-                returned[id(i)] = (back_ns[latest], back_why[latest])
+
+        # Each drive and probe line's own delay, and the longest: each
+        # line's controller adds the difference, so that all lines reach
+        # their elements at once.
+        paths = [(line.delay_ns, line) for line in of_kind["drive"].values()]
+        paths += [(probe_ns[k], probe) for k, probe in probes.items()]
+        longest, longest_line = max(paths, key=lambda path: path[0])
+        explained.append(
+            f"line delays: each controller adds to a line the longest line's "
+            f"{_ns(longest)} ({longest_line.kind} line of element {longest_line.element}) "
+            "minus its own, so that every line reaches its element at once"
+        )
 
         def local(i: Input, derived: bool = False) -> tuple[float, str]:
-            """The latency from a readout's end to its bit, through *i*:
-            the return line (its derived delay where *derived*, else what
-            a measured round trip leaves for it), the ADC and the
+            """The latency from the end of a readout's probe at its output
+            to its bit, through *i*: the longest trip of the elements it
+            reads (their lines' derived delays where *derived*, else the
+            measured or derived round trip), the ADC's pipeline and the
             discriminator."""
-            back, why = returned.get(id(i), (0.0, ""))
-            if derived:
-                lines = by_input.get(id(i), [])
-                back = max((line.delay_ns for line in lines), default=0.0)
-                why = f"return line {back:g}" if lines else ""
+            lines = by_input.get(id(i), [])
+            back, why = max(
+                (back_at_input(line.element, derived) for line in lines), default=(0.0, "")
+            )
             text = f"{why} + " if why else ""
             return (
                 back + i.adc.pipeline_ns + i.discriminator.latency_ns,
@@ -643,6 +673,16 @@ class System:
             explained.append(
                 f"  timestep {step} cycles <- lcm of " + "; ".join(dict.fromkeys(reasons))
             )
+            # The compiler moves a line by whole program cycles: the line
+            # delays split below hold where a timestep is whole program
+            # cycles; at another program clock it checks them again on the
+            # fewest whole program cycles that are whole timesteps.
+            explained.append(
+                f"  line delays on timesteps of {_ns(step / seq.clock_ghz)} at a program clock "
+                f"that is a whole multiple of {seq.clock_ghz / step:g} "
+                "GHz; at another, the program compiles them on the fewest whole program cycles "
+                "that are whole timesteps"
+            )
             if shortest_from is not None:
                 dac, per_cycle = shortest_from
                 # A pulse lasts whole timesteps: the fewest that hold the
@@ -732,11 +772,17 @@ class System:
             for o in outs:
                 lines = by_output[id(o)]
                 if lines[0].kind == "drive":
-                    drive_lines.append(self._lowered(DriveLine, lines, o, step_ns, fine_max, limit))
+                    drive_lines.append(
+                        self._lowered(DriveLine, lines, o, step_ns, fine_max, limit, longest)
+                    )
                 else:
-                    # Each element's return half: the time from it to the
-                    # input, after which an acquisition of its probe opens.
-                    return_delays = {line.element: back_ns[line.element] for line in lines}
+                    # Each element's round trip: the time from its probe's
+                    # output to its input, after which an acquisition of
+                    # its probe opens.
+                    return_delays = {
+                        line.element: probe_ns[line.element] + back_ns[line.element]
+                        for line in lines
+                    }
                     readout_lines.append(
                         self._lowered(
                             ReadoutLine,
@@ -745,6 +791,7 @@ class System:
                             step_ns,
                             fine_max,
                             limit,
+                            longest,
                             probe_ns,
                             return_delay_ns=return_delays,
                         )
@@ -753,7 +800,7 @@ class System:
                         explained.append(
                             f"    round trip of element {line.element}: "
                             f"{trip_text[line.element]}; return delay "
-                            f"{_ns(back_ns[line.element])}"
+                            f"{_ns(return_delays[line.element])}"
                         )
             kw["drive_lines"] = drive_lines
             kw["readout_lines"] = readout_lines
@@ -829,6 +876,7 @@ class System:
         step_ns: float,
         fine_max: float,
         limit: Output | None,
+        longest: float,
         measured: Mapping[int, float] | None = None,
         **extra: Any,
     ) -> Any:
@@ -840,17 +888,24 @@ class System:
                 f"different delays ({', '.join(_ns(ns) for ns in given)}); one line has one "
                 "delay"
             )
-        delay = given[0]
+        own = given[0]
+        # What the controller adds: the longest line's delay minus its own.
+        delay = longest - own
+        if delay < _slack(longest):
+            delay = 0.0
         elements = [line.element for line in lines]
         what = (
             f"{lines[0].kind} line of element{'s' if len(elements) > 1 else ''} "
             f"{', '.join(map(str, elements))}"
         )
         stages = " + ".join(_stage_text(s) for s in lines[0].stages) or "no stages"
-        if delay != lines[0].delay_ns:
+        if own != lines[0].delay_ns:
             stages = f"measured (its stages derive {_ns(lines[0].delay_ns)})"
         split = self._split(what, delay, output, step_ns, fine_max, limit)
-        self._explained.append(f"  {what}: delay {_ns(delay)} <- {stages}{split}")
+        self._explained.append(
+            f"  {what}: {_ns(own)} <- {stages}; delay {_ns(delay)} = {_ns(longest)} - "
+            f"{_ns(own)}{split}"
+        )
         if len(elements) == 1:
             return cls(elements[0], delay_ns=delay, **extra)
         return cls(

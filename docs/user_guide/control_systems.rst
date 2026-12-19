@@ -902,24 +902,28 @@ kernel written for those qudits has::
     # The drive line of qudit 0 moves 2 ns (4 cycles of a 2 GHz program
     # clock) and plays with fine_delay_ns = 0.3.
 
-A schedule's times are times at the qudit, so a readout line's
-``delay_ns`` already places its probe. What the qudit sends back then takes
-the line's ``return_delay_ns`` to reach the input that acquires it, a time
-or a number of ns: one for every qudit of the line, or by qudit on a
+A line's ``delay_ns`` is a delay its controller adds, as above: a
+calibration that lines up lines of different cables, each delayed by the
+longest line's travel time minus its own, so that operations scheduled
+together reach their qudits together. A readout line's ``return_delay_ns``
+is the time from its probe leaving the output to what the qudit sends back
+reaching the input that acquires it, the probe's travel and the return's,
+a time or a number of ns: one for every qudit of the line, or by qudit on a
 feedline, ``ReadoutLine([0, 1], max_concurrent_tones=2,
 return_delay_ns={0: 30.0, 1: 50.0})``. A window of ``pulse.acquire`` on the
-line opens its qudit's return delay after its offset, rounded up to whole
-cycles: ``ScheduledKernel.detail()`` gives each ``Acquisition`` its
-``window_start_cycles`` so, in the cycles of the controller it exports,
-a shot lasts until the last window so placed ends, and the window holds its
-qudit's detector (``Controller.detectors``) from there: on a shared
-feedline each qudit's windows open at its own time. A plain
-``readout()`` has no window to place. The controller's
+line opens the line's fine delay and its qudit's return delay after its
+offset, rounded up to whole cycles: ``ScheduledKernel.detail()`` gives each
+``Acquisition`` its ``window_start_cycles`` so, in the cycles of the
+controller it exports, a shot lasts until the last window so placed ends,
+and the window holds its qudit's detector (``Controller.detectors``) from
+there: on a shared feedline each qudit's windows open at its own time. A
+plain ``readout()`` has no window to place. The controller's
 ``feedback_latency_cycles``, from the end of a readout to the first
-operation that may depend on it, already counts the return, so measured
-branches wait as before. The export does not carry the return delays: a
-backend reads them from ``detail()`` or from the line. A system file holds
-them as ``"return_delay_ns"`` on the line, and ``fine_delay_step_ns`` on the
+operation that may depend on it, counts the round trip and what follows it
+at the input (an ADC's pipeline, a discriminator), which do not move the
+window. The export does not carry the return delays: a backend reads them
+from ``detail()`` or from the line. A system file holds them as
+``"return_delay_ns"`` on the line, and ``fine_delay_step_ns`` on the
 controller, where they are set.
 
 In a system file a delayed line is ``{"qudit": 0, "delay_ns": 2.3}`` and an

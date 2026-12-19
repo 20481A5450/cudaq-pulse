@@ -458,10 +458,13 @@ class Line:
       half that comes back, ``Line(QuantumElement(0).readout, Cable(16.0),
       Amplifier(40, delay_ns=2.5), qa.read)``.
 
-    The sum of its stages' delays is its ``delay_ns``. A drive line's is the
-    delay of the ``DriveLine`` it becomes, and a probe's the delay of the
-    ``ReadoutLine``; a probe and its return together are the readout's
-    round trip."""
+    The sum of its stages' delays is its ``delay_ns``, the time a signal
+    takes along it. The control system compensates it: the ``delay_ns`` of
+    the ``DriveLine`` or ``ReadoutLine`` a drive or probe line becomes is
+    the delay the controller adds, the longest drive or probe line's
+    minus its own, so that every line reaches its element at once. A probe
+    and its return together are the readout's round trip, the
+    ``return_delay_ns`` of its ``ReadoutLine``."""
 
     __slots__ = ("source", "stages", "target")
     source: Output | Port

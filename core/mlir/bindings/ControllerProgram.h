@@ -4027,6 +4027,10 @@ struct ControllerLimitSpec {
   int64_t maxFrequenciesPerLine = -1;
   int64_t maxEvents = -1;
   std::map<int64_t, int64_t> detectors;
+  /// By qudit, the cycles after their offsets that its windows open at the
+  /// input (its readout line's fine and return delays, rounded up), so
+  /// hold its detector (cudaq_pulse/_acquire_offsets.py).
+  std::map<int64_t, int64_t> detectorLate;
   int64_t detectorRecovery = 0;
   int64_t feedbackLatency = 0;
   bool answerTimeouts = true;
@@ -4215,6 +4219,15 @@ earlyWindows(const std::vector<ControllerRecord> &records,
   }
 }
 
+/// The cycles after their offsets that the windows of qudit `qudit` open
+/// at the input (ControllerLimitSpec::detectorLate), 0 for none.
+inline int64_t lateOf(const ControllerLimitSpec &limits, int64_t qudit) {
+  if (limits.detectorLate.empty()) [[likely]]
+    return 0;
+  auto found = limits.detectorLate.find(qudit);
+  return found == limits.detectorLate.end() ? 0 : found->second;
+}
+
 /// The readouts and acquisition windows of `timed` among `records` that
 /// start while an earlier one holds their detector, appended to `found`
 /// (DetectorLeases.h, which is given what it reads of them). The windows
@@ -4251,13 +4264,14 @@ heldDetectors(const std::vector<ControllerRecord> &records,
       continue;
     }
     anySampled |= !r.samples.empty();
+    int64_t late = span ? lateOf(limits, r.qudit) : 0;
     cudaq_pulse::DetectorReadout &seen = readouts.emplace_back();
     seen.index = i;
     seen.qudit = r.qudit;
     seen.detector = detector->second;
     seen.windows = span ? span->windows : 0;
-    seen.start = span ? *r.start + span->from : *r.start;
-    seen.stop = span ? *r.start + span->to : *r.stop();
+    seen.start = span ? *r.start + span->from + late : *r.start;
+    seen.stop = span ? *r.start + span->to + late : *r.stop();
     seen.weight = r.weight;
     seen.depth = static_cast<uint32_t>(r.iteration.size());
     seen.arms = static_cast<uint32_t>(arms.size());
@@ -4276,7 +4290,7 @@ heldDetectors(const std::vector<ControllerRecord> &records,
     // loop's period is told from two of them.
     if (seen.timed && isKind(r.kind, "probe")) [[unlikely]]
       if (auto span = windowSpan(r); span && span->known)
-        seen.start += span->from;
+        seen.start += span->from + lateOf(limits, r.qudit);
     seen.weight = r.weight;
     seen.samples = &r.samples;
     return seen;

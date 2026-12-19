@@ -1491,7 +1491,7 @@ def parts(
                 from ._acquire_offsets import lease_cycles
 
                 ghz = lowered.quantum_system.clock_ghz if own is None else own.clock_ghz
-                late = lease_cycles(limits, None, ghz)
+                late = lease_cycles(limits, None, ghz, lowered)
             if late:
                 held_by = [
                     (_lease(e, late.get(e["qudit"], 0)) or e) if e["kind"] == "probe" else e

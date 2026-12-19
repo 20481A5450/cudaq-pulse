@@ -770,11 +770,10 @@ def test_a_window_holds_its_detector_from_where_its_qudits_return_delay_opens_it
     monkeypatch, policy, returns, offset, found
 ):
     """Each qudit's return delay on its readout line moves where its windows
-    hold the detector, as ``detail()`` places them. The native
-    check, which does not read them, leaves such a controller to the walks,
-    which agree with the check at compile time."""
+    hold the detector, as ``detail()`` places them. The native check is
+    given them and agrees with the walks."""
     limits = _feed(returns)
-    assert controller._checks_natively(limits, None) == (not returns)
+    assert controller._checks_natively(limits, None)
     windows, violations = _on_feed(_kernel(offset), limits, policy)
     late = {q: round(ns * QPU.clock_ghz) for q, ns in returns.items()}
     if found is None:
@@ -789,6 +788,36 @@ def test_a_window_holds_its_detector_from_where_its_qudits_return_delay_opens_it
     walked = _walked(monkeypatch, lowered, limits, True)
     assert _walked(monkeypatch, lowered, limits, False) == walked
     assert walked == list(violations)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_window_opens_after_the_fine_delay_its_probes_output_adds(policy):
+    """The probe leaves its output the line's fine delay after its start:
+    a 2.3 ns line delay at 2 GHz moves the probe 4 cycles and adds 0.3 ns,
+    so qudit 0's window opens 15.3 ns, 31 cycles, after its offset (30 with
+    no fine delay), holds the detector to 87, and refuses qudit 1's at 86."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    def feed(delay_ns: float) -> Controller:
+        line = ReadoutLine([0, 1], delay_ns, max_concurrent_tones=2, return_delay_ns={0: 15.0})
+        return Controller(
+            drive_lines=[0, 1, 2],
+            readout_lines=[line, 2],
+            detectors={0: 0, 1: 0},
+            detector_recovery_cycles=16,
+            max_fine_delay_ns=1.0,
+        )
+
+    fine, whole = (_on_feed(_kernel(86), feed(ns), policy) for ns in (2.3, 2.0))
+    assert whole[1] == ()
+    first = next(start for qudit, start in whole[0] if qudit == 0)
+    assert fine[1] == [
+        f"detector 0: the acquisition window of qudit 1 at {first + 46} starts before the "
+        f"detector is free at {first + 47} (the acquisition window of qudit 0 at {first + 1})"
+    ]
+    # detail() places it there too.
+    placed, _ = _on_feed(_kernel(90), feed(2.3), policy)
+    assert (0, first + 1) in placed
 
 
 @pytest.mark.parametrize("policy", POLICIES)

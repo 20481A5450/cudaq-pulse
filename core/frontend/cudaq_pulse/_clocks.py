@@ -411,13 +411,14 @@ def line_delays(
     tolerance = 0.0 if limits is None else limits.alignment_tolerance_cycles
     shifts: dict[tuple[str, int], int] = {}
     fine: dict[tuple[str, int], float] = {}
+    held = limits
     for (role, qudit), ns in delays.items():
         if controllers is not None and owners is not None:
             owner = owners.get((role, qudit))
-            own = None if owner is None else controllers[owner]
-            fine_max = 0.0 if own is None else own.max_fine_delay_ns
-            fine_step = 0.0 if own is None else own.fine_delay_step_ns
-            tolerance = 0.0 if own is None else own.alignment_tolerance_cycles
+            held = None if owner is None else controllers[owner]
+            fine_max = 0.0 if held is None else held.max_fine_delay_ns
+            fine_step = 0.0 if held is None else held.fine_delay_step_ns
+            tolerance = 0.0 if held is None else held.alignment_tolerance_cycles
         controller = None if plan is None else plan.controller_of(role, qudit)
         grid = 1 if controller is None else controller.grid
         own_ghz = program_ghz if controller is None else controller.clock_ghz
@@ -440,6 +441,7 @@ def line_delays(
                     f"than half a step from the fine delay the controller adds, up to "
                     f"{top:g} ns in steps of {fine_step:g} ns; calibrate the delay to "
                     f"{whole * step_ns + top:g} or {(whole + 1) * step_ns:g} ns"
+                    + _coarser_timestep(held, grid, program_ghz)
                 )
             rest = added
         elif fine_max > 0 and rest > fine_max + _TOLERANCE:
@@ -449,6 +451,7 @@ def line_delays(
                 f"and the controller adds at most {fine_max:g} ns of fine delay; raise its "
                 f"max_fine_delay_ns to {rest:g}, or calibrate the delay to "
                 f"{whole * step_ns:g} or {(whole + 1) * step_ns:g} ns"
+                + _coarser_timestep(held, grid, program_ghz)
             )
         if fine_max == 0 and abs(rest) * own_ghz > tolerance + _TOLERANCE:
             low = math.floor(steps + _TOLERANCE) * step_ns
@@ -458,7 +461,7 @@ def line_delays(
                 f"a whole number of its {step_ns:g} ns timesteps, and the controller has no fine "
                 f"delay; give it max_fine_delay_ns, raise its alignment_tolerance_cycles to "
                 f"{abs(rest) * own_ghz:g}, or calibrate the delay to {low:g} or "
-                f"{low + step_ns:g} ns"
+                f"{low + step_ns:g} ns" + _coarser_timestep(held, grid, program_ghz)
             )
         if abs(whole * grid) > 2**60:
             raise InvalidValueError(
@@ -469,6 +472,25 @@ def line_delays(
         if whole:
             shifts[(role, qudit)] = whole * grid
     return shifts, fine
+
+
+def _coarser_timestep(controller: Controller | None, grid: int, program_ghz: float) -> str:
+    """Where a controller's timestep is longer in program cycles than its
+    own (2 cycles at 0.3 GHz are 20 program cycles at 1 GHz), what that is
+    and which program clocks keep the timestep its own, as text."""
+    if controller is None:
+        return ""
+    own_ghz = program_ghz if controller.clock_ghz is None else controller.clock_ghz
+    own_ns = controller.cycles_per_timestep / own_ghz
+    if abs(grid / program_ghz - own_ns) <= _TOLERANCE * own_ns:
+        return ""
+    return (
+        f" (its controller's timestep of {controller.cycles_per_timestep} cycles at "
+        f"{own_ghz:g} GHz, {own_ns:g} ns, is {grid} program cycles at the "
+        f"{program_ghz:g} GHz program clock, {grid / program_ghz:g} ns; a program clock that "
+        f"is a whole multiple of {own_ghz / controller.cycles_per_timestep:g} GHz "
+        "keeps it its own)"
+    )
 
 
 def off_grid(
