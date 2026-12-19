@@ -60,6 +60,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <numeric>
@@ -3802,16 +3803,39 @@ private:
     return mlir::failure();
   }
 
-  /// The backward pass placed a pulse or a readout of controller `c` on
-  /// timeline `t` at `start`: the earliest so far after the run-time waits
-  /// still to come (in reverse). The rounds of a loop that are not placed
-  /// one by one need no move: the earliest round is always placed.
-  LLVM_ATTRIBUTE_NOINLINE void noteAfterWaits(int64_t t, int64_t c,
-                                              int64_t start) {
+  /// The backward pass placed `op`, a pulse, a readout or a block, of
+  /// controller `c` on timeline `t` at `start`: the earliest so far after
+  /// the run-time waits still to come (in reverse). Inside a loop it is
+  /// also kept for the iterations the loop leaves out (lowerAfterWaits).
+  LLVM_ATTRIBUTE_NOINLINE void
+  noteAfterWaits(int64_t t, int64_t c, int64_t start, mlir::Operation *op) {
     size_t at =
         static_cast<size_t>(t) * static_cast<size_t>(controllers.count() + 1) +
         static_cast<size_t>(c + 1);
     earliestAfter[at] = std::min(earliestAfter[at], start);
+    if (afterLoops > 0)
+      placedAfter.push_back({op, at, start});
+  }
+
+  /// The backward pass leaves out the iterations of a loop before the one
+  /// it simulated last, whose ops from `mark` in `placedAfter` each start
+  /// `distanceOf(op)` (none: not moved) earlier in the first iteration left
+  /// out: the earliest after the run-time waits before the loop, as the
+  /// iterations placed one by one note them. The loops around leave these
+  /// out too, so they are noted again for them.
+  template <typename DistanceOf>
+  LLVM_ATTRIBUTE_NOINLINE void lowerAfterWaits(size_t mark,
+                                               DistanceOf &&distanceOf) {
+    for (size_t i = mark, end = placedAfter.size(); i < end; ++i) {
+      PlacedAfter placed = placedAfter[i];
+      std::optional<int64_t> distance = distanceOf(placed.op);
+      if (!distance ||
+          __builtin_add_overflow(placed.start, *distance, &placed.start))
+        continue;
+      earliestAfter[placed.at] =
+          std::min(earliestAfter[placed.at], placed.start);
+      placedAfter.push_back(placed);
+    }
   }
 
   /// The backward pass reached a run-time wait, kept at its forward time:
@@ -8266,6 +8290,9 @@ private:
   struct LinkSlots {
     llvm::SmallVector<int64_t> free;
     std::optional<int64_t> last;
+    /// While a loop that holds requests on the link is simulated, what each
+    /// request put into `free`, in order (moveSlots).
+    llvm::SmallVector<int64_t, 0> taken;
   };
 
   LinkSlots &slotsOf(mlir::Operation *submit) {
@@ -8325,10 +8352,11 @@ private:
   }
 
   /// Per link of a loop, its last request and the slots held past it, in
-  /// order.
+  /// order, and how many requests it noted as `taken` before.
   struct HeldSlots {
     std::optional<int64_t> last;
     llvm::SmallVector<int64_t, 4> held;
+    size_t taken = 0;
   };
 
   llvm::SmallVector<HeldSlots, 1> heldSlots(const LoopLinks &links,
@@ -8340,6 +8368,7 @@ private:
         continue;
       int64_t budget = backward ? linkBudget(link.first) : 0;
       slots.last = it->second.last;
+      slots.taken = it->second.taken.size();
       for (int64_t free : it->second.free)
         if (heldPast(free, it->second, budget, backward))
           slots.held.push_back(free);
@@ -8372,23 +8401,90 @@ private:
     return true;
   }
 
-  /// Move each link's last request and held slots by `distanceOf` its
-  /// requests, as the iterations not simulated do (see slotsMoved).
-  void moveSlots(const LoopLinks &links, bool backward,
-                 llvm::function_ref<int64_t(llvm::ArrayRef<mlir::Operation *>)>
-                     distanceOf) {
-    for (const auto &[key, ops] : links) {
-      auto it = linkLanes.find(key);
+  /// Take each link's slots for the `copies` iterations not simulated, the
+  /// requests of each moved from the iteration simulated last (which noted
+  /// them as `taken` from `before`) by `strideOf` them, as they take them
+  /// written out. A request takes the slot that is free first (forward) or
+  /// must be free from last (backward) and leaves it free no earlier (its
+  /// end) or from no later (its start), so the slots hold the latest ends
+  /// (earliest starts) the link's requests left, one each: those of the
+  /// iterations not simulated too, not only the ones still held past the
+  /// loop's last request, since a request placed after the loop may start
+  /// before it (the other arm of a branch). Those a link can hold are noted
+  /// as `taken` for the loops around.
+  void moveSlots(
+      const LoopLinks &links, bool backward, llvm::ArrayRef<HeldSlots> before,
+      llvm::function_ref<int64_t(llvm::ArrayRef<mlir::Operation *>)> strideOf,
+      int64_t copies) {
+    // Whether a slot free at `a` is kept before one free at `b`: the heap's
+    // order, whose front is the slot the next request takes.
+    auto kept = [backward](int64_t a, int64_t b) {
+      return backward ? a < b : a > b;
+    };
+    for (auto [index, link] : llvm::enumerate(links)) {
+      auto it = linkLanes.find(link.first);
       if (it == linkLanes.end() || !it->second.last)
         continue;
-      int64_t distance = distanceOf(ops);
-      int64_t budget = backward ? linkBudget(key) : 0;
-      // Only held slots move, the way the heap orders them: it stays one.
-      for (int64_t &free : it->second.free)
-        if (heldPast(free, it->second, budget, backward))
-          free += distance;
-      *it->second.last += distance;
+      LinkSlots &slots = it->second;
+      int64_t stride = strideOf(link.second);
+      int64_t distance;
+      if (__builtin_mul_overflow(stride, copies, &distance) ||
+          __builtin_add_overflow(*slots.last, distance, &distance))
+        continue;
+      *slots.last = distance;
+      size_t from = index < before.size() ? before[index].taken : 0;
+      if (from > slots.taken.size())
+        from = slots.taken.size();
+      // Of one iteration's requests, only as many as the link has slots can
+      // stay, the latest (earliest), and of the iterations not simulated
+      // only the last (first) ones that the slots can hold.
+      llvm::SmallVector<int64_t> round(
+          llvm::ArrayRef(slots.taken).drop_front(from));
+      size_t count = slots.free.size();
+      if (round.size() > count) {
+        std::nth_element(round.begin(), round.begin() + count, round.end(),
+                         kept);
+        round.resize(count);
+      }
+      llvm::sort(round, kept);
+      llvm::SmallVector<int64_t> stay;
+      for (int64_t k = copies; k >= 1 && !round.empty(); --k) {
+        int64_t moved;
+        if (__builtin_mul_overflow(k, stride, &moved))
+          continue;
+        if (stay.size() == count && !kept(round.front() + moved, stay.front()))
+          break;
+        for (int64_t at : round) {
+          at += moved;
+          if (stay.size() < count) {
+            stay.push_back(at);
+            std::push_heap(stay.begin(), stay.end(), kept);
+          } else if (kept(at, stay.front())) {
+            std::pop_heap(stay.begin(), stay.end(), kept);
+            stay.back() = at;
+            std::push_heap(stay.begin(), stay.end(), kept);
+          } else {
+            break;
+          }
+        }
+      }
+      auto &heap = slots.free;
+      for (int64_t at : stay)
+        if (kept(at, heap.front())) {
+          std::pop_heap(heap.begin(), heap.end(), kept);
+          heap.back() = at;
+          std::push_heap(heap.begin(), heap.end(), kept);
+        }
+      if (slotRounds > 0)
+        slots.taken.append(stay.begin(), stay.end());
     }
+  }
+
+  /// Forget what the requests on `links` noted as `taken`.
+  void forgetSlotsTaken(const LoopLinks &links) {
+    for (const auto &link : links)
+      if (auto it = linkLanes.find(link.first); it != linkLanes.end())
+        it->second.taken.clear();
   }
 
   /// The times of a loop's links, link by link: the start of its latest
@@ -8473,8 +8569,31 @@ private:
                 llvm::MutableArrayRef<int64_t> bounds, const LoopLinks &links) {
     llvm::SmallVector<int64_t> times = linkTimes(links);
     auto made = jumpRounds(loop, k, 0, -1, pace, carried, bounds, times);
-    if (made)
-      setLinkTimes(links, times, -1);
+    if (!made)
+      return made;
+    // The slots the rounds jumped over left, for a loop around that moves
+    // them (moveSlots): those that were not there before.
+    llvm::SmallVector<llvm::SmallVector<int64_t>, 1> was;
+    if (slotRounds > 0) [[unlikely]]
+      for (const auto &link : links) {
+        auto it = linkLanes.find(link.first);
+        auto &free = was.emplace_back();
+        if (it != linkLanes.end())
+          free.assign(it->second.free.begin(), it->second.free.end());
+        llvm::sort(free);
+      }
+    setLinkTimes(links, times, -1);
+    if (slotRounds > 0) [[unlikely]]
+      for (auto [link, before] : llvm::zip(links, was)) {
+        auto it = linkLanes.find(link.first);
+        if (it == linkLanes.end())
+          continue;
+        llvm::SmallVector<int64_t> now(it->second.free.begin(),
+                                       it->second.free.end());
+        llvm::sort(now);
+        std::set_difference(now.begin(), now.end(), before.begin(),
+                            before.end(), std::back_inserter(it->second.taken));
+      }
     return made;
   }
 
@@ -8565,6 +8684,8 @@ private:
     heap.back() = start + busy;
     std::push_heap(heap.begin(), heap.end(), later);
     slots.last = std::max(slots.last.value_or(start), start);
+    if (slotRounds > 0)
+      slots.taken.push_back(start + busy);
     return start;
   }
 
@@ -8598,6 +8719,8 @@ private:
     heap.back() = start;
     std::push_heap(heap.begin(), heap.end());
     slots.last = std::min(slots.last.value_or(start), start);
+    if (slotRounds > 0)
+      slots.taken.push_back(start);
     return start;
   }
 
@@ -8690,10 +8813,12 @@ private:
         for (auto &[key, heap] : trial)
           linkLanes[key].free = std::move(heap);
         for (const BlockRequest &request : requests) {
-          std::optional<int64_t> &last = linkLanes[linkOf(request.op)].last;
+          LinkSlots &slots = linkLanes[linkOf(request.op)];
           int64_t at = start + request.start;
-          last = backward ? std::min(last.value_or(at), at)
-                          : std::max(last.value_or(at), at);
+          slots.last = backward ? std::min(slots.last.value_or(at), at)
+                                : std::max(slots.last.value_or(at), at);
+          if (slotRounds > 0)
+            slots.taken.push_back(backward ? at : at + request.busy);
         }
         return start;
       }
@@ -9631,6 +9756,14 @@ private:
     bool regroupLanes = resources.enabled && mayRegroup && loopFacts.calls;
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
+    // Its requests note the slots they take (moveSlots), for the loops
+    // around too, until the outermost loop that holds requests ends.
+    if (!links.empty())
+      ++slotRounds;
+    auto forgetTaken = llvm::make_scope_exit([&] {
+      if (!links.empty() && --slotRounds == 0)
+        forgetSlotsTaken(links);
+    });
     // Rounds that move each value by a pace of its own (jumpRounds): the
     // last round's paces, and the jump the next round checks.
     // Under resources, the lanes move by paces of their own too, in a loop
@@ -9662,6 +9795,8 @@ private:
       }
       // Slots held past an iteration's last request may delay the next
       // ones: their iterations repeat only if the iteration moved them too.
+      if (slotRounds == 1 && !links.empty())
+        forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
       if (!links.empty() && !lanesBound)
         slotsBefore = heldSlots(links, false);
@@ -9841,10 +9976,12 @@ private:
             cycle->move(count - 1 - k);
           else
             moveGroupLanes(groupLanes, *groups, *distances);
-          moveSlots(links, false, [&](llvm::ArrayRef<mlir::Operation *> ops) {
-            return *requestsShift(loop, *groups, *lastGroups, ops, false) *
-                   (count - 1 - k);
-          });
+          moveSlots(
+              links, false, slotsBefore,
+              [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                return *requestsShift(loop, *groups, *lastGroups, ops, false);
+              },
+              count - 1 - k);
           // Each line ends its last iteration where it is carried to, and
           // each wait in the body where its group moves it.
           for (auto [init, time, group] :
@@ -9876,8 +10013,10 @@ private:
           return tooLong(loop);
         if (!extrapolate(carried, previous, kinds, distance))
           return tooLong(loop);
-        moveSlots(links, false,
-                  [&](llvm::ArrayRef<mlir::Operation *>) { return distance; });
+        moveSlots(
+            links, false, slotsBefore,
+            [&](llvm::ArrayRef<mlir::Operation *>) { return shift; },
+            remaining);
         // What the iterations not simulated move: the ends and run-time
         // waits of the timelines the body plays on, and their links.
         if (!isolated()) {
@@ -10159,12 +10298,22 @@ private:
         !Stated && resources.enabled && mayRegroup && loopFacts.calls;
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
+    // Its requests note the slots they take (moveSlots), for the loops
+    // around too, until the outermost loop that holds requests ends.
+    if (!links.empty())
+      ++slotRounds;
+    auto forgetTaken = llvm::make_scope_exit([&] {
+      if (!links.empty() && --slotRounds == 0)
+        forgetSlotsTaken(links);
+    });
     for (int64_t k = 0; k < count; ++k) {
       iteration.back() = k;
       if constexpr (Gridded)
         ++ownedCounts.simulated;
       // Slots held past an iteration's last request may delay the next
       // ones: their iterations repeat only if the iteration moved them too.
+      if (slotRounds == 1 && !links.empty())
+        forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
       if (!links.empty() && !lanesBound)
         slotsBefore = heldSlots(links, false);
@@ -10388,10 +10537,12 @@ private:
             cycle->move(count - 1 - k);
           else
             moveGroupLanes(groupLanes, *groups, *distances);
-          moveSlots(links, false, [&](llvm::ArrayRef<mlir::Operation *> ops) {
-            return *requestsShift(loop, *groups, *lastGroups, ops, false) *
-                   (count - 1 - k);
-          });
+          moveSlots(
+              links, false, slotsBefore,
+              [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                return *requestsShift(loop, *groups, *lastGroups, ops, false);
+              },
+              count - 1 - k);
           // Each line ends its last iteration where it is carried to, and
           // each wait in the body where its group moves it.
           for (auto [init, time, group] :
@@ -10425,8 +10576,10 @@ private:
           return tooLong(loop);
         if (!extrapolate(carried, previous, kinds, distance))
           return tooLong(loop);
-        moveSlots(links, false,
-                  [&](llvm::ArrayRef<mlir::Operation *>) { return distance; });
+        moveSlots(
+            links, false, slotsBefore,
+            [&](llvm::ArrayRef<mlir::Operation *>) { return shift; },
+            remaining);
         // What the iterations not simulated move: the ends and run-time
         // waits of the timelines the body plays on, and their links.
         if (!isolated()) {
@@ -11370,7 +11523,7 @@ private:
                   start - controllers.extra(readerOf(measurement), owner));
           if (!earliestAfter.empty() &&
               !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op))
-            noteAfterWaits(t, owner, start);
+            noteAfterWaits(t, owner, start, op);
         }
       }
       return mlir::success();
@@ -11466,7 +11619,7 @@ private:
       if (!earliestAfter.empty())
         for (mlir::Value input : inputs)
           if (isLineType(input.getType()))
-            noteAfterWaits(t, controllerOfLine(input), start);
+            noteAfterWaits(t, controllerOfLine(input), start, block);
     // A call held back whole keeps each of its lines idle that long before
     // it uses it (as forwardScheduleBlockOf adds the hold to its lines
     // only); the outcomes its inputs carry are not held.
@@ -11665,12 +11818,34 @@ private:
         !stated && resources.enabled && mayRegroup && facts.calls;
     llvm::SmallVector<LaneState, 0> laneHistory;
     LoopLinks links = linksOf(loop);
+    // Its requests note the slots they take (moveSlots), for the loops
+    // around too, until the outermost loop that holds requests ends.
+    if (!links.empty())
+      ++slotRounds;
+    auto forgetTaken = llvm::make_scope_exit([&] {
+      if (!links.empty() && --slotRounds == 0)
+        forgetSlotsTaken(links);
+    });
     // As forward (jumpRounds).
     bool mayJumpHere =
         mayJump && !walkAll && !Gridded && !(classical && facts.runTime) &&
         !stated && count >= kFewestJumped &&
         (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
     bool jumpOverLinks = mayJumpHere && !links.empty();
+    // With run-time waits, what the iteration being simulated places after
+    // them is noted from `afterMark` in `placedAfter`, for the iterations
+    // the loop leaves out (lowerAfterWaits).
+    bool afterTraced = false;
+    size_t afterMark = 0;
+    if constexpr (Gridded)
+      if (!earliestAfter.empty()) [[unlikely]] {
+        afterTraced = true;
+        ++afterLoops;
+      }
+    auto afterDone = llvm::make_scope_exit([&] {
+      if (afterTraced && --afterLoops == 0)
+        placedAfter.clear();
+    });
     std::optional<RoundPace> lastPace;
     std::optional<llvm::SmallVector<int64_t>> lastMargins;
     // Under resources, the paces of a jump that stopped short and held,
@@ -11689,6 +11864,13 @@ private:
           break;
         }
       }
+      if (afterTraced) [[unlikely]] {
+        if (afterLoops == 1)
+          placedAfter.clear();
+        afterMark = placedAfter.size();
+      }
+      if (slotRounds == 1 && !links.empty())
+        forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
       if (!links.empty() && !lanesBound)
         slotsBefore = heldSlots(links, true);
@@ -11950,10 +12132,12 @@ private:
             cycle->move(copies);
           else
             moveGroupLanes(groupLanes, *groups, *distances);
-          moveSlots(links, true, [&](llvm::ArrayRef<mlir::Operation *> ops) {
-            return *requestsShift(loop, *groups, *lastGroups, ops, true) *
-                   copies;
-          });
+          moveSlots(
+              links, true, slotsBefore,
+              [&](llvm::ArrayRef<mlir::Operation *> ops) {
+                return *requestsShift(loop, *groups, *lastGroups, ops, true);
+              },
+              copies);
           // The iterations not simulated start their ops earlier, by
           // their group's distance in the first, and so the arm it is in.
           if constexpr (Gridded)
@@ -11974,6 +12158,13 @@ private:
                         if (std::optional<unsigned> group =
                                 track.groupOfSync(sync))
                           return (*distances)[*group];
+                  return std::nullopt;
+                });
+          if (afterTraced) [[unlikely]]
+            lowerAfterWaits(
+                afterMark, [&](mlir::Operation *op) -> std::optional<int64_t> {
+                  if (groups->ofOp.contains(op))
+                    return (*distances)[groups->groupOf(op, /*backward=*/true)];
                   return std::nullopt;
                 });
           extrapolations.push_back(
@@ -12012,6 +12203,10 @@ private:
           tellSkippedStarts(loop, skippedFrom, [&](mlir::Operation *) {
             return std::optional<int64_t>(distance);
           });
+        if (afterTraced) [[unlikely]]
+          lowerAfterWaits(afterMark, [&](mlir::Operation *) {
+            return std::optional<int64_t>(distance);
+          });
         for (auto [c, inIteration] : iterationArmStarts) {
           int64_t start = kNever;
           lowerArmStart(start, inIteration, distance);
@@ -12020,8 +12215,10 @@ private:
         }
         if (!extrapolate(carried, previous, kinds, distance))
           return tooLong(loop);
-        moveSlots(links, true,
-                  [&](llvm::ArrayRef<mlir::Operation *>) { return distance; });
+        moveSlots(
+            links, true, slotsBefore,
+            [&](llvm::ArrayRef<mlir::Operation *>) { return shift; },
+            readsOutside ? k - 1 : k);
         for (auto [now, before] : llvm::zip(ceilings, ceilingsBefore))
           if (now != before)
             now += distance;
@@ -12462,6 +12659,17 @@ private:
   /// `waitEnds`, the earliest pulse placed so far (noteAfterWaits).
   llvm::DenseMap<mlir::Operation *, int64_t> waiters;
   llvm::SmallVector<int64_t, 0> earliestAfter;
+  /// In the backward pass with run-time waits, inside `afterLoops` loops,
+  /// each op noteAfterWaits noted since the outermost loop's iteration
+  /// began: the op, its index in `earliestAfter` and its start
+  /// (lowerAfterWaits).
+  struct PlacedAfter {
+    mlir::Operation *op;
+    size_t at;
+    int64_t start;
+  };
+  llvm::SmallVector<PlacedAfter, 0> placedAfter;
+  int64_t afterLoops = 0;
   /// The first run-time wait on a controller that states no peer latency
   /// to a controller that plays after it: the wait, the op that plays,
   /// the two controllers and where the wait ended.
@@ -12475,6 +12683,9 @@ private:
   /// Request slots per link and timeline.
   llvm::DenseMap<LinkKey, LinkSlots> linkLanes;
   llvm::DenseMap<LinkKey, int64_t> linkBudgets;
+  /// How many loops that hold requests are being simulated: their requests
+  /// note the slots they take (LinkSlots::taken).
+  int64_t slotRounds = 0;
   int64_t laneReset = 0;
   /// A link's slots delayed a request: loop iterations may differ, so they
   /// are all simulated.

@@ -66,6 +66,19 @@ _DIFFERED = {
     "inner_steady_still": ("alap", {"readout_latency": 30}),
     "inner_steady_moved": ("alap", {"readout_latency": 30}),
     "inner_carried_measurement": ("alap", {"readout_latency": 30}),
+    # A request on a link after a kept loop of requests on it (the other arm
+    # of a branch): the link's slots as the rounds left out leave them.
+    "kept_requests_then_7": ("asap", {}),
+    "kept_requests_then_16": ("asap", {}),
+    "kept_requests_nested_7": ("alap", {}),
+    "kept_requests_nested_16": ("alap", {}),
+    "kept_requests_in_a_loop_7": ("asap", {}),
+    "kept_requests_in_a_loop_16": ("alap", {}),
+    # A kept loop after a run-time wait: its rounds left out start pulses of
+    # the other controller before it can know the wait ended, as walked.
+    "after_wait_answer": ("alap_rcp", {"readout_latency": 50}),
+    "after_wait_length": ("alap_rcp", {"readout_latency": 50}),
+    "after_wait_three_deep": ("alap_rcp", {"max_drives": 2, "readout_latency": 50}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 

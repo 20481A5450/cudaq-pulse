@@ -3456,6 +3456,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop schedules as its rounds walked one by one after a run-time
+  wait and before a request on its link.** A loop kept as a loop places a
+  few rounds one by one and moves the rest. Two things the rounds it moved
+  hold were not counted:
+  - Under `alap_rcp`, the late schedule is kept only where no pulse of a
+    controller starts before that controller can know a run-time wait on
+    another ended. The check saw only the rounds placed one by one, so a
+    kept loop after such a wait (also a loop three deep) kept a late
+    schedule its rounds walked give up for the early one. The rounds moved
+    are now counted, for the loops around too.
+  - On a link, only the slots still held past the loop's last request
+    moved. A request placed after the loop from an earlier time, as the
+    other arm of a branch is from the branch's start, could take a slot the
+    rounds walked still hold, and start earlier (under all four policies:
+    in an arm, nested, or in a loop). The rounds moved now take the link's
+    slots as they do walked.
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is
   spaced instead of refused.** On a controller that spaces the updates of
