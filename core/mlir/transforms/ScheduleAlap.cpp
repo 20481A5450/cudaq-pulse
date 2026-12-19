@@ -3829,8 +3829,9 @@ private:
     for (size_t i = mark, end = placedAfter.size(); i < end; ++i) {
       PlacedAfter placed = placedAfter[i];
       std::optional<int64_t> distance = distanceOf(placed.op);
-      if (!distance ||
-          __builtin_add_overflow(placed.start, *distance, &placed.start))
+      if (!distance)
+        continue;
+      if (__builtin_add_overflow(placed.start, *distance, &placed.start))
         continue;
       earliestAfter[placed.at] =
           std::min(earliestAfter[placed.at], placed.start);
@@ -8427,11 +8428,12 @@ private:
         continue;
       LinkSlots &slots = it->second;
       int64_t stride = strideOf(link.second);
-      int64_t distance;
-      if (__builtin_mul_overflow(stride, copies, &distance) ||
-          __builtin_add_overflow(*slots.last, distance, &distance))
+      int64_t distance, last;
+      if (__builtin_mul_overflow(stride, copies, &distance))
         continue;
-      *slots.last = distance;
+      if (__builtin_add_overflow(*slots.last, distance, &last))
+        continue;
+      *slots.last = last;
       size_t from = index < before.size() ? before[index].taken : 0;
       if (from > slots.taken.size())
         from = slots.taken.size();
