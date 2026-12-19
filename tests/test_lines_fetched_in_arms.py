@@ -214,6 +214,35 @@ def rz_in_an_arm_in_a_loop_of_lists_fetched_before(a, b):
     return outcomes
 
 
+@pulse.kernel
+def rz_under_a_loop_and_an_if_in_an_arm(a, b):
+    m = call("mz", a, amp=0.1)
+    if m:
+        for _ in range(2):
+            n = call("mz", a, amp=0.1)
+            if n:
+                call("rz", b, phi=0.5)
+            else:
+                drive(get_drive_line(a), square(16, 0.1))
+            call("rz", a, phi=0.25)
+    call("rz", b, phi=0.5)
+
+
+@pulse.kernel
+def rz_under_a_loop_and_an_if_in_an_arm_fetched_before(a, b):
+    m = call("mz", a, amp=0.1)
+    get_drive_line(b)
+    if m:
+        for _ in range(2):
+            n = call("mz", a, amp=0.1)
+            if n:
+                call("rz", b, phi=0.5)
+            else:
+                drive(get_drive_line(a), square(16, 0.1))
+            call("rz", a, phi=0.25)
+    call("rz", b, phi=0.5)
+
+
 PAIRS = [
     (rz_in_an_arm_then_mix, rz_in_an_arm_then_mix_fetched_before),
     (drive_in_an_arm_then_rz, drive_in_an_arm_then_rz_fetched_before),
@@ -226,6 +255,7 @@ PAIRS = [
     (rz_in_two_ifs, rz_in_two_ifs_fetched_before),
     (rz_in_an_arm_then_mix_in_a_loop, rz_in_an_arm_then_mix_in_a_loop_fetched_before),
     (rz_in_an_arm_in_a_loop_of_lists, rz_in_an_arm_in_a_loop_of_lists_fetched_before),
+    (rz_under_a_loop_and_an_if_in_an_arm, rz_under_a_loop_and_an_if_in_an_arm_fetched_before),
 ]
 
 
@@ -244,6 +274,40 @@ def test_a_line_first_fetched_in_an_arm_is_fetched_before_the_if(
     a, b = lengths.qudits[0], lengths.qudits[1]
     assert program(kernel, a, b, schedule=policy) == program(fetched_before, a, b, schedule=policy)
     assert events(pulse.compile(kernel, schedule=policy).lower(a, b))
+
+
+@pytest.mark.parametrize(("kernel", "fetched_before"), PAIRS, ids=[k.__name__ for k, _ in PAIRS])
+def test_an_if_traced_again_leaves_nothing_of_its_first_trace(
+    lengths,  # noqa: F811
+    kernel,
+    fetched_before,
+):
+    """The first trace of the if, under nested ifs and loops, is undone
+    whole: the builder counts the ops of the kernel that fetches the line
+    before the if, and the trace holds its acquisitions."""
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    traced = [pulse.compile(k).lower(a, b) for k in (kernel, fetched_before)]
+    assert traced[0].metrics.op_count == traced[1].metrics.op_count
+
+
+@pytest.mark.parametrize(
+    "fetched_before", [k for _, k in PAIRS], ids=[k.__name__ for _, k in PAIRS]
+)
+def test_a_kernel_whose_arms_fetch_no_line_first_traces_each_if_once(
+    lengths,  # noqa: F811
+    fetched_before,
+    monkeypatch,
+):
+    """Ifs, nested and in loops, whose arms take lines fetched before them:
+    nothing is noted with them and no if is traced again."""
+    arm_lines = importlib.import_module("cudaq_pulse.kernel._arm_lines")
+
+    def traced_again(*args):
+        raise AssertionError("an if was traced again")
+
+    monkeypatch.setattr(arm_lines, "fetch_before", traced_again)
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    assert events(pulse.compile(fetched_before).lower(a, b))
 
 
 @pulse.kernel
@@ -341,16 +405,18 @@ def test_a_line_of_a_qudit_made_in_the_arm_fetched_again_after_the_if_is_refused
     kernel's qudits (its arguments, handles it reads, a named line's) are
     values made before any if, so the trace is stood in for here."""
     first_fetch = importlib.import_module("cudaq_pulse.kernel._arm_lines").first_fetch
-    arm = {"cached": 0, "if": (), "mark": object()}
-    # The outermost if made ids from 5 on.
-    builder = SimpleNamespace(_regions=[arm], _arm_lines={}, arm_start=((0, 5), 0, 0, {}))
+    # The outermost if tests the value 5: a qudit made after it is made in the if.
+    arm = {"cached": 0, "if": (SimpleNamespace(vid=5),), "mark": object()}
+    builder = SimpleNamespace(_regions=[arm], _arm_lines={})
     emitter = SimpleNamespace(b=builder, _lines=SimpleNamespace(log=[]))
     made, before = SimpleNamespace(vid=7), SimpleNamespace(vid=3)
     for qudit in (made, before):
         emitter._lines.log.append(("get_drive_line", qudit))
         first_fetch(emitter, (qudit.vid, "get_drive_line"), "get_drive_line")
     # The qudit from before the if is noted to be fetched before it.
-    assert builder.arm_start[3] == {(3, "get_drive_line"): ("get_drive_line", [before])}
+    mark, tested, logged, fetches = builder._arm_lines[None]
+    assert (mark, tested, logged) == (arm["mark"], arm["if"][0], 0)
+    assert fetches == {(3, "get_drive_line"): ("get_drive_line", [before])}
     builder._regions = []
     emitter._lines.log.append(("get_drive_line", made))
     with pytest.raises(CompilationError, match=REFUSED) as refused:

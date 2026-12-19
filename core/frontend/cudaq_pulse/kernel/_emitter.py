@@ -2594,17 +2594,6 @@ class PulseIREmitter:
             view = bc.region(prog, join, owned)
         journal: dict[Any, IRValue] = {}
         lines.journal = journal
-        if outer is None:
-            # Where an arm fetches a line first, the line is fetched before
-            # the if and the if traced again from here (kernel/_arm_lines.py):
-            # what that puts back, the sites of qudits (_sites) among it.
-            builder.arm_start = (
-                builder.checkpoint(),
-                len(lines.log),
-                self._acquired[0],
-                {},
-                getattr(lines, "sites", ())[:],
-            )
         try:
             first = builder._next_id  # the first id made in the if
             builder.emit("scf.if", (value,), ())
@@ -2983,10 +2972,14 @@ class PulseIREmitter:
             for cell in journal:
                 if cell.held.seq < held_count and cell not in outer:
                     outer[cell] = journal[cell]
-        elif builder.arm_start[3]:
+        elif builder._arm_lines:
+            # An arm fetched a line first: fetched before the if, and the if
+            # traced again (kernel/_arm_lines.py).
             from ._arm_lines import fetch_before
 
-            return fetch_before(self, prog, index, cond, jump_if_true, locals())
+            again = fetch_before(self, prog, index, cond, jump_if_true, locals())
+            if again is not None:
+                return again
         local_vars.clear()
         local_vars.update(merged)
         if returns:

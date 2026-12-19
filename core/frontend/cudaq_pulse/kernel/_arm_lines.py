@@ -6,18 +6,20 @@ A line a kernel first fetches in an arm of an if would be that arm's own:
 the tracer drops it when the if ends (``_branch_journal``), and fetched
 again after the if, the program would hold the qudit's line twice, which no
 schedule takes. So the tracer fetches it before the if instead. The first
-fetch in an arm of a qudit that exists before the outermost if around it is
-noted with the if (``PulseIREmitter._runtime_branch`` keeps, as each
-outermost if opens, the builder's checkpoint and what the trace has
-acquired: the builder's ``arm_start``); when that if has been traced,
+fetch in an arm of a line whose qudits exist before the outermost if around
+it is noted with that if (``first_fetch``); when the if has been traced,
 ``fetch_before`` undoes it, fetches each noted line, and traces the if
-again, which now holds the lines from before it. Only a kernel that fetches
-a line first in an arm traces an if twice.
+again, which now holds the lines from before it. Nothing is kept as an if
+begins: the undo finds the if's records in the builder's and reads what to
+take back off them (``_last_if``), and an if whose arms fetch no line first
+costs the tracer one test at its end. Only a kernel that fetches a line
+first in an arm traces an if twice.
 
-A qudit made inside the if (a handle read first in an arm) has no line
-before it. Its line is kept here with the if it was first fetched in, and a
-later first fetch of the same line outside that if is refused, saying to
-fetch the line before the if. The other arm of the same if may fetch it
+A qudit made inside the if (after the value it tests; a kernel makes its
+qudits as its trace begins, so none is) has no line before it. Its line is
+kept here with the if it was first fetched in, and a later first fetch of
+the same line outside that if is refused, saying to fetch the line before
+the if. The other arm of the same if may fetch it
 again. A kept loop fetches its body's lines once, before it
 (``_emitter._roll``), so a fetch inside the loop the arm's fetch was made in
 is left to the loop.
@@ -30,11 +32,12 @@ the fetch, and the fetch's entry in the tracer's log of acquisitions
 (``_lines.log``), with its place there. A mark is the object the builder
 puts in each if's and loop's region record as it opens it
 (``packed_ir_builder``), so a checkpoint's copy of a region carries the
-same mark, and a region rolled back and traced again keeps it. A loop body
+same mark, and a region rolled back and traced again keeps it. Under None,
+``_arm_lines`` holds what the outermost if open notes. A loop body
 traced and undone takes its acquisitions out of the log
 (``_emitter._roll``): a fetch it recorded is gone with them, and the loop's
 fetches made again before it are not refused for it. A builder without
-regions (``bytecode_bridge.PythonIRBuilder``) has no ``_arm_lines`` and
+regions (``ir_builder.PythonIRBuilder``) has no ``_arm_lines`` and
 refuses nothing here."""
 
 from __future__ import annotations
@@ -65,9 +68,9 @@ def first_fetch(
     b = emitter.b
     regions: list[dict[str, Any]] = getattr(b, "_regions", None) or []
     log: list[Any] | None = None if fetch == "get_coupling_line" else emitter._lines.log
-    kept: dict[tuple[Any, str], tuple[object, object | None, int, Any]] | None = getattr(
-        b, "_arm_lines", None
-    )
+    # Line key to what is kept of it; under None, what the outermost if
+    # open notes (the module docstring).
+    kept: Any = getattr(b, "_arm_lines", None)
     if kept:
         seen = kept.get(key)
         if seen is not None:
@@ -101,6 +104,7 @@ def first_fetch(
     arm_region = next((region for region in reversed(regions) if "if" in region), None)
     if arm_region is None:
         return
+    assert kept is not None
     # The fetch, as it is made again before the if: by op name and arguments.
     again: tuple[str, list[Any]]
     if qudits is None:
@@ -108,13 +112,21 @@ def first_fetch(
         again = (op, [qudit])
     else:
         again = (fetch, list(qudits))
-    start = vars(b).get("arm_start")
-    if start is not None and all(q.vid < start[0][1] for q in again[1]):
-        # Its qudits exist before the outermost if: fetched before it.
-        start[3].setdefault(key, again)
+    # What the outermost if open keeps of the first fetches in its arms
+    # (under None): its region's mark, the value it tests, where its arms'
+    # acquisitions begin in the log, and the fetches to make before it.
+    outermost = next(region for region in regions if "if" in region)
+    pending = kept.get(None)
+    if pending is None or pending[0] is not outermost["mark"]:
+        logged = len(emitter._lines.log) - (qudits is None)
+        pending = kept[None] = (outermost["mark"], outermost["if"][0], logged, {})
+    # A kernel's qudits are made as its trace begins, before any value an if
+    # tests (bytecode_bridge._trace): one made after it is made in the if.
+    tested = pending[1].vid
+    if all(q.vid < tested for q in again[1]):
+        pending[3].setdefault(key, again)
         return
     loop_region = next((region for region in reversed(regions) if "if" not in region), None)
-    assert kept is not None
     loop = None if loop_region is None else loop_region["mark"]
     if log:
         kept[key] = (arm_region["mark"], loop, len(log) - 1, log[-1])
@@ -122,25 +134,96 @@ def first_fetch(
         kept[key] = (arm_region["mark"], loop, 0, None)
 
 
+# The records that fetch a line or make a tone (a coupling line's too):
+# each counts once in the tracer's acquisitions (PulseIREmitter._acquired).
+_ACQUIRED = frozenset({0, 1, 2, 44, 50, 52})
+# Of them, those that fetch a line, each an op of the builder's count.
+_FETCHED = frozenset({0, 1, 44, 52})
+_IF_BEGIN, _IF_END, _CLASSICAL_DECLARE = 31, 33, 36
+
+
+def _last_if(builder: Any) -> tuple[int, dict[int, int]]:
+    """Where the last if of *builder*'s records begins, and the number of
+    each kind of record from there on."""
+    buf = builder._buf
+    end = builder._cur
+    at = 0
+    opened: list[int] = []
+    begins = 0
+    while at < end:
+        head = buf[at]
+        op = head & 0xFF
+        if op == _IF_BEGIN:
+            opened.append(at)
+        elif op == _IF_END:
+            begins = opened.pop()
+        n = (head >> 8) & 0xFF
+        at += 1 + n if n != 0xFF else 2 + buf[at + 1]
+    counts: dict[int, int] = {}
+    at = begins
+    while at < end:
+        head = buf[at]
+        op = head & 0xFF
+        counts[op] = counts.get(op, 0) + 1
+        n = (head >> 8) & 0xFF
+        at += 1 + n if n != 0xFF else 2 + buf[at + 1]
+    return begins, counts
+
+
 def fetch_before(
     emitter: Any, prog: Any, index: int, cond: Any, jump_if_true: bool, traced: dict[str, Any]
-) -> int:
-    """Undoes the outermost if just traced, whose arms fetched the lines the
-    builder's ``arm_start`` notes first, fetches those lines, and traces the
-    if again: *traced* is the names of ``_runtime_branch`` that traced it,
-    its arguments the others. Returns where tracing continues."""
+) -> int | None:
+    """At the end of the outermost if, traced: when its arms fetched lines
+    of qudits from before it first, undoes it, fetches those lines, and
+    traces the if again; returns where tracing continues then, else None.
+    *traced* is the names of ``_runtime_branch`` that traced the if, its
+    arguments the others.
+
+    Nothing was kept as the if began: what it put in the builder's records
+    begins at its record (``_last_if``), what it made has ids from its
+    first on, and the counts it added are read off its records, or found
+    again from those of the second trace, which adds what the first did but
+    the lines fetched before it (an acquisition of a line is one op and one
+    record)."""
     b = emitter.b
-    checkpoint, mark, acquired, fetches, sites = b.arm_start
-    b.rollback(checkpoint)
+    pending = b._arm_lines.pop(None, None)
+    if pending is None or pending[1] is not traced["value"] or not pending[3]:
+        return None
+    mark, _, logged, fetches = pending
+    begins, counts = _last_if(b)
+    declared = counts.get(_CLASSICAL_DECLARE, 0)
+    # As packed_ir_builder.PackedIRBuilder.checkpoint lists them: the
+    # counts are set right below and after the second trace.
+    b.rollback(
+        (
+            begins,
+            traced["first"],
+            b.qudit_count,
+            b._op_count,
+            b._regions,
+            b._n_readouts,
+            len(b.variable_waits),
+            len(b.sigmas),
+            len(b._block_marks),
+            len(b.classical) - declared,
+            list(b._scope),
+            list(b._flow),
+            b._next_scope,
+        )
+    )
     lines = emitter._lines
-    # Where the qudits were (_sites.Sites): the trace's first move made in
-    # the if is made again.
-    if sites:
-        lines.sites[:] = sites
-    elif getattr(lines, "sites", None) is not None:
-        del lines.sites
-    del lines.log[mark:]
-    emitter._acquired[0] = acquired
+    del lines.log[logged:]
+    emitter._acquired[0] -= sum(counts.get(op, 0) for op in _ACQUIRED)
+    # Where the qudits were (_sites.Sites): as the first change in the if
+    # found them, or no sites when the if made them.
+    sites: Any = getattr(lines, "sites", None)
+    before = getattr(sites, "before_if", None)
+    if before is not None and before[0] is mark:
+        if before[1] is None:
+            del lines.sites
+        else:
+            sites[0] = before[1]
+        sites.before_if = None
     emitter.stack[:] = traced["saved_stack"]
     emitter.locals.clear()
     emitter.locals.update(traced["saved_locals"])
@@ -176,6 +259,29 @@ def fetch_before(
             slots[id(old)] = (obj, key[1], old)
     if getattr(lines, "dirty", None) is not None:
         lines.dirty = True
+    readouts = b._n_readouts
+    grown = [(made, len(made)) for made in (b.variable_waits, b.sigmas, b.wait_grids) if made]
     for name, args in fetches.values():
         emitter._emit_pulse_call(name, args)
-    return emitter._runtime_branch(prog, index, cond, jump_if_true)  # type: ignore[no-any-return]
+    ops = b._op_count
+    at: int = emitter._runtime_branch(prog, index, cond, jump_if_true)
+    # The first trace's ops are the second's and the lines its arms
+    # fetched: what is left is the ops before the if, the fetches and the
+    # second trace's.
+    again = _last_if(b)[1]
+    fetched = sum(counts.get(op, 0) - again.get(op, 0) for op in _FETCHED)
+    b._op_count = ops - fetched
+    # Its readouts, waits and sigmas: as many as the second trace's.
+    b._n_readouts = readouts
+    for made, n in grown:
+        del made[2 * n - len(made) : n]
+    return at
+
+
+def sites_before(sites: Any, builder: Any, made: bool = False) -> None:
+    """At the first change of *sites* (or as an if *made* them) in an arm:
+    what they were as the outermost if around began, for ``fetch_before``."""
+    outermost = next((region for region in builder._regions if "if" in region), None)
+    before = getattr(sites, "before_if", None)
+    if outermost is not None and (before is None or before[0] is not outermost["mark"]):
+        sites.before_if = (outermost["mark"], None if made else sites[0])

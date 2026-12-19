@@ -209,7 +209,16 @@ class Sites(list):  # type: ignore[type-arg]
     the same item.
     """
 
-    __slots__ = ("positions", "qudits", "place", "_states", "_widened", "unsettled", "ended")
+    __slots__ = (
+        "positions",
+        "qudits",
+        "place",
+        "_states",
+        "_widened",
+        "unsettled",
+        "ended",
+        "before_if",
+    )
 
     positions: Sequence[Sequence[float]]
     qudits: tuple[int, ...]
@@ -224,6 +233,10 @@ class Sites(list):  # type: ignore[type-arg]
     # path states at the round's end with the outcomes of its own results),
     # for the outcomes of results the loop carries out (``carried``).
     ended: Any
+    # (mark of the outermost if open, the state as it began, None when the
+    # if made the sites) at the first change in an arm of it: put back when
+    # the if is traced again (kernel/_arm_lines.py).
+    before_if: Any
 
     def state(self) -> tuple[tuple[Any, ...], tuple[Any, ...]]:
         return self[0]  # type: ignore[no-any-return]
@@ -274,6 +287,10 @@ class Sites(list):  # type: ignore[type-arg]
             entry = mutated.get(id(self))
             if entry is None:
                 mutated[id(self)] = (self, [self[0]])
+                if getattr(tracer._lines, "journal", None) is not None:
+                    from .kernel._arm_lines import sites_before
+
+                    sites_before(self, tracer.b)
             elif entry[1] is not None and entry[1][0] is state:
                 del mutated[id(self)]
         self[0] = state
@@ -571,6 +588,11 @@ def sites(tracer: PulseIREmitter) -> Sites:
     held._widened = {}
     held.unsettled = False
     held.ended = None
+    held.before_if = None
+    if getattr(lines, "journal", None) is not None:
+        from .kernel._arm_lines import sites_before
+
+        sites_before(held, tracer.b, made=True)
     held.append(held._one(((tuple(start[q] for q in held.qudits), ()),)))
     lines.sites = held
     return held
