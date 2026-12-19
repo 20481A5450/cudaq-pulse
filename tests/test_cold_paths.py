@@ -782,13 +782,11 @@ _FIRST_COMPILE = {
     # timeout) is asked of a method's class where its function is at hand.
     # Less 153 nodes (31,307 -> 31,154): _made_in_if, which only
     # kernel/_conditions.py and kernel/_kept.py call, is in _conditions.
-    # More 5 nodes (31,154 -> 31,159): an if drops the channels its arms
+    # Less 9 nodes (31,154 -> 31,145): an if drops the channels its arms
     # acquired through the tracer's channels (_branch_journal.JournalLines.
-    # drop_acquired), which keeps a line first fetched in an arm that
-    # kernel/_arm_lines.py moved before the if, 14 nodes fewer; and the
-    # outermost if notes the channels held as it begins (_Lines.before_if,
-    # declared for the type checker), which that move reads, 19 nodes more.
-    "cudaq_pulse.kernel._emitter": 31_159,
+    # drop_acquired), which keeps those of lines first fetched in arms for a
+    # fetch after the if (kernel/_arm_lines.py).
+    "cudaq_pulse.kernel._emitter": 31_145,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

@@ -1308,8 +1308,6 @@ class _Lines:
     # records every slot of the lists it puts back (code may have moved
     # their items since the last one). ``sites``: from the trace's first
     # move on, where its qudits are (``_sites.Sites``), read with getattr.
-    # ``before_if``: from the trace's first if on, the number of channels
-    # held as the last if outside every arm began (``_arm_lines``).
     __slots__ = (
         "held",
         "shared",
@@ -1325,7 +1323,6 @@ class _Lines:
         "unwatched",
         "entering",
         "sites",
-        "before_if",
     )
 
     if TYPE_CHECKING:
@@ -1343,7 +1340,6 @@ class _Lines:
         unwatched: bool
         entering: Any
         sites: Any
-        before_if: int
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
@@ -2588,9 +2584,6 @@ class PulseIREmitter:
                 lazy = journal_class.logged(self, containers, lazy, backed, repeats)
 
         held_count = len(held)
-        if outer is None:
-            # Where a line first fetched in an arm goes (_arm_lines).
-            lines.before_if = held_count
         # The arms stop at join: written into the function's instructions
         # until the finally below.
         if returns:
@@ -2615,7 +2608,7 @@ class PulseIREmitter:
             local_vars.update(saved_locals)
             if len(held) != held_count:
                 # The channels the arm acquired (_branch_journal).
-                lines.drop_acquired(held_count)
+                lines.drop_acquired(held_count, builder, True)
             # Each channel's value after the then arm, and before the if.
             then_held: dict[Any, IRValue] = {}
             for cell in journal:
@@ -2969,7 +2962,7 @@ class PulseIREmitter:
                 out.chan = cell
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
-                lines.drop_acquired(held_count)
+                lines.drop_acquired(held_count, builder)
         finally:
             value.name = ""
             lines.journal = outer

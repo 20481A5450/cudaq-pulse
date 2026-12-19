@@ -2197,19 +2197,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
-- **A line first fetched in an arm of an if on a measurement is fetched
-  before the if.** `get_drive_line`, `get_readout_line`,
+- **A line first fetched in an arm of an if and fetched again after the
+  if is fetched before the if.** `get_drive_line`, `get_readout_line`,
   `get_coupling_line`, `get_move_line`, a named line, or a `call` that
   takes the line, first reached inside an arm (a nested if, an `elif`
-  chain, or an if in a loop included), fetched the line for that arm only,
-  and a later use of the line failed to schedule. The kernel compiles now,
-  to the program of the kernel that fetches the line before the if: the
-  fetch is moved before the outermost if as the kernel is traced, and the
-  kernel's own Python in the arm runs once. A kernel that uses a line only
-  inside an arm now gets the fetch before the if too: its MLIR differs
-  (the `get_*_line` op comes before the `scf.if`, which yields the line),
-  and its program is the same. A line first fetched in both arms of an if
-  now gets one fetch op, before the if, instead of one in each arm.
+  chain, both arms, or an if in a loop included) and reached again after
+  the if, was refused, saying to fetch the line before the if. The kernel
+  compiles now, to the program of the kernel that fetches the line before
+  the if: the arm's fetch is moved before the outermost if as the kernel
+  is traced, and the kernel's own Python in the arm runs once. A kernel
+  that uses a line only inside its arms compiles as before, to the same
+  MLIR, with the fetch in each arm.
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,
