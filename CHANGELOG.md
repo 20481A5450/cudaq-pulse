@@ -3468,6 +3468,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   rolled loops and in arms of a branch on a measurement. Its export names
   that number as a symbol (`D3.x.amp`); before, the symbols of such a
   program's events were named after the wrong arguments.
+- **Calls of calibration definitions are spaced on update buses under
+  `alap` and `alap_rcp` too, and an update held back behind an outcome is
+  spaced instead of refused.** On a controller that spaces the updates of
+  its buses (`Controller(space_updates=True)`), a kernel that calls
+  definitions was refused under the late schedules. Its calls are now
+  spaced there as each is placed, as a whole: the earlier of two clashing
+  calls moves ahead, with a wait after it on each line it uses, and its
+  pulses keep their places in it. Under `asap` and `rcp`, an update that
+  something other than its own lines starts (the outcome an arm waits for,
+  a wait of run-time length, or a tone) was refused when its lines had
+  been idle longer than it had to be held back ("cannot be held back to
+  space update bus"); it is now held back until it moves, to the start the
+  bus needs. A call in an arm on an outcome at cycle 64, two cycles after
+  another update on a bus of 8 cycles, starts at cycle 70, as the same
+  drive written out by hand does.
 
 - **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
   drives before the schedule gave the fused drive a length but no start, so
