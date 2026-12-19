@@ -888,6 +888,9 @@ class PythonIRBuilder:
         self.unroll_threshold: int | None = None
         # What the traced kernel returned.
         self.result: Any = None
+        # Of each loop traced as one body, by the id of its scf.for: that op
+        # and the names entering it and its code (``_settled._carried``).
+        self.entered_at: dict[int, tuple[Op, Any]] = {}
 
     def emit(
         self,

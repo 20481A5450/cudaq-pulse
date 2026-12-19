@@ -3456,6 +3456,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **What an arm knows holds in a loop kept as a loop, as written out.**
+  Inside an arm of `if m:` a test of `m` is the jump Python takes, and the
+  arm no outcome reaches is not traced; with the loop written out, every
+  round's `if m:` was settled so. A loop kept as a loop took none of what
+  the arms around it know, so its body kept `if m:` with an arm that never
+  runs, and the schedules placed for that arm: under `alap_rcp` a lane
+  handed to it left a drive 2 cycles later than written out. Now a result
+  the body does not bind keeps what the arms around the loop know of it, in
+  every round and in loops of loops, and the kept loop schedules as its
+  rounds written out. A name the body binds, on every path or on some,
+  stands for each round's value and is tested in each round as before; so
+  is a result held in a list or a dict.
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is
   spaced instead of refused.** On a controller that spaces the updates of

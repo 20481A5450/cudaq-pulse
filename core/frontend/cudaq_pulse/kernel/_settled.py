@@ -17,11 +17,16 @@ first asks, and kept with it ("known": the id of each value an if around
 tests, with the place of that if among the regions), so a test costs one
 look-up however deep it is.
 
-No fact crosses into a loop traced as one body (a region without "if"):
-the body is traced once, with the values that enter the loop standing for
-the values of every round, so a test of a result outside the loop says
-nothing of the same id inside it. Facts of the arms inside the body hold
-there: they are of one round.
+A loop traced as one body (a region without "if") is traced once, with the
+values that enter the loop standing for the values of every round: a
+result that enters on a name the body binds (anywhere in it, on any path)
+stands for each round's value of that name, and a test of it outside the
+loop says nothing of it inside. Every other result is one value in every
+round, so what the arms around the loop know of it holds in the body too,
+as it does with the loop written out (``_carried``). A result in a list or
+a dict, and the truth a condition kept in a value forces, are taken as
+carried. Facts of the arms inside the body hold there: they are of one
+round.
 
 The tracer asks only for a value that an if being traced tests, or that a
 condition kept in a value tests once an if on that condition was traced
@@ -80,7 +85,7 @@ def settled(builder: Any, value: Any, prog: Any, index: int, lines: Any) -> bool
     try:
         regions = builder._regions
     except AttributeError:
-        held = _fact_in_ops(builder.ops, value.vid)
+        held = _fact_in_ops(builder, value.vid)
     else:
         known = regions[-1].get("known")
         if known is None:
@@ -102,12 +107,19 @@ def _known(builder: Any, regions: list[dict[Any, Any]]) -> dict[Any, Any]:
     """The facts of the innermost of *regions*, all open: ``{id: place}``
     of each value that an if around tests, up to the nearest loop traced as
     one body, and under None the places of the ifs on the i1 of a condition
-    kept in a value."""
+    kept in a value; past that loop, those of the ifs around it on a value
+    the loop does not carry (``_across``)."""
     last = len(regions) - 1
     at = last
     while at >= 0 and "known" not in regions[at] and "if" in regions[at]:
         at -= 1
-    known: dict[Any, Any] = regions[at].get("known", {}) if at >= 0 else {}
+    known: dict[Any, Any]
+    if at < 0:
+        known = {}
+    else:
+        known = regions[at].get("known")  # type: ignore[assignment]
+        if known is None:
+            known = _across(builder, regions, at)
     for place in range(at + 1, last + 1):
         tested = regions[place]["if"][0]
         known = dict(known)
@@ -119,6 +131,46 @@ def _known(builder: Any, regions: list[dict[Any, Any]]) -> dict[Any, Any]:
                 known[None] = (*known.get(None, ()), place)
         regions[place]["known"] = known
     return known
+
+
+def _across(builder: Any, regions: list[dict[Any, Any]], at: int) -> dict[Any, Any]:
+    """The facts that cross into the loop traced as one body whose region
+    is ``regions[at]``: those of the regions around it, but for the values
+    the loop may carry (``_carried``) and the truths a condition kept in a
+    value forces. None cross a loop whose names and code are not known."""
+    region = regions[at]
+    entered = region.get("entered")
+    known: dict[Any, Any] = {}
+    if entered is not None and at > 0:
+        around = regions[at - 1].get("known")
+        if around is None:
+            around = _known(builder, regions[:at])
+        if around:
+            carried = _carried(*entered)
+            known = {
+                vid: place
+                for vid, place in around.items()
+                if vid is not None and vid not in carried
+            }
+    region["known"] = known
+    return known
+
+
+def _carried(
+    entered: dict[str, Any], unbound: dict[str, Any] | None, prog: Any, for_idx: int, exit_idx: int
+) -> set[int]:
+    """The id of each result and i1 that may stand for each round's value
+    in the body of the loop whose instructions are ``prog.instrs[for_idx +
+    1 : exit_idx]``: those held by a name the body binds anywhere, and by
+    a list or a dict, of the names entering the loop (*entered*,
+    *unbound*)."""
+    stored = {arg for op, arg in prog.instrs[for_idx + 1 : exit_idx] if op in _STORES}
+    found: list[int] = []
+    for names in (entered, unbound or {}):
+        for name, value in names.items():
+            if name in stored or value.__class__ not in _ALONE:
+                _results_in(value, found, 0)
+    return set(found)
 
 
 def _forced_fact(builder: Any, regions: Any, known: dict[Any, Any], vid: int) -> bool | None:
@@ -140,7 +192,7 @@ def facts(builder: Any) -> list[tuple[int, bool]]:
     in a value forces."""
     regions = getattr(builder, "_regions", None)
     if regions is None:
-        return _facts_in_ops(builder.ops)
+        return _facts_in_ops(builder)
     if not regions:
         return []
     known = regions[-1].get("known")
@@ -157,20 +209,23 @@ def facts(builder: Any) -> list[tuple[int, bool]]:
     return found
 
 
-def _fact_in_ops(ops: Any, vid: int) -> bool | None:
-    for tested, held in _facts_in_ops(ops):
+def _fact_in_ops(builder: Any, vid: int) -> bool | None:
+    for tested, held in _facts_in_ops(builder):
         if tested == vid:
             return held
     return None
 
 
-def _facts_in_ops(ops: Any) -> list[tuple[int, bool]]:
+def _facts_in_ops(builder: Any) -> list[tuple[int, bool]]:
     """``facts`` for a builder that keeps its ops as objects and no record
-    of the regions that are open: the ifs around, from the ops."""
+    of the regions that are open: the ifs around, from the ops, past a loop
+    traced as one body for the values it does not carry (``_across``)."""
     found = []
     depth = 0
     other = False
-    for op in reversed(ops):
+    carried: set[int] = set()
+    entered_at = getattr(builder, "entered_at", None) or {}
+    for op in reversed(builder.ops):
         kind = op.kind
         if kind == "scf.if_end" or kind == "scf.for_end":
             depth += 1
@@ -181,13 +236,18 @@ def _facts_in_ops(ops: Any) -> list[tuple[int, bool]]:
             if depth:
                 depth -= 1
             else:
-                found.append((op.operands[0].vid, not other))
+                vid = op.operands[0].vid
+                if vid not in carried:
+                    found.append((vid, not other))
                 other = False
         elif kind == "scf.for":
             if depth:
                 depth -= 1
             else:
-                break
+                entry = entered_at.get(id(op))
+                if entry is None or entry[0] is not op:
+                    break
+                carried |= _carried(*entry[1])
     return found
 
 
@@ -422,6 +482,9 @@ def entering_names(
 
 
 _RESULTS = (IRValue, _NotMeasurement)
+# Values that hold their results alone: no other holder of a value can
+# change what one of them holds (a list or a dict can).
+_ALONE = (IRValue, _NotMeasurement, _Choice)
 
 
 def _results_in(value: Any, found: list[int], depth: int) -> None:
