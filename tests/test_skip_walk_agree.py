@@ -25,6 +25,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import subprocess
 import sys
 from collections.abc import Callable
@@ -681,6 +682,46 @@ def test_programs_that_differed_schedule_alike_skipped_and_walked(name):
     compare([["file", name]])
 
 
+# Cases built to need a skip that went wrong: each must still skip, or it
+# shows nothing.
+_MUST_SKIP = (
+    "lane_order_in_a_round",
+    "off_grid_call_apart",
+    "margin_crosses_zero",
+    "forward_pass_that_stands",
+    "lane_taken_over_by_another_group",
+    "group_shifts_change_within_a_run",
+)
+
+
+def skips(names: list[str]) -> dict[str, int]:
+    """How many times the passes left rounds out scheduling each case under
+    the policy it differed under (CUDAQ_PULSE_TEST_COUNT_SKIPS)."""
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__, "--skips", json.dumps(names)],
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_COUNT_SKIPS="1"),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=Path(__file__).parent.parent,
+    )
+    return json.loads(run.stdout)
+
+
+def _skips_of(name: str) -> int:
+    policy, limits = _DIFFERED[name]
+    module = native.MLIRPipeline().parse_to_module((CASES / f"{name}.mlir").read_text())
+    module.schedule(policy, **limits)
+    return sum(int(n) for n in re.findall(r"pulse\.test_skips = (\d+)", module.print()))
+
+
+def test_cases_built_to_skip_do_skip():
+    counts = skips(list(_MUST_SKIP))
+    assert all(counts[name] > 0 for name in _MUST_SKIP), counts
+
+
 def test_stated_loop_in_a_stated_loop_keeps_both_periods():
     # Each round of the outer loop starts 300 cycles after the one before, and
     # each round of the inner loop 100 cycles after the one before in it.
@@ -786,4 +827,7 @@ def test_more_stated_period_nests_schedule_alike_skipped_and_walked():
 
 
 if __name__ == "__main__":
-    print(json.dumps(outcomes(json.loads(sys.argv[1]))))
+    if sys.argv[1] == "--skips":
+        print(json.dumps({name: _skips_of(name) for name in json.loads(sys.argv[2])}))
+    else:
+        print(json.dumps(outcomes(json.loads(sys.argv[1]))))

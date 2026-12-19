@@ -207,6 +207,18 @@ static bool testJumpChecks() {
   return on;
 }
 
+/// Test only: under CUDAQ_PULSE_TEST_COUNT_SKIPS, read once as the library
+/// loads, how many times the passes left rounds of a loop out in the
+/// function scheduled (a steady loop extrapolated, a jump, a LaneCycle's or
+/// the groups' skip), written on the function as `pulse.test_skips`.
+static const bool testCountSkips =
+    std::getenv("CUDAQ_PULSE_TEST_COUNT_SKIPS") != nullptr;
+static thread_local int64_t skipCount = 0;
+static void noteSkip() {
+  if (testCountSkips) [[unlikely]]
+    ++skipCount;
+}
+
 /// Each loop of the scheduled `function` that states its period keeps it
 /// (pulse::checkStatedPeriod): its ops repeat every period, and no round
 /// holds a line longer.
@@ -4986,6 +4998,7 @@ private:
     /// the lanes as they do; the iteration last skipped keeps its samples,
     /// those of the last one simulated moved.
     void skipIterations() {
+      noteSkip();
       int64_t copies = skipBy, k = step(0).k, to = k + sign * copies;
       skipBy = 0;
       s.covers.push_back(
@@ -6280,6 +6293,7 @@ private:
   void skipGroupRounds(mlir::scf::ForOp loop, int64_t k, int64_t copies,
                        int64_t sign, const LoopGroups &groups,
                        const GroupShifts &shifts) {
+    noteSkip();
     int64_t to = k + sign * copies;
     llvm::SmallVector<int64_t, 2> outer(iteration.begin(),
                                         std::prev(iteration.end()));
@@ -7163,6 +7177,7 @@ private:
         movedSamples.push_back({op, std::move(moved)});
       }
     }
+    noteSkip();
     int64_t to = k + sign * copies;
     llvm::copy(movedCarried, carried.begin());
     llvm::copy(movedBounds, bounds.begin());
@@ -10665,6 +10680,7 @@ private:
         int64_t distance;
         if (__builtin_mul_overflow(remaining, shift, &distance))
           return tooLong(loop);
+        noteSkip();
         if (!extrapolate(carried, previous, kinds, distance))
           return tooLong(loop);
         moveSlots(links, false,
@@ -11282,6 +11298,7 @@ private:
         int64_t distance;
         if (__builtin_mul_overflow(remaining, shift, &distance))
           return tooLong(loop);
+        noteSkip();
         if (!extrapolate(carried, previous, kinds, distance))
           return tooLong(loop);
         moveSlots(links, false,
@@ -12975,6 +12992,7 @@ private:
           if (start != kNever)
             noteArmStart(c, start);
         }
+        noteSkip();
         if (!extrapolate(carried, previous, kinds, distance))
           return tooLong(loop);
         moveSlots(links, true,
@@ -16793,12 +16811,18 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   if (function.isExternal())
     return mlir::success();
   jumpCheckCounts = {};
+  skipCount = 0;
   auto writeJumpChecks = llvm::make_scope_exit([&] {
     if (testJumpChecks()) [[unlikely]]
       function->setAttr("pulse.test_jump_checks",
                         mlir::DenseI64ArrayAttr::get(
                             function.getContext(),
                             {jumpCheckCounts.failed, jumpCheckCounts.redone}));
+    if (testCountSkips) [[unlikely]]
+      function->setAttr(
+          "pulse.test_skips",
+          mlir::IntegerAttr::get(
+              mlir::IntegerType::get(function.getContext(), 64), skipCount));
   });
 #if PULSE_COUPLED == 0
   // A module that holds a coupling line is scheduled by the variant of this
