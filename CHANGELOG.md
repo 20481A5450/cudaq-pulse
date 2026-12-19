@@ -3516,6 +3516,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kernel that calls definitions on a static qudit and on one bound at
+  each call compiles.** With a parameter annotated `Qudit` beside an
+  unannotated one, such a kernel raised `InvalidTypeError` ("argument 'c'
+  must be a real number, not Qudit") on a lower or a call, and on a
+  controller with update buses an internal `ValueError` ("runtime qudits
+  need carriers"). The number a call on the static qudit names was bound
+  to the program before its qudits were, which dropped what places it on
+  each call's qudits. It now lowers as the kernel with both qudits static
+  does, and as the same drives written out by hand, under every policy, in
+  rolled loops and in arms of a branch on a measurement. Its export names
+  that number as a symbol (`D3.x.amp`); before, the symbols of such a
+  program's events were named after the wrong arguments.
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is
   spaced instead of refused.** On a controller that spaces the updates of
