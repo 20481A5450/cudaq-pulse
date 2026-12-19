@@ -760,6 +760,8 @@ class ClassicalFunction[**P, R]:
         # has a submit() of its own, its parent's or a mixin's.
         super().__init_subclass__(**kwargs)
         if cls.submit is ClassicalFunction.__dict__["submit"]:
+            from ._timed import _submit_by_mode
+
             cls.submit = _submit_by_mode  # type: ignore[method-assign]
 
     def __init__(
@@ -896,9 +898,11 @@ class ClassicalFunction[**P, R]:
         # own, slower to read.
         if latency_mode == "timeout":
             if self.__class__ is ClassicalFunction:
+                from ._timed import _TimedFunction
+
                 self.__class__ = _TimedFunction
-        elif self.__class__ is _TimedFunction:
-            self.__class__ = ClassicalFunction  # type: ignore[assignment]
+        elif self.__class__ is not ClassicalFunction and self.__class__ in _CLASSES:
+            self.__class__ = ClassicalFunction
 
     # A function of one schema given as wire types, for the functions
     # cudaq-pulse declares itself.
@@ -1342,44 +1346,9 @@ class Answer:
         return f"<Answer {self._value!r}>"
 
 
-class _TimedFunction[**P, R](ClassicalFunction[P, R]):
-    """A classical function declared with ``latency_mode="timeout"``:
-    outside a kernel, ``submit`` answers ``(in_time, *results)`` with or
-    without ``timeout``, as in a kernel (``_TimedAnswer``). A
-    ``ClassicalFunction`` given that mode becomes one in ``__init__``."""
-
-    def submit(self, *args: P.args, **kwargs: P.kwargs) -> Pending[R]:
-        """Call the function; outside a kernel this runs it at once."""
-        if kwargs:
-            self(*args, **kwargs)
-        return _TimedAnswer(self(*args))  # type: ignore[call-arg]
-
-
-# The classes of a classical function, by exact type.
-_CLASSES = frozenset({ClassicalFunction, _TimedFunction})
-
-
-class _TimedAnswer(Answer):
-    """The answer of a function declared with ``latency_mode="timeout"``
-    called outside a kernel: ``(in_time, *results)`` with or without
-    ``timeout``, as in a kernel; ``in_time`` is always true."""
-
-    __slots__ = ()
-
-    def result(self, timeout: float | Time | None = None) -> Any:
-        value = self._value
-        if isinstance(value, tuple):
-            return (True, *value)
-        return (True, value)
-
-
-# The submit() of a subclass of one's own: answers by its latency mode.
-def _submit_by_mode(self: ClassicalFunction[..., Any], *args: Any, **kwargs: Any) -> Any:
-    """Call the function; outside a kernel this runs it at once."""
-    if kwargs:
-        self(*args, **kwargs)
-    value = self(*args)
-    return _TimedAnswer(value) if self.latency_mode == "timeout" else Answer(value)
+# The classes of a classical function, by exact type: this one, and
+# classical._timed's once it is loaded.
+_CLASSES: set[type] = {ClassicalFunction}
 
 
 class _Options(TypedDict, total=False):

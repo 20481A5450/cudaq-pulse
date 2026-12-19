@@ -557,6 +557,11 @@ def test_a_function_with_a_timeout_is_a_classical_function_as_any_other():
     # Made again as pickling by value makes it: of its own class.
     make, args = object.__reduce_ex__(timed, 2)[:2]
     assert type(make(*args)) is type(timed)
+    # Its attributes are not kept by a trace, as a plain one's are not.
+    from cudaq_pulse.classical import _CLASSES
+    from cudaq_pulse.kernel._emitter import _ATTRIBUTES_NOT_KEPT
+
+    assert type(timed) in _CLASSES and type(timed) in _ATTRIBUTES_NOT_KEPT
 
 
 def test_a_classical_function_shows_its_parameters():
