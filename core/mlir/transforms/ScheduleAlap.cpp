@@ -6188,6 +6188,10 @@ private:
       for (auto [wasMargin, nowMargin] : llvm::zip(*wasMargins, nowMargins)) {
         if (wasMargin == kNever || nowMargin == kNever)
           return false;
+        // A margin that crossed 0 between the rounds compared: the op took
+        // another lane in one of them.
+        if ((wasMargin < 0) != (nowMargin < 0))
+          return false;
         int64_t move = nowMargin - wasMargin;
         if (move == 0)
           continue;
