@@ -551,11 +551,41 @@ def test_a_function_with_a_timeout_is_a_classical_function_as_any_other():
     assert repr(timed).startswith("<classical function timed")
     assert (timed.latency_mode, timed.timeout_ns) == ("timeout", 250.0)
     assert plain.submit(1.5).result() == 3.0
+    assert timed.submit(1.5).result() == (True, 3.0)
     # A version by list lengths answers as its template does.
     assert timed_list.specialize(xs=2).submit([1.0, 2.0]).result() == (True, 3.0)
     # Made again as pickling by value makes it: of its own class.
     make, args = object.__reduce_ex__(timed, 2)[:2]
     assert type(make(*args)) is type(timed)
+
+
+def test_a_classical_function_shows_its_parameters():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    names = list(inspect.signature(ClassicalFunction).parameters)
+    assert names[:3] == ["implementation", "name", "max_latency_ns"]
+    assert {"latency_mode", "timeout_ns", "link"} <= set(names)
+
+
+def test_a_subclass_declared_with_a_timeout_answers_as_in_a_kernel():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    class Mine(ClassicalFunction):
+        pass
+
+    def twice(x: float) -> float:
+        return 2 * x
+
+    def total(xs: list[float]) -> float:
+        return sum(xs)
+
+    timed = Mine(twice, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    timed_list = Mine(total, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    plain = Mine(twice, max_latency_ns=400)
+    assert type(timed) is Mine and type(plain) is Mine
+    assert timed.submit(1.5).result() == (True, 3.0)
+    assert timed_list.specialize(xs=2).submit([1.0, 2.0]).result() == (True, 3.0)
+    assert plain.submit(1.5).result() == 3.0
 
 
 def test_an_answer_shows_its_value_in_its_repr():
