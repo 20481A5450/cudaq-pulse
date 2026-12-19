@@ -1263,3 +1263,8 @@ def test_a_move_line_first_fetched_in_an_arm_is_fetched_before_the_if():
         return re.sub(r"^module @\w+", "module", lowered(kernel).mlir(), count=1)
 
     assert program(move_line_first_fetched_in_an_arm) == program(move_line_fetched_before_the_if)
+    counts = [
+        lowered(k).metrics.op_count
+        for k in (move_line_first_fetched_in_an_arm, move_line_fetched_before_the_if)
+    ]
+    assert counts[0] == counts[1]

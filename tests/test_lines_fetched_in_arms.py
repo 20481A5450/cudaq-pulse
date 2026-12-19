@@ -3,15 +3,18 @@
 """A line first fetched in an arm of an if is fetched before the if.
 
 Fetched first in an arm, by ``get_drive_line``, ``get_readout_line``,
-``get_coupling_line`` or a call that takes the line, the line is fetched
-before the if, which is traced again (kernel/_arm_lines.py): the program is
-the one whose kernel fetches the line before the if itself. A qudit made
-inside the if has no line before it: its line fetched again after the if is
-refused, saying to fetch the line before the if."""
+``get_coupling_line``, a named line, a move line or a call that takes the
+line, the fetch is moved before the outermost if around it as the kernel is
+traced (kernel/_arm_lines.py): the program is the one whose kernel fetches
+the line before the if itself, and the kernel's own Python runs once, as in
+any if. A qudit made inside the if has no line before it: its line fetched
+again after the if is refused, saying to fetch the line before the if."""
 
 from __future__ import annotations
 
 import importlib
+import inspect
+import random
 import re
 from types import SimpleNamespace
 
@@ -21,14 +24,18 @@ from cudaq_pulse import CompilationError
 from cudaq_pulse.ops import (
     call,
     drive,
+    gaussian,
     get_coupling_line,
     get_drive_line,
     get_readout_line,
     readout,
     square,
+    sync,
+    wait,
 )
 
 from tests._coupling_definition_cases import Definition, control_system_of, system_of
+from tests._handles import Q
 from tests.test_kernel_calls import events, lengths, plain  # noqa: F401
 from tests.test_qudit_handles_in_kernels import CS
 
@@ -268,23 +275,23 @@ def test_a_line_first_fetched_in_an_arm_is_fetched_before_the_if(
     policy,
 ):
     """By a call or get_drive_line / get_readout_line, in one arm, both
-    arms, a nested if, an elif chain, two ifs, or an if in a loop: the
-    program is the one that fetches the line before the if, and it is
-    scheduled."""
+    arms, a nested if, an elif chain, two ifs, an if in a loop, or under a
+    loop traced as one body in an arm: the program is the one that fetches
+    the line before the if, and it is scheduled."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     assert program(kernel, a, b, schedule=policy) == program(fetched_before, a, b, schedule=policy)
     assert events(pulse.compile(kernel, schedule=policy).lower(a, b))
 
 
 @pytest.mark.parametrize(("kernel", "fetched_before"), PAIRS, ids=[k.__name__ for k, _ in PAIRS])
-def test_an_if_traced_again_leaves_nothing_of_its_first_trace(
+def test_a_fetch_moved_before_the_if_counts_as_one_written_there(
     lengths,  # noqa: F811
     kernel,
     fetched_before,
 ):
-    """The first trace of the if, under nested ifs and loops, is undone
-    whole: the builder counts the ops of the kernel that fetches the line
-    before the if, and the trace holds its acquisitions."""
+    """Under nested ifs and loops, a loop traced again included: the
+    builder counts the ops of the kernel that fetches the line before the
+    if, and the program holds the line once."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     traced = [pulse.compile(k).lower(a, b) for k in (kernel, fetched_before)]
     assert traced[0].metrics.op_count == traced[1].metrics.op_count
@@ -293,21 +300,287 @@ def test_an_if_traced_again_leaves_nothing_of_its_first_trace(
 @pytest.mark.parametrize(
     "fetched_before", [k for _, k in PAIRS], ids=[k.__name__ for _, k in PAIRS]
 )
-def test_a_kernel_whose_arms_fetch_no_line_first_traces_each_if_once(
+def test_a_kernel_whose_arms_fetch_no_line_first_moves_nothing(
     lengths,  # noqa: F811
     fetched_before,
     monkeypatch,
 ):
     """Ifs, nested and in loops, whose arms take lines fetched before them:
-    nothing is noted with them and no if is traced again."""
+    no fetch is moved, and the builder gives its records as written, word
+    for word, through its own buffer and rollback."""
     arm_lines = importlib.import_module("cudaq_pulse.kernel._arm_lines")
+    packed = importlib.import_module("cudaq_pulse.kernel.packed_ir_builder")
 
-    def traced_again(*args):
-        raise AssertionError("an if was traced again")
+    def moved(*args):
+        raise AssertionError("a fetch was moved before an if")
 
-    monkeypatch.setattr(arm_lines, "fetch_before", traced_again)
+    monkeypatch.setattr(arm_lines, "_splice", moved)
+    builders = []
+    get_buffer = packed.PackedIRBuilder.get_buffer
+
+    def given(self):
+        builders.append(self)
+        return get_buffer(self)
+
+    monkeypatch.setattr(packed.PackedIRBuilder, "get_buffer", given)
     a, b = lengths.qudits[0], lengths.qudits[1]
     assert events(pulse.compile(fetched_before).lower(a, b))
+    assert builders
+    for builder in builders:
+        assert not {"_splices", "get_buffer", "_splice_rollback"} & set(vars(builder))
+
+
+# A kernel whose arm runs Python of its own as it first fetches a line, and
+# the kernel that fetches the line before the if: the same program, and the
+# Python runs once (an iterator, print and random).
+def _host_code_in_the_arm(fetched_before):
+    amps = iter([0.25, 0.5])
+    draws = random.Random(7)
+
+    if fetched_before:
+
+        @pulse.kernel
+        def kernel(a, b):
+            m = call("mz", a, amp=0.1)
+            get_drive_line(b)
+            if m:
+                print("in the arm")
+                drive(get_drive_line(b), square(16, next(amps)))
+                drive(get_drive_line(b), square(8, draws.random()))
+            call("rz", b, phi=0.5)
+
+    else:
+
+        @pulse.kernel
+        def kernel(a, b):
+            m = call("mz", a, amp=0.1)
+            if m:
+                print("in the arm")
+                drive(get_drive_line(b), square(16, next(amps)))
+                drive(get_drive_line(b), square(8, draws.random()))
+            call("rz", b, phi=0.5)
+
+    return kernel, amps, draws
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_the_python_of_an_arm_that_first_fetches_a_line_runs_once(
+    lengths,  # noqa: F811
+    policy,
+    capsys,
+):
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    texts = []
+    for fetched_before in (False, True):
+        kernel, amps, draws = _host_code_in_the_arm(fetched_before)
+        texts.append(program(kernel, a, b, schedule=policy))
+        assert capsys.readouterr().out == "in the arm\n"
+        assert next(amps) == 0.5
+        first = random.Random(7)
+        first.random()
+        assert draws.random() == first.random()
+    assert texts[0] == texts[1]
+
+
+@pulse.kernel
+def rz_in_an_arm_that_returns(a, b):
+    m = call("mz", a, amp=0.1)
+    if m:
+        call("rz", b, phi=0.5)
+        return m
+    call("rz", b, phi=0.5)
+    return m
+
+
+@pulse.kernel
+def rz_in_an_arm_that_returns_fetched_before(a, b):
+    m = call("mz", a, amp=0.1)
+    get_drive_line(b)
+    if m:
+        call("rz", b, phi=0.5)
+        return m
+    call("rz", b, phi=0.5)
+    return m
+
+
+@pulse.kernel
+def two_ifs_each_fetching_a_line(a, b, c):
+    m = call("mz", a, amp=0.1)
+    if m:
+        call("rz", b, phi=0.5)
+    n = call("mz", a, amp=0.1)
+    if n:
+        drive(get_drive_line(c), square(16, 0.1))
+    call("rz", c, phi=0.5)
+    call("rz", b, phi=0.5)
+
+
+@pulse.kernel
+def two_ifs_each_fetching_a_line_fetched_before(a, b, c):
+    m = call("mz", a, amp=0.1)
+    get_drive_line(b)
+    if m:
+        call("rz", b, phi=0.5)
+    n = call("mz", a, amp=0.1)
+    get_drive_line(c)
+    if n:
+        drive(get_drive_line(c), square(16, 0.1))
+    call("rz", c, phi=0.5)
+    call("rz", b, phi=0.5)
+
+
+@pulse.kernel
+def lines_of_two_qudits_in_nested_arms(a, b, c):
+    m = call("mz", a, amp=0.1)
+    n = call("mz", a, amp=0.1)
+    if m:
+        if n:
+            call("rz", c, phi=0.5)
+        else:
+            call("rz", b, phi=0.5)
+        drive(get_drive_line(c), square(16, 0.1))
+    call("rz", b, phi=0.5)
+    call("rz", c, phi=0.5)
+
+
+@pulse.kernel
+def lines_of_two_qudits_in_nested_arms_fetched_before(a, b, c):
+    m = call("mz", a, amp=0.1)
+    n = call("mz", a, amp=0.1)
+    get_drive_line(c)
+    get_drive_line(b)
+    if m:
+        if n:
+            call("rz", c, phi=0.5)
+        else:
+            call("rz", b, phi=0.5)
+        drive(get_drive_line(c), square(16, 0.1))
+    call("rz", b, phi=0.5)
+    call("rz", c, phi=0.5)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("kernel", "fetched_before", "count"),
+    [
+        (rz_in_an_arm_that_returns, rz_in_an_arm_that_returns_fetched_before, 2),
+        (two_ifs_each_fetching_a_line, two_ifs_each_fetching_a_line_fetched_before, 3),
+        (
+            lines_of_two_qudits_in_nested_arms,
+            lines_of_two_qudits_in_nested_arms_fetched_before,
+            3,
+        ),
+    ],
+)
+def test_a_returning_arm_and_several_lines_moved_before_their_ifs(
+    lengths,  # noqa: F811
+    kernel,
+    fetched_before,
+    count,
+    policy,
+):
+    """An arm that returns as it first fetches a line; two ifs one after the
+    other, each first fetching another qudit's line in its arm; and two
+    lines first fetched in nested arms, moved before the outermost if in the
+    order they were fetched."""
+    qudits = lengths.qudits[0:count]
+    assert program(kernel, *qudits, schedule=policy) == program(
+        fetched_before, *qudits, schedule=policy
+    )
+    traced = [pulse.compile(k, schedule=policy).lower(*qudits) for k in (kernel, fetched_before)]
+    assert traced[0].metrics.op_count == traced[1].metrics.op_count
+    assert events(traced[0]) == events(traced[1])
+
+
+@pulse.kernel
+def idle_then_a_line_first_fetched_in_an_arm(a, b, c):
+    """a idles from 40 to 3040 while c reads out; b's line is first
+    fetched in an arm of the if on c's measurement."""
+    la = get_drive_line(a)
+    r = get_readout_line(c)
+    drive(la, square(40, 0.1))
+    sync(la, r)
+    m = readout(r, square(3000, 0.01))
+    sync(la, r)
+    if m:
+        drive(get_drive_line(b), square(40, 0.1))
+    drive(la, square(40, 0.1))
+    drive(get_drive_line(b), square(40, 0.1))
+
+
+@pulse.kernel
+def idle_then_a_line_fetched_before_the_if(a, b, c):
+    la = get_drive_line(a)
+    r = get_readout_line(c)
+    drive(la, square(40, 0.1))
+    sync(la, r)
+    m = readout(r, square(3000, 0.01))
+    sync(la, r)
+    get_drive_line(b)
+    if m:
+        drive(get_drive_line(b), square(40, 0.1))
+    drive(la, square(40, 0.1))
+    drive(get_drive_line(b), square(40, 0.1))
+
+
+@pulse.kernel
+def flips(qudit, window):
+    line = get_drive_line(qudit)
+    drive(line, square(40, 0.1))
+    wait(line, 196)
+    drive(line, square(40, 0.1))
+
+
+@pytest.mark.parametrize("schedule", ["asap", "alap"])
+def test_idle_replacement_of_a_kernel_whose_arm_first_fetches_a_line(schedule):
+    """The fill goes where the kernel that fetches the line before the if
+    has it, and the programs are the same."""
+    rule = pulse.IdleReplacement(flips, threshold=400, qudits=[Q[0]], align="start")
+    idled = [
+        pulse.compile(kernel, schedule=schedule).replace_idle(rule).lower(Q[0], Q[1], Q[2])
+        for kernel in (
+            idle_then_a_line_first_fetched_in_an_arm,
+            idle_then_a_line_fetched_before_the_if,
+        )
+    ]
+    assert [w.filled for w in idled[0].idle_windows] == [True]
+    assert [(w.qudit, w.start, w.end, w.result) for w in idled[0].idle_windows] == [
+        (w.qudit, w.start, w.end, w.result) for w in idled[1].idle_windows
+    ]
+    texts = [re.sub(r"^module @\w+", "module", low.mlir(), count=1) for low in idled]
+    assert texts[0] == texts[1]
+    assert events(idled[0]) == events(idled[1])
+
+
+def rejected_in_the_arm(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        wave = gaussian(40, 0.1, 0.0)
+        drive(get_drive_line(b), wave)
+    drive(get_drive_line(b), square(16, 0.1))
+
+
+def rejected_after_the_if(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        drive(get_drive_line(b), square(16, 0.1))
+        drive(get_drive_line(b), square(16, 0.1))
+    drive(get_drive_line(b), gaussian(40, 0.1, 0.0))
+
+
+@pytest.mark.parametrize(
+    ("function", "line"), [(rejected_in_the_arm, 3), (rejected_after_the_if, 5)]
+)
+def test_a_value_the_program_rejects_after_a_moved_fetch_names_its_line(function, line):
+    """The record the module refuses, in the arm before the fetch or after
+    the if, is found where the trace wrote it, before the fetch was moved:
+    the error names the kernel's line."""
+    with pytest.raises(CompilationError) as raised:
+        pulse.kernel(function).lower(Q[0], Q[1])
+    assert str(raised.value).startswith("gaussian sigma must be positive, got 0.0")
+    first = inspect.getsourcelines(function)[1]
+    note = "\n".join(getattr(raised.value, "__notes__", []))
+    assert f"line {first + line}, in {function.__name__}" in note
 
 
 @pulse.kernel
@@ -360,6 +633,8 @@ def test_a_coupling_line_first_fetched_in_an_arm_is_fetched_before_the_if(
     assert program(kernel, *CS.qudits, schedule=policy) == program(
         fetched_before, *CS.qudits, schedule=policy
     )
+    traced = [pulse.compile(k, schedule=policy).lower(*CS.qudits) for k in (kernel, fetched_before)]
+    assert traced[0].metrics.op_count == traced[1].metrics.op_count
 
 
 # A definition that fetches the coupling line of its two qudits and drives
@@ -396,6 +671,11 @@ def test_a_definition_that_takes_a_coupling_line_in_an_arm_takes_it_from_before_
     assert program(cz_in_an_arm_then_cz, a, b, schedule=policy) == program(
         cz_in_an_arm_then_cz_fetched_before, a, b, schedule=policy
     )
+    counts = [
+        pulse.compile(k, schedule=policy).lower(a, b).metrics.op_count
+        for k in (cz_in_an_arm_then_cz, cz_in_an_arm_then_cz_fetched_before)
+    ]
+    assert counts[0] == counts[1]
     assert events(pulse.compile(cz_in_an_arm_then_cz, schedule=policy).lower(a, b))
 
 
@@ -406,17 +686,15 @@ def test_a_line_of_a_qudit_made_in_the_arm_fetched_again_after_the_if_is_refused
     values made before any if, so the trace is stood in for here."""
     first_fetch = importlib.import_module("cudaq_pulse.kernel._arm_lines").first_fetch
     # The outermost if tests the value 5: a qudit made after it is made in the if.
-    arm = {"cached": 0, "if": (SimpleNamespace(vid=5),), "mark": object()}
+    arm = {"cached": 0, "if": (SimpleNamespace(vid=5),), "mark": [2]}
     builder = SimpleNamespace(_regions=[arm], _arm_lines={})
     emitter = SimpleNamespace(b=builder, _lines=SimpleNamespace(log=[]))
-    made, before = SimpleNamespace(vid=7), SimpleNamespace(vid=3)
-    for qudit in (made, before):
-        emitter._lines.log.append(("get_drive_line", qudit))
-        first_fetch(emitter, (qudit.vid, "get_drive_line"), "get_drive_line")
-    # The qudit from before the if is noted to be fetched before it.
-    mark, tested, logged, fetches = builder._arm_lines[None]
-    assert (mark, tested, logged) == (arm["mark"], arm["if"][0], 0)
-    assert fetches == {(3, "get_drive_line"): ("get_drive_line", [before])}
+    made = SimpleNamespace(vid=7)
+    emitter._lines.log.append(("get_drive_line", made))
+    first_fetch(emitter, (7, "get_drive_line"), "get_drive_line")
+    # Kept with the if it was fetched in; nothing is moved before it.
+    kept = (arm["mark"], None, 0, emitter._lines.log[0])
+    assert builder._arm_lines == {(7, "get_drive_line"): kept}
     builder._regions = []
     emitter._lines.log.append(("get_drive_line", made))
     with pytest.raises(CompilationError, match=REFUSED) as refused:

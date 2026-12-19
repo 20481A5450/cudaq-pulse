@@ -2204,8 +2204,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   chain, or an if in a loop included), fetched the line for that arm only,
   and a later use of the line failed to schedule. The kernel compiles now,
   to the program of the kernel that fetches the line before the if: the
-  if is traced again with the line fetched first, which only such a kernel
-  pays for.
+  fetch is moved before the outermost if as the kernel is traced, and the
+  kernel's own Python in the arm runs once. A kernel that uses a line only
+  inside an arm now gets the fetch before the if too: its MLIR differs
+  (the `get_*_line` op comes before the `scf.if`, which yields the line),
+  and its program is the same.
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,

@@ -2605,9 +2605,8 @@ class PulseIREmitter:
             local_vars.clear()
             local_vars.update(saved_locals)
             if len(held) != held_count:
-                # The channels an arm acquired (_restore_channels, inline).
-                for key in list(held)[held_count:]:
-                    del held[key]
+                # The channels the arm acquired (_branch_journal).
+                lines.drop_acquired(held_count)
             # Each channel's value after the then arm, and before the if.
             then_held: dict[Any, IRValue] = {}
             for cell in journal:
@@ -2961,7 +2960,7 @@ class PulseIREmitter:
                 out.chan = cell
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
-                _restore_channels(held, held_count, ())
+                lines.drop_acquired(held_count)
         finally:
             value.name = ""
             lines.journal = outer
@@ -2972,14 +2971,6 @@ class PulseIREmitter:
             for cell in journal:
                 if cell.held.seq < held_count and cell not in outer:
                     outer[cell] = journal[cell]
-        elif builder._arm_lines:
-            # An arm fetched a line first: fetched before the if, and the if
-            # traced again (kernel/_arm_lines.py).
-            from ._arm_lines import fetch_before
-
-            again = fetch_before(self, prog, index, cond, jump_if_true, locals())
-            if again is not None:
-                return again
         local_vars.clear()
         local_vars.update(merged)
         if returns:

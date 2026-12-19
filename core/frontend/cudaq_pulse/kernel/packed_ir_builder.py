@@ -963,10 +963,10 @@ class PackedIRBuilder:
             # "if": what the if tests, for a test inside its arms of the same
             # value (``_settled``); the arm is the else arm once the region
             # has an "else".
-            # "mark": the region's own, which a checkpoint's copy keeps
-            # (kernel/_arm_lines.py).
+            # "mark": the region's own, which a checkpoint's copy keeps,
+            # holding where its record ends (kernel/_arm_lines.py).
             self._regions.append(
-                {"cached": len(self._numeric_vids), "if": operands, "mark": object()}
+                {"cached": len(self._numeric_vids), "if": operands, "mark": [self._cur]}
             )
             self._arm_lines = self._arm_lines or {}
             self._open_scope(False)

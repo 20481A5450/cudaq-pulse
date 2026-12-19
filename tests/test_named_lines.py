@@ -1227,4 +1227,9 @@ def test_a_named_line_first_fetched_in_an_arm_is_fetched_before_the_if():
         return re.sub(r"^module @\w+", "module", low.mlir(), count=1)
 
     assert program(ef_in_an_arm_then_again) == program(ef_fetched_before_the_if)
+    counts = [
+        pulse.compile(k, quantum_system=QPU).lower(QPU.qudits[0]).metrics.op_count
+        for k in (ef_in_an_arm_then_again, ef_fetched_before_the_if)
+    ]
+    assert counts[0] == counts[1]
     pulse.compile(ef_before_the_if, quantum_system=QPU).lower(QPU.qudits[0])

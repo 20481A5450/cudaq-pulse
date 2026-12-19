@@ -416,9 +416,21 @@ class JournalLines(_Lines):
         logged.repeats = repeats
         return logged
 
+    def drop_acquired(self, held_count: int) -> None:
+        """Drop the channels an arm of an if acquired: those after the first
+        *held_count*, which the if began with, but a line first fetched in
+        the arm and fetched before the if (kernel/_arm_lines.py), whose
+        place is below *held_count*."""
+        held = self.held
+        # The newest only: the channels of a large program are not listed.
+        for key in list(itertools.islice(reversed(held), len(held) - held_count)):
+            if held[key].seq >= held_count:
+                del held[key]
+
     def add(self, key: tuple[Any, ...], values: tuple[IRValue, ...]) -> None:
         # Only a channel not held is added, and ``held`` only ever loses its
-        # newest entries: its length is the channel's place.
+        # newest entries but one fetched before an if from an arm
+        # (``drop_acquired``): its length is past every channel's place.
         held = _Held(values, key)
         held.seq = len(self.held)
         self.held[key] = held

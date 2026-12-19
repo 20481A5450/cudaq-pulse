@@ -763,12 +763,12 @@ _FIRST_COMPILE = {
     # runs the test only.
     # Less 153 nodes (31,398 -> 31,245): _made_in_if, which only
     # kernel/_conditions.py and kernel/_kept.py call, is in _conditions.
-    # And 35 nodes (31,245 -> 31,280): at the end of an outermost if on a
-    # value known only when the program runs, the test of the builder's
-    # _arm_lines (3 bytecodes) and, where an arm fetched a line first, the
-    # call of kernel/_arm_lines.fetch_before (loaded there), which undoes
-    # the if and traces it again with the line fetched before it.
-    "cudaq_pulse.kernel._emitter": 31_280,
+    # Less 14 nodes (31,245 -> 31,231): an if drops the channels its arms
+    # acquired through the tracer's channels
+    # (_branch_journal.JournalLines.drop_acquired), which keeps a line
+    # first fetched in an arm that kernel/_arm_lines.py moved before the
+    # if; nothing of that move is in the tracer.
+    "cudaq_pulse.kernel._emitter": 31_231,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -809,7 +809,9 @@ _FIRST_COMPILE = {
     # an if makes a dict, which tells the tracer to hand a line's first
     # fetch to kernel/_arm_lines.py from the first if on.
     # And 8 nodes (12,022 -> 12,030): the "mark" each if and loop region
-    # gets as it opens, an object a checkpoint's copy of the region keeps.
+    # gets as it opens, an object a checkpoint's copy of the region keeps;
+    # an if's is a list of where its record ends, for a line's fetch moved
+    # before it (kernel/_arm_lines.py), within the same ceiling.
     "cudaq_pulse.kernel.packed_ir_builder": 12_030,
 }
 # The standard library's modules packed_ir_builder imports with it.

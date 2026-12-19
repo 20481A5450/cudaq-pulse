@@ -1286,6 +1286,7 @@ def test_a_line_a_call_first_fetched_in_an_arm_is_fetched_before_the_if(lengths,
         low = pulse.compile(kernel, schedule=policy).lower(qa, qc, *args)
         expected = pulse.compile(fetched_before, schedule=policy).lower(qa, qc, *args)
         assert events(low) == events(expected)
+        assert low.metrics.op_count == expected.metrics.op_count
 
 
 def test_a_kernel_that_calls_nothing_is_not_compiled_again_for_other_definitions(plain, lengths):
