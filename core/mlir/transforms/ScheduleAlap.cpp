@@ -9673,8 +9673,8 @@ private:
   /// readout, local start, cycles). The call is one unit and takes its
   /// lanes at one start: the earliest at or after `start` (the latest at or
   /// before it, backward) at which every pulse of it finds a lane free,
-  /// each pulse in the order of its start (of its end, backward) on the
-  /// lane a pulse written in place takes (fitLane). No
+  /// each pulse in the order of the function's body (reversed, backward)
+  /// on the lane a pulse written in place takes (fitLane). No
   /// lane is given a time before that start is found. The call's start. A
   /// call whose own pulses outnumber the lanes at some instant has no such
   /// start: an error, and the pass fails (lanesRefused). A start is on the
@@ -9690,14 +9690,25 @@ private:
     if (count == 0)
       return start;
     const int64_t penalty = resources.switchPenalty;
-    // The order the pulses take lanes in.
+    // The order the pulses take lanes in: the order the pass meets them
+    // written in place, that of the function's body (backward, reversed).
     llvm::SmallVector<size_t, 8> order(count);
     std::iota(order.begin(), order.end(), size_t(0));
-    llvm::stable_sort(order, [&](size_t a, size_t b) {
-      return backward ? pulses[3 * a + 1] + pulses[3 * a + 2] >
-                            pulses[3 * b + 1] + pulses[3 * b + 2]
-                      : pulses[3 * a + 1] < pulses[3 * b + 1];
-    });
+    if (backward)
+      std::reverse(order.begin(), order.end());
+    // Where a pulse finds only lanes the call's own pulses hold, as one
+    // written after a pulse that starts later may, the pulses take lanes
+    // in the order of their starts (of their ends, backward) instead, so
+    // that a call that fits its lanes is not refused.
+    bool byStart = false;
+    auto orderByStart = [&] {
+      byStart = true;
+      llvm::stable_sort(order, [&](size_t a, size_t b) {
+        return backward ? pulses[3 * a + 1] + pulses[3 * a + 2] >
+                              pulses[3 * b + 1] + pulses[3 * b + 2]
+                        : pulses[3 * a + 1] < pulses[3 * b + 1];
+      });
+    };
     llvm::SmallVector<int64_t, 8> trial[2];
     // The lanes a pulse of this call has taken in the trial: they move
     // with the call, so only a lane held from before can come free.
@@ -9766,8 +9777,9 @@ private:
       return asked;
     };
     // Each new start passes a time some lane was held to before the call.
-    size_t tries =
+    const size_t mostTries =
         (driveLanes[t].size() + readoutLanes[t].size() + 1) * (count + 1);
+    size_t tries = mostTries;
     // Under a jump's watch (jumpRounds), each pulse's margins from the lanes
     // of its kind in the trial that holds, in the order the pulses take
     // lanes (noteLaneMargins).
@@ -9780,6 +9792,8 @@ private:
       own[0].assign(trial[0].size(), false);
       own[1].assign(trial[1].size(), false);
       int64_t shift = 0;
+      // The kind of the pulse that found only the call's own lanes.
+      std::optional<bool> stuck;
       for (size_t i : order) {
         bool readout = pulses[3 * i] != 0;
         auto &lanes = trial[readout];
@@ -9814,8 +9828,10 @@ private:
             if (!own[readout][lane] &&
                 (before == lanes.size() || earlier(lane, before)))
               before = lane;
-          if (before == lanes.size())
-            return refuse(readout);
+          if (before == lanes.size()) {
+            stuck = readout;
+            break;
+          }
           held = heldUntil(readout, before, i);
           shift = backward ? to - held : held - from;
           break;
@@ -9825,9 +9841,18 @@ private:
         lanes[best] = backward ? from - penalty : to + penalty;
         own[readout][best] = true;
       }
+      bool failed = stuck.has_value() || (shift > 0 && tries-- == 0);
+      if (failed && !byStart) {
+        orderByStart();
+        start = asked;
+        tries = mostTries;
+        continue;
+      }
+      if (stuck)
+        return refuse(*stuck);
       if (shift <= 0)
         break;
-      if (tries-- == 0)
+      if (failed)
         return refuse(pulses[3 * order.front()] != 0);
       start = onGrid(start + (backward ? -shift : shift));
     }
