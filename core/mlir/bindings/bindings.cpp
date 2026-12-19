@@ -10195,14 +10195,6 @@ public:
     return result;
   }
 
-  /// This module scheduled again from its module before scheduling, each
-  /// drive, readout and frame change numbered in walk order
-  /// (`pulse.op_id`, which controller_program() gives with `ids`) and held
-  /// back as `holds` gives by number (`pulse.hold_cycles`: the cycles its
-  /// line stays idle before it), every other hold removed. A negative
-  /// number moves a drive or a readout ahead instead: a wait after it
-  /// places it (waitAfterHeld) and is removed once the module is scheduled
-  /// (dropSpacingWaits).
   /// Marks a module that holds the waits spacing places pulses with
   /// (withHeldCalls): each schedule() of it takes them out of the program.
   static constexpr const char *kSpacingWaitsAttr = "pulse.spacing_waits";
@@ -10223,6 +10215,19 @@ public:
     return kernel_ ? kernel_->inPlace : noCalls();
   }
 
+  /// This module scheduled again from its module before scheduling, each
+  /// drive, readout and frame change numbered in walk order
+  /// (`pulse.op_id`, which controller_program() gives with `ids`) and held
+  /// back as `holds` gives by number (`pulse.hold_cycles`: the cycles its
+  /// line stays idle before it), every other hold removed. A negative
+  /// number moves a drive or a readout ahead instead: a wait after it
+  /// places it (waitAfterHeld) and is removed once the module is scheduled
+  /// (dropSpacingWaits). In a module of calls (withHeldCalls) a call held
+  /// back whole moves ahead whole by the most negative number of its
+  /// operations, a wait after it on each line it uses (waitAfterCall), and
+  /// the waits stay in the result's source(), so that a call of the
+  /// program, which schedules it again from there, places the moves; each
+  /// schedule() takes them out of the program it gives (kSpacingWaitsAttr).
   PulseModule with_holds(const std::map<int64_t, int64_t> &holds,
                          const std::string &policy, int64_t maxDrives,
                          int64_t maxReadouts, int64_t readoutLatency,
