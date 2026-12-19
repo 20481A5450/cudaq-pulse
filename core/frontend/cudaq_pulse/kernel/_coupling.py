@@ -139,7 +139,7 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
     if getattr(b, "_arm_lines", None) is not None:
         from ._arm_lines import first_fetch
 
-        first_fetch(emitter, key, _FETCH)
+        first_fetch(emitter, key, _FETCH, qudits)
     reached = [indices.get(q.vid) for q in qudits]
     _require_declared(b, reached)
     owner, delay, grid = _scheduled_on(b, reached)

@@ -1724,28 +1724,6 @@ def _choice_kind(value: Any) -> str | None:
     return "number" if isinstance(value, numbers.Real) else None
 
 
-# Whether the number or waveform *value* holds a value made inside a
-# measurement-conditioned if, which does not exist after it. *first* is
-# the first id made inside the if, *scope* the regions open around it.
-def _made_in_if(value: Any, first: int, scope: tuple[int, ...]) -> bool:
-    cls = value.__class__
-    if cls is _Choice:
-        return (
-            value.cond.vid >= first
-            or _made_in_if(value.then, first, scope)
-            or _made_in_if(value.other, first, scope)
-        )
-    if cls is IRValue:
-        return bool(value.vid >= first)
-    if cls is AnswerValue:
-        return bool(scope[: len(value.scope)] != value.scope)
-    if cls is ParameterExpression:
-        from .ir_builder import ARITHMETIC, expression_leaves
-
-        return any(_made_in_if(leaf, first, scope) for leaf in expression_leaves(value, ARITHMETIC))
-    return False
-
-
 class PulseIREmitter:
     """Traces decoded bytecode and emits pulse IR via a builder."""
 
@@ -2616,6 +2594,17 @@ class PulseIREmitter:
             view = bc.region(prog, join, owned)
         journal: dict[Any, IRValue] = {}
         lines.journal = journal
+        if outer is None:
+            # Where an arm fetches a line first, the line is fetched before
+            # the if and the if traced again from here (kernel/_arm_lines.py):
+            # what that puts back, the sites of qudits (_sites) among it.
+            builder.arm_start = (
+                builder.checkpoint(),
+                len(lines.log),
+                self._acquired[0],
+                {},
+                getattr(lines, "sites", ())[:],
+            )
         try:
             first = builder._next_id  # the first id made in the if
             builder.emit("scf.if", (value,), ())
@@ -2994,6 +2983,10 @@ class PulseIREmitter:
             for cell in journal:
                 if cell.held.seq < held_count and cell not in outer:
                     outer[cell] = journal[cell]
+        elif builder.arm_start[3]:
+            from ._arm_lines import fetch_before
+
+            return fetch_before(self, prog, index, cond, jump_if_true, locals())
         local_vars.clear()
         local_vars.update(merged)
         if returns:

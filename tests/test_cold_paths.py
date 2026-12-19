@@ -761,7 +761,15 @@ _FIRST_COMPILE = {
     # the builder's _arm_lines and, from the first if on, the call of
     # kernel/_arm_lines.first_fetch, loaded there; a kernel without ifs
     # runs the test only.
-    "cudaq_pulse.kernel._emitter": 31_398,
+    # Less 153 nodes (31,398 -> 31,245): _made_in_if, which only
+    # kernel/_conditions.py and kernel/_kept.py call, is in _conditions.
+    # And 71 nodes (31,245 -> 31,316): an outermost if on a value known only
+    # when the program runs keeps the builder's checkpoint, the trace's count
+    # of acquisitions and the sites of its qudits (arm_start, 44), and where
+    # an arm fetched a line first hands the if to
+    # kernel/_arm_lines.fetch_before (loaded there), which undoes it and
+    # traces it again with the line fetched before it (27).
+    "cudaq_pulse.kernel._emitter": 31_316,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
