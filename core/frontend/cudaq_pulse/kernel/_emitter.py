@@ -38,7 +38,7 @@ from itertools import compress, count
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import NotFoundError, PulseError, _hide
-from ..classical import ClassicalFunction
+from ..classical import _ATTRIBUTES_NOT_KEPT, _CLASSES, ClassicalFunction
 from . import _bytecode_normalize as bc
 from ._bytecode_normalize import (
     BINARY,
@@ -222,8 +222,10 @@ _RESULT = Future.result
 
 # The classes whose attributes the trace does not keep for the guard: a
 # kernel reads a module's as chains (``math.pi``), a container's are its
-# methods, and a classical function's and its futures' do not change.
-_ATTRIBUTES_NOT_KEPT = frozenset({types.ModuleType, dict, list, ClassicalFunction, Future})
+# methods, and a classical function's and its futures' do not change. One
+# set with classical's, which holds its classes (classical._timed's too,
+# when it loads); the trace's loop binds this same object.
+_ATTRIBUTES_NOT_KEPT.update((types.ModuleType, dict, list, Future))
 
 
 # Whether *value* is a branch condition computed from an answer.
@@ -260,8 +262,8 @@ def _trace_condition(*args: Any, **kwargs: Any) -> Any:
 def _load_pulse_functions() -> None:
     from .. import ops
 
-    # Every op a kernel calls by name, those without a row too (acquire and
-    # get_coupling_line, which _emit_pulse_call hands over, and
+    # Every op a kernel calls by name, those without a row too (acquire,
+    # call and get_coupling_line, which _emit_pulse_call hands over, and
     # round_duration, which it computes while tracing).
     loaded = {getattr(ops, name): name for name in KERNEL_OPS}
     loaded[ops.round_duration] = "round_duration"
@@ -1087,13 +1089,7 @@ def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
         add(value, f"argument {i + 1}")
     if not lines:
         raise CompilationError(
-            f"{fname}() got no lines; it aligns two or more lines, as in {fname}(d, r)",
-            code="wrong_argument",
-        )
-    if len(lines) == 1:
-        raise CompilationError(
-            f"{fname}() got one line, which has no other line to align with; pass two "
-            f"or more lines, as in {fname}(d, r), or remove the call",
+            f"{fname}() got no lines; it aligns one or more lines, as in {fname}(d, r)",
             code="wrong_argument",
         )
     if len({id(v) for v in lines}) != len(lines):
@@ -1198,24 +1194,14 @@ def _envelope_number(value: Any, t: float) -> complex:
     )
 
 
-# The error for unpacking *value*, which is not a tuple or list, into
-# *count* names.
-def _unpack_error(value: Any, count: int) -> str:
-    if value is None:
-        return (
-            f"cannot unpack None into {count} names: a call that returns nothing, such as "
-            "drive() or wait(), gives None; call it on its own line, not as "
-            "`a, b = drive(...)` (its arguments stay usable after it)"
-        )
-    if value.__class__ is IRValue and value.vtype in _LINE_TYPES:
-        return (
-            f"cannot unpack {_describe(value)} into {count} names: a line is one value, "
-            f"not a pair; write `line = get_{value.vtype}(q)` and use line.tone for its tone"
-        )
-    return (
-        f"cannot unpack {_describe(value)} into {count} names; "
-        "only a tuple or list known while tracing can be unpacked"
-    )
+# The items of *value*, which is not a tuple or list, unpacked into *count*
+# names, or the error: ``_unpack.unpack_iterable``, which takes this name's
+# place at a process's first such unpack.
+def _unpack_iterable(value: Any, count: int) -> list[Any]:
+    global _unpack_iterable
+    from ._unpack import unpack_iterable as _unpack_iterable
+
+    return _unpack_iterable(value, count)
 
 
 class _Chan:
@@ -1932,7 +1918,7 @@ class PulseIREmitter:
         _contains: int = bc.CONTAINS,
         _hashed: frozenset[type] = _HASHED,
         _iter_slots: int = ITER_SLOTS,
-        _not_kept: frozenset[type] = _ATTRIBUTES_NOT_KEPT,
+        _not_kept: set[type] = _ATTRIBUTES_NOT_KEPT,
     ) -> Any:
         instrs = prog.instrs
         stack = self.stack
@@ -2155,8 +2141,8 @@ class PulseIREmitter:
                 elif op is _unpack:
                     val = pop()
                     if not isinstance(val, (tuple, list)):
-                        raise CompilationError(_unpack_error(val, arg), code="python_error")
-                    if len(val) != arg:
+                        val = _unpack_iterable(val, arg)
+                    elif len(val) != arg:
                         raise CompilationError(
                             f"cannot unpack {len(val)} values into {arg} names; "
                             f"the {type(val).__name__} has {len(val)}",
@@ -3716,12 +3702,10 @@ class PulseIREmitter:
             if owner.__class__ is Future and callable_val.__func__ is _RESULT:
                 self.stack.append(_trace_take(self.b, owner, call_args, kwargs))
                 return
-        elif callable_val.__class__ is ClassicalFunction:
-            raise CompilationError(
-                f"in a kernel, call {callable_val.name}.submit(...) and take the answer "
-                f"with .result(); calling {callable_val.name}(...) runs it on the host",
-                code="unsupported_construct",
-            )
+        elif callable_val.__class__ in _CLASSES:
+            from ._emit_errors import host_call
+
+            raise host_call(callable_val)
 
         inner = getattr(callable_val, "__pulse_kernel_fn__", None)
         if inner is not None:
@@ -3758,13 +3742,18 @@ class PulseIREmitter:
             and callable_val.__func__.__class__ is types.FunctionType
         ):
             fn = callable_val.__func__
-            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=callable_val.__self__):
+            # A submit() a class of classical function names as a request
+            # (classical._timed), off the path of the calls a kernel makes most.
+            if owner.__class__ in _CLASSES and fn is owner.__class__._kernel_submit:  # type: ignore[attr-defined]
+                self.stack.append(_trace_submit(self.b, owner, call_args, kwargs))
+                return
+            if _takes_ir(call_args, kwargs) or _uses_pulse_ops(fn, owner=owner):
                 if self._dict_items is not None:
                     self._dict_items.setdefault(fn, fn)
-                self._inline_helper(fn, [callable_val.__self__, *call_args], kwargs)
+                self._inline_helper(fn, [owner, *call_args], kwargs)
                 return
             # Run as plain Python below: it may read any attribute of its object.
-            self._keep_attributes(callable_val.__self__)
+            self._keep_attributes(owner)
         if (
             callable_val.__class__ is functools.partial
             and callable_val.func.__class__ is types.FunctionType
@@ -4289,25 +4278,9 @@ class PulseIREmitter:
                 from ._line_calibration import LineCalibrations
 
                 return LineCalibrations(self, chan.held).get_calibration
-        if value.vtype == "qref":
-            from ._emit_errors import qudit_attribute_error
+        from ._emit_errors import value_attribute_error
 
-            raise qudit_attribute_error(self.locals, value, name)
-        word = _TYPE_WORDS.get(value.vtype, value.vtype)
-        article = "an" if word[0] in "aeiou" else "a"
-        hint = "its attributes are" if value.vtype in _LINE_TYPES else "only a line has attributes,"
-        close = None
-        if value.vtype in _LINE_TYPES:
-            from .._errors import _closest
-
-            close = _closest(name, ("tone", "tones", "get_calibration"))
-        raise CompilationError(
-            f"{article} {word} has no attribute {name!r}",
-            code="unknown_attribute",
-            fix=f"{hint} tone, tones and get_calibration",
-            did_you_mean=close,
-            misspelled=None if close is None else name,
-        )
+        raise value_attribute_error(self.locals, value, name)
 
     # ── Pulse IR emission ────────────────────────────────────────────
 
@@ -4351,10 +4324,18 @@ class PulseIREmitter:
                     return line.value, tone.value
                 lines.log.append((fname, call_args[0]))
                 line_op = True
+                if getattr(self.b, "_arm_lines", None) is not None:
+                    # A first fetch from the first if on (_arm_lines).
+                    from ._arm_lines import first_fetch
+
+                    first_fetch(self, (call_args[0].vid, fname), fname)
             self._acquired[0] += 1
 
         if value_count == -1:
             call_args = _sync_lines(fname, call_args)
+            if len(call_args) == 1:
+                # One line is already in step with itself: nothing to emit.
+                return ()
             operands = tuple(call_args)
             attrs: dict[str, Any] = {}
             out_types = tuple(v.vtype for v in operands) if rtypes is None else rtypes
@@ -4383,7 +4364,8 @@ class PulseIREmitter:
                             raise no_broadcast_line(len(call_args))
                         from ._emit_errors import arity_error
 
-                        raise arity_error(fname, value_count, attr_names, len(call_args))
+                        # A waveform asked for by its area (kernel/_area.py) comes here.
+                        return arity_error(fname, value_count, attr_names, call_args, self)
                     optional = (last, call_args[-1])
                     call_args = call_args[:-1]
             # Operands must have their op's types. A line or tone read from a
@@ -4813,12 +4795,14 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
     bound = _bound(fn, args, kwargs)
     if bound.kwargs:
         keywords = dict(bound.kwargs)
+        if getattr(fn, "__name__", None) in ("move", "get_move_line", "call"):
+            # Every keyword of call is a value of the definition, tone= too
+            # (kernel/_definition_calls.py); move takes no tone.
+            from ._moves import Keywords
+
+            return [*bound.args, Keywords(keywords)]
         tone = keywords.pop("tone", None)
         if keywords:
-            if getattr(fn, "__name__", None) in ("move", "get_move_line"):
-                from ._moves import Keywords
-
-                return [*bound.args, Keywords(keywords)]
             if "line" in keywords and getattr(fn, "__name__", None) in _ACQUIRES:
                 # line= where no line has a name, transition or Rabi scale
                 # (_named_lines takes line= before the call binds where one
@@ -4826,10 +4810,10 @@ def _bind_positional(fn: Any, args: list[StackVal], kwargs: dict[str, StackVal])
                 from .._named_lines import LineKeywordError
 
                 raise LineKeywordError(fn.__name__, list(bound.args), keywords["line"])
-            raise CompilationError(
-                f"{getattr(fn, '__name__', fn)}: keyword-only parameters",
-                code="wrong_argument",
-            )
+            # A waveform constructor's area=, tone= and qudit= (kernel/_area.py).
+            from ._area import keyword_only
+
+            return keyword_only(fn, bound)
         return list(bound.args) if tone is None else [*bound.args, tone]
     return list(bound.args)
 

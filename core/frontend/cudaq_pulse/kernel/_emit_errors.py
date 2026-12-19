@@ -110,6 +110,27 @@ def _qudit_name(local_vars: dict[str, Any], qudit: IRValue) -> str | None:
     return None
 
 
+def value_attribute_error(
+    local_vars: dict[str, Any], value: IRValue, name: str
+) -> CompilationError:
+    """The error for ``value.name``, an attribute an IR value does not have."""
+    if value.vtype == "qref":
+        return qudit_attribute_error(local_vars, value, name)
+    word = _TYPE_WORDS.get(value.vtype, value.vtype)
+    article = "an" if word[0] in "aeiou" else "a"
+    hint = "its attributes are" if value.vtype in _LINE_TYPES else "only a line has attributes,"
+    close = None
+    if value.vtype in _LINE_TYPES:
+        close = _closest(name, ("tone", "tones", "get_calibration"))
+    return CompilationError(
+        f"{article} {word} has no attribute {name!r}",
+        code="unknown_attribute",
+        fix=f"{hint} tone, tones and get_calibration",
+        did_you_mean=close,
+        misspelled=None if close is None else name,
+    )
+
+
 def qudit_attribute_error(
     local_vars: dict[str, Any], qudit: IRValue, attr: str
 ) -> CompilationError:
@@ -194,13 +215,17 @@ _WAVEFORM_CONSTRUCTORS = _WAVEFORMS - {"custom"}
 
 
 def arity_error(
-    fname: str, value_count: int, params: tuple[str, ...], count: int
-) -> CompilationError:
-    """The error for op *fname*, which takes *value_count* values and the
-    attributes *params*, given *count* positional arguments."""
+    fname: str, value_count: int, params: tuple[str, ...], call_args: list[Any], em: Any
+) -> tuple[Any, ...]:
+    """Raise the error for op *fname*, which takes *value_count* values and
+    the attributes *params*, given *call_args*; or, for a waveform asked for
+    by its area (``_area.keyword_only``), emit it and return its results."""
+    count = len(call_args)
+    if count and call_args[0].__class__ is _area_call():
+        return (call_args[0].emit(em),)
     if fname in _WAVEFORM_CONSTRUCTORS:
-        return waveform_arity_error(fname, params, count)
-    return CompilationError(
+        raise waveform_arity_error(fname, params, count)
+    raise CompilationError(
         f"{fname}: expected {value_count + len(params)} args, got {count}",
         code="wrong_argument",
     )
@@ -219,6 +244,13 @@ def bind_error(fn: Any, kwargs: dict[str, Any], error: TypeError) -> Compilation
             if unknown is not None:
                 return unknown
     return CompilationError(f"{name}: {error}", code="wrong_argument")
+
+
+def kernel_arity_error(fn: Any, expected: int, got: int) -> CompilationError:
+    # A kernel traced with a count of arguments its parameters do not take.
+    return CompilationError(
+        f"{fn.__name__}: expected {expected} args, got {got}", code="wrong_argument"
+    )
 
 
 def waveform_arity_error(fname: str, params: tuple[str, ...], count: int) -> CompilationError:
@@ -262,6 +294,15 @@ def line_op_arity_error(fname: str, count: int) -> CompilationError:
         f"argument{'' if count == 1 else 's'}"
     )
     return CompilationError(message, code="wrong_argument")
+
+
+def host_call(function: Any) -> CompilationError:
+    """A classical function called in a kernel, not submitted."""
+    return CompilationError(
+        f"in a kernel, call {function.name}.submit(...) and take the answer "
+        f"with .result(); calling {function.name}(...) runs it on the host",
+        code="unsupported_construct",
+    )
 
 
 def compiled_kernel_call(compiled: Any) -> CompilationError:
@@ -454,14 +495,21 @@ def call_error(
 
 def unknown_op(emitter: Any, fname: str, call_args: list[Any]) -> tuple[Any, ...]:
     """What ``_emit_pulse_call`` does for a name the op table has not:
-    ``"acquire"`` is traced by kernel/_acquire.py; ``"subscript"`` is the
-    read the tracer's loop hands over when Python refused it (a dict keyed
-    by qudit handles read with one of the kernel's qudits gives the handle
-    and its entry, ``_qudit_handles``); any other name is an error."""
+    ``"acquire"`` is traced by kernel/_acquire.py and ``"call"`` by
+    kernel/_definition_calls.py; ``"subscript"`` is the read the tracer's
+    loop hands over when Python refused it (a dict keyed by qudit handles
+    read with one of the kernel's qudits gives the handle and its entry,
+    ``_qudit_handles``); any other name is an error."""
     if fname == "subscript":
         from ._qudit_handles import subscripted
 
         return subscripted(emitter, *call_args)
+    if fname == "call":
+        # call(name, *qudits, **values): its values come last
+        # (``_emitter._bind_positional``).
+        from ._definition_calls import traced
+
+        return traced(emitter, call_args)
     if fname == "acquire":
         # Its arguments are not those of an op table row (kernel/_acquire.py).
         from ._acquire import traced_acquire
@@ -581,3 +629,10 @@ def add_source_note(e: BaseException, heading: str | None = None) -> None:
         e._traced_at = (filename, lineno, text, prog.code.co_name)  # type: ignore[attr-defined]
     except AttributeError:
         pass
+
+
+def _area_call() -> Any:
+    # kernel/_area.py's AreaCall, which only a keyword call loads.
+    from ._area import AreaCall
+
+    return AreaCall

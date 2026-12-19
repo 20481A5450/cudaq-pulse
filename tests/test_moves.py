@@ -11,6 +11,7 @@ takes 1 us per um of the longest distance carried.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import subprocess
 import sys
@@ -432,6 +433,31 @@ def test_a_controllers_move_lines_are_checked_and_no_system_file_holds_them():
     # A straight path at constant speed, unless the line says otherwise.
     assert LINE.path((0.0, 0.0), (6.0, 8.0), 0.5) == (3.0, 4.0)
     assert pulse.Controller().move_lines == ()
+
+
+def test_two_systems_of_one_name_whose_controllers_have_move_lines_say_they_differ():
+    # No system file holds move lines, so the message names no field.
+    @pulse.kernel
+    def k(q0):
+        drive(get_drive_line(q0), square(8, 0.1))
+
+    def movable(box):
+        return pulse.quantum_system(
+            name="movable",
+            qudits=dict(QS.physical_qudits),
+            clock_ghz=1.0,
+            control_system=pulse.ControlSystem(controllers=[box]),
+        )
+
+    a = movable(BOX)
+    b = movable(dataclasses.replace(BOX, peer_latency_cycles=3))
+    with pytest.raises(pulse.QuantumSystemMismatchError) as info:
+        pulse.compile(k, quantum_system=a).lower(b.qudits[0])
+    assert str(info.value) == (
+        "k() is compiled for quantum system 'movable' and got qudits of another quantum "
+        "system of that name: their control systems differ; take the qudits from the "
+        "quantum system it is compiled for (its qudits[i])"
+    )
 
 
 class _Machine:
@@ -1209,3 +1235,23 @@ def test_a_carried_qudit_idles_on_the_line_that_reaches_it_alone(policy):
 
     assert filled(reaching_box(DriveLine(0), DriveLine(0, name="raman", reaches_moving=True))) == []
     assert filled(reaching_box(DriveLine(0, reaches_moving=True), DriveLine(0, name="raman")))
+
+
+@pulse.kernel
+def move_line_first_fetched_in_an_arm(a, b, c, d):
+    m = readout(get_readout_line(c), square(400, 0.1))
+    if m:
+        move(get_move_line(), a, to=(16,))
+    move(get_move_line(), a, to=(20,))
+
+
+def test_a_move_line_fetched_again_after_the_if_that_first_fetched_it_is_refused():
+    """A move line first fetched in an arm of an if is that arm's own, as a
+    qudit's line is (tests/test_lines_fetched_in_arms.py); fetched before
+    the if, the program compiles (refill)."""
+    with pytest.raises(
+        pulse.CompilationError,
+        match=r"get_move_line\(\) fetches the move line again: the line was first fetched in "
+        r"an arm of an if",
+    ):
+        lowered(move_line_first_fetched_in_an_arm)

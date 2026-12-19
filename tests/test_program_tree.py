@@ -876,11 +876,41 @@ module {{
 # ── The scheduled kernels of other test files ───────────────────────────────
 
 _ROOT = Path(__file__).resolve().parent.parent
+_EXAMPLES = _ROOT / "examples"
 _OTHER_FILES = (
     "tests/test_controller_structured.py",
     "tests/test_controller_rolled_loops.py",
     "tests/test_frames.py",
 )
+#: The tests of those files in two parts, each a case of its own, so that
+#: CI's shards run them side by side. Each part is pytest's arguments and
+#: what it finds at least: programs with a tree of their own in a whole tree
+#: (252 and 199 when written), programs made by the tests that run no
+#: example script (43 and 199, in a whole tree and in a wheel's copy of the
+#: tests alike), and node kinds; together at least 300 programs and every
+#: kind of node a tree has. A wheel's copy holds only the examples
+#: test-sources lists, so it is held to the second count alone. The structured export of the
+#: flux CZ example is left out: its programs all hold a coupling line, which
+#: the Recorder passes over, and it took 500 to 860 s of the 600 to 960.
+_FLUX_CZ = (
+    "tests/test_controller_structured.py::"
+    "test_unrolling_each_program_an_example_lowers_gives_its_flat_export"
+    "[transmon/transmon_surface17_flux_cz.py]"
+)
+_PARTS = {
+    "structured": (
+        (_OTHER_FILES[0], f"--deselect={_FLUX_CZ}"),
+        250,
+        40,
+        {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"},
+    ),
+    "rolled_loops_and_frames": (
+        _OTHER_FILES[1:],
+        190,
+        190,
+        {"for", "if", "sync", "wait", "shift_phase"},
+    ),
+}
 
 
 class Recorder:
@@ -895,6 +925,11 @@ class Recorder:
         self.modules = 0
         self.coupled = 0
         self.trees: set[str] = set()
+        # The trees made by tests that run no example script: a wheel's copy
+        # of the tests holds those tests whole, but only the examples
+        # test-sources lists.
+        self.not_examples: set[str] = set()
+        self.example = False
         self.kinds: dict[str, int] = {}
         self.differ: list[str] = []
         made = compiler.ScheduledKernel.__init__
@@ -912,6 +947,10 @@ class Recorder:
         compiler.ScheduledKernel.__init__ = recording
 
     def check(self, module: Any) -> None:
+        # A pulse on a coupling line is a node of its qudits in the site
+        # tree, which tests/test_coupling_* compare: not here.
+        if any(line[0] == "coupling" for line in read(module).tree()[0]):
+            return
         self.modules += 1
         try:
             lines, nodes, _ = agree(module)
@@ -919,6 +958,8 @@ class Recorder:
             self.differ.append(f"{type(error).__name__}: {str(error)[:2000]}")
             return
         text = repr((lines, nodes))
+        if not self.example:
+            self.not_examples.add(text)
         if text in self.trees:
             return
         self.trees.add(text)
@@ -934,10 +975,18 @@ class Recorder:
 
         note_kinds(nodes)
 
+    def pytest_runtest_setup(self, item) -> None:
+        params = getattr(item, "callspec", None)
+        self.example = params is not None and any(
+            isinstance(value, Path) and _EXAMPLES in value.parents
+            for value in params.params.values()
+        )
+
     def pytest_sessionfinish(self, session, exitstatus) -> None:
         found = {
             "modules": self.modules,
             "programs": len(self.trees),
+            "not_examples": len(self.not_examples),
             "kinds": self.kinds,
             "differ": self.differ[:20],
             "differing": len(self.differ),
@@ -946,18 +995,23 @@ class Recorder:
 
 
 @pytest.mark.level2
-def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
+@pytest.mark.parametrize("part", _PARTS)
+def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path, part):
     """Every kernel the tests of the structured export, of the rolled loops
     and of the tone rules schedule, at level 2: its tree is ``site_tree()``
-    on what that has and, read flat, ``event_tree(-1)``."""
+    on what that has and, read flat, ``event_tree(-1)``. The files run in
+    parts (_PARTS)."""
+    files, least, least_not_examples, kinds = _PARTS[part]
     out = tmp_path / "found.json"
     code = (
         "import sys, pytest; from tests import test_program_tree as t; "
         "pytest.main(sys.argv[2:], plugins=[t.Recorder(sys.argv[1])])"
     )
-    options = ["-q", "-p", "no:cacheprovider", "--level", "2", "-m", "not gpu"]
+    # Every combination of the tests cut to all pairs (tests/_pairwise.py):
+    # their programs are the corpus here.
+    options = ["-q", "-p", "no:cacheprovider", "--level", "2", "-m", "not gpu", "--full-products"]
     subprocess.run(
-        [sys.executable, "-c", code, str(out), *_OTHER_FILES, *options],
+        [sys.executable, "-c", code, str(out), *files, *options],
         cwd=_ROOT,
         # The options are the ones written here: the CI run's PYTEST_ADDOPTS would
         # start worker processes (-n), which load no Recorder.
@@ -971,10 +1025,12 @@ def test_the_trees_agree_on_the_scheduled_kernels_of_other_test_files(tmp_path):
     )
     found = json.loads(out.read_text())
     assert found["differing"] == 0, found["differ"]
-    # A wheel's copy of the tests lacks the files some of those tests read,
-    # and they skip there.
-    assert found["programs"] >= (300 if whole_tree() else 200)
-    assert {"for", "if", "sync", "submit", "answer", "wait", "shift_phase"} <= set(found["kinds"])
+    # A wheel's copy of the tests lacks most examples, whose tests make most
+    # programs of the structured part.
+    shown = json.dumps(found, sort_keys=True)
+    assert found["not_examples"] >= least_not_examples, shown
+    assert found["programs"] >= least or not whole_tree(), shown
+    assert kinds <= set(found["kinds"]), shown
 
 
 # ── Calls ───────────────────────────────────────────────────────────────────
@@ -1087,12 +1143,14 @@ def test_a_copy_under_the_limits_is_a_definition_and_its_source_no_program(polic
 def test_a_definition_names_lines_and_tones_by_their_place_among_its_arguments():
     lines, nodes, definitions = read(kept(_rounds_of_x_and_rz(7))).tree()
     assert lines == [("drive", -1), ("drive", -1)]
-    assert definitions == {
-        "x": [("drive", None, 0, 0, 0, 40, [], False)],
-        "rz": [("shift_phase", None, -1, 0, 0, 0, [], False, 0.5)],
-    }
-    assert [node[0] for node in nodes] == ["for"]
-    assert [(node[1], node[4]) for node in nodes[0][2]] == [("x", (0,)), ("rz", (0,)), ("rz", (1,))]
+    # rz only changes a tone: its calls are written in place, each change
+    # naming the tone of the line its call passed.
+    assert definitions == {"x": [("drive", None, 0, 0, 0, 40, [], False)]}
+    assert [node[0] for node in nodes] == ["shift_phase", "for"]
+    body = nodes[1][2]
+    assert [node[0] for node in body] == ["call", "shift_phase", "shift_phase"]
+    assert (body[0][1], body[0][4]) == ("x", (0,))
+    assert [node[3] for node in body[1:]] == [0, 1]
     # A tone is the place of its argument among the function's tones,
     # whichever line's tone a call passes: here the second line's.
     lines_tone = "!pulse.drive_line, !pulse.drive_line, !pulse.tone"

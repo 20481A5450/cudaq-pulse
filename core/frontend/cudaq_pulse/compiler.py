@@ -52,8 +52,13 @@ if TYPE_CHECKING:
 
     from matplotlib.figure import Figure
 
-    from . import _clocks, _detail
+    from . import _clocks
     from ._classical_report import ClassicalCall as ClassicalCall
+    from ._detail import Acquisition as Acquisition
+    from ._detail import Detail as Detail
+    from ._detail import Pulse as Pulse
+    from ._detail import ToneChange as ToneChange
+    from ._detail import Wait as Wait
     from ._device import QuantumSystem
     from ._exposure import Exposure as Exposure
     from ._exposure import QuditExposure as QuditExposure
@@ -154,6 +159,37 @@ class _Module(ModuleType):
         from ._timing import LoopTiming
 
         return LoopTiming
+
+    # The records of ScheduledKernel.detail(), loaded with the first one made.
+    @property
+    def Detail(self) -> type[Detail]:  # noqa: N802
+        from ._detail import Detail
+
+        return Detail
+
+    @property
+    def Pulse(self) -> type[Pulse]:  # noqa: N802
+        from ._detail import Pulse
+
+        return Pulse
+
+    @property
+    def Wait(self) -> type[Wait]:  # noqa: N802
+        from ._detail import Wait
+
+        return Wait
+
+    @property
+    def ToneChange(self) -> type[ToneChange]:  # noqa: N802
+        from ._detail import ToneChange
+
+        return ToneChange
+
+    @property
+    def Acquisition(self) -> type[Acquisition]:  # noqa: N802
+        from ._detail import Acquisition
+
+        return Acquisition
 
 
 sys.modules[__name__].__class__ = _Module
@@ -798,14 +834,16 @@ class CompileOptions:
                 f"Unknown schedule policy {schedule!r}.{hint} "
                 f"Choose from: {', '.join(sorted(_VALID_SCHEDULES))}"
             )
-        for option, flag in (
-            ("flatten_schedules", flatten_schedules),
-            ("unit_warnings", unit_warnings),
-        ):
-            if not isinstance(flag, bool):
-                raise InvalidTypeError(
-                    f"compile({option}=) takes a bool, got {type(flag).__name__} {flag!r}"
-                )
+        # One test of both on each compile; the loop names the one refused.
+        if not (isinstance(flatten_schedules, bool) and isinstance(unit_warnings, bool)):
+            for option, flag in (
+                ("flatten_schedules", flatten_schedules),
+                ("unit_warnings", unit_warnings),
+            ):
+                if not isinstance(flag, bool):
+                    raise InvalidTypeError(
+                        f"compile({option}=) takes a bool, got {type(flag).__name__} {flag!r}"
+                    )
         passes = DEFAULT_PASSES if passes is None else _passes(passes)
         if control_system is None:
             machine = _DEFAULT_MACHINE
@@ -1021,7 +1059,9 @@ class ScheduledKernel:
         "runtime_selects",
         "_arity",
         # What exporting each controller's part shares, until every part is
-        # exported (``controller._Parts``); unset until the first export.
+        # exported (``controller._Parts``, else None), and the lines and links
+        # that share hardware (``controller._tied``) with the module they were
+        # found in (else None); unset until an export needs either.
         "_export_parts",
         # A program can be weakly referenced: a backend's cache of what it
         # made from one goes when the program goes.
@@ -1054,7 +1094,7 @@ class ScheduledKernel:
     _unspaced: Any
     # How many values bind takes: set by a generic module's first bind.
     _arity: int
-    _export_parts: _Parts
+    _export_parts: tuple[_Parts | None, tuple[Any, Any] | None]
     _programs: tuple[tuple[ScheduledKernel, ...], tuple[int, ...]]
     _loaded_from: Any
     # Whether its calls take the module kept for their lengths
@@ -1090,6 +1130,10 @@ class ScheduledKernel:
         self.scheduled = scheduled
         # The module a call's view shares; None for that module itself.
         self._generic: ScheduledKernel | None = None
+        # The checks of a call's values: of its variable lengths and the
+        # sigmas floats set, None without either. A module with such sigmas
+        # and no variable length has a _SigmaChecks, which is false: ask
+        # ``if waits`` whether it has variable lengths.
         self.waits = waits
         # The classical functions the program calls, in declaration order.
         self.classical: tuple[Any, ...] = ()
@@ -1105,7 +1149,8 @@ class ScheduledKernel:
         the parameters, and a wait length computed from the values that is not
         a non-negative number of cycles within the wait's bounds, or a
         waveform length that is not a whole number of cycles from 1 to 2**53,
-        an ``InvalidValueError``. A value that is not a real number (a bool, a numpy
+        or a sigma that is not positive and finite, an ``InvalidValueError``.
+        A value that is not a real number (a bool, a numpy
         bool or a str) is an ``InvalidTypeError``, and a NaN an
         ``InvalidValueError``, each raised here and naming the parameter, on
         the first bind of a module and on every later one; an infinity is an
@@ -1241,7 +1286,7 @@ class ScheduledKernel:
         reading it does no work: a call's schedule is still computed when it
         is first read. Copies and pickles keep it.
         """
-        return not self.scheduled or (self.waits is not None and bool(self.arguments))
+        return not self.scheduled or bool(self.waits and self.arguments)
 
     @property
     def rescheduled_for_line_delays(self) -> bool:
@@ -1668,7 +1713,7 @@ class ScheduledKernel:
             raise
         # fmt: on
 
-    def detail(self, *, controller: int | None = None) -> _detail.Detail:
+    def detail(self, *, controller: int | None = None) -> Detail:
         """The program as typed records, for a controller backend: every
         drive, readout, probe and wait as it plays, with its waveform and its
         tone's frequency and phase (from the walk the export runs), and every
@@ -1678,7 +1723,49 @@ class ScheduledKernel:
         carry them. Each line has the ``native_frequency_hz`` its tone
         starts every shot at, also in a program whose qudits are bound per
         call, where ``export_to_controller`` names it as a symbol instead.
-        *controller* is as ``export_to_controller``'s."""
+        *controller* is as ``export_to_controller``'s.
+
+        It returns a ``compiler.Detail``: the program's ``lines``, its clock,
+        its ``events`` in program order (``compiler.Pulse``,
+        ``compiler.Wait`` and ``compiler.ToneChange`` records) and its
+        ``acquisitions`` (``compiler.Acquisition`` records). A tone change
+        takes no time: the wait after it starts where it is.
+
+        Example::
+
+            import cudaq_pulse as pulse
+
+            qs = pulse.quantum_system("transmon_surface17")
+
+            @pulse.kernel
+            def x_then_measure(qudit):
+                d = get_drive_line(qudit)
+                r = get_readout_line(qudit)
+                drive(d, gaussian(40 * pulse.ns, 0.3, 10 * pulse.ns))
+                shift_phase(d.tone, 0.5)
+                wait(d, 20 * pulse.ns)
+                sync(d, r)
+                return readout(r, square(400 * pulse.ns, 0.05))
+
+            detail = x_then_measure.lower(qs.qudits[0]).detail()
+            print(detail.clock_ghz, len(detail.lines), len(detail.events), len(detail.acquisitions))
+            for event in detail.events:
+                name = type(event).__name__
+                duration = getattr(event, "duration_cycles", None)
+                kind = getattr(event, "kind", None)
+                print(name, event.index, event.line, event.start_cycles, duration, kind)
+            first = detail.events[0]
+            print(first.waveform["shape"], round(first.frequency_hz / 1e9, 4), first.phase_rad)
+
+        prints::
+
+            2.0 2 4 0
+            Pulse 0 0 0 80 drive
+            ToneChange 1 0 80 None None
+            Wait 2 0 80 40 None
+            Pulse 4 1 120 800 readout
+            gaussian 3.885 0.0
+        """
         from ._detail import detail
 
         return detail(self, controller)
@@ -1993,8 +2080,14 @@ def _cause_in_program(
     tables = target._tables
     if tables[0] < count:
         tables = target._frequency_tables(count)
+    building = PulseModuleBuilder()
+    if builder.definition_calls:
+        # A trace that called definitions: the numbers they name are values
+        # after the kernel's own (kernel/_definition_calls.py).
+        building.allow_definition_calls()
+        parameters = (*parameters, *vars(builder).get("call_parameters", ()))
     try:
-        PulseModuleBuilder().build_from_packed(
+        building.build_from_packed(
             builder.get_buffer(),
             target.clock_ghz,
             count,
@@ -2059,6 +2152,35 @@ def build(
             gc.enable()
 
 
+def _with_definition_calls(
+    fn: Any,
+    trace_args: Sequence[Any],
+    builder: Any,
+    target: QuantumSystem,
+    parameters: tuple[str, ...],
+    name: str,
+    slots: int,
+    freq: Any,
+    readout_freqs: Any,
+) -> tuple[Any, tuple[str, ...]]:
+    """The module of a trace that calls definitions by name and its float
+    parameters (``kernel._definition_calls.built``), its failures reported
+    as a build's are."""
+    from .kernel._definition_calls import built
+
+    try:
+        return built(
+            builder, builder.get_buffer(), target, parameters, name, slots, freq, readout_freqs
+        )
+    except PackedValueError as error:
+        raise _rejected_literal(fn, trace_args, builder, error) from None
+    except CompilationError as failed:
+        cause = _cause_in_program(fn, trace_args, builder, target, parameters, slots, failed)
+        if cause is None:
+            raise
+        raise cause from None
+
+
 def _build(
     fn: Any,
     trace_args: Sequence[Any],
@@ -2099,8 +2221,10 @@ def _build(
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args, checked)
         else:
             builder.returned = _trace_kernel_with_builder(fn, builder, trace_args)
-        needed = tuple(sorted(builder.structural & set(parameters)))
-        if needed:
+        # builder.locate_structural is frozenset(parameters), made above.
+        found = builder.structural & builder.locate_structural
+        if found:
+            needed = tuple(sorted(found))
             error = SymbolicValueError(
                 f"{name}(): {', '.join(needed)} must be known while the kernel compiles",
                 needed,
@@ -2110,6 +2234,9 @@ def _build(
             if frames:
                 error.pulse_source = frames[0]  # type: ignore[attr-defined]
                 error.pulse_callers = frames[1:]  # type: ignore[attr-defined]
+            # Lengths a call of a definition takes keep their names
+            # (kernel/_definition_calls.py): compiled for them quietly.
+            error.quiet = set(needed) <= vars(builder).get("call_lengths", set())  # type: ignore[attr-defined]
             raise error
         check_root_schedule(options.schedule, builder)
         qudits = builder.qudits
@@ -2173,11 +2300,23 @@ def _build(
                 readout_freqs=readout_freqs,
             )
     except PackedValueError as error:
-        raise _rejected_literal(fn, trace_args, builder, error) from None
+        if not builder.definition_calls:
+            raise _rejected_literal(fn, trace_args, builder, error) from None
+        # A trace that calls the quantum system's definitions by name, which
+        # the build above refuses (a kernel without a call checks nothing
+        # for them): the numbers they name are values of the module after
+        # the kernel's own, and the schedule makes each definition's callee
+        # (kernel/_definition_calls.py).
+        own = parameters
+        module, parameters = _with_definition_calls(
+            fn, trace_args, builder, target, parameters, name, slots, freq, readout_freqs
+        )
     except CompilationError as failed:
         # The failure may be the late sign of something traced earlier.
         cause = None
         if failed.__class__ is CompilationError:
+            # *parameters* are the kernel's own here: a module that calls
+            # definitions takes its other names only once it is built.
             cause = _cause_in_program(fn, trace_args, builder, target, parameters, slots, failed)
         if cause is None:
             raise
@@ -2298,7 +2437,7 @@ def _build(
                         declared,
                         fn,
                         trace_args,
-                        parameters,
+                        own if builder.definition_calls else parameters,
                         target,
                         options,
                         slots,
@@ -2313,9 +2452,17 @@ def _build(
             refused = refused_error(text, name, fn, trace_args, builder)
             if refused is not None:
                 raise refused from None
+        # Calls of definitions written out where they cannot be (placed
+        # past what a call may state, say): placed with every wait at its
+        # lowest length, so with any values too.
+        if builder.definition_calls and text.startswith("the kernel calls "):
+            raise CompilationError(f"{name}(): {text}") from None
         # A timing budget counts every wait at its highest length, so it
-        # fails the same way with any values.
-        if not parameters or any(name in text for name in _BUDGETS):
+        # fails the same way with any values. The numbers calls name are
+        # fixed: only the kernel's own values may change the schedule.
+        if not (own if builder.definition_calls else parameters) or any(
+            name in text for name in _BUDGETS
+        ):
             raise
         scheduled = False
     else:
@@ -2344,6 +2491,7 @@ def _build(
             1 if clocks is None else clocks.lcm,
             builder.wait_grids,
             module.program_length(),
+            sigmas=builder.sigmas,
         )
     if plain and role is None:
         lowered = ScheduledKernel(
@@ -2387,11 +2535,17 @@ def _build(
             from ._kept_lengths import keep
 
             lowered = keep(lowered)
+    elif builder.sigmas:
+        from ._waits import _SigmaChecks
+
+        lowered.waits = _SigmaChecks((), name, sigmas=builder.sigmas)
     calls = builder.classical
     if calls:
         lowered.classical = called = _ClassicalFunctions(calls)
         called.routes = builder.routes  # type: ignore[assignment]
-    lowered.runtime_selects = runtime_selects
+    if runtime_selects:
+        # False until then (ScheduledKernel.__init__).
+        lowered.runtime_selects = True
     if role is not None:
         role.slots = slots
         role.lines = builder.used_slots
@@ -2406,7 +2560,15 @@ def _build(
         except CompilationError as error:
             # A try statement costs a bytecode where the check passes.
             return _placed_by_limits(
-                error, fn, trace_args, parameters, target, options, slots, role, max_duration_cycles
+                error,
+                fn,
+                trace_args,
+                own if builder.definition_calls else parameters,
+                target,
+                options,
+                slots,
+                role,
+                max_duration_cycles,
             )
         except NotImplementedError as refused:
             # The walks of the check refuse a program that holds a coupling
@@ -2423,7 +2585,7 @@ def _build(
                     error,
                     fn,
                     trace_args,
-                    parameters,
+                    own if builder.definition_calls else parameters,
                     target,
                     options,
                     slots,
@@ -2433,6 +2595,13 @@ def _build(
         if scheduled and module is not unspaced and fine_delays is not None and role is None:
             # Kept for a compile with only other line delays.
             lowered._unspaced = unspaced
+    if builder.definition_calls:
+        # The program, checked, as one that holds the numbers its calls name.
+        from .kernel._definition_calls import finished
+
+        lowered = finished(
+            lowered, builder, fn, trace_args, own, target, options, max_duration_cycles
+        )
     return lowered, builder
 
 
@@ -2952,6 +3121,7 @@ def _results_ready(
             kernel._module = found
             kernel._concrete_module = None
         kernel._text = None
+        # The ties were found in the module replaced: kept, they keep it alive.
         if hasattr(kernel, "_export_parts"):
             del kernel._export_parts
 
@@ -2971,19 +3141,10 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
         return _check_lanes(lowered) if machine._lanes else lowered
     from .controller import _compile_check, _limit_error
 
-    controllers = (limits,) if limits is not None else tuple(system.controllers)  # type: ignore[union-attr]
-    if any(c.detectors for c in controllers) and lowered._module.holds_probes():
-        from ._errors import UnsupportedError
-
-        raise UnsupportedError(
-            "this program acquires with pulse.probe and pulse.acquire on a controller that "
-            "states detectors, whose leases the checks do not count for acquisition "
-            "windows yet; give the controller no detectors, or read out with pulse.readout"
-        )
     exact = False
     # A float wait length places the ops after it per call: the schedule
     # without values is not one any call plays.
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         violations, exact = _compile_check(lowered, limits, system)
         if machine._counts_instructions:
             from .controller import _with_instructions
@@ -3023,7 +3184,7 @@ def _check_controller(lowered: ScheduledKernel) -> ScheduledKernel:
 # controllers that states lanes: against them, as on one with controllers.
 def _check_lanes(lowered: ScheduledKernel) -> ScheduledKernel:
     exact = False
-    if lowered.scheduled and lowered.waits is None:
+    if lowered.scheduled and not lowered.waits:
         over, exact = _over_concurrency(lowered)
         if over:
             from .controller import _limit_error
@@ -3044,8 +3205,10 @@ def with_line_delays(lowered: _Kernel, options: CompileOptions) -> _Kernel | Non
     scheduled again from its module before spacing and spaced again, as a
     fresh compile spaces it. ``None`` when scheduling it again fails, for a
     full compile to report, and for a module with list or qudit parameters,
-    whose calls share what its own schedule gives them."""
-    if lowered._role is not None:
+    whose calls share what its own schedule gives them, and for a kernel
+    that calls a definition, whose calls are placed as units and written
+    out (kernel/_definition_calls.py)."""
+    if lowered._role is not None or getattr(type(lowered.generic), "_definition_calls", False):
         return None
     target = lowered.quantum_system
     clocks = lowered.clocks

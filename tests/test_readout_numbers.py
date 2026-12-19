@@ -192,6 +192,7 @@ def _returned(
 AFTER = [(0, (0,), 1), (0, (1,), 1), (0, (2,), 1), (1, (), 0)]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("threshold", [ROLLED, UNROLLED])
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_measurement_returned_after_a_loop_of_readouts_is_found(policy, threshold, monkeypatch):
@@ -286,8 +287,10 @@ def test_a_readout_copied_into_both_arms_of_an_if_is_one_readout(policy, monkeyp
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_loop_peeled_at_its_end_keeps_the_kernels_numbers(policy):
     # The conditional drive moves by its own length while the wait before
-    # the loop holds its line, then by the readout's: asap and rcp peel the
-    # last eleven iterations off. (The loops above lose their first.)
+    # the loop holds its line, then by the readout's: asap rolls each part
+    # into a loop of its own with one iteration between, alap rolls the two
+    # parts, and rcp peels the last eleven iterations off. (The loops above
+    # lose their first.)
     @pulse.kernel
     def drifts_then_locks(q, r):
         b = get_drive_line(r)

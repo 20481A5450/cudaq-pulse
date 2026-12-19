@@ -24,6 +24,7 @@ import numbers
 import operator
 import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, ClassVar
@@ -210,6 +211,11 @@ class SimulationResult:
     #: where every level is reported as it is.
     true_records: npt.NDArray[np.int64] | None = None
     _states: list[Any] = field(default_factory=list, repr=False)
+    # Not a field: ``vars(result)["_iq_source"]``, an ``_IQSource`` of what
+    # ``iq`` and ``iq_trace`` draw from (``runtime._iq``), is set only by a
+    # simulation with ``iq=True``, so a result without it holds nothing for
+    # them and pickles, compares and converts (``dataclasses.asdict``) as
+    # one without the points.
 
     def __repr__(self) -> str:
         paths = len(self.branches)
@@ -237,8 +243,8 @@ class SimulationResult:
         and ``records`` is ``None``.
 
         A test that keeps no branch raises ``InvalidValueError``. A result
-        merged from the shot chunks of a quantum system with parameter drift
-        holds no state per branch, and raises ``UnsupportedError``.
+        that holds no state per branch, such as one simulated by
+        trajectories, raises ``UnsupportedError``.
 
         Example::
 
@@ -263,9 +269,8 @@ class SimulationResult:
         states = self._states
         if len(states) != len(branches):
             raise UnsupportedError(
-                "this result holds no state per branch to post-select (a simulation of a "
-                "quantum system with parameter drift merges its shot chunks); post-select its "
-                "records, or simulate a system without drift"
+                "this result holds no state per branch to post-select (a simulation by "
+                "trajectories keeps none); post-select its records instead"
             )
         kept = [bool(keep(branch)) for branch in branches]
         accepted = sum(b.probability for b, k in zip(branches, kept, strict=True) if k)
@@ -283,6 +288,7 @@ class SimulationResult:
             rho += density * (branch.probability / float(np.real(np.trace(density))))
         records = self.records
         true_records = self.true_records
+        chosen = None
         if records is not None:
             taken = {b.levels for b, k in zip(branches, kept, strict=True) if k}
             if taken.isdisjoint(b.levels for b, k in zip(branches, kept, strict=True) if not k):
@@ -315,6 +321,14 @@ class SimulationResult:
             from ._expectations import kept as with_values
 
             with_values(self, out, kept)
+        if chosen is not None and "_iq_source" in self.__dict__:
+            # The kept shots' points and traces, as this result draws them.
+            out.__dict__["_iq_source"] = _IQSource(
+                (self.__dict__["_iq_source"], chosen),
+                out.measurements,
+                out.records,
+                out.true_records,
+            )
         return out
 
     if TYPE_CHECKING:
@@ -327,6 +341,9 @@ class SimulationResult:
         @property
         def counts(self) -> Any: ...
         def code_state(self, qudit: int | Qudit | None = None) -> CodeState: ...
+        @property
+        def iq(self) -> npt.NDArray[np.complex128]: ...
+        def iq_trace(self, measurement: int | Measurement) -> npt.NDArray[np.complex64]: ...
 
     def level_populations(self, qudit: int | Qudit | None = None) -> list[float]:
         """The probability of each level of *qudit*, from level 0 up: the
@@ -532,6 +549,23 @@ def _checked_options(
     return shots_count
 
 
+def _iq_seed(seed: Any) -> int:
+    """The seed IQ points are drawn from: the simulation's, else one drawn
+    now, so that a result gives the same points and traces however often,
+    and after however many copies, they are read."""
+    if seed is not None:
+        return int(seed)
+    return int(np.random.SeedSequence().entropy)  # type: ignore[arg-type]
+
+
+def _check_iq(iq: Any, shots_count: int | None) -> None:
+    """``simulate(iq=)`` other than ``False``: a bool, ``True`` with shots."""
+    if iq.__class__ is not bool and not isinstance(iq, np.bool_):
+        raise InvalidTypeError(f"iq must be a bool, got {iq!r}")
+    if iq and not shots_count:
+        raise InvalidValueError("iq=True keeps the IQ points of the shots; pass shots_count >= 1")
+
+
 # ``simulate(readout=)`` other than one of its names: a mapping from qudits of
 # *lowered* (quantum system indices or handles) to confusion matrices, as a
 # dict by index of each matrix as ``DispersiveReadout`` holds it.
@@ -590,6 +624,7 @@ def simulate(
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
+    iq: bool = False,
 ) -> SimulationResult:
     """Simulate one kernel call on the quantum system it is compiled for.
 
@@ -647,7 +682,7 @@ def simulate(
         the cuDensityMat runtime.
     t_end:
         End of the simulation: a time (``40 * pulse.ns``) or a number of
-        ns; the end of the schedule by default.
+        ns, 0 or more; the end of the schedule by default.
     dt_ns:
         Integration step: a time or a number of ns. By default 0.05 ns, or
         shorter when the simulation holds a faster frequency: a coupling
@@ -659,7 +694,18 @@ def simulate(
         fewer than 20 steps per period of the fastest frequency the
         simulation holds, a qudit's anharmonicity with three or more levels
         or the detuning of coupled qudits, warns with a ``PulseWarning``
-        that names that frequency and a step that resolves it. A step so
+        that names that frequency and a step that resolves it. Without a
+        step passed, the CPU backend steps a register too large to keep
+        its RK4 maps (more than 4 levels in all) adaptively where that
+        costs less than the default step: Dormand-Prince 5(4) steps, each
+        held to an error of at most 1e-12 plus 1e-10 times the state's
+        largest entry, from the default step up, ending on the edges of
+        pulses and of the clock cycles they play in. Its steps follow the
+        state: ``simulate_map`` runs its states, in batches or one at a
+        time, on the fixed default step, so a state's column of a map may
+        differ from ``simulate`` of that state alone by about that error;
+        and results that differ by a small change of a parameter may
+        differ by it too, so pass ``dt_ns`` for finite differences. A step so
         coarse that the integrator diverges raises ``ExecutionError``,
         naming the same and the line that called ``simulate``, rather
         than returning a state that is not finite.
@@ -691,7 +737,9 @@ def simulate(
         probability that true level ``k`` is reported ``r``; a level past its
         last row, or a qudit without one, is reported as itself) or its
         ``FluorescenceReadout``'s ``error_1to0`` and ``error_0to1``, and
-        ``"model_with_decay"`` adds relaxation during the readout window. A
+        ``"model_with_decay"`` reports as ``"model"`` does (the true level
+        is taken at the end of the readout's window, relaxation in it
+        included) and changes only the IQ points, below. A
         mapping from qudits (quantum system indices or handles) to confusion
         matrices, as ``readout={q: [[0.98, 0.02], [0.1, 0.9]]}``, reports
         those qudits through the matrices given and the others as
@@ -700,9 +748,22 @@ def simulate(
         whatever the matrix's size, the state is projected on the true one,
         and ``result.true_records`` holds the true levels of each shot. A
         call that takes IQ points (``complex`` or ``list[complex]``) gets
-        points synthesized per shot at each readout's true level, from its
-        tone's frequency and its pulse's amplitude (``IQModel``; with
-        ``"model_with_decay"``, relaxation during the window too); it needs
+        points synthesized per shot from each readout's tone's frequency and
+        its pulse's envelope, as the resonator rings up and down and the
+        receiver integrates its window (``IQModel``). The true level is
+        taken at the end of the readout's window, relaxation in it included;
+        a point is drawn at the level the window starts at, inferred from
+        the populations of all levels at its end (a qutrit at ``|0>`` may
+        have started at ``|2>``), under every ``readout``. With
+        ``"model_with_decay"`` a qudit that relaxed in the window holds the
+        field of each level it passed through until it changed, ringing
+        towards the next level's, so its relaxation counts once. A point
+        holds each level at most once in the window: exact without thermal
+        population, and with one it misses a qudit excited and relaxed again
+        within the window, which matters only where the window is long
+        against T1 (0.095 of the separation of ``|0>`` and ``|1>`` for a 2
+        us window at T1 = 0.3 us and thermal population 0.15, 0.005 at T1 =
+        3 us). It needs
         ``shots_count``, and each shot from the call on is simulated as its own
         trajectory.
     quantum_system:
@@ -732,6 +793,19 @@ def simulate(
         the average over the shots'
         branches, and ``result.branches`` gives each one's share of the
         shots. It needs ``shots_count``. A ``BranchCoverage`` or its string.
+    iq:
+        A bool. ``True`` keeps what ``result.iq`` and ``result.iq_trace``
+        draw the shots' IQ points and traces from; it needs
+        ``shots_count``. By default a result keeps nothing for them, and
+        reading ``result.iq`` raises an error that says to pass
+        ``iq=True``. A classical call that takes IQ points gets them either
+        way. The points are drawn from the simulation's ``seed``, or, when
+        it gives none, from a seed drawn and kept by the simulation, so a
+        copy or a pickle of the result reads the same points. It is
+        refused, before anything is simulated, where no points are kept: a
+        model that simulates by trajectories (a register past its dense
+        size), a cat model whose buffer is eliminated, a program that takes
+        expectations, and a program that holds a coupling line.
     """
     from ..compiler import ScheduledKernel
 
@@ -740,6 +814,8 @@ def simulate(
         shots_count = _checked_options(
             shots_count, seed, backend, integrator, dephasing, handlers, latency_branching, branches
         )
+        if iq is not False:
+            _check_iq(iq, shots_count)
 
         if isinstance(program, ScheduledKernel):
             if not args:
@@ -781,6 +857,7 @@ def simulate(
             latency_branching=latency_branching,
             quantum_system=quantum_system,
             branches=branches,
+            iq=iq,
         )
     except PulseError as error:
         _short_traceback(error)
@@ -805,6 +882,7 @@ def _simulate_lowered(
     latency_branching: bool = False,
     quantum_system: Any = None,
     branches: BranchCoverage | str = BranchCoverage.ALL,
+    iq: bool = False,
 ) -> SimulationResult:
     if readout.__class__ is not str or readout not in ("ideal", "model", "model_with_decay"):
         readout = _readout_matrices(readout, lowered)
@@ -819,6 +897,8 @@ def _simulate_lowered(
         # time NaN; an infinite end cannot be reached.
         if not math.isfinite(t_end):
             raise InvalidValueError(f"t_end must be a finite time, got {t_end}")
+        if t_end < 0:
+            raise InvalidValueError(f"t_end must be a time of 0 or more, got {t_end:g} ns")
     if lowered.parameters:
         raise InvalidValueError(
             "the module has float parameters "
@@ -829,7 +909,7 @@ def _simulate_lowered(
     if quantum_system is None:
         target = compiled_for._description
         if compiled_for._drift:
-            # At a drift age: its true values play.
+            # At a drift age: its true values are simulated.
             quantum_system = compiled_for._true_system()
             target = _check_quantum_system(lowered, quantum_system)
     else:
@@ -857,6 +937,9 @@ def _simulate_lowered(
         step = None
     if step is None:
         step = _step(lowered, target, levels, dt_ns)
+    # Whether this call was given its step, from the call itself: _step
+    # writes it only when it runs, and a kept step skips it.
+    _FOUND.dt_given = dt_ns is not None
     # _step refused a target without a model; a target does not change.
     simulates: SimulationModel = target.model  # type: ignore[assignment]
     if simulates._with_terms is not None:
@@ -870,8 +953,14 @@ def _simulate_lowered(
             clock_ghz=compiled_for.clock_ghz,
         )
     model: Callable[..., SimulationResult] = simulates._simulate
+    if iq and not simulates._keeps_iq(lowered, target, levels):
+        raise UnsupportedError(
+            f"simulate(iq=True): {type(simulates).__name__} simulates this program without "
+            "the dense stepper, and keeps no IQ points for result.iq; simulate without "
+            "iq=True, or with a model and levels the dense stepper takes"
+        )
     try:
-        return model(
+        result = model(
             lowered,
             target,
             levels=levels,
@@ -889,12 +978,20 @@ def _simulate_lowered(
             readout=readout,
             latency_branching=latency_branching,
             sampled=branches == "sampled",
+            # Given only when asked for: a model that keeps IQ points takes it.
+            **({"iq": True} if iq else {}),
         )
+        return result
     except _DivergedError as e:
         raise _diverged_error(lowered, target, levels, as_nanoseconds(dt_ns), e.step_ns) from None
     except _ExpectationsHeldError:
         # A program that takes expectations: the walk of a program without
         # them refused it before anything was evolved.
+        if iq:
+            raise UnsupportedError(
+                "simulate(iq=True): a program that takes expectations keeps no IQ points "
+                "for result.iq; simulate it without iq=True"
+            ) from None
         from ._expectations import simulated
 
         held: SimulationResult = simulated(
@@ -926,6 +1023,11 @@ def _simulate_lowered(
         # its pulses with the quantum system (runtime/_coupled.py).
         if not str(refused).startswith("this program holds a coupling line"):
             raise
+        if iq:
+            raise UnsupportedError(
+                "simulate(iq=True): a program that holds a coupling line keeps no IQ points "
+                "for result.iq; simulate it without iq=True"
+            ) from None
         from ._coupled import simulate_coupled
 
         coupled: SimulationResult = simulate_coupled(
@@ -1056,6 +1158,11 @@ _MAX_STEPS = 256
 # dt_ns was given (dt_given), which a model that shortens the default step
 # reads (NeutralAtomModel, whose steps are never kept in _STEPS).
 _FOUND = threading.local()
+# Set while simulate_map runs its states: a map is linear in the state only
+# if every state takes the same steps, which steps adapted to each state's
+# error do not, so its states take the fixed default step (as a batch of
+# them does).
+_FIXED_STEPS: ContextVar[bool] = ContextVar("_FIXED_STEPS", default=False)
 _STEPS: dict[tuple[Any, ...], float] = {}
 # A weak reference to each target with steps in _STEPS, by id.
 _WATCHED: dict[int, Any] = {}
@@ -1170,7 +1277,9 @@ def _level_spread(
 
 
 def _fastest(
-    target: Any, active: tuple[int, ...], levels: int | dict[int, int] | None
+    target: Any,
+    active: tuple[int, ...],
+    levels: int | dict[int, int] | None,
 ) -> tuple[float, tuple[str, int, int]]:
     """The fastest frequency, in Hz, that a simulation of *active* on
     *target* holds, with its source: ``("levels", qudit, levels)``,
@@ -1179,16 +1288,26 @@ def _fastest(
     Each qudit turns in the frame of its 0-1 transition: a coherence of two
     of its levels turns at the difference of their energies' offsets from
     evenly spaced levels, which is zero with two levels, and an exchange
-    coupling at the qudits' detuning."""
+    coupling at the qudits' detuning. A coupling that states its own
+    operator turns as that operator's parts do, where its static term is
+    simulated: not at strength 0 (a pulse on its coupling line gives the
+    term, and shortens the step itself, ``_coupled.mapped_step``), nor on a
+    buffer the model leaves out (``CatModel(buffer="eliminated")``): the
+    elimination bounds its own steps, and takes a given step only as a
+    further bound (``_cat_eliminated``)."""
     fastest = 0.0
     source = ("", 0, 0)
     if levels.__class__ is not int or levels > 2:
         fastest, q, d = _level_spread(target, active, levels)
         source = ("levels", q, d)
     qudits = target.qudits
+    model = target.model
+    left_out = set(model.cats.values()) if getattr(model, "_buffer", None) == "eliminated" else ()
     for c in target.couplings:
         a, b = c.qudits
         if a in active and b in active:
+            if c.operator is not None and (a in left_out or b in left_out or c.strength_hz == 0):
+                continue
             if c.operator is None:
                 detuning = abs(qudits[a]._frame_hz - qudits[b]._frame_hz)
                 if detuning > fastest:
@@ -1271,6 +1390,77 @@ def _warn_coarse_step(
         _CoarseStepWarning,
         skip_file_prefixes=(_package_dir(),),
     )
+
+
+class _Batch:
+    """Initial density matrices stacked (batch x dim x dim), which
+    ``simulate_map`` passes as ``initial_state`` so that one run of the
+    stepper evolves them all: only a program without measurements, calls
+    or expectations on the CPU backend is run so (``_simulate_compiled``);
+    any other refuses it with ``_UnbatchedError``, and its states run one by
+    one."""
+
+    __slots__ = ("states",)
+
+    def __init__(self, states: npt.NDArray[np.complex128]) -> None:
+        self.states = states
+
+
+class _UnbatchedError(Exception):
+    """A simulation that does not run a ``_Batch`` of states at once."""
+
+
+def _batch_refused(lowered: Any, backend: str) -> bool:
+    """Whether ``simulate_map`` runs the states of *lowered* one at a time
+    without trying a batch: on the GPU, and for a program that calls
+    functions, measures or takes expectations (what ``_simulate_compiled``
+    refuses a ``_Batch`` for), found from its module without a simulation.
+    A module that cannot say is tried; the simulation refuses it."""
+    if backend != "cpu" or bool(getattr(lowered, "classical", None)):
+        return True
+    try:
+        return lowered._module.next_measurement([]) is not None
+    except _ExpectationsHeldError:
+        return True
+    except Exception:
+        return False
+
+
+class _IQSource:
+    """What a result's ``iq`` and ``iq_trace`` draw from (``runtime._iq``),
+    kept as ``vars(result)["_iq_source"]`` by a simulation with ``iq=True``:
+    the program's paths and windows (a 7-tuple), the same as plain data
+    once read (a 4-tuple), or a post-selected result's parent's
+    ``_IQSource`` and kept rows (a pair); beside it the result's
+    measurements and records, so that it reads them without the result;
+    the readout model, made when first read; and the points, once drawn.
+    It pickles as plain data (``_iq.pickled``), without the model, so that
+    a result without it needs no hook of its own to pickle."""
+
+    __slots__ = ("drawn", "measurements", "model", "records", "source", "true_records")
+
+    def __init__(
+        self,
+        source: tuple[Any, ...],
+        measurements: list[Measurement],
+        records: npt.NDArray[np.int64] | None,
+        true_records: npt.NDArray[np.int64] | None,
+        drawn: tuple[Any, Any] | None = None,
+    ) -> None:
+        self.source = source
+        self.measurements = measurements
+        self.records = records
+        self.true_records = true_records
+        self.drawn = drawn
+        self.model: Any = None
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        from ._iq import pickled
+
+        return (
+            _IQSource,
+            (pickled(self), self.measurements, self.records, self.true_records, self.drawn),
+        )
 
 
 class _ExpectationsHeldError(Exception):
@@ -1407,6 +1597,11 @@ class _CpuBackend(_Backend):
         super().__init__(module, dims, dt_ns, base, lock)
         self.arguments = arguments
 
+    # Set by _simulate_compiled: the default step, adapted (``_adaptive``),
+    # and the clock cycle in ns.
+    adaptive = False
+    cycle_ns = 1.0
+
     def prepare(self, state: npt.NDArray[np.complex128]) -> Any:
         return self.density(state)
 
@@ -1433,6 +1628,9 @@ class _CpuBackend(_Backend):
             return state
         h = (t1 - t0) / steps
         stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
+        if getattr(self, "adaptive", False):
+            stepper.t0 = t0
+            stepper.cycle = self.cycle_ns
         if self.dims[1:] and any(k == 1 and p[1] >= 1e300 for k, p, _ in driven):
             # Couplings of detuned qudits play throughout: idle stretches
             # are propagated in the frame that turns with them.
@@ -1518,6 +1716,7 @@ def _simulate_compiled(
     sampled: bool = False,
     cpu_backend: Callable[..., _Backend] = _CpuBackend,
     values_put_in: bool = False,
+    iq: bool = False,
 ) -> SimulationResult:
     # *cpu_backend* makes the CPU backend: the coupled simulation passes one
     # that maps pulses on coupling lines (runtime/_coupled.py), which reads
@@ -1540,6 +1739,11 @@ def _simulate_compiled(
             break
     functions = tuple(getattr(compiled, "classical", ()))
     tree = bool(functions) or readout != "ideal"
+    batch = isinstance(initial_state, _Batch)
+    if batch and (tree or backend != "cpu"):
+        # simulate_map's states run one at a time: refused before any module
+        # is made for them.
+        raise _UnbatchedError
     if functions:
         # Calls are bound one execution at a time, on the concrete module
         # with loops that hold calls unrolled.
@@ -1550,14 +1754,14 @@ def _simulate_compiled(
         )
         arguments = []
         lock = threading.RLock()
-    elif (values_put_in and compiled.waits is None and arguments) or (
+    elif (values_put_in and not compiled.waits and arguments) or (
         _named_values._SAMPLES_GIVEN and tuple in map(type, arguments)
     ):
         # A waveform value's samples are put in: the simulator reads a
         # waveform from its ops, not from an argument.
         module = _with_values(compiled, arguments)
         arguments = []
-    elif backend == "gpu" or compiled.waits is not None:
+    elif backend == "gpu" or compiled.waits:
         module = compiled._concrete()
     elif compiled.carriers:
         from .._programs import _placement
@@ -1573,6 +1777,16 @@ def _simulate_compiled(
         # measurement, at the time the schedule gave it.
         module = module.resolve_selects()
         lock = threading.RLock()
+    if batch:
+        # A program that takes expectations, or measures before it ends,
+        # runs simulate_map's states one at a time: refused as soon as its
+        # module is chosen.
+        try:
+            found = module.next_measurement([])
+        except _ExpectationsHeldError:
+            raise _UnbatchedError from None
+        if found is not None and (t_end is None or found[4] <= t_end):
+            raise _UnbatchedError
     qudits = compiled.qudits
     if not qudits:
         raise InvalidValueError("the program uses no qudits; there is nothing to simulate")
@@ -1617,12 +1831,33 @@ def _simulate_compiled(
         raise InvalidValueError(f"t_end ({t_end}) must not precede t_start ({t_start})")
 
     dim = math.prod(dims)
+    if isinstance(initial_state, _Batch):
+        return _batched(
+            initial_state,
+            module,
+            dims,
+            qudits,
+            dt_ns,
+            base,
+            lock,
+            arguments,
+            cpu_backend=cpu_backend,
+            t_start=t_start,
+            t_end=t_end,
+        )
     state = _initial_state(initial_state, dim)
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
     engine: _Backend
     if backend == "cpu":
         engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
+        if (
+            isinstance(engine, _CpuBackend)
+            and not getattr(_FOUND, "dt_given", True)
+            and not _FIXED_STEPS.get()
+        ):
+            engine.adaptive = True
+            engine.cycle_ns = 1.0 / clock_ghz
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -1649,11 +1884,15 @@ def _simulate_compiled(
             clock_ghz,
             mode,
             sampled,
+            _iq_seed(seed) if iq else None,
+            iq,
         )
     # Only shots draw: numpy.random, and the hashing it imports, load for them.
     rng: np.random.Generator = None if shots_count is None else np.random.default_rng(seed)  # type: ignore[assignment]
     seen: dict[tuple[int, tuple[int, ...]], Measurement] = {}
-    leaves: list[tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int]], int]] = []
+    leaves: list[
+        tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int, Any, list[int]]], int]
+    ] = []
     found = module.next_measurement([])
     if found is None or found[4] > t_end:
         if t_end > t_start:
@@ -1682,18 +1921,26 @@ def _simulate_compiled(
     for leaf, path, count in leaves:
         density = engine.density(leaf)
         if sampled:
-            density = density * (count / (shots_count or 1) / float(np.real(np.trace(density))))
+            density = density * (count / (shots_count or 1) / float(density.trace().real))
         rho += density
         outcomes = [-1] * len(measurements)
-        for key, k in path:
+        for key, k, _, _ in path:
             outcomes[column[key]] = k
-        branches.append(Branch(tuple(outcomes), float(np.real(np.trace(density)))))
+        branches.append(Branch(tuple(outcomes), float(density.trace().real)))
         rows.extend([outcomes] * count)
-    records = None
-    if shots_count is not None:
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
-        rng.shuffle(records)
-    return SimulationResult(
+    if shots_count is None:
+        return SimulationResult(
+            density_matrix=rho,
+            dims=dims,
+            qudits=qudits,
+            measurements=measurements,
+            branches=branches,
+            times_ns=(t_start, t_end),
+            _states=[leaf for leaf, _, _ in leaves],
+        )
+    records = np.array(rows, dtype=np.int64).reshape(len(rows), len(measurements))
+    rng.shuffle(records)
+    result = SimulationResult(
         density_matrix=rho,
         dims=dims,
         qudits=qudits,
@@ -1703,6 +1950,49 @@ def _simulate_compiled(
         times_ns=(t_start, t_end),
         true_records=records,
         _states=[leaf for leaf, _, _ in leaves],
+    )
+    if iq:
+        vars(result)["_iq_source"] = _IQSource(
+            (False, target, False, _iq_seed(seed), leaves, column, module),
+            result.measurements,
+            result.records,
+            result.true_records,
+        )
+    return result
+
+
+def _batched(
+    batch: _Batch,
+    module: Any,
+    dims: tuple[int, ...],
+    qudits: tuple[int, ...],
+    dt_ns: float,
+    base: str,
+    lock: Any,
+    arguments: list[float],
+    *,
+    cpu_backend: Callable[..., _Backend],
+    t_start: float,
+    t_end: float,
+) -> SimulationResult:
+    """The states of *batch* evolved together over the program by the CPU
+    backend: its ``density_matrix`` stacks theirs, in order. A program that
+    measures before it ends, calls functions or takes expectations, and the
+    GPU backend, refused the batch before (``_simulate_compiled``)."""
+    dim = math.prod(dims)
+    if batch.states.shape[1:] != (dim, dim):
+        raise _UnbatchedError
+    engine = cpu_backend(module, dims, dt_ns, base, lock, arguments)
+    states = batch.states
+    if t_end > t_start:
+        states = engine.evolve(states, [], t_start, t_end)
+    return SimulationResult(
+        density_matrix=np.asarray(states),
+        dims=dims,
+        qudits=qudits,
+        measurements=[],
+        branches=[],
+        times_ns=(t_start, t_end),
     )
 
 
@@ -1753,12 +2043,15 @@ def _measurement_tree(
     shots: int,
     rng: np.random.Generator,
     sampled: bool,
-    leaves: list[tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int]], int]],
+    leaves: list[tuple[Any, list[tuple[tuple[int, tuple[int, ...]], int, Any, list[int]]], int]],
     seen: dict[tuple[int, tuple[int, ...]], Measurement],
 ) -> None:
     """Walk the outcome paths of a program without classical calls from
     *state* over *window*, appending each path's end (state, outcomes, shots)
-    to *leaves* in depth-first order and each measurement to *seen*.
+    to *leaves* in depth-first order and each measurement to *seen*. An
+    outcome is (measurement, level, the measured qudit's level populations
+    at the measurement's end, for IQ points (``result.iq``), and the path
+    entry the module reads, ``[index, *iteration, level]``).
 
     Shots are drawn at each measurement in that order, as each path is
     reached. Paths that reach the same window together evolve together
@@ -1775,7 +2068,7 @@ def _measurement_tree(
         found = []
         windows: dict[tuple[float, float], list[int]] = {}
         for i, path in enumerate(paths):
-            entries = [[index, *iteration, k] for (index, iteration), k in path[0]]
+            entries = [outcome[3] for outcome in path[0]]
             next_one = module.next_measurement(entries)
             boundary = t_end if next_one is None or next_one[4] > t_end else next_one[4]
             found.append(next_one)
@@ -1833,8 +2126,9 @@ def _measurement_tree(
             # still starts at t_start.
             t = max(measurement.end_ns, path[2])
             total = weights.sum()
+            entry = [measurement.readout, *measurement.iteration]
             children = [
-                [[*path[0], (key, k)], branch / w, t, int(counts[k])]
+                [[*path[0], (key, k, weights, [*entry, k])], branch / w, t, int(counts[k])]
                 for k, (branch, w) in enumerate(zip(projected, weights, strict=False))
                 if counts[k] and w > _NEGLIGIBLE * total
             ]
@@ -1872,8 +2166,9 @@ def _measurement_tree(
                 projected, weights = projection
                 t = max(path[4].end_ns, path[2])
                 key = (path[4].readout, path[4].iteration)
+                entry = [path[4].readout, *path[4].iteration]
                 children = [
-                    (k, [[*path[0], (key, k)], branch, t, 0])
+                    (k, [[*path[0], (key, k, weights, [*entry, k])], branch, t, 0])
                     for k, (branch, w) in enumerate(zip(projected, weights, strict=False))
                     if w > _NEGLIGIBLE * norm
                 ]
@@ -1901,6 +2196,8 @@ def _simulate_tree(
     clock_ghz: float,
     mode: Mapping[int, int],
     sampled: bool = False,
+    seed: Any = None,
+    iq: bool = False,
 ) -> SimulationResult:
     """Simulate a program with classical calls or a readout model.
 
@@ -1918,7 +2215,6 @@ def _simulate_tree(
             target,
             compiled.qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
     )
@@ -1944,6 +2240,7 @@ def _simulate_tree(
             else None
         ),
         sampled,
+        iq,
     )
     seen = {key: Measurement(*value) for key, value in seen_raw.items()}
     if t_end is None:
@@ -1960,42 +2257,46 @@ def _simulate_tree(
     for leaf in leaves:
         density = engine.density(leaf.state)
         if sampled:
-            density = density * (
-                leaf.count / (shots_count or 1) / float(np.real(np.trace(density)))
-            )
+            density = density * (leaf.count / (shots_count or 1) / float(density.trace().real))
         else:
             density = leaf.weight * density
         rho += density
         outcomes = [-1] * len(measurements)
         for key, k in leaf.path:
             outcomes[column[key]] = k
-        branches.append(
-            Branch(tuple(outcomes), float(np.real(np.trace(density))), tuple(leaf.calls))
-        )
+        branches.append(Branch(tuple(outcomes), float(density.trace().real), tuple(leaf.calls)))
         rows.extend([outcomes] * leaf.count)
         if true_rows is not None:
             true = [-1] * len(measurements)
-            truth = leaf.truth or {}
-            for key, k in leaf.path:
-                true[column[key]] = truth.get(key, k)
+            # Every measurement on the path has its true level in truth.
+            for key, (k, _) in (leaf.truth or {}).items():
+                true[column[key]] = k
             true_rows.append(true)
             shots.append(leaf.count)
-    records = true_records = None
-    if shots_count is not None:
-        width = len(measurements)
-        records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
-        if true_rows is None:
-            rng.shuffle(records)
-            true_records = records
-        else:
-            # One order for both, the one shuffle() would give the records
-            # alone, so that the rows stay paired and every seed's records are
-            # what they are without the true levels.
-            order = rng.permutation(len(rows))
-            records = records[order]
-            trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
-            true_records = np.repeat(trues, shots, axis=0)[order]
-    return SimulationResult(
+    if shots_count is None:
+        return SimulationResult(
+            density_matrix=rho,
+            dims=dims,
+            qudits=compiled.qudits,
+            measurements=measurements,
+            branches=branches,
+            times_ns=(t_start, t_end),
+            _states=[leaf.state for leaf in leaves],
+        )
+    width = len(measurements)
+    records = np.array(rows, dtype=np.int64).reshape(len(rows), width)
+    if true_rows is None:
+        rng.shuffle(records)
+        true_records = records
+    else:
+        # One order for both, the one shuffle() would give the records
+        # alone, so that the rows stay paired and every seed's records are
+        # what they are without the true levels.
+        order = rng.permutation(len(rows))
+        records = records[order]
+        trues = np.array(true_rows, dtype=np.int64).reshape(len(true_rows), width)
+        true_records = np.repeat(trues, shots, axis=0)[order]
+    result = SimulationResult(
         density_matrix=rho,
         dims=dims,
         qudits=compiled.qudits,
@@ -2006,9 +2307,19 @@ def _simulate_tree(
         true_records=true_records,
         _states=[leaf.state for leaf in leaves],
     )
+    if iq:
+        vars(result)["_iq_source"] = _IQSource(
+            (True, target, readout == "model_with_decay", seed, leaves, column, module),
+            result.measurements,
+            result.records,
+            result.true_records,
+        )
+    return result
 
 
 def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:
+    if isinstance(state, _Batch):
+        raise _UnbatchedError
     if state is None:
         psi = np.zeros(dim, dtype=np.complex128)
         psi[0] = 1.0
@@ -2088,6 +2399,8 @@ def _bounded(state: Any, start: Any) -> bool:
     """Whether every entry of *state*, evolved from *start*, is finite and
     at most twice what evolution keeps it to: *start*'s trace bounds each
     entry of a density matrix, and its norm each of a vector."""
+    if start.ndim == 3:
+        return all(_bounded(s, s0) for s, s0 in zip(state, start, strict=True))
     if start.ndim == 1:
         bound = math.sqrt(float(np.vdot(start, start).real))
     else:
@@ -2172,6 +2485,9 @@ _APART_RANGES = 3
 # Hamiltonians of its steps (three per step) in parts; a part and the one
 # built after it take at most about this many bytes.
 _STRETCH_BYTES = 1 << 25
+# The fewest fixed steps a stretch takes adaptive steps over: fewer gain
+# nothing on the first adaptive step, which is the fixed step.
+_ADAPTIVE_FROM = 4
 # The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
 # formed at once.
 _RK4_BLOCK = 256
@@ -2233,6 +2549,53 @@ class _Stepper:
         self._rk4_cost = 4 * (4 + 2 * len(jumps)) * self.dim**3 + 5e4
         self._exact_base = float(self.dim) ** 6
 
+    # Set where the default step adapts (``_adaptive``): the interval's
+    # start and the clock cycle (ns). Steps a register too large for kept
+    # maps would take with RK4 then take adaptive steps instead.
+    t0 = 0.0
+    cycle: float | None = None
+
+    # Set once a stretch's adaptive steps cost more than fixed ones: the
+    # interval's later stretches take fixed steps.
+    dearer = False
+
+    def _adapts(self, n: int) -> bool:
+        return (
+            self.cycle is not None
+            and not self.dearer
+            and n >= _ADAPTIVE_FROM
+            and self.dim > _propagate.MAX_MAPPED_DIM
+        )
+
+    def _adaptive(self, rho: Any, static: Any, driven: list[Any], n: int) -> tuple[Any, int]:
+        """Up to *n* steps from ``done`` in adaptive steps
+        (``_adaptive.evolve``), while they cost less than fixed ones: the
+        state and the fixed steps they cover (``done`` counts them); none
+        where a term turns too fast for them to (``turns_too_fast``)."""
+        from . import _adaptive
+
+        assert self.cycle is not None
+        start = self.t0 + self.done * self.h
+        if _adaptive.turns_too_fast(driven, start, start + n * self.h, self.h):
+            return rho, 0
+        rho, reached = _adaptive.evolve(
+            rho,
+            static,
+            driven,
+            self.jumps,
+            self.decay,
+            start,
+            start + n * self.h,
+            self.h,
+            self.cycle,
+            self.h,
+        )
+        covered = min(n, round((reached - start) / self.h))
+        self.done += covered
+        if covered < n:
+            self.dearer = True
+        return rho, covered
+
     def _exact_pays(self, n: int, hamiltonian: npt.NDArray[np.complex128]) -> bool:
         if self.dim <= 8:
             return True
@@ -2248,6 +2611,11 @@ class _Stepper:
     def constant(self, rho: Any, n: int, values: npt.NDArray[np.float64]) -> Any:
         """*n* steps with every drive coefficient at *values*."""
         hamiltonian = self.static + np.tensordot(values, self.operators, axes=1)
+        if not self._exact_pays(n, hamiltonian) and self._adapts(n):
+            rho, covered = self._adaptive(rho, hamiltonian, [], n)
+            n -= covered
+            if n == 0:
+                return rho
         self.done += n
         if not self._exact_pays(n, hamiltonian):
             hs = np.broadcast_to(hamiltonian, (n * 3, self.dim, self.dim))
@@ -2351,6 +2719,12 @@ class _Stepper:
     def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
         """RK4 over steps whose coefficients (terms x steps x 3) vary."""
         n = values.shape[1]
+        if self._adapts(n):
+            rho, covered = self._adaptive(rho, self.static, self.driven, n)
+            if covered == n:
+                return rho
+            values = values[:, covered:, :]
+            n -= covered
         self.done += n
         if self.dim > _propagate.MAX_MAPPED_DIM:
             flat = values.reshape(len(self.operators), n * 3).T
@@ -2393,12 +2767,35 @@ class _Stepper:
         adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
         half_decay = 0.5 * self.decay if jumps is not None else None
 
-        def lindblad(r: Any, a: Any, b: Any) -> Any:
-            out = a @ r
-            out += r @ b
-            if jumps is not None:
-                out += (jumps @ r @ adjoints).sum(axis=0)
-            return out
+        # The Lindbladian chosen once, before the steps: without jumps; with
+        # them on one state, as one stack; on a batch of states
+        # (simulate_map), one jump at a time, so that no stack of a jump per
+        # state is formed.
+        if jumps is None or adjoints is None:
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                return out
+
+        elif rho.ndim == 2:
+            stacked, stacked_adjoints = jumps, adjoints
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                out += (stacked @ r @ stacked_adjoints).sum(axis=0)
+                return out
+
+        else:
+            pairs = list(zip(jumps, adjoints, strict=True))
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                for c, cd in pairs:
+                    out += c @ r @ cd
+                return out
 
         def sides(hs: Any) -> tuple[Any, Any]:
             if hs.ndim == 3 and hs.strides[0] == 0:
