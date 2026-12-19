@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .. import classical
-from . import _ATTRIBUTES_NOT_KEPT, Answer, ClassicalFunction
+from . import _ATTRIBUTES_NOT_KEPT, _CLASSES, _REQUEST_SUBMITS, Answer, ClassicalFunction
 
 if TYPE_CHECKING:
     from .._units import Time
@@ -42,9 +42,6 @@ class _TimedFunction[**P, R](ClassicalFunction[P, R]):
             self(*args, **kwargs)
         return _TimedAnswer(self(*args))  # type: ignore[call-arg]
 
-    # The submit() a kernel takes as a request (ClassicalFunction's).
-    _kernel_submit = submit
-
 
 # The submit() of a subclass of one's own: answers by its latency mode.
 def _submit_by_mode(self: ClassicalFunction[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -56,8 +53,10 @@ def _submit_by_mode(self: ClassicalFunction[..., Any], *args: Any, **kwargs: Any
 
 
 # The class a function declared with a timeout takes (ClassicalFunction's
-# __init__ sets it back for another mode), and one whose attributes a trace
-# does not keep (the tracer reads the same set). __init_subclass__ made it
-# one of classical._CLASSES.
+# __init__ sets it back for another mode), one of the library's classes,
+# one whose attributes a trace does not keep (the tracer reads the same
+# set); and the submit()s a kernel takes as a request.
 classical._TIMED = _TimedFunction
+_CLASSES.add(_TimedFunction)
 _ATTRIBUTES_NOT_KEPT.add(_TimedFunction)
+_REQUEST_SUBMITS.update((_TimedFunction.__dict__["submit"], _submit_by_mode))

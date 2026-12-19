@@ -755,17 +755,16 @@ class ClassicalFunction[**P, R]:
     reaction_deadline_ns: float | None = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
-        # A subclass is a class of classical function (_CLASSES). One of
-        # one's own answers by its latency mode, as a ClassicalFunction does
-        # by its class (_TimedFunction), and a kernel takes its submit() as
-        # its parent's, unless it has a submit() of its own, its parent's or
-        # a mixin's: that one is host Python, refused in a kernel.
+        # A subclass of one's own answers by its latency mode, as a
+        # ClassicalFunction does by its class (_TimedFunction), unless it has
+        # a submit() of its own, its parent's or a mixin's. A kernel takes
+        # the submit() a class reaches as a request if it is one of
+        # _REQUEST_SUBMITS, and refuses any other (kernel._classical).
         super().__init_subclass__(**kwargs)
-        _CLASSES.add(cls)
         if cls.submit is ClassicalFunction.__dict__["submit"]:
             from ._timed import _submit_by_mode
 
-            cls.submit = cls._kernel_submit = _submit_by_mode  # type: ignore[method-assign]
+            cls.submit = _submit_by_mode  # type: ignore[method-assign]
 
     def __init__(
         self,
@@ -954,10 +953,6 @@ class ClassicalFunction[**P, R]:
         if kwargs:
             self(*args, **kwargs)
         return Answer(self(*args))  # type: ignore[call-arg]
-
-    # The submit() a kernel takes as a request, asked of a method's class by
-    # the tracer (kernel._emitter) for the classes in _CLASSES.
-    _kernel_submit = submit
 
     def specialize(self, **lengths: int) -> ClassicalFunction[P, R]:
         """The version of this function for list parameters of *lengths*
@@ -1353,9 +1348,13 @@ class Answer:
         return f"<Answer {self._value!r}>"
 
 
-# The classes of a classical function, by exact type: this one and every
-# subclass, classical._timed's among them once it is loaded.
+# The library's classes of a classical function, by exact type: this one,
+# and classical._timed's once it is loaded. A subclass of one's own is not
+# held here (nor anywhere), so it can be freed.
 _CLASSES: set[type] = {ClassicalFunction}
+# The submit()s a kernel takes as a request: this class's, and the ones
+# classical._timed gives a timed function and a subclass of one's own.
+_REQUEST_SUBMITS: set[Any] = {ClassicalFunction.__dict__["submit"]}
 # classical._timed's class, once it is loaded.
 _TIMED: type | None = None
 # The classes whose attributes a trace does not keep: these and the ones

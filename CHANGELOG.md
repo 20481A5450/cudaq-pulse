@@ -3463,13 +3463,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   was not refused either. A subclass that keeps `ClassicalFunction`'s
   `submit()` now sends a request as its parent class does, plain or
   declared with a timeout, and compiles to the same program; so does a
-  subclass of that subclass. A subclass whose `submit()` is its own, its
-  parent's or a mixin's is refused in a kernel, naming the class: that
-  `submit()` is host Python and cannot run on the controller.
+  subclass of that subclass, and `submit()` read off the class
+  (`Mine.submit(function, ...)`, `type(function).submit(function, ...)`).
+  A subclass whose `submit()` is its own, its parent's or a mixin's, of
+  any kind (a method, a classmethod, a staticmethod, a `partialmethod`, a
+  descriptor, one set after the class was made, or one set on the
+  function), is refused in a kernel, naming the class: that `submit()` is
+  host Python and cannot run on the controller.
   `ClassicalFunction.submit(function, ...)` sends the request for any
   classical function, also one whose `submit()` is overridden. Calling a
   subclass's instance directly in a kernel is refused as for a
-  `ClassicalFunction`. Outside a kernel nothing changes.
+  `ClassicalFunction`, and for one whose `submit()` is overridden the
+  error names `ClassicalFunction.submit(...)`. Outside a kernel nothing
+  changes.
 
 - **Calls of calibration definitions are spaced on update buses under
   `alap` and `alap_rcp` too, and an update held back behind an outcome is

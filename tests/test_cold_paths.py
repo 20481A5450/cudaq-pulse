@@ -785,7 +785,12 @@ _FIRST_COMPILE = {
     # one; the errors for a Python call given kernel parameters and for one
     # that ran a pulse op, and the count of a kernel call's arguments, are in
     # kernel/_emit_errors.py, loaded there.
-    "cudaq_pulse.kernel._emitter": 31_295,
+    # Less 31 nodes (31,295 -> 31,264): a submit() read off a class of
+    # classical function, or overridden, is told where an attribute is kept
+    # (kernel/_classical.py, loaded there); a subclass's direct call is
+    # refused in the branch for objects called; a custom() envelope's value
+    # that is not a float is read in kernel/_emit_errors.py, loaded there.
+    "cudaq_pulse.kernel._emitter": 31_264,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

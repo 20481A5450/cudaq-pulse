@@ -320,11 +320,34 @@ def line_op_arity_error(fname: str, count: int) -> CompilationError:
     return CompilationError(message, code="wrong_argument")
 
 
+# *value*, what a ``custom()`` envelope returned at *t* without
+# ``__float__``, as complex() reads it; a string, which complex() would
+# parse, is an error.
+def envelope_number(value: Any, t: float) -> complex:
+    if not isinstance(value, (str, bytes, bytearray)):
+        try:
+            return complex(value)
+        except (TypeError, ValueError):
+            pass
+    raise CompilationError(
+        f"custom(): the envelope returned {_describe(value)} at t={t}, not a number",
+        code="invalid_waveform",
+    )
+
+
 def host_call(function: Any) -> CompilationError:
     """A classical function called in a kernel, not submitted."""
+    from ._classical import overrides_submit
+
+    name = function.name
+    send = (
+        f"ClassicalFunction.submit({name}, ...)"
+        if overrides_submit(type(function)) or "submit" in vars(function)
+        else f"{name}.submit(...)"
+    )
     return CompilationError(
-        f"in a kernel, call {function.name}.submit(...) and take the answer "
-        f"with .result(); calling {function.name}(...) runs it on the host",
+        f"in a kernel, call {send} and take the answer "
+        f"with .result(); calling {name}(...) runs it on the host",
         code="unsupported_construct",
     )
 
