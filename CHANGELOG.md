@@ -2201,7 +2201,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   drive or readout takes, of the lanes of its kind free when it is ready, the
   one freed last (`alap_rcp`'s backward pass: the one freed first from its
   end), and the lane free first only when none is free; calls take their
-  lanes the same way. Before, every op took the lane free first, so a line's
+  lanes the same way, their pulses in the order of the function's body, as
+  written in place. Before, every op took the lane free first, so a line's
   ops in a row spread over every lane and an op on another line could wait
   for a lane that a different program order, or one longer pulse in place
   of the row, left free: four 8-cycle drives in a row on one line held a
