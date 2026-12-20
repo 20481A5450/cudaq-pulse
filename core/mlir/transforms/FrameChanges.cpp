@@ -132,6 +132,9 @@ bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency);
 #endif
 
 namespace pulse {
+/// See ScheduleAlap.cpp.
+llvm::SmallVector<mlir::Operation *>
+loopsAnswersCross(mlir::Operation *function, int64_t latency);
 /// Whether a pulse.call has been verified in this process
 /// (PulseCallOp.cpp), and what stands in for the placed calls of a copy of
 /// a module (ScheduleCalls.cpp).
@@ -2922,16 +2925,17 @@ private:
              !mlir::isa<mlir::ModuleOp>(scope->getParentOp()))
         scope = scope->getParentOp();
     }
-    auto [apart, fresh] = playedApart.try_emplace(scope);
-    if (fresh)
+    auto inserted = playedApart.try_emplace(scope);
+    llvm::SmallPtrSet<mlir::Operation *, 4> &apart = inserted.first->second;
+    if (inserted.second)
       scope->walk([&](mlir::Operation *op) {
         if (!isPulse(op))
           return;
         mlir::Operation *tone = lineTrace(toneOf(op));
         if (tone && lineTrace(op->getOperand(0)) != tone)
-          apart->second.insert(tone);
+          apart.insert(tone);
       });
-    return !apart->second.contains(acquired);
+    return !apart.contains(acquired);
   }
 
   /// When the outcomes are usable on the controller of `line` of the

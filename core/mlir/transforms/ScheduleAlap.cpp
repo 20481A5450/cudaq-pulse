@@ -102,6 +102,14 @@ namespace pulse {
 /// See cudaq-pulse/Transforms/Passes.h.
 bool resultWaitsNoted();
 void noteResultWaits();
+/// The loops of `function`, scheduled, in which a phase or frequency change
+/// made once its value is in (an answer, or an outcome `latency` cycles
+/// after its readout ends) is at no one start and period: the value is in
+/// later than its tone or line is free in some rounds and earlier in
+/// others (FrameChanges.cpp). Each is written out, so that every change is
+/// made where its value is in, as written.
+llvm::SmallVector<mlir::Operation *>
+loopsAnswersCross(mlir::Operation *function, int64_t latency);
 } // namespace pulse
 
 #if PULSE_COUPLED == 0
