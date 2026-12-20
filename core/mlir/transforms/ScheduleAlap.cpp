@@ -12133,8 +12133,11 @@ private:
   /// rounds are left out, as walking them notes it: a line's own; a link's,
   /// that of the submission in the body yielding it (forwardSubmit), or the
   /// link's where the body yields it unchanged. None for a link yielded
-  /// otherwise (a request in an arm of a branch): carriedEndsKnown.
+  /// otherwise (a request in an arm of a branch): carriedEndsKnown. Without
+  /// timelines of their own, timeline 0.
   std::optional<int64_t> carriedTimeline(mlir::scf::ForOp loop, size_t index) {
+    if (!isolated())
+      return 0;
     mlir::Value init = loop.getInitArgs()[index];
     if (mlir::isa<classical::LinkType>(init.getType())) {
       mlir::Value yielded = loop.getBody()->getTerminator()->getOperand(
