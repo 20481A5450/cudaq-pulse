@@ -374,63 +374,14 @@ def _named(data: Mapping[str, Any], index: Any, *, wiring: bool) -> bool:
     return index in named
 
 
-def _index_not_whole(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    """A qudit given an index that is no whole number. A true is 1 and a false
-    0: where a qudit listed before it has that index and no coupling or
-    residual ZZ entry names it, the reader refuses it as a duplicate, at its
-    path."""
-    if not _qudit_index(mistake) or mistake.what != "given" or type(mistake.value) is int:
-        return False
-    if type(mistake.value) is bool:
-        position = int(re.findall(r"\d+", mistake.at)[0])
-        earlier = [qudit["index"] for qudit in data["qudits"][:position]]
-        index = _at(data, mistake.at)["index"]
-        return mistake.value not in earlier or _named(data, index, wiring=False)
-    return True
-
-
 def _index_left_out(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    """A qudit whose index is deleted, misspelled or negative, while another
-    entry names it: a coupling or residual ZZ entry, or for an index that is
-    gone, also the layout or a controller's line."""
-    if not _qudit_index(mistake) or (mistake.what == "given" and type(mistake.value) is not int):
+    """A qudit whose index is deleted, misspelled, negative or not an int,
+    while another entry names it: a coupling or residual ZZ entry, or for an
+    index that is gone or not an int, also the layout or a controller's line."""
+    if not _qudit_index(mistake):
         return False
-    return _named(data, _at(data, mistake.at)["index"], wiring=mistake.what != "given")
-
-
-def _pair_key_misspelled(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    return (
-        re.fullmatch(r"(couplings|residual_zz)\[\d+\]", mistake.at) is not None
-        and mistake.what == "misspelled"
-    )
-
-
-def _component_unchecked(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    if mistake.what != "given":
-        return False
-    if mistake.at.endswith(".drive"):
-        return mistake.key == "amplitude_scale_rad_per_ns"
-    return mistake.at.endswith(".readout") and (
-        mistake.key in ("depletion_ns", "confusion")
-        or (mistake.key == "frequency_hz" and isinstance(mistake.value, dict))
-    )
-
-
-def _section_not_list(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    lists = (("", "couplings"), ("", "residual_zz"), ("control_system", "controllers"))
-    return mistake.what == "given" and (mistake.at, mistake.key) in lists
-
-
-def _controller_field(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    return (
-        re.fullmatch(r"control_system\.controllers\[\d+\]", mistake.at) is not None
-        and mistake.what == "given"
-        and mistake.key in _CONTROLLER
-    )
-
-
-def _controller_unchecked(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    return _controller_field(mistake, data) and mistake.key == "supports_timeouts"
+    gone = mistake.what != "given" or type(mistake.value) is not int
+    return _named(data, _at(data, mistake.at)["index"], wiring=gone)
 
 
 def _wiring_unchecked(mistakes: tuple[Mistake, ...], data: Mapping[str, Any]) -> bool:
@@ -474,34 +425,9 @@ def _alone(matches: Callable[[Mistake, Mapping[str, Any]], bool]) -> Any:
 # In order: mistakes are in the first family that matches them.
 _KNOWN = (
     _Known(
-        "#955",
-        "a qudit index that is not an int crashes the reader or is reported at name",
-        _alone(_index_not_whole),
-    ),
-    _Known(
         "#990",
         "a qudit read without its index is reported again at each entry that names it",
         _alone(_index_left_out),
-    ),
-    _Known(
-        "#992",
-        "a misspelled key of a coupling or residual ZZ entry is reported twice",
-        _alone(_pair_key_misspelled),
-    ),
-    _Known(
-        "#993",
-        "three drive and readout values go unchecked; confusion is located at the readout",
-        _alone(_component_unchecked),
-    ),
-    _Known(
-        "#991",
-        "couplings, residual_zz or controllers that is not a list crashes the reader",
-        _alone(_section_not_list),
-    ),
-    _Known(
-        "#993",
-        "a controller's supports_timeouts is not checked: any value reads",
-        _alone(_controller_unchecked),
     ),
     _Known(
         "#988",
@@ -657,38 +583,10 @@ _SMALL = pulse.quantum_system(
     layout=[0, 1],
     control_system=pulse.ControlSystem(controllers=[pulse.Controller(drive_lines=[0, 1])]),
 )
-_FIRST = "control_system.controllers[0]"
 # One case of each known failure in _SMALL, by a name for its test.
 _EXAMPLES = {
-    "index-a-list": (Mistake("given", "qudits[0]", "index", [1], ("qudits[0].index",)),),
-    "index-a-string": (Mistake("given", "qudits[0]", "index", "x", ("qudits[0].index",)),),
     "index-deleted": (
         Mistake("deleted", "qudits[0]", "index", None, ("qudits[0].index", "qudits[0]")),
-    ),
-    "coupling-key-misspelled": (
-        Mistake(
-            "misspelled",
-            "couplings[0]",
-            "strength_hz",
-            "strength_hzz",
-            ("couplings[0].strength_hzz", "couplings[0].strength_hz"),
-        ),
-    ),
-    "drive-scale-a-string": (
-        Mistake(
-            "given",
-            "qudits[0].drive",
-            "amplitude_scale_rad_per_ns",
-            "x",
-            ("qudits[0].drive.amplitude_scale_rad_per_ns",),
-        ),
-    ),
-    "readout-confusion-a-string": (
-        Mistake("given", "qudits[0].readout", "confusion", "x", ("qudits[0].readout.confusion",)),
-    ),
-    "couplings-null": (Mistake("given", "", "couplings", None, ("couplings",)),),
-    "supports-timeouts-a-string": (
-        Mistake("given", _FIRST, "supports_timeouts", "x", (f"{_FIRST}.supports_timeouts",)),
     ),
     "index-negative-twice": (
         Mistake("given", "qudits[0]", "index", -1, ("qudits[0].index",)),
