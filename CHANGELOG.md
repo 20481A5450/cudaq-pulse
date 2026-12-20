@@ -3555,6 +3555,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A challenge scorer plays sequences of any length within its limits.** A
+  scorer loads no module once the submission's process runs, and the compiler
+  loads some only for some programs: from about 500 operations a trace is
+  watched by a module it loads then. So "Benchmark it yourself" refused a
+  sequence of about 1,000 calibrated pulses, well inside its 6,000, as
+  `INVALID ... LateImportError`. Every scorer now loads all of cudaq_pulse
+  before it starts the submission's process.
+
 - **The instruction spacing holds at every length of a wait a run gives.**
   A `Controller` with `instruction_cycles` and `min_idle_cycles` starts two
   operations of a line exactly `instruction_cycles` apart or at least
