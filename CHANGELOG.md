@@ -3568,15 +3568,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A detuned tone's `phase_rad` names the float wait lengths it depends
-  on.** A tone retuned off its native frequency gains phase over time, and
-  a wait whose length is a float parameter or list element changes that
-  time between calls of one `program_id`. The export's `symbols` for
-  `phase_rad` named the tone's frequencies but not the wait, so a backend
-  that binds each call's values by them kept the first call's phase over a
-  Ramsey delay sweep. Such a drive, readout or `frame_update` now also names
-  every float a wait's length is computed from: the schedule can move events
-  before such a wait as well as after it (#1112).
+- **A kernel that returns its measurements in a NamedTuple, or returns
+  `not m`, returns their outcomes.** A call handed back the trace's values
+  (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
+  an error. A NamedTuple is now made again from the outcomes, in a call and
+  in `result.returned`, and `not m` is `True` where the measurement read 0.
+  A dataclass, a set or another object that holds measurements raises
+  `CompilationError` naming its type (#1104).
+
 - **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
   are run-time arguments.** They said a kernel is specialized on every
   parameter not annotated `float`. Parameters annotated `list[float]`,
@@ -3759,6 +3758,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bus needs. A call in an arm on an outcome at cycle 64, two cycles after
   another update on a bus of 8 cycles, starts at cycle 70, as the same
   drive written out by hand does.
+
+- **A detuned tone's `phase_rad` names the float wait lengths it depends
+  on.** A tone retuned off its native frequency gains phase over time, and
+  a wait whose length is a float parameter or list element changes that
+  time between calls of one `program_id`. The export's `symbols` for
+  `phase_rad` named the tone's frequencies but not the wait, so a backend
+  that binds each call's values by them kept the first call's phase over a
+  Ramsey delay sweep. Such a drive, readout or `frame_update` now also names
+  every float a wait's length is computed from: the schedule can move events
+  before such a wait as well as after it (#1112).
 
 - **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
   drives before the schedule gave the fused drive a length but no start, so
