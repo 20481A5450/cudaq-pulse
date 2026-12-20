@@ -5575,10 +5575,12 @@ private:
   // ── Loops whose lines move by periods of their own ────────────────────
 
   /// Whether a loop's carried values may move by a period per group (see
-  /// LoopGroups): without timelines, whose state the groups share. Lanes
+  /// LoopGroups): without controllers held by calls, whose state the groups
+  /// share. On timelines of their own, each line ends on its timeline, and
+  /// a round that moves a timeline's floor or ceiling is not left out. Lanes
   /// on several controllers move with the groups only where their owners
   /// stay (groupLanesMoved), as they do for one shift (lanesMoved).
-  bool groupsApply() const { return !lanesBound && !isolated() && !holding(); }
+  bool groupsApply() const { return !lanesBound && !holding(); }
 
   /// readsAnswerFromBefore of `loop`, found once.
   bool readsAnswerBefore(mlir::scf::ForOp loop) {
@@ -10837,6 +10839,13 @@ private:
       carried = std::move(next);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
+      // On timelines of their own, groups move apart only where the round
+      // left the timelines' floors and run-time waits as they were.
+      if ((mixed || groupSkip > 0) && isolated() &&
+          (floors != floorsBefore || waitEnds != waitEndsBefore)) [[unlikely]] {
+        mixed = false;
+        groupSkip = 0;
+      }
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
       if (mixed) [[unlikely]] {
@@ -10874,7 +10883,7 @@ private:
             if ((isLineType(init.getType()) ||
                  mlir::isa<classical::LinkType>(init.getType())) &&
                 (*distances)[group] > 0)
-              noteEnd(time, 0);
+              noteEnd(time, timelineOfValue(init));
           for (auto [op, group] : groups->ofOp) {
             if (!mlir::isa<classical::WaitOp>(op) ||
                 op->template getParentOfType<mlir::scf::ForOp>() != loop)
@@ -10883,7 +10892,8 @@ private:
             if (found != samples.end() && !found->second.empty() &&
                 llvm::ArrayRef(found->second.back().iteration) ==
                     llvm::ArrayRef(iteration))
-              noteEnd(found->second.back().start + (*distances)[group], 0);
+              noteEnd(found->second.back().start + (*distances)[group],
+                      timelineOf(op));
           }
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, 1)});
@@ -11439,6 +11449,13 @@ private:
       carried = std::move(next);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
+      // On timelines of their own, groups move apart only where the round
+      // left the timelines' floors and run-time waits as they were.
+      if ((mixed || groupSkip > 0) && isolated() &&
+          (floors != floorsBefore || waitEnds != waitEndsBefore)) [[unlikely]] {
+        mixed = false;
+        groupSkip = 0;
+      }
       // In a round of a loop that states its period, iterations are left
       // out only where walking them places them so.
       if (roundCaps) [[unlikely]] {
@@ -11510,7 +11527,7 @@ private:
             if ((isLineType(init.getType()) ||
                  mlir::isa<classical::LinkType>(init.getType())) &&
                 (*distances)[group] > 0)
-              noteEnd(time, 0);
+              noteEnd(time, timelineOfValue(init));
           for (auto [op, group] : groups->ofOp) {
             if (!mlir::isa<classical::WaitOp>(op) ||
                 op->template getParentOfType<mlir::scf::ForOp>() != loop)
@@ -11519,7 +11536,8 @@ private:
             if (found != samples.end() && !found->second.empty() &&
                 llvm::ArrayRef(found->second.back().iteration) ==
                     llvm::ArrayRef(iteration))
-              noteEnd(found->second.back().start + (*distances)[group], 0);
+              noteEnd(found->second.back().start + (*distances)[group],
+                      timelineOf(op));
           }
           extrapolations.push_back(
               {loop, 0, opPeriods(*groups, *lastGroups, 1)});
@@ -13124,6 +13142,13 @@ private:
       }
       if (walkAll) [[unlikely]]
         mixed = steady = false;
+      // On timelines of their own, groups move apart only where the round
+      // left the timelines' ceilings as they were.
+      if ((mixed || groupSkip > 0) && isolated() && ceilings != ceilingsBefore)
+          [[unlikely]] {
+        mixed = false;
+        groupSkip = 0;
+      }
       // In a round of a loop that states its period, iterations are left
       // out only where walking them places them so.
       if (roundCaps) [[unlikely]] {
