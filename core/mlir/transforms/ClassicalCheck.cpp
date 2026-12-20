@@ -1164,9 +1164,8 @@ static bool checkReaction(classical::SubmitOp submit,
     gridWait = classical::intAttr(submit, classical::kGridWaitAttr, 0);
   // Before the request left: the cycles after the readouts end, less those
   // it waited for the grid.
-  Wide left =
-      wideAdd(wideAdd(*bound, -wideAdd(Wide(duration), Wide(budget))),
-              Wide(-gridWait));
+  Wide left = wideAdd(wideAdd(*bound, -wideAdd(Wide(duration), Wide(budget))),
+                      Wide(-gridWait));
   // The request left as soon as the outcomes it carries were usable.
   bool waited = !readouts.empty() && latency > 0 && left <= latency;
   diagnostic << "its answer is due " << wideText(*bound) << " cycles after "
