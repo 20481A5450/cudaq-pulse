@@ -2556,6 +2556,9 @@ public:
   /// such a loop.
   bool lateToo = false;
   bool metStated = false;
+  /// Whether holdLine met a frequency change in a loop that waits for its
+  /// value (pulse::loopsAnswersCross looks only then).
+  bool chosenRetune = false;
   /// Whether the region is scheduled as one that holds a loop that states
   /// its period (scheduleRounds<..., true>).
   bool statedOK = false;
@@ -14347,9 +14350,6 @@ private:
   /// The tone changes met forward that hold their line (holdLine), each
   /// with the version of the line current at it (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> heldLines;
-  /// Whether holdLine met a frequency change in a loop that waits for its
-  /// value (pulse::loopsAnswersCross looks only then).
-  bool chosenRetune = false;
   /// playerOf's drive, readout or probe for each tone it went through.
   llvm::DenseMap<mlir::Value, mlir::Operation *> players;
   /// rootOf's op for each tone version it went through.
