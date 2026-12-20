@@ -4595,6 +4595,38 @@ private:
                 now.readoutOwners, was.readoutUses, now.readoutUses);
   }
 
+  /// Whether a branch in `body` has arms that both take lanes: the lanes
+  /// after it are the two arms' merged lane by lane.
+  static bool armsMergeLanes(mlir::Region &body) {
+    auto takesLanes = [](mlir::Region &arm) {
+      return arm
+          .walk([](mlir::Operation *op) {
+            return isTimedOp(op) && !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)
+                       ? mlir::WalkResult::interrupt()
+                       : mlir::WalkResult::advance();
+          })
+          .wasInterrupted();
+    };
+    return body
+        .walk([&](mlir::scf::IfOp branch) {
+          return takesLanes(branch.getThenRegion()) &&
+                         takesLanes(branch.getElseRegion())
+                     ? mlir::WalkResult::interrupt()
+                     : mlir::WalkResult::advance();
+        })
+        .wasInterrupted();
+  }
+
+  /// armsMergeLanes of `loop`'s body, found once per loop: only a branch in
+  /// a round merges the lanes a round leaves (one around the loop merges
+  /// them after its last round).
+  bool roundsMergeLanes(mlir::scf::ForOp loop) {
+    auto [it, inserted] = roundsMerge.try_emplace(loop, false);
+    if (inserted)
+      it->second = armsMergeLanes(loop.getRegion());
+    return it->second;
+  }
+
   /// Whether lanes of equal times are interchangeable for the rest of the
   /// schedule: on one controller, or on several no two of whose starts may
   /// differ (every lane gap is 0, so a lane's owner never counts) while at
@@ -4605,27 +4637,9 @@ private:
   bool lanesByTime() {
     if (!lanesKnown) {
       lanesKnown = true;
-      auto takesLanes = [](mlir::Region &arm) {
-        return arm
-            .walk([](mlir::Operation *op) {
-              return isTimedOp(op) &&
-                             !mlir::isa<pulse::WaitOp, pulse::MoveOp>(op)
-                         ? mlir::WalkResult::interrupt()
-                         : mlir::WalkResult::advance();
-            })
-            .wasInterrupted();
-      };
       lanesOnSeveral = several();
-      armsMergeLanes = region
-                           ->walk([&](mlir::scf::IfOp branch) {
-                             return takesLanes(branch.getThenRegion()) &&
-                                            takesLanes(branch.getElseRegion())
-                                        ? mlir::WalkResult::interrupt()
-                                        : mlir::WalkResult::advance();
-                           })
-                           .wasInterrupted();
       lanesInterchangeable =
-          (!several() || !startsMayDiffer()) && !armsMergeLanes;
+          (!several() || !startsMayDiffer()) && !armsMergeLanes(*region);
     }
     return lanesInterchangeable &&
            (!lanesOnSeveral || lanesLeft >= kFewestOwnGridSkipped);
@@ -6126,7 +6140,7 @@ private:
   /// the shift of one of the groups, from each of the last n rounds; the
   /// copies then whole runs (`apart`). True without resources.
   bool groupLanesMoved(
-      const LaneState &before, const LoopGroups &groups,
+      mlir::scf::ForOp loop, const LaneState &before, const LoopGroups &groups,
       const GroupShifts &shifts, llvm::ArrayRef<int64_t> margins = {},
       const std::optional<llvm::SmallVector<int64_t>> *lastMargins = nullptr,
       int64_t copies = 0, int64_t sign = 1,
@@ -6138,12 +6152,13 @@ private:
       apart->partial = 0;
     }
     LaneState now = laneState();
-    // Where the arms of a branch both take lanes, the lanes after a round
-    // are the two arms' merged lane by lane, and which arm's time a lane
-    // keeps may change as groups move apart without any two lanes or an
-    // op and a lane meeting: the lanes must move by one shift per kind.
+    // Where the arms of a branch in a round both take lanes, the lanes
+    // after the round are the two arms' merged lane by lane, and which
+    // arm's time a lane keeps may change as groups move apart without any
+    // two lanes or an op and a lane meeting: the lanes must move by one
+    // shift per kind. A branch around the loop merges them only after it.
     lanesByTime();
-    bool apartAllowed = !armsMergeLanes;
+    bool apartAllowed = !roundsMergeLanes(loop);
     // The most iterations found before two lanes meet, for a skip short
     // of them.
     auto notePartial = [&](int64_t reach, int64_t n, const LaneState &from) {
@@ -11037,7 +11052,7 @@ private:
           nowGroups && bounded && lastGroups == nowGroups &&
           groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
           slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-          groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
+          groupLanesMoved(loop, groupLanes, *groups, *nowGroups, groupMargins,
                           groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
                           count - 1 - k, 1,
                           groupHistory.last == k - 1 ? &groupHistory : nullptr,
@@ -11641,7 +11656,7 @@ private:
           nowGroups && bounded && lastGroups == nowGroups &&
           groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
           slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-          groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
+          groupLanesMoved(loop, groupLanes, *groups, *nowGroups, groupMargins,
                           groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
                           count - 1 - k, 1,
                           groupHistory.last == k - 1 ? &groupHistory : nullptr,
@@ -13363,7 +13378,7 @@ private:
       mixed =
           others &&
           groupLanesMoved(
-              groupLanes, *groups, *nowGroups, groupMargins,
+              loop, groupLanes, *groups, *nowGroups, groupMargins,
               groupMarginsAt == k + 1 ? &lastGroupMargins : nullptr,
               groups->outside || (classical && readsAnswerBefore(loop)) ? k - 1
                                                                         : k,
@@ -14232,7 +14247,8 @@ private:
   llvm::SmallVector<int64_t, 1> driveUses, readoutUses;
   bool lanesKnown = false, lanesInterchangeable = false, lanesOnSeveral = false;
   /// Whether some branch has arms that both take lanes (lanesByTime).
-  bool armsMergeLanes = false;
+  /// roundsMergeLanes, by loop.
+  llvm::DenseMap<mlir::Operation *, bool> roundsMerge;
   /// The iterations left to skip of the loop whose lanes are being checked
   /// (lanesByTime).
   int64_t lanesLeft = 0;

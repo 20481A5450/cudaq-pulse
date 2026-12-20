@@ -102,6 +102,16 @@ _DIFFERED = {
     # Not one that differed: a request with outcomes of controllers on
     # timesteps of 2 and 3 cycles starts on 6, in rounds synced at their end.
     "request_on_two_grids": ("asap", {}),
+    # Not one that differed: a kept loop of requests in an arm whose other
+    # arm takes lanes too.
+    "kept_requests_in_an_arm": (
+        "alap_rcp",
+        {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
+    ),
+    "kept_requests_in_an_arm_100_on_3": (
+        "alap_rcp",
+        {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
+    ),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
