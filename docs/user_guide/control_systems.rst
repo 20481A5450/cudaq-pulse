@@ -46,7 +46,10 @@ limit is in its own clock cycles.
      - 1
      - The controller issues one instruction per this many cycles: two
        operations on one line start exactly this far apart, or at least
-       ``instruction_cycles + min_idle_cycles`` apart.
+       ``instruction_cycles + min_idle_cycles`` apart; across a wait whose
+       length a run gives, at every length within its bounds. Waits that
+       take their length from one answer are checked as if each could take
+       any length in its bounds on its own.
    * - ``min_idle_cycles``
      - 0
      - The least the controller idles between two operations on one line.
@@ -611,7 +614,13 @@ constant length lasts the whole timesteps that cover it: ``wait(line, 5)``
 on a line of 2-cycle timesteps lasts 6. A wait whose length comes from a
 ``float`` argument is not specialized on it: each call checks that its
 length is a whole number of timesteps, and refuses one that is not with
-the nearest lengths. A drive or readout length that is not a whole number
+the nearest lengths. A wait whose length comes from an answer at run time
+waits until the next whole timestep of the program (``T`` cycles, the
+lowest common multiple of the lines' timesteps): the frontend writes the
+rounding into the length's expression, ``mul(floor_div(add(n, T - 1), T),
+T)`` of the answer's ``n`` cycles, so emulation and the controller wait the
+same. With lines that move in 2-cycle timesteps an answer of 17 waits 18. A
+drive or readout length that is not a whole number
 of timesteps fails to compile with ``ControllerLimitError``, which names
 the line and the fix:
 ``line d3 moves in timesteps of 4 cycles; 22 cycles isn't a whole number of

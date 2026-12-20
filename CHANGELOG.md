@@ -3506,6 +3506,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The instruction spacing holds at every length of a wait a run gives.**
+  A `Controller` with `instruction_cycles` and `min_idle_cycles` starts two
+  operations of a line exactly `instruction_cycles` apart or at least
+  `instruction_cycles + min_idle_cycles` apart. Compiling and `check()`
+  measured that distance with each wait whose length a run gives (a length
+  from an answer, an answer taken when it comes) at its lowest length, and
+  accepted a program in which a longer length within the bounds starts the
+  later operation at a distance the controller cannot issue: with
+  `instruction_cycles=24, min_idle_cycles=8`, `drive(d, square(8, a))`,
+  `wait(d, length, bounds=(16, 64))`, `drive(d, square(8, a))` compiled,
+  and an answer of 17 to 23 cycles puts the drives 25 to 31 cycles apart.
+  Such a program is now refused, naming the line, the wait, the lengths
+  that break the spacing and the distances they give (`... and 25 to 31
+  cycles after it when the wait of run-time length on line 0 between them
+  lasts 17 to 23 cycles; the controller needs exactly 24 or at least 32`);
+  bounds whose every length fits, such as `(24, 64)` or `(16, 16)`, compile.
+  A call whose float argument sets a wait's length is refused alike. Waits
+  that take their length from one answer are checked as if each could take
+  any length in its bounds on its own. The lengths move the lines in whole timesteps of the program, so a line
+  of a controller with a slower clock, or with `cycles_per_timestep`, moves
+  by a timestep's worth of its own cycles, and only the lengths that land
+  on a distance it cannot issue are refused. An answer between two
+  timesteps now waits until the next one, in the program a controller runs
+  and in emulation alike: with lines that move in timesteps of 2 cycles, an
+  answer of 17 waits 18 (it waited 17, off the slower controller's grid).
+  A loop kept rolled is checked as its rounds written out, at the same
+  cost for 10**9 rounds as for two.
+  Programs without classical calls, controllers with `min_idle_cycles`
+  of 0 or 1 (which issue every longer distance), and programs whose every
+  such wait moves only its own line and lasts at least `instruction_cycles`
+  are checked as before.
 - **A kept loop in an arm of a branch skips its rounds under alap_rcp
   again.** Since lanes are picked best fit, a loop whose lines move apart
   compared its lanes over runs of rounds only where no branch of the
