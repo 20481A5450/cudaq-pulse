@@ -3588,6 +3588,7 @@ def _violations(
     answers: Sequence[Mapping[str, Any]] | None = None,
     updates: Sequence[Mapping[str, Any]] | None = None,
     peaks: dict[str, float | None] | None = None,
+    plan: _clocks.ClockPlan | None = None,
 ) -> list[str]:
     """The limits *events* exceed. With *clocks*, the events are in the
     controller's own cycles: the native walk's, with *off* its line events
@@ -3606,7 +3607,9 @@ def _violations(
     *updates*, the frame updates, drives and readouts of *events* on the
     controller's lines, when the caller has them. *peaks* holds the sampled
     peak of each envelope (``_over_amplitude``), shared with the checks of
-    other controllers of the same events."""
+    other controllers of the same events. *plan*, from a control system
+    whose events come in each controller's own cycles without *clocks*,
+    says whose cycles a return delay counts in."""
     if clocks is None:
         found = []
     else:
@@ -3720,9 +3723,13 @@ def _violations(
                 from ._acquire_offsets import lease_cycles
 
                 # On several controllers the events come here in each one's own
-                # cycles without *clocks*: the program's plan says whose.
-                plan = clocks if clocks is not None else getattr(lowered, "clocks", None)
-                late = lease_cycles(limits, plan, lowered.quantum_system.clock_ghz, lowered)
+                # cycles without *clocks*; the system's *plan* says whose.
+                late = lease_cycles(
+                    limits,
+                    clocks if clocks is not None else plan,
+                    lowered.quantum_system.clock_ghz,
+                    lowered,
+                )
             for k, probe in enumerate(getattr(events, "raw", events)):
                 if probe["kind"] != "probe" or probe["qudit"] not in limits.detectors:
                     continue

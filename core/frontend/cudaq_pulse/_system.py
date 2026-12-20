@@ -3063,6 +3063,7 @@ class ControlSystem:
                         answers=answers,
                         updates=buses[index],
                         peaks=peaks,
+                        plan=clocks,
                     )
                 )
             found.extend(needs)

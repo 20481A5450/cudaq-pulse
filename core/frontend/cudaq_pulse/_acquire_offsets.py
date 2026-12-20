@@ -254,8 +254,11 @@ def return_cycles(program: ScheduledKernel, clock_ghz: float) -> dict[int, int] 
 
 
 def _fine(program: Any) -> Mapping[tuple[str, int], float]:
-    """The fine delay of each line of *program*, by (role, qudit), in ns."""
-    return getattr(program, "fine_delays", None) or {}
+    """The fine delay of each line of *program*, by (role, qudit), in ns: a
+    bound call's are its generic program's."""
+    if program is None:
+        return {}
+    return (getattr(program, "_generic", None) or program).fine_delays or {}
 
 
 def lease_cycles(
