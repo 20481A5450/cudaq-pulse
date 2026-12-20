@@ -87,7 +87,8 @@ DIALECT = "core/mlir/include/cudaq-pulse/Dialect/Pulse/PulseOps.td"
 _MARKER = "# OpCodes"
 # Opcodes that work not yet on main writes, each kept for the record that
 # uses it there: no other record may take the number.
-_RESERVED = {59: "call_definition"}
+# None now: 59 is CALL_DEFINITION's, which this change writes.
+_RESERVED: dict[int, str] = {}
 # The arith op the decoder builds for each binary operation, less its
 # I, SI or F.
 _BINARY_STEMS = {
