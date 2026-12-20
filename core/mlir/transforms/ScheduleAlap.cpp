@@ -6901,42 +6901,50 @@ private:
   /// The most rounds of a run whose paces repeat that a jump moves by whole
   /// (jumpRounds).
   static constexpr int64_t kMostRun = 4;
-  /// The paces of the last rounds in a row that had paces, up to three
-  /// runs of the longest: rounds whose paces repeat every n rounds have the
-  /// last n paces those of the n before them.
+  /// How many times in a row a run of two rounds or more repeats before a
+  /// jump moves by it whole (RecentPaces::run): lanes taking turns for a
+  /// few rounds only, before they settle, repeat a time or two.
+  static constexpr int64_t kRunRepeats = 5;
+  /// The paces of the last rounds in a row that had paces, up to two runs
+  /// of the longest, and for each n how many rounds in a row had the pace
+  /// of the round n before them: rounds whose paces repeat every n rounds
+  /// have the last n paces those of the n before them.
   struct RecentPaces {
-    /// The paces kept: three runs of the longest.
-    static constexpr int64_t kKept = 3 * kMostRun;
     /// Filled as paces are noted, in place: a round's pace is noted
     /// without an allocation, as the one pace kept before was.
-    llvm::SmallVector<RoundPace, kKept> ring;
+    llvm::SmallVector<RoundPace, 2 * kMostRun> ring;
     int64_t size = 0, next = 0;
-    void reset() { size = 0; }
+    /// By n - 1: the rounds in a row, the last noted last, whose pace was
+    /// that of the round n before.
+    std::array<int64_t, kMostRun> repeated{};
+    void reset() {
+      size = 0;
+      repeated.fill(0);
+    }
     /// The pace `back` rounds before the last noted (0: the last).
     const RoundPace &at(int64_t back) const {
-      return ring[(next - 1 - back + kKept) % kKept];
+      return ring[(next - 1 - back + 2 * kMostRun) % (2 * kMostRun)];
     }
     void note(RoundPace &&pace) {
       if (next == static_cast<int64_t>(ring.size()))
         ring.push_back(std::move(pace));
       else
         ring[next] = std::move(pace);
-      next = (next + 1) % kKept;
-      size = std::min(size + 1, kKept);
+      next = (next + 1) % (2 * kMostRun);
+      size = std::min(size + 1, 2 * kMostRun);
+      for (int64_t n = 1; n <= kMostRun; ++n) {
+        int64_t &count = repeated[static_cast<size_t>(n - 1)];
+        count = n < size && at(0) == at(n) ? count + 1 : 0;
+      }
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
-    /// whose pace is the one before's, or n of 2 or more whose last n paces
-    /// are those of each of the two runs of n before them (lanes taking
-    /// turns for a few rounds only, before they settle, repeat once but
-    /// not twice). 0 where none.
+    /// whose pace is the one before's, or n of 2 or more whose paces each
+    /// of the last kRunRepeats runs of n repeated. 0 where none.
     int64_t run(int64_t most) const {
-      for (int64_t n = 1; n <= most && (n == 1 ? 2 : 3) * n <= size; ++n) {
-        bool same = true;
-        for (int64_t i = 0; i < n && same; ++i)
-          same = at(i) == at(i + n) && (n == 1 || at(i) == at(i + 2 * n));
-        if (same)
+      for (int64_t n = 1; n <= most; ++n)
+        if (repeated[static_cast<size_t>(n - 1)] >=
+            (n == 1 ? 1 : (kRunRepeats - 1) * n))
           return n;
-      }
       return 0;
     }
     /// The last `n` paces noted, the last last.
