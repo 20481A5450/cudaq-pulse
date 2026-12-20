@@ -214,3 +214,133 @@ def text(
         f"{starts} cycles after it when the waits of run-time length between them last "
         f"{lasts} cycles longer than their lowest lengths in all{grid}"
     )
+
+
+def unrolled(
+    lowered: ScheduledKernel,
+    clocks: Any,
+    lines: Sequence[Mapping[str, Any]],
+    by_line: Mapping[int, Sequence[Mapping[str, Any]]],
+    issue: int,
+    gap: int,
+) -> list[str]:
+    """``controller._violations``' spacing of the events *by_line* across
+    the waits of run-time length: each pair of a line in two segments that
+    keeps the spacing at the lowest lengths but not at some longer one."""
+    from .controller import _pairs
+
+    found: list[str] = []
+    found_moves: Moves | None = None
+    for line, items in sorted(by_line.items()):
+        line_unit: Fraction | None = None
+        for previous, event in _pairs(items):
+            if previous["segment"] == event["segment"]:
+                continue
+            distance = event["start_cycles"] - previous["start_cycles"]
+            if distance != issue and distance < gap:
+                continue  # refused at its lowest lengths
+            if line_unit is None:
+                line_unit = unit(lowered, clocks, lines[line])
+            if distance + line_unit >= gap:
+                continue
+            if found_moves is None:
+                found_moves = moves(lowered)
+            longer = text(
+                found_moves,
+                previous["segment"],
+                event["segment"],
+                distance,
+                issue,
+                gap,
+                line_unit,
+            )
+            if longer is not None:
+                found.append(
+                    f"line {line}: {event['kind']} at {event['start_cycles']} starts "
+                    f"{distance} cycles after the {previous['kind']} at "
+                    f"{previous['start_cycles']} with the waits of run-time length at "
+                    f"their lowest lengths, and {longer}; the controller needs exactly "
+                    f"{issue} or at least {gap}"
+                )
+    return found
+
+
+def rolled(
+    lowered: ScheduledKernel,
+    events: Sequence[Mapping[str, Any]],
+    chains: Any,
+    timed: Any,
+    on_lines: Sequence[int],
+    lines: Sequence[Mapping[str, Any]],
+    own: Any,
+    budget: Any,
+    issue: int,
+    gap: int,
+) -> list[Any]:
+    """``unrolled`` of the events of a summarizing walk (``_loops.parts``),
+    whose loops stay rolled: a copy of a loop opens as many segments as the
+    copy before it."""
+    from ._loops import _At, _keep, _Pairs, _Text
+
+    found: list[Any] = []
+    found_moves: list[Moves] = []
+
+    def segment(at: _At) -> int:
+        # The segment of event at[0] in the copies at[2] places it in: copy
+        # j of a loop is j times as many segments on from its first.
+        index, _, path = at
+        number: int = events[index]["segment"]
+        for rep, place in zip(chains[index], path, strict=False):
+            if type(place) is tuple and place[1]:
+                number += place[1] * (
+                    events[index]["segment"] - events[index - (rep.end - rep.begin)]["segment"]
+                )
+        return number
+
+    class Walk(_Pairs):
+        # Notes the two events it pairs next, which spacing reads.
+        at: tuple[Any, Any] = ((), ())
+
+        def apart(self, a: _At, b: _At) -> bool:
+            if super().apart(a, b):
+                return True
+            self.at = (a, b)
+            return False
+
+    walker: list[Walk] = []
+
+    def spacing(
+        previous: Mapping[str, Any], dp: int, event: Mapping[str, Any], de: int
+    ) -> _Text | None:
+        distance = event["start_cycles"] + de - previous["start_cycles"] - dp
+        if distance != issue and distance < gap:
+            return None  # refused at its lowest lengths
+        if own is not None:
+            line_unit = step(lowered) * own.ratio
+        else:
+            line_unit = unit(lowered, None, lines[event["line"]])
+        if distance + line_unit >= gap:
+            return None
+        mate, at = walker[0].at
+        before, after = segment(mate), segment(at)
+        if before == after:
+            return None
+        if not found_moves:
+            found_moves.append(moves(lowered))
+        longer = text(found_moves[0], before, after, distance, issue, gap, line_unit)
+        if longer is None:
+            return None
+        return _Text(
+            f"line {event['line']}: {event['kind']} at ",
+            event["start_cycles"] + de,
+            f" starts {distance} cycles after the {previous['kind']} at ",
+            previous["start_cycles"] + dp,
+            f" with the waits of run-time length at their lowest lengths, and {longer}; "
+            f"the controller needs exactly {issue} or at least {gap}",
+        )
+
+    for line in on_lines:
+        items = _keep(timed, lambda i: events[i]["line"] == line)  # noqa: B023
+        walker[:] = [Walk(events, spacing, budget, (line,))]
+        found.extend(walker[0].walk([(n, 0, ()) for n in items], [])[0])
+    return found

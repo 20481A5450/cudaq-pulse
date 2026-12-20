@@ -3604,13 +3604,14 @@ def _violations(
     unknown_stored = 0
     if peaks is None:
         peaks = {}
-    # A wait whose length a run gives can start two operations of a line
-    # further apart than the lowest lengths do (_run_time_spacing).
-    moving = bool(lowered.classical) and limits.min_idle_cycles > 1
-    moves: Any = None
+    if lowered.classical and limits.min_idle_cycles > 1:
+        # A wait whose length a run gives can start two operations of a line
+        # further apart than the lowest lengths do.
+        from ._run_time_spacing import unrolled
+
+        found.extend(unrolled(lowered, clocks, lines, by_line, issue, gap))
     for line, items in sorted(by_line.items()):
-        pairs = _pairs(items)
-        for previous, event in pairs:
+        for previous, event in _pairs(items):
             distance = event["start_cycles"] - previous["start_cycles"]
             if distance != issue and distance < gap:
                 found.append(
@@ -3619,33 +3620,6 @@ def _violations(
                     f"{previous['start_cycles']}; the controller "
                     f"needs exactly {issue} or at least {gap}"
                 )
-        if moving:
-            from . import _run_time_spacing
-
-            unit: Any = None
-            for previous, event in pairs:
-                if previous["segment"] == event["segment"]:
-                    continue
-                distance = event["start_cycles"] - previous["start_cycles"]
-                if distance != issue and distance < gap:
-                    continue  # refused above at its lowest lengths
-                if unit is None:
-                    unit = _run_time_spacing.unit(lowered, clocks, lines[line])
-                if distance + unit >= gap:
-                    continue
-                if moves is None:
-                    moves = _run_time_spacing.moves(lowered)
-                longer = _run_time_spacing.text(
-                    moves, previous["segment"], event["segment"], distance, issue, gap, unit
-                )
-                if longer is not None:
-                    found.append(
-                        f"line {line}: {event['kind']} at {event['start_cycles']} starts "
-                        f"{distance} cycles after the {previous['kind']} at "
-                        f"{previous['start_cycles']} with the waits of run-time length at "
-                        f"their lowest lengths, and {longer}; the controller needs exactly "
-                        f"{issue} or at least {gap}"
-                    )
         if limits.max_frequencies_per_line is not None:
             tones = {e["frequency_hz"] for e in items if e.get("frequency_hz") is not None}
             if len(tones) > limits.max_frequencies_per_line:
