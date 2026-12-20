@@ -6960,13 +6960,6 @@ private:
   bool mayJumpRuns(mlir::scf::ForOp loop) const {
     return !runsUnjumped || !runsUnjumped->contains(loop);
   }
-  /// Whether a jump over whole runs of `run` rounds from a round with
-  /// `left` rounds after it, the way the pass runs, lands its check on the
-  /// last round, as a jump over single rounds always does (jumpRounds): a
-  /// run that does not fit is jumped over from a later round.
-  static bool runFitsToLast(int64_t run, int64_t left) {
-    return run == 1 || (left - 1) % run == 0;
-  }
 
   /// How many jumps a loop tries each time a pass goes through it, and how
   /// many more it gets back, one after each jump that stopped short of
@@ -11305,7 +11298,7 @@ private:
           } else {
             lastPaces.reset();
           }
-          if (run > 0 && jumpTries > 0 && runFitsToLast(run, count - 1 - k)) {
+          if (run > 0 && jumpTries > 0) {
             if (auto made = jumpRounds(loop, k, count - 1, 1,
                                        lastPaces.last(run), carried, floors)) {
               --jumpTries;
@@ -13793,10 +13786,14 @@ private:
             // came, or, where that is not known, gone through again
             // without jumps.
             ++jumpCheckCounts.failed;
-            // A jump over whole runs that failed: as forward.
+            // A jump over whole runs that failed is split as one over
+            // single rounds is, from the paces of the round that checked;
+            // where that finds no round, the pass is gone through again
+            // with the loop jumping over single rounds only.
             if (jump->run > 1) [[unlikely]] {
-              jumpSplit = Regroup{loop, 0};
-              runJumpFailed = true;
+              int64_t at = jumpSplitAt(*jump, previous, carried, -1, own);
+              jumpSplit = Regroup{loop, at};
+              runJumpFailed = at <= 0;
               break;
             }
             jumpSplit =
@@ -13855,7 +13852,7 @@ private:
           } else {
             lastPaces.reset();
           }
-          if (run > 0 && jumpTries > 0 && runFitsToLast(run, k)) {
+          if (run > 0 && jumpTries > 0) {
             if (auto made =
                     jumpOverLinks
                         ? jumpWithLinks(loop, k, lastPaces.last(run), carried,
