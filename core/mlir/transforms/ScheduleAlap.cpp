@@ -102,14 +102,18 @@ namespace pulse {
 /// See cudaq-pulse/Transforms/Passes.h.
 bool resultWaitsNoted();
 void noteResultWaits();
-/// The loops of `function`, scheduled, in which a phase or frequency change
-/// made once its value is in (an answer, or an outcome `latency` cycles
-/// after its readout ends) is at no one start and period: the value is in
-/// later than its tone or line is free in some rounds and earlier in
-/// others (FrameChanges.cpp). Each is written out, so that every change is
-/// made where its value is in, as written.
-llvm::SmallVector<std::pair<mlir::Operation *, int64_t>>
-loopsAnswersCross(mlir::Operation *function, int64_t latency);
+/// The loops of `function`, scheduled, in which a frequency change made
+/// once its value is in (an answer, or an outcome `latency` cycles after
+/// its readout ends) is at no one start and period: the value is in later
+/// than its tone or line is free in some rounds and earlier in others
+/// (FrameChanges.cpp). Each with the rounds to take off its front and back
+/// (both none: written out; front negative: refused, as no block of at
+/// most 1024 rounds repeats), and the change, so that every change is made
+/// where its value is in, as written, in every round.
+using AnswerCrossing =
+    std::tuple<mlir::Operation *, int64_t, int64_t, mlir::Operation *>;
+llvm::SmallVector<AnswerCrossing> loopsAnswersCross(mlir::Operation *function,
+                                                    int64_t latency);
 } // namespace pulse
 
 #if PULSE_COUPLED == 0
@@ -17201,16 +17205,30 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       problems = periodMismatch(region, root);
     // A kept loop whose frequency changes made once their values are in
     // would be made elsewhere than written in some rounds (the value is in
-    // later than the tone or line is free in some, earlier in others) is
-    // written out, or has its first round taken off where only that one
-    // differs.
+    // later than the tone or line is free in some, earlier in others)
+    // repeats a block in which each is at one start and period: written
+    // out, or with the rounds before or after the two cross taken off.
+    // Where no block of at most 1024 rounds does, the loop is refused
+    // rather than make a change elsewhere than written.
     if (problems.empty() && (classical || readsOutcomes) &&
         mlir::isa<mlir::func::FuncOp>(root) && mayCross(root)) [[unlikely]]
-      for (auto [loop, peel] : pulse::loopsAnswersCross(root, latency))
-        if (region.isAncestor(loop->getParentRegion()) &&
-            !loop->hasAttr(kStatedPeriodAttr))
-          problems.push_back(
-              NotAffine{mlir::cast<mlir::scf::ForOp>(loop), peel});
+      for (auto [loop, front, back, change] :
+           pulse::loopsAnswersCross(root, latency)) {
+        if (!region.isAncestor(loop->getParentRegion()) ||
+            loop->hasAttr(kStatedPeriodAttr))
+          continue;
+        if (front < 0) [[unlikely]] {
+          mlir::InFlightDiagnostic error = loop->emitError(
+              "a frequency change in this loop, made once its value is in, "
+              "comes later than its line is free in some rounds and earlier "
+              "in others, and no block of at most 1024 rounds repeats: "
+              "shorten the loop or restructure it");
+          error.attachNote(change->getLoc()) << "the frequency change";
+          return mlir::failure();
+        }
+        problems.push_back(
+            NotAffine{mlir::cast<mlir::scf::ForOp>(loop), front, back});
+      }
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
       // backward round that would gave way to the forward schedule above

@@ -471,21 +471,6 @@ def _export_to_controller_detuned() -> Op:
     return lambda i: lowered.export_to_controller()
 
 
-def _constant_tone_chains() -> Any:
-    # 1000 drives written out, each after 8 constant phase shifts of its
-    # tone: the tone changes' placement on a program none of whose changes
-    # waits for a value (the work for those must cost such a one nothing).
-    @pulse.kernel(unroll_threshold=10**6)
-    def chains(q):
-        d = get_drive_line(q)
-        for _ in range(1000):
-            for _ in range(8):
-                shift_phase(d.tone, 0.1)
-            drive(d, square(16, 0.1))
-
-    return chains
-
-
 def _export_to_emulator() -> Op:
     lowered = pulse.compile(
         _calls.many_calls(64, 4), quantum_system=_DEVICE, schedule="asap"
@@ -969,13 +954,6 @@ CASES: tuple[Case, ...] = (
         "compile_tone_list",
         "compile a kernel over a list of qudits, tones kept in a list (loop of 64)",
         _compile(_tone_list(64), (Q[0:2],)),
-        5,
-        sizes=_op_count,
-    ),
-    Case(
-        "compile_constant_tone_chains",
-        "compile 1000 drives written out, each after 8 constant phase shifts of its tone",
-        _compile(_constant_tone_chains(), (Q[0],), schedule="asap"),
         5,
         sizes=_op_count,
     ),

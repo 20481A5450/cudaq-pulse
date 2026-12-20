@@ -2290,14 +2290,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   loop places each round's change, and the line's ops after it, where the
   loop written out does, under every policy: before, a shift by an answer
   in every round of a loop on a link of one slot was placed elsewhere than
-  written out in 39 of 40 rounds. A kept loop of at most 1024 rounds
-  whose frequency changes' values come in earlier than the line is free in
-  some rounds and later in others (inner rounds that each wait for an
-  answer after a drive of the round around them), which no start and
-  period can place, is written out, so each change is made where its value
-  is in, or where the line is free if that is later; a phase change there,
-  which plays alike wherever it is made before the next pulse, stays kept
-  and is made once the round's last value is in. The drive that plays with such a change
+  written out in 39 of 40 rounds. A kept loop whose frequency changes'
+  values come in earlier than the line is free in some rounds and later in
+  others (inner rounds that each wait for an answer after a drive of the
+  round around them, or answers that slip a little later each round),
+  which no start and period can place, is kept as a loop of blocks in
+  which each change is made where its value is in, or where the line is
+  free if that is later: a loop of at most 1024 rounds is written out
+  inside the loops around it, and a longer one in which the two cross
+  once is split where they cross, at any number of rounds. A loop that
+  neither makes alike (both cross in several loops of over 1024 rounds
+  each) is refused, naming the loop and the change, rather than compiled
+  with a change made elsewhere than written. A phase change there, which
+  plays alike wherever it is made before the next pulse, stays kept and is
+  made once the round's last value is in. The drive that plays with such a change
   already waited for its value; programs without such a change are
   unchanged. A controller without `runtime_frequency` or `runtime_phase`
   still refuses a change whose value is known only at run time. Schedules
