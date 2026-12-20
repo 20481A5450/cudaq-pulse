@@ -284,6 +284,25 @@ def _tone_list(iteration_count: int) -> Any:
     return listed
 
 
+def _drifting_nest(outer: int, inner: int) -> Any:
+    # A loop of loops whose drive keeps its own 10 cycles a round, held
+    # 600 cycles first, until a readout's 40 a round, whose bit it waits
+    # for, catch up with it: rounds that move their values apart, jumped
+    # over to where they lock.
+    @pulse.kernel
+    def nest(q, r):
+        b = get_drive_line(r)
+        p = get_readout_line(q)
+        for _ in range(outer):
+            wait(b, 600)
+            for _ in range(inner):
+                m = readout(p, square(40, 0.05))
+                if m:
+                    drive(b, square(10, 0.1))
+
+    return nest
+
+
 def _surface(d: int) -> tuple[Any, int]:
     # tests/kernel/ir_corpus.py: surface_syndrome.
     data_count = d * d
@@ -350,6 +369,19 @@ def _feedback_program(n: int) -> Any:
         unroll_threshold=100_000,
     )
     return compiled.lower(Q[0])
+
+
+def _arm_first_fetches() -> Any:
+    # Active reset of each qudit: its drive line is first fetched in the
+    # arm of the if on its readout and used there only, so the fetch stays
+    # in the arm, as the trace writes it (kernel/_arm_lines.py).
+    @pulse.kernel
+    def resets(qs):
+        for q in qs:
+            if readout(get_readout_line(q), square(64, 0.05)):
+                drive(get_drive_line(q), square(16, 0.1))
+
+    return resets
 
 
 @pulse.classical(max_latency_ns=50)
@@ -926,6 +958,13 @@ CASES: tuple[Case, ...] = (
         sizes=_op_count,
     ),
     Case(
+        "compile_drifting_nest",
+        "compile a loop of 10 loops of 1000 rounds whose drive drifts, then locks to a readout",
+        _compile(_drifting_nest(10, 1000), (Q[0], Q[1]), schedule="asap"),
+        5,
+        sizes=_op_count,
+    ),
+    Case(
         "compile_surface_d5",
         "compile a distance-5 surface-code syndrome round (49 qudits, large)",
         _surface_d5,
@@ -946,6 +985,13 @@ CASES: tuple[Case, ...] = (
         _compile(_calls.many_calls(256, 4), (Q[0],), schedule="asap"),
         1,
         1,
+        sizes=_op_count,
+    ),
+    Case(
+        "compile_arm_first_fetches",
+        "compile active reset of 64 qudits, each drive line first fetched in its if's arm",
+        _compile(_arm_first_fetches(), (Q[0:64],)),
+        5,
         sizes=_op_count,
     ),
     Case("bind_cached", "lower() of a cached call", _bind_cached, 200, sizes=_op_count),
