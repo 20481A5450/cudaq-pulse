@@ -179,6 +179,15 @@ mlir::LogicalResult checkStatedPeriod(mlir::scf::ForOp loop);
 namespace {
 
 constexpr int64_t kNever = std::numeric_limits<int64_t>::max() / 4;
+static bool nksDbg() {
+  static bool on = std::getenv("NKS_DBG") != nullptr;
+  return on;
+}
+static void nksF(int line) {
+  if (nksDbg())
+    fprintf(stderr, "   LMA false@%d\n", line);
+}
+#define NKS_F(x) (nksF(__LINE__), x)
 
 /// Test only (Scheduler::testWalk): read once, as the library loads.
 static const bool testWalkLoops =
@@ -6107,6 +6116,8 @@ private:
             return r == 1 ? &**lastMargins : nullptr;
           },
           margins, 1, copies, sign, &reach);
+      if (nksDbg())
+        fprintf(stderr, "  GLM apart1=%d reach=%lld\n", moved, (long long)reach);
       if (moved) {
         if (apart) {
           apart->by = 1;
@@ -6156,7 +6167,18 @@ private:
     };
     std::optional<int64_t> drives = shiftOf(groups.driveGroups),
                            readouts = shiftOf(groups.readoutGroups);
-    return drives && readouts && lanesMovedBy(before, *drives, *readouts);
+    bool dbgBy = drives && readouts && lanesMovedBy(before, *drives, *readouts);
+    if (nksDbg())
+      fprintf(stderr,
+              "  GLM copies=%lld sign=%lld last=%d hist=%zu margins=%zu "
+              "lastm=%zu drives=%lld readouts=%lld by=%d reach=%lld\n",
+              (long long)copies, (long long)sign,
+              lastMargins && *lastMargins ? 1 : 0,
+              history ? history->lanes.size() : 0, margins.size(),
+              lastMargins && *lastMargins ? (*lastMargins)->size() : 0,
+              drives ? (long long)*drives : -999,
+              readouts ? (long long)*readouts : -999, dbgBy, (long long)reach);
+    return dbgBy;
   }
 
   /// The shifts of the groups whose ops take lanes of a kind (`kind`, a
@@ -6199,7 +6221,7 @@ private:
     if (reach)
       *reach = 0;
     if (n < 1 || copies < n)
-      return false;
+      return NKS_F(false);
     int64_t runs = copies / n;
     // The runs before a `gap` of at least 0 closed by `closing` a run
     // meets (one of 0 has met already), the fewest found.
@@ -6234,7 +6256,7 @@ private:
           int64_t owner = laneOwner(owners, t, i);
           bool idle = low && isIdle(x, y, *low, sign, owner);
           if (!idle && move != 0 && !llvm::is_contained(allowed, move))
-            return false;
+            return NKS_F(false);
           times.push_back(y);
           moves.push_back(move);
           gaps.push_back(maxLaneGap(owner));
@@ -6256,7 +6278,7 @@ private:
             int64_t ahead = sign * (times[j] - times[i]);
             int64_t closing = sign * (moves[i] - moves[j]);
             if (meets(ahead, ahead == 0 ? std::abs(closing) : closing))
-              return false;
+              return NKS_F(false);
           }
           continue;
         }
@@ -6273,9 +6295,9 @@ private:
               continue;
             int64_t clear = ahead - gaps[i] - gaps[j];
             if (clear <= 0 && (gaps[i] != 0 || gaps[j] != 0))
-              return false;
+              return NKS_F(false);
             if (meets(clear < 0 ? 0 : clear, sign * (moves[i] - moves[j])))
-              return false;
+              return NKS_F(false);
           }
       }
       return true;
@@ -6289,7 +6311,7 @@ private:
         if (wasUses[t] != nowUses[t])
           for (size_t i = 0; i < now[t].size(); ++i)
             if (now[t][i] - was[t][i] != was[t][i] - older[t][i])
-              return false;
+              return NKS_F(false);
       return true;
     };
     for (int64_t r = 0; r < n; ++r) {
@@ -6300,7 +6322,7 @@ private:
                   now->driveUses) ||
           !steady(now->readouts, was->readouts, older->readouts,
                   was->readoutUses, now->readoutUses))
-        return false;
+        return NKS_F(false);
       const llvm::SmallVector<int64_t> *wasMargins = noted(r + n);
       llvm::ArrayRef<int64_t> nowMargins =
           r == 0 ? margins
@@ -6308,34 +6330,38 @@ private:
                              : llvm::ArrayRef<int64_t>());
       if (!now || !was || !wasMargins || (r > 0 && !noted(r)) ||
           wasMargins->size() != nowMargins.size())
-        return false;
+        return NKS_F(false);
       if (several() && (was->driveOwners != now->driveOwners ||
                         was->readoutOwners != now->readoutOwners))
-        return false;
+        return NKS_F(false);
       if (!kind(was->drives, now->drives, now->driveOwners, was->driveUses,
                 now->driveUses, groups.driveGroups) ||
           !kind(was->readouts, now->readouts, now->readoutOwners,
                 was->readoutUses, now->readoutUses, groups.readoutGroups))
-        return false;
+        return NKS_F(false);
       for (auto [wasMargin, nowMargin] : llvm::zip(*wasMargins, nowMargins)) {
         if (wasMargin == kNever || nowMargin == kNever)
-          return false;
+          return NKS_F(false);
         // A margin that crossed 0 between the rounds compared: the op took
         // another lane in one of them.
         if ((wasMargin < 0) != (nowMargin < 0))
-          return false;
+          return NKS_F(false);
         int64_t move = nowMargin - wasMargin;
         if (move == 0)
           continue;
         if (nowMargin == 0 ||
             (nowMargin > 0 ? meets(nowMargin, -move) : meets(-nowMargin, move)))
-          return false;
+          return NKS_F(false);
       }
     }
     if (fewest < 0)
       fewest = 0;
     if (reach)
       *reach = fewest * n;
+    if (nksDbg())
+      fprintf(stderr, "   LMA end n=%lld fewest=%lld runs=%lld copies=%lld\n",
+              (long long)n, (long long)fewest, (long long)runs,
+              (long long)copies);
     return fewest >= runs && copies % n == 0;
   }
 
@@ -13138,6 +13164,18 @@ private:
                                                                         : k,
               -1, groupHistory.last == k + 1 ? &groupHistory : nullptr,
               &lanesApart);
+      if (nksDbg() && nowGroups) {
+        fprintf(stderr,
+                "BWG k=%lld same=%d earliest=%d kept=%d others=%d mixed=%d "
+                "steadyG=%d:",
+                (long long)k, lastGroups == nowGroups,
+                !track.earliest.empty(), offsetsKept, others, mixed,
+                lastGroups == nowGroups &&
+                    groupsSteady(loop, *groups, *nowGroups, -1, k));
+        for (auto &g : *nowGroups)
+          fprintf(stderr, " %lld", (long long)g.value_or(-999));
+        fprintf(stderr, "\n");
+      }
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
