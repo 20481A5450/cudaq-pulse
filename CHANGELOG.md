@@ -3568,13 +3568,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A challenge scorer plays sequences of any length within its limits.** A
-  scorer loads no module once the submission's process runs, and the compiler
-  loads some only for some programs: from about 500 operations a trace is
-  watched by a module it loads then. So "Benchmark it yourself" refused a
-  sequence of about 1,000 calibrated pulses, well inside its 6,000, as
-  `INVALID ... LateImportError`. Every scorer now loads all of cudaq_pulse
-  before it starts the submission's process.
+- **A kernel that returns its measurements in a NamedTuple, or returns
+  `not m`, returns their outcomes.** A call handed back the trace's values
+  (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
+  an error. A NamedTuple is now made again from the outcomes, in a call and
+  in `result.returned`, and `not m` is `True` where the measurement read 0.
+  A dataclass, a set or another object that holds measurements raises
+  `CompilationError` naming its type (#1104).
+
 - **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
   are run-time arguments.** They said a kernel is specialized on every
   parameter not annotated `float`. Parameters annotated `list[float]`,
@@ -3788,6 +3789,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   inside one that states its own keeps both: it was refused unless its
   rounds were back to back. Loops of 10^8 rounds still schedule in constant
   time.
+- **A challenge scorer plays sequences of any length within its limits.** A
+  scorer loads no module once the submission's process runs, and the compiler
+  loads some only for some programs: from about 500 operations a trace is
+  watched by a module it loads then. So "Benchmark it yourself" refused a
+  sequence of about 1,000 calibrated pulses, well inside its 6,000, as
+  `INVALID ... LateImportError`. Every scorer now loads all of cudaq_pulse
+  before it starts the submission's process.
+
 - **Phases undone shift by shift come back to exactly 0 in the export.**
   Two constant phase shifts before one drive were folded into it as their
   sum in double. The export counts each phase value rounded once to 2^-128
