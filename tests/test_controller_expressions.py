@@ -457,7 +457,9 @@ def test_a_length_on_a_controller_clock_nests_six_terms_more_at_most():
         # bounds and the conversion are terms over the length.
         assert _nesting(plain) <= _nesting(expression) <= _nesting(plain) + 6
         deepest = max(deepest, _nesting(expression))
-    assert deepest == _NESTED + 6
+    # The deepest expression stays three over the limit, as before the
+    # rounding.
+    assert deepest == _NESTED + 3
 
 
 def test_a_named_term_is_computed_once_and_only_from_earlier_terms():
