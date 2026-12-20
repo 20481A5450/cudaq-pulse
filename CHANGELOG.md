@@ -13,6 +13,66 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.electronics`: control hardware composed from parts.** Sequencers,
+  DACs and ADCs, `Tones` banks, waveform `Memory`, a `FineDelay`, a
+  `Discriminator`, a `Reference` clock and `DigitalLink`s make `Output` and
+  `Input` parts; a `Component` is a class whose class attributes are parts,
+  declared once and copied by each call, with `Cls(name=part)` and
+  `pulse.electronics.replace(obj, selector, part)` to swap a part everywhere
+  it is used, the wires beside it included; `replace` copies the part it
+  is given, and replacing inside a leaf (an `Output`) keeps the leaf's
+  other parts, those of its component. A component's lists of parts are
+  tuples. One object passed to two places
+  is shared, and a `Wire` carries a measured bit between instruments. A
+  `Line` runs through `Cable`, `Attenuator`, `Amplifier` and `Stage` parts
+  (each a frozen dataclass with an optional `band_hz`):
+  from an output to `QuantumElement(k).drive`, or, for a readout, from an
+  output to `QuantumElement(k).readout` (the probe) and from there to an
+  input (the return). `pulse.electronics.System(parts=, lines=, wires=,
+  measured=)` derives a `pulse.ControlSystem` (each controller's clock,
+  sample rate, timestep, shortest pulse in whole timesteps, memory, tones
+  per line, line delays, feedback latency and per-wire peer latency) and
+  `explain()` says where each number comes from. Each line's `delay_ns` is
+  what its controller adds so that every line reaches its element at once:
+  the longest drive or probe line's delay minus its own, split between the
+  timestep grid and fine delay. A measured wire latency, readout round trip or probe half
+  (`QuantumElement(k).readout.probe`) below what the parts add up to is an
+  error naming the wire or the element; one above it is used and the gap
+  reported. Each element's round trip, probe and return, becomes its
+  line's `return_delay_ns`; the feedback latency counts the round trip,
+  the ADC's pipeline and the discriminator, and the pipeline does not move
+  the window. A line delay neither the sequencer's timestep grid nor the
+  output's `FineDelay` can reach is refused when the system is made, as
+  are a DAC or ADC that two sequencers use and a system without lines; the
+  split holds at program clocks on which a timestep is whole program
+  cycles, and at another the program compiles the delays on the fewest
+  whole program cycles that are whole timesteps, refusing one that does
+  not fit with an error naming the program clocks that keep the timestep. The
+  clock rules (a sequencer's clock a whole
+  multiple of its reference, a DAC's rate a ratio of small whole numbers to
+  its sequencer's clock) are checked when the system is made. Lines that
+  share a tone bank are each held to the bank's count; the bank-wide check
+  of the tones they use at once comes in a later release. `pulse.electronics`
+  loads on first use. Guide: "Compose Control Hardware from Parts"; example:
+  `examples/35_compose_control_hardware.py`.
+
+- **`Controller.fine_delay_step_ns` and `ReadoutLine.return_delay_ns`.**
+  A controller whose fine delay comes in steps states the step (at most
+  its `max_fine_delay_ns`), and each line's fine delay is the whole number
+  of steps nearest the rest of its delay, up to the range in whole steps;
+  a rest more than half a step from those is refused. A readout line
+  states the time from its probe leaving the output to what each qudit it
+  reaches sends back reaching the input that acquires it, one for all or
+  by qudit (`return_delay_ns={0: 30.0, 1: 50.0}`);
+  `ScheduledKernel.detail()` opens each `pulse.acquire` window the line's
+  fine delay and its qudit's return delay after its offset, a
+  shot lasts until the last window so placed ends, and the controller check
+  holds the qudit's detector from there: on a feedline shared by qudits 0
+  and 1, a window of qudit 1 that opens while qudit 0's, opened later by its
+  return delay, still holds their detector is refused. Both default to 0, today's behaviour. A
+  system file holds both, `Controller(**as_dict())` reads them back, and
+  the export does not list them.
+
 - **A kernel runs a calibration definition by name: `call("cz", aux, data,
   amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
   plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
@@ -3476,6 +3536,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **The instruction spacing holds at every length of a wait a run gives.**
+  A `Controller` with `instruction_cycles` and `min_idle_cycles` starts two
+  operations of a line exactly `instruction_cycles` apart or at least
+  `instruction_cycles + min_idle_cycles` apart. Compiling and `check()`
+  measured that distance with each wait whose length a run gives (a length
+  from an answer, an answer taken when it comes) at its lowest length, and
+  accepted a program in which a longer length within the bounds starts the
+  later operation at a distance the controller cannot issue: with
+  `instruction_cycles=24, min_idle_cycles=8`, `drive(d, square(8, a))`,
+  `wait(d, length, bounds=(16, 64))`, `drive(d, square(8, a))` compiled,
+  and an answer of 17 to 23 cycles puts the drives 25 to 31 cycles apart.
+  Such a program is now refused, naming the line, the wait, the lengths
+  that break the spacing and the distances they give (`... and 25 to 31
+  cycles after it when the wait of run-time length on line 0 between them
+  lasts 17 to 23 cycles; the controller needs exactly 24 or at least 32`);
+  bounds whose every length fits, such as `(24, 64)` or `(16, 16)`, compile.
+  A call whose float argument sets a wait's length is refused alike. Waits
+  that take their length from one answer are checked as if each could take
+  any length in its bounds on its own. The lengths move the lines in whole timesteps of the program, so a line
+  of a controller with a slower clock, or with `cycles_per_timestep`, moves
+  by a timestep's worth of its own cycles, and only the lengths that land
+  on a distance it cannot issue are refused. An answer between two
+  timesteps now waits until the next one, in the program a controller runs
+  and in emulation alike: with lines that move in timesteps of 2 cycles, an
+  answer of 17 waits 18 (it waited 17, off the slower controller's grid).
+  A loop kept rolled is checked as its rounds written out, at the same
+  cost for 10**9 rounds as for two.
+  Programs without classical calls, controllers with `min_idle_cycles`
+  of 0 or 1 (which issue every longer distance), and programs whose every
+  such wait moves only its own line and lasts at least `instruction_cycles`
+  are checked as before.
 - **A kept loop in an arm of a branch skips its rounds under alap_rcp
   again.** Since lanes are picked best fit, a loop whose lines move apart
   compared its lanes over runs of rounds only where no branch of the
