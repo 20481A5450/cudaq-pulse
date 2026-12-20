@@ -13134,6 +13134,15 @@ private:
         }
         if (groups)
           nowGroups = groupShifts(*groups, carried, next, kinds, true);
+        if (nksDbg() && groups) {
+          fprintf(stderr, "BWS k=%lld ok=%d:", (long long)k,
+                  nowGroups.has_value());
+          for (auto [group, b, a, kind] :
+               llvm::zip(groups->argGroups(true), carried, next, kinds))
+            fprintf(stderr, " [g%u k%d %lld->%lld %lld]", group, (int)kind,
+                    (long long)b, (long long)a, (long long)(a - b));
+          fprintf(stderr, "\n");
+        }
       } else if (!grouped) {
         unshifted.reset();
       }
