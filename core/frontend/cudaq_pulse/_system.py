@@ -4499,12 +4499,58 @@ class _Reader:
                 return None
         self.mapping(data, path, ("kind", *known))
         kwargs = {k: data[k] for k in known if k in data}
+        if not self.component_values(kwargs, path, member):
+            return None
         if kind == "dispersive" and "amplifiers" in kwargs:
             stages = self.amplifiers(kwargs["amplifiers"], f"{path}.amplifiers")
             if stages is None:
                 return None
             kwargs["amplifiers"] = stages
         return self.build(path, made, **kwargs)
+
+    def component_values(self, kwargs: Mapping[str, Any], path: str, member: str) -> bool:
+        """Whether a drive's ``amplitude_scale_rad_per_ns``, and a readout's
+        ``depletion_ns``, ``frequency_hz`` given as a mapping and
+        ``confusion``, are good: each bad one is a problem at its key, and
+        every one is checked. A readout's ``frequency_hz`` given as a number
+        is checked with the quantum system."""
+        from .quantum_systems.base import _matrix
+
+        good = True
+        checks: list[tuple[str, Any, bool]] = []
+        if member == "drive":
+            checks.append(
+                ("amplitude_scale_rad_per_ns", kwargs.get("amplitude_scale_rad_per_ns"), True)
+            )
+        elif member == "readout":
+            checks.append(("depletion_ns", kwargs.get("depletion_ns"), True))
+            frequency = kwargs.get("frequency_hz")
+            if isinstance(frequency, Mapping):
+                if set(frequency) == {"offset_hz"}:
+                    # An offset from the reference the qudits share may be negative.
+                    checks.append(("frequency_hz.offset_hz", frequency["offset_hz"], False))
+                else:
+                    checks.append(("frequency_hz", frequency, True))
+        for key, value, positive in checks:
+            if value is None:
+                continue
+            where = f"{path}.{key}"
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                self.problem(where, f"must be a number, got {type(value).__name__}", value)
+                good = False
+            elif not math.isfinite(value):
+                self.problem(where, "must be a finite number", value)
+                good = False
+            elif positive and value < 0:
+                self.problem(where, "must not be negative", value)
+                good = False
+        if member == "readout" and kwargs.get("confusion") is not None:
+            try:
+                _matrix(kwargs["confusion"])
+            except (TypeError, ValueError) as error:
+                self.problem(f"{path}.confusion", str(error))
+                good = False
+        return good
 
     def amplifiers(self, data: Any, path: str) -> list[Any] | None:
         """A dispersive readout's amplifier chain: a list of stages, each a
@@ -4530,26 +4576,6 @@ class _Reader:
         return stages
 
     def build[T](self, path: str, make: Callable[..., T], **kwargs: Any) -> T | None:
-        import math
-        for key in ("amplitude_scale_rad_per_ns", "depletion_ns", "frequency_hz"):
-            if key in kwargs:
-                val = kwargs[key]
-                if val is not None:
-                    check_val = val
-                    is_offset = False
-                    if key == "frequency_hz" and isinstance(val, Mapping) and set(val) == {"offset_hz"}:
-                        check_val = val["offset_hz"]
-                        is_offset = True
-                    
-                    if not isinstance(check_val, (int, float)) or isinstance(check_val, bool):
-                        self.problem(f"{path}.{key}" + (".offset_hz" if is_offset else ""), f"must be a number, got {type(check_val).__name__}", check_val)
-                        return None
-                    elif math.isnan(check_val) or math.isinf(check_val):
-                        self.problem(f"{path}.{key}" + (".offset_hz" if is_offset else ""), "must be a finite number", check_val)
-                        return None
-                    elif not is_offset and check_val < 0:
-                        self.problem(f"{path}.{key}", "must not be negative", check_val)
-                        return None
         try:
             return make(**kwargs)
         except (TypeError, ValueError) as error:
@@ -4600,7 +4626,11 @@ class _Reader:
         entries: dict[str, list[tuple[int, Any]]] = {"couplings": [], "residual_zz": []}
         couplings_data = system.get("couplings", ())
         if not isinstance(couplings_data, Sequence) or isinstance(couplings_data, (str, bytes)):
-            self.problem("couplings", f"must be a list of couplings, got {type(couplings_data).__name__}", couplings_data)
+            self.problem(
+                "couplings",
+                f"must be a list of couplings, got {type(couplings_data).__name__}",
+                couplings_data,
+            )
             couplings_data = ()
         for i, item in enumerate(couplings_data):
             where = f"couplings[{i}]"
@@ -4612,8 +4642,11 @@ class _Reader:
             if unknown:
                 suggested = {_closest(str(key), _COUPLING_FIELDS) for key in unknown}
                 required = {key: fix for key, fix in required.items() if key not in suggested}
-            missing = self.missing(entry, where, required)
-            if unknown or missing:
+            self.missing(entry, where, required)
+            # A required key left out, reported as missing or at the key that
+            # misspells it: the entry is not built. Another unknown key is
+            # reported, and the entry is still read.
+            if any(key not in entry for key in _COUPLING_REQUIRED):
                 continue
             given = {k: entry[k] for k in ("qudits", "strength_hz")}
             if "calibrations" in entry:
@@ -4625,7 +4658,11 @@ class _Reader:
                 entries["couplings"].append((i, coupling))
         residual_zz_data = system.get("residual_zz", ())
         if not isinstance(residual_zz_data, Sequence) or isinstance(residual_zz_data, (str, bytes)):
-            self.problem("residual_zz", f"must be a list of residual ZZ entries, got {type(residual_zz_data).__name__}", residual_zz_data)
+            self.problem(
+                "residual_zz",
+                f"must be a list of residual ZZ entries, got {type(residual_zz_data).__name__}",
+                residual_zz_data,
+            )
             residual_zz_data = ()
         for i, item in enumerate(residual_zz_data):
             where = f"residual_zz[{i}]"
@@ -4636,10 +4673,10 @@ class _Reader:
             unknown = entry.keys() - {"qudits", "rate_hz", "levels"}
             required = _RESIDUAL_ZZ_REQUIRED
             if unknown:
-                suggested = {_closest(str(key), {"qudits", "rate_hz", "levels"}) for key in unknown}
+                suggested = {_closest(str(key), ("qudits", "rate_hz", "levels")) for key in unknown}
                 required = {key: fix for key, fix in required.items() if key not in suggested}
-            missing = self.missing(entry, where, required)
-            if unknown or missing:
+            self.missing(entry, where, required)
+            if any(key not in entry for key in _RESIDUAL_ZZ_REQUIRED):
                 continue
             given = {k: v for k, v in entry.items() if k in ("qudits", "rate_hz", "levels")}
             residual = self.build(where, ResidualZZ, **given)
@@ -4976,7 +5013,11 @@ class _Reader:
             return None
         items_data = system.get("controllers", ())
         if not isinstance(items_data, Sequence) or isinstance(items_data, (str, bytes)):
-            self.problem(f"{path}.controllers" if path else "controllers", f"must be a list of controllers, got {type(items_data).__name__}", items_data)
+            self.problem(
+                f"{path}.controllers" if path else "controllers",
+                f"must be a list of controllers, got {type(items_data).__name__}",
+                items_data,
+            )
             items = []
         else:
             items = list(items_data)

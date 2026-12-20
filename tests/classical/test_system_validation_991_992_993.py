@@ -1,190 +1,202 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+"""The system file reader reports each of these mistakes as one problem at its
+key, and every problem of a file at once (#991, #992, #993).
+
+- #991: ``couplings``, ``residual_zz`` and a control system's ``controllers``
+  that are not lists.
+- #992: a misspelled key of a coupling or residual ZZ entry, reported once, as
+  a qudit's is.
+- #993: a drive's ``amplitude_scale_rad_per_ns``, a readout's
+  ``depletion_ns``, ``frequency_hz`` given as a mapping and ``confusion``, and
+  a controller's ``supports_timeouts``.
 """
-Formal verification test suite for NVIDIA/cudaq-pulse Issues #991, #992, #993.
 
-- Issue #991: Ensures couplings, residual_zz, and controllers in a system file are lists;
-              otherwise reports a structured error instead of an unhandled TypeError.
-- Issue #992: Reports misspelled keys in couplings and residual_zz just once, similar to qudits.
-- Issue #993: Validates supports_timeouts (boolean), amplitude_scale, depletion_time, and frequency
-              when reading a system file.
-"""
+from __future__ import annotations
 
-import sys
-import os
-from contextlib import contextmanager
+import math
 
-@contextmanager
-def raises_exc(expected_exc, match=None):
-    try:
-        yield
-    except expected_exc as e:
-        if match and match not in str(e):
-            raise AssertionError(f"Exceção {expected_exc} levantada mas mensagem '{str(e)}' não contém '{match}'")
-        return
-    except Exception as e:
-        raise AssertionError(f"Esperava exceção {expected_exc}, mas obteve {type(e).__name__}: {e}")
-    raise AssertionError(f"Esperava exceção {expected_exc}, mas nenhuma foi levantada.")
+import cudaq_pulse as pulse
+import pytest
+from cudaq_pulse import QuantumSystemDefinitionError
+from cudaq_pulse.quantum_systems import (
+    Coupling,
+    DispersiveReadout,
+    MicrowaveDrive,
+    PhysicalQudit,
+    ResidualZZ,
+)
+
+_FIRST = "control_system.controllers[0]"
 
 
-# Ensure core/frontend is in path
-CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-FRONTEND_DIR = os.path.abspath(os.path.join(CURRENT_DIR, "..", "..", "core", "frontend"))
-if FRONTEND_DIR not in sys.path:
-    sys.path.insert(0, FRONTEND_DIR)
-
-# Stub C++ extension _cudaq_pulse_native para permitir testes unitários das camadas puras em Python
-import types
-if "cudaq_pulse._native" not in sys.modules:
-    class DummyNativeModule(types.ModuleType):
-        def __getattr__(self, name):
-            cls = type(name, (Exception,), {})
-            setattr(self, name, cls)
-            return cls
-
-    native_mod = DummyNativeModule("cudaq_pulse._native")
-    native_submod = DummyNativeModule("cudaq_pulse._native._cudaq_pulse_native")
-    native_mod.infer_list_lengths = lambda *args, **kwargs: None
-    sys.modules["cudaq_pulse._native"] = native_mod
-    sys.modules["cudaq_pulse._native._cudaq_pulse_native"] = native_submod
-
-
-
-from cudaq_pulse._errors import InvalidTypeError
-from cudaq_pulse._controller_checks import CHECKS, _bool
-
-# ------------------------------------------------------------------------------
-# 1. VERIFICAÇÃO FORMAL DA ISSUE #993 (Controller.supports_timeouts booleano)
-# ------------------------------------------------------------------------------
-def test_controller_supports_timeouts_check():
-    check_fn = _bool("supports_timeouts")
-    
-    # Valores booleanos válidos
-    assert check_fn(True) is True
-    assert check_fn(False) is False
-    
-    # Rejeição de tipos não-booleanos (int, str, None, dict)
-    with raises_exc(InvalidTypeError, match="Controller.supports_timeouts must be a boolean"):
-        check_fn(1)
-        
-    with raises_exc(InvalidTypeError, match="Controller.supports_timeouts must be a boolean"):
-        check_fn(0)
-        
-    with raises_exc(InvalidTypeError, match="Controller.supports_timeouts must be a boolean"):
-        check_fn("true")
-        
-    with raises_exc(InvalidTypeError, match="Controller.supports_timeouts must be a boolean"):
-        check_fn(None)
-
-    # Verificar presença no catálogo CHECKS
-    check_fields = [c.field for c in CHECKS]
-    assert "supports_timeouts" in check_fields, "supports_timeouts deve estar registrado no catálogo de CHECKS"
+def _data():
+    """The data of a small system with a drive, a readout, a coupling, a
+    residual ZZ entry and a controller, as a system file holds it."""
+    return pulse.quantum_system(
+        name="small",
+        qudits={
+            0: PhysicalQudit(
+                0,
+                5.0e9,
+                50.0,
+                30.0,
+                drive=MicrowaveDrive(amplitude_scale_rad_per_ns=0.3),
+                readout=DispersiveReadout(frequency_hz=7.0e9, depletion_ns=200.0),
+            ),
+            1: PhysicalQudit(1, 5.1e9, 50.0, 30.0),
+        },
+        couplings=[Coupling((0, 1), 3.0e6)],
+        residual_zz=[ResidualZZ((0, 1), -2.0e4)],
+        layout=[0, 1],
+        control_system=pulse.ControlSystem(controllers=[pulse.Controller(drive_lines=[0, 1])]),
+    ).as_dict()
 
 
-# ------------------------------------------------------------------------------
-# 2. VERIFICAÇÃO FORMAL DA ISSUE #991 & #992 (_system._Reader)
-# ------------------------------------------------------------------------------
-from cudaq_pulse._system import _Reader
-
-class MockProblemCollector(_Reader):
-    """Subclasse de _Reader para capturar e auditar problemas estruturados."""
-    def __init__(self):
-        self.problems = []
-        self.every_peer_latency = False
-
-    def problem(self, path: str, message: str, value: object = None) -> None:
-        self.problems.append((path, message, value))
-
-    def mapping(self, data, path, known):
-        if not isinstance(data, dict):
-            self.problem(path, f"must be a dictionary, got {type(data).__name__}", data)
-            return None
-        return data
-
-    def missing(self, entry, where, required):
-        missing_keys = set(required.keys()) - set(entry.keys())
-        for k in missing_keys:
-            self.problem(f"{where}.{k}", "is required", None)
-        return bool(missing_keys)
+def _problems(data):
+    with pytest.raises(QuantumSystemDefinitionError) as raised:
+        pulse.QuantumSystem.from_dict(data)
+    return raised.value.problems
 
 
-def test_system_couplings_non_list_handling_991():
-    reader = MockProblemCollector()
-    
-    # Casos onde 'couplings' não é uma lista (ex: string, dict, int)
-    bad_system = {"couplings": "invalid_string_not_list"}
-    # Simula o loop de leitura de couplings em _Reader.couplings_and_residual_zz
-    couplings_data = bad_system.get("couplings", ())
-    from collections.abc import Sequence
-    if not isinstance(couplings_data, Sequence) or isinstance(couplings_data, (str, bytes)):
-        reader.problem("couplings", f"must be a list of couplings, got {type(couplings_data).__name__}", couplings_data)
-        couplings_data = ()
-
-    assert len(reader.problems) == 1
-    assert reader.problems[0][0] == "couplings"
-    assert "must be a list of couplings, got str" in reader.problems[0][1]
+def test_the_data_reads_back():
+    data = _data()
+    assert pulse.QuantumSystem.from_dict(data).as_dict() == data
 
 
-def test_system_residual_zz_non_list_handling_991():
-    reader = MockProblemCollector()
-    
-    bad_system = {"residual_zz": {"q0_q1": 1e6}}
-    residual_zz_data = bad_system.get("residual_zz", ())
-    from collections.abc import Sequence
-    if not isinstance(residual_zz_data, Sequence) or isinstance(residual_zz_data, (str, bytes)):
-        reader.problem("residual_zz", f"must be a list of residual ZZ entries, got {type(residual_zz_data).__name__}", residual_zz_data)
-        residual_zz_data = ()
-
-    assert len(reader.problems) == 1
-    assert reader.problems[0][0] == "residual_zz"
-    assert "must be a list of residual ZZ entries, got dict" in reader.problems[0][1]
+# ── #991: a section that is not a list ─────────────────────────────────────
 
 
-def test_system_controllers_non_list_handling_991():
-    reader = MockProblemCollector()
-    
-    bad_system = {"controllers": 42}
-    from collections.abc import Sequence
-    items_data = bad_system.get("controllers", ())
-    if not isinstance(items_data, Sequence) or isinstance(items_data, (str, bytes)):
-        reader.problem("controllers", f"must be a list of controllers, got {type(items_data).__name__}", items_data)
-        items = []
-    else:
-        items = list(items_data)
-
-    assert len(reader.problems) == 1
-    assert reader.problems[0][0] == "controllers"
-    assert "must be a list of controllers, got int" in reader.problems[0][1]
-
-
-# ------------------------------------------------------------------------------
-# 3. VERIFICAÇÃO FORMAL DA ISSUE #993 (_Reader.build validação numérica)
-# ------------------------------------------------------------------------------
-def test_system_build_numeric_validations_993():
-    reader = MockProblemCollector()
-    
-    # Validação de amplitude_scale_rad_per_ns: não pode ser bool, não pode ser negativo, não pode ser inf
-    res1 = reader.build("drive", lambda **k: k, amplitude_scale_rad_per_ns=True)
-    assert res1 is None
-    assert any("must be a number, got bool" in p[1] for p in reader.problems)
-    
-    res2 = reader.build("drive", lambda **k: k, amplitude_scale_rad_per_ns=-0.5)
-    assert res2 is None
-    assert any("must not be negative" in p[1] for p in reader.problems)
-    
-    res3 = reader.build("drive", lambda **k: k, amplitude_scale_rad_per_ns=float("inf"))
-    assert res3 is None
-    assert any("must be a finite number" in p[1] for p in reader.problems)
-
-    # Caso válido
-    res_valid = reader.build("drive", lambda **k: k, amplitude_scale_rad_per_ns=1.25)
-    assert res_valid == {"amplitude_scale_rad_per_ns": 1.25}
+@pytest.mark.parametrize(
+    ("change", "path", "message"),
+    [
+        (lambda d: d.update(couplings=None), "couplings", "must be a list of couplings"),
+        (lambda d: d.update(couplings="x"), "couplings", "must be a list of couplings"),
+        (lambda d: d.update(residual_zz=2.5), "residual_zz", "must be a list of residual ZZ"),
+        (
+            lambda d: d["control_system"].update(controllers=None),
+            "control_system.controllers",
+            "must be a list of controllers",
+        ),
+    ],
+    ids=["couplings-null", "couplings-a-string", "residual-zz-a-number", "controllers-null"],
+)
+def test_a_section_that_is_not_a_list_is_one_problem_at_its_key(change, path, message):
+    data = _data()
+    change(data)
+    problems = _problems(data)
+    assert [p.path for p in problems] == [path]
+    assert message in str(problems[0])
 
 
-if __name__ == "__main__":
-    test_controller_supports_timeouts_check()
-    test_system_couplings_non_list_handling_991()
-    test_system_residual_zz_non_list_handling_991()
-    test_system_controllers_non_list_handling_991()
-    test_system_build_numeric_validations_993()
-    print("=== TODAS AS PROVAS FORMAIS DE #991, #992, #993 PASSARAM COM SUCESSO (V_op = 1.0) ===")
+def test_every_section_that_is_not_a_list_is_reported_at_once():
+    data = _data()
+    data.update(couplings=None, residual_zz=2.5)
+    data["control_system"].update(controllers=None)
+    assert sorted(p.path for p in _problems(data)) == [
+        "control_system.controllers",
+        "couplings",
+        "residual_zz",
+    ]
+
+
+# ── #992: a misspelled key of a coupling or residual ZZ entry ──────────────
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "misspelled"),
+    [
+        ("couplings", "strength_hz", "strength_hzz"),
+        ("couplings", "qudits", "qudit"),
+        ("residual_zz", "rate_hz", "rate_hzz"),
+        ("residual_zz", "qudits", "qudit"),
+    ],
+)
+def test_a_misspelled_key_of_an_entry_is_one_problem(section, key, misspelled):
+    data = _data()
+    entry = data[section][0]
+    entry[misspelled] = entry.pop(key)
+    problems = _problems(data)
+    assert [p.path for p in problems] == [f"{section}[0].{misspelled}"]
+    assert f"did you mean {key!r}?" in str(problems[0])
+
+
+def test_a_key_left_out_of_an_entry_is_still_missing():
+    data = _data()
+    del data["couplings"][0]["strength_hz"]
+    assert [p.path for p in _problems(data)] == ["couplings[0].strength_hz"]
+
+
+# ── #993: drive, readout and controller values ──────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("member", "key", "value", "message"),
+    [
+        ("drive", "amplitude_scale_rad_per_ns", "x", "must be a number, got str"),
+        ("drive", "amplitude_scale_rad_per_ns", -1.0, "must not be negative"),
+        ("drive", "amplitude_scale_rad_per_ns", math.inf, "must be a finite number"),
+        ("readout", "depletion_ns", "x", "must be a number, got str"),
+        ("readout", "depletion_ns", -1.0, "must not be negative"),
+        ("readout", "frequency_hz", {"a": 1}, "must be a number, got dict"),
+        ("readout", "confusion", "x", "DispersiveReadout.confusion is a matrix of numbers"),
+    ],
+    ids=[
+        "scale-a-string",
+        "scale-negative",
+        "scale-infinite",
+        "depletion-a-string",
+        "depletion-negative",
+        "frequency-a-mapping",
+        "confusion-a-string",
+    ],
+)
+def test_a_bad_component_value_is_one_problem_at_its_key(member, key, value, message):
+    data = _data()
+    data["qudits"][0][member][key] = value
+    problems = _problems(data)
+    assert [p.path for p in problems] == [f"qudits[0].{member}.{key}"]
+    assert message in str(problems[0])
+
+
+def test_an_offset_frequency_that_is_not_a_number_is_a_problem_at_the_offset():
+    data = _data()
+    data["qudits"][0]["readout"]["frequency_hz"] = {"offset_hz": "x"}
+    problems = _problems(data)
+    assert [p.path for p in problems] == ["qudits[0].readout.frequency_hz.offset_hz"]
+    assert "must be a number, got str" in str(problems[0])
+
+
+def test_every_bad_component_value_is_reported_at_once():
+    data = _data()
+    data["qudits"][0]["drive"]["amplitude_scale_rad_per_ns"] = "x"
+    readout = data["qudits"][0]["readout"]
+    readout.update(depletion_ns=-1.0, frequency_hz={"a": 1}, confusion="x")
+    assert [p.path for p in _problems(data)] == [
+        "qudits[0].drive.amplitude_scale_rad_per_ns",
+        "qudits[0].readout.depletion_ns",
+        "qudits[0].readout.frequency_hz",
+        "qudits[0].readout.confusion",
+    ]
+
+
+@pytest.mark.parametrize("value", ["x", [1], 1, None])
+def test_a_supports_timeouts_that_is_not_a_bool_is_a_problem_at_its_key(value):
+    data = _data()
+    data["control_system"]["controllers"][0]["supports_timeouts"] = value
+    problems = _problems(data)
+    assert [p.path for p in problems] == [f"{_FIRST}.supports_timeouts"]
+    assert "must be a bool" in str(problems[0])
+
+
+@pytest.mark.parametrize("value", [True, False])
+def test_a_supports_timeouts_bool_reads(value):
+    data = _data()
+    data["control_system"]["controllers"][0]["supports_timeouts"] = value
+    read = pulse.QuantumSystem.from_dict(data)
+    assert read.as_dict()["control_system"]["controllers"][0]["supports_timeouts"] is value
+
+
+def test_a_controller_takes_only_a_bool_for_supports_timeouts():
+    with pytest.raises(pulse.InvalidValueError, match="supports_timeouts must be a bool"):
+        pulse.Controller(supports_timeouts="yes")  # type: ignore[arg-type]

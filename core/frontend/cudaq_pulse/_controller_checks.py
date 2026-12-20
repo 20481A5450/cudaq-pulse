@@ -21,13 +21,6 @@ import math
 import numbers
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import MISSING, fields
-def _bool(name: str):
-    def check(value):
-        from ._errors import InvalidTypeError
-        if not isinstance(value, bool):
-            raise InvalidTypeError(f"Controller.{name} must be a boolean, got {value!r}")
-        return value
-    return check
 from types import MappingProxyType
 from typing import Any, NamedTuple
 
@@ -337,10 +330,10 @@ def _shot(value: Any) -> Any:
 # checked after the table (_line_programs.stated); they were the last
 # check, so the order holds.
 CHECKS: tuple[_Check, ...] = (
-    _Check("supports_timeouts", _bool("supports_timeouts")),
     _Check("persistent_frames", _flag("persistent_frames")),
     _Check("blocks_on_calls", _flag("blocks_on_calls")),
     _Check("space_updates", _flag("space_updates")),
+    _Check("supports_timeouts", _flag("supports_timeouts")),
     _Check("clock_ghz", _clock),
     _Check("waveform_memory", _memory_scope),
     _Check("cycles_per_timestep", _timestep),
@@ -385,7 +378,7 @@ CHECKS: tuple[_Check, ...] = (
 # The fields Controller.__post_init__ checks after the table.
 AFTER_TABLE = ("max_line_instructions", "max_condition_readouts")
 # The fields the constructor takes as they are given, unchecked.
-UNCHECKED = ("supports_timeouts",)
+UNCHECKED: tuple[str, ...] = ()
 
 
 # A value no field holds.

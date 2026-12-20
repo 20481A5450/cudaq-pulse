@@ -3555,6 +3555,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A system file reports a section that is not a list, a misspelled key
+  of an entry and a bad drive or readout value once, at its key.**
+  `couplings`, `residual_zz` or a control system's `controllers` that is
+  not a list was a bare `TypeError`; it is now one problem at that key,
+  as `qudits` is. A misspelled key of a coupling or residual ZZ entry is
+  one problem with its spelling fix, and the key it misspells is no
+  longer also reported missing, as for a qudit. A drive's
+  `amplitude_scale_rad_per_ns` and a readout's `depletion_ns` that is not
+  a finite number 0 or more, a readout's `frequency_hz` given as a mapping
+  that is not `{"offset_hz": number}`, and a readout's `confusion` that is
+  not a matrix of numbers are each reported at their key, and every such
+  problem of a file is reported at once. `Controller.supports_timeouts`
+  must be a bool, in Python and in a file (#991, #992, #993).
+
 - **The instruction spacing holds at every length of a wait a run gives.**
   A `Controller` with `instruction_cycles` and `min_idle_cycles` starts two
   operations of a line exactly `instruction_cycles` apart or at least
