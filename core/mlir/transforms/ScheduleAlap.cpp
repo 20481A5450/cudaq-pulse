@@ -13481,6 +13481,22 @@ private:
                     *pace, jumpLanes ? &*jumpLanes : nullptr, lastMargins,
                     margins, jumpOverLinks ? &links : nullptr, jumpLinks, -1))
               pace.reset();
+          if (nksDbg() && pace) {
+            auto vec = [](const char *name, llvm::ArrayRef<int64_t> v) {
+              fprintf(stderr, " %s[%zu]:", name, v.size());
+              for (int64_t x : v.take_front(80))
+                fprintf(stderr, " %lld", (long long)x);
+            };
+            fprintf(stderr, "BWP k=%lld byTime=%d", (long long)k,
+                    pace->more().byTime);
+            vec("moves", pace->moves);
+            vec("bound", pace->boundMoves);
+            vec("lanes", pace->more().laneMoves);
+            vec("mm", pace->more().marginMoves);
+            vec("m", pace->more().margins);
+            vec("links", pace->more().linkMoves);
+            fprintf(stderr, "\n");
+          }
           if (nksDbg())
             fprintf(stderr,
                     "BWJ k=%lld paced=%d added=%d last=%d same=%d tries=%lld "
