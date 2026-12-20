@@ -17,8 +17,9 @@
 // readout ends; and after the answers of classical calls its value or the
 // branches around it are computed from, where the wait for each is placed;
 // never later than the drive or readout that plays with it. The schedule
-// passes hold the change's line there (holdLine in ScheduleAlap.cpp): what
-// follows it on the line starts no earlier, as written. On lines with a delay
+// passes hold there the line that next plays the tone (holdLine in
+// ScheduleAlap.cpp): what follows it on that line starts no earlier, as
+// written. On lines with a delay
 // each line's timeline starts its delay late: its first op, and the sync it
 // reaches, that much after the schedule places them. So a frequency changed
 // before a wait and changed back after it runs at the changed frequency through
@@ -706,12 +707,14 @@ public:
       // At the next drive or readout at its own depth: one in a loop
       // inside would hold the change past where the line reaches it.
       source = change;
-      // A change made once an answer or an outcome is in holds its tone's
-      // own line there (the schedule passes' holdLine), and the tone plays
-      // only on that line: it is made where the line reaches it or where
-      // its value is in, the later, as the rounds written out make it.
+      // A change made once an answer or an outcome is in holds the line
+      // that next plays its tone (the schedule passes' holdLine). Where the
+      // tone plays on its own line alone, that is `line`: the change is
+      // made where the line reaches it or where its value is in, the later,
+      // as the rounds written out make it. A tone played on another line
+      // can still be playing there, so the change stays at the next pulse.
       mlir::Operation *readout = nullptr;
-      if (line && ownLine(change->getOperand(0), line))
+      if (line && playsOnlyOn(change, line))
         if (std::optional<Time> known = measured(change, line, depth, readout))
           if (std::optional<Time> reached = freeAt(line)) {
             reached->periods.resize(depth, 0);
@@ -2722,13 +2725,28 @@ private:
     return !b || (notBefore(a, *b) && !notBefore(*b, a));
   }
 
-  /// Whether `line` is a version of the line `tone` was acquired with.
-  bool ownLine(mlir::Value tone, mlir::Value line) {
-    mlir::Operation *acquired = lineTrace(tone);
-    return acquired &&
-           mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(
-               acquired) &&
-           lineTrace(line) == acquired;
+  /// Whether `line` is a version of the line the tone `change` changes was
+  /// acquired with, and every drive, readout or probe of the function that
+  /// plays a version of that tone plays on that line.
+  bool playsOnlyOn(mlir::Operation *change, mlir::Value line) {
+    mlir::Operation *acquired = lineTrace(change->getOperand(0));
+    if (!acquired ||
+        !mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(acquired) ||
+        lineTrace(line) != acquired)
+      return false;
+    mlir::Operation *function = change;
+    while (function->getParentOp() &&
+           !mlir::isa<mlir::ModuleOp>(function->getParentOp()))
+      function = function->getParentOp();
+    if (playedApartIn.insert(function).second)
+      function->walk([&](mlir::Operation *op) {
+        if (!isPulse(op))
+          return;
+        mlir::Operation *tone = lineTrace(toneOf(op));
+        if (tone && lineTrace(op->getOperand(0)) != tone)
+          playedApart.insert(tone);
+      });
+    return !playedApart.contains(acquired);
   }
 
   /// When the outcomes are usable on the controller of `line` of the
@@ -3379,8 +3397,10 @@ private:
   llvm::DenseMap<mlir::Value, mlir::Operation *> pulses[2];
   /// readoutsIn's node by value, and the nodes: a readout, or the nodes it
   /// lists. The first node is the empty one.
-  /// ownLine's acquisitions.
+  /// playsOnlyOn's acquisitions; the functions it went through, and the
+  /// acquisitions of the tones they play on another line.
   pulse::AllocationTracer lineTrace;
+  llvm::DenseSet<mlir::Operation *> playedApartIn, playedApart;
   struct ReadoutNode {
     mlir::Operation *readout;
     llvm::SmallVector<unsigned, 2> from;

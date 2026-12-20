@@ -82,6 +82,10 @@ _DIFFERED = {
     "answer_retune_every_round": ("asap", {}),
     "outcome_arm_retune_settle": ("asap", {"readout_latency": 30}),
     "answer_retune_line_not_carried": ("asap", {}),
+    # The same with the loop that does not carry the line inside one that
+    # does: each outer round's line is held after its inner loop.
+    "held_line_past_inner_loop_3x3": ("asap", {"readout_latency": 100}),
+    "held_line_past_inner_loop_4x12": ("asap", {"readout_latency": 100}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -837,6 +841,19 @@ def test_lines_held_at_value_chosen_tone_changes_over_10_9_rounds_schedule_in_bo
     # rounds: the rounds repeat, so they are left out as at 1000.
     found, _ = bounded([["file-huge", name] for name in _HELD_LINES])
     assert found == ["accepted"] * len(found), found
+
+
+def test_tone_changes_each_played_at_once_on_their_line_hold_nothing():
+    # In an arm on an outcome, s923 shifts a phase and at once drives with
+    # the tone on the same line, twice: that drive waits for the tone anyway,
+    # so no line is held there, and the program ends where it did before
+    # tone changes held lines (an earlier version ended 15 cycles later).
+    text = (CASES / "s923.mlir").read_text()
+    ends = {
+        policy: max(event[3] + event[4] for event in outcome(text, policy, limits))
+        for policy, limits in case_list("s923")
+    }
+    assert ends == {"asap": 7783747, "alap": 7783747, "rcp": 7784125, "alap_rcp": 7784125}
 
 
 def test_a_loop_past_2_61_cycles_is_refused():

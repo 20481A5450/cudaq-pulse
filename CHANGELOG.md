@@ -2198,12 +2198,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 ### Changed
 
 - **A tone change whose value is an answer, or which an outcome chooses,
-  holds its line until that value is in.** A change is made where the
-  program reaches it on its tone's line; one whose value a classical call
-  answers, or that stands in an arm of a branch on an outcome, is now made
-  once the answer or the outcome is in, and what follows it on the line
-  starts no earlier, in written order. A wait written after such a retune
-  is a settling time from the retune: `shift_frequency(d.tone,
+  holds the line that next plays its tone until that value is in.** A
+  change is made where the program reaches it on its tone's line; one whose
+  value a classical call answers, or that stands in an arm of a branch on
+  an outcome, is now made once the answer or the outcome is in, and what
+  follows it on the line that next plays the tone starts no earlier, in
+  written order: the tone's own line, another qudit's line that plays it,
+  or the line that plays a tone of its own (`d.tones[(1, 2)]`). Where that
+  line plays the tone straight after the change, nothing is held: the
+  pulse waits for the tone anyway. A wait written after such a retune is a
+  settling time from the retune: `shift_frequency(d.tone,
   estimate.submit([m]).result())`, `wait(d, 200)` and a drive now play the
   drive 200 cycles after the answer is in (cycle 448 where the answer is in
   at 248), where before the retune was placed at cycle 32, before its answer,

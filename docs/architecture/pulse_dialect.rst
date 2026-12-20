@@ -228,9 +228,11 @@ op to op like a line.
   wait would.
 - A change whose value is the answer of a classical call, or computed
   from an outcome, or that stands in an arm of a branch on an outcome or
-  an answer, is made once that value is in, and holds its tone's line
-  there: what follows it on the line starts no earlier. A wait written
-  after it is a settling time from the change.
+  an answer, is made once that value is in, and holds there the line
+  that next plays the tone (its own line, another line that plays it, or
+  the line that plays a tone of its own): what follows it on that line
+  starts no earlier. A wait written after it is a settling time from the
+  change.
 - A tone's state carries through ``pulse.sync``: a change made before a
   sync applies to the next pulse on the tone after it, however long the
   sync holds the line.

@@ -1,12 +1,14 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """A tone change whose value is an answer, or which an outcome chooses, is
-made once that value is in, and holds its line there.
+made once that value is in, and holds there the line that next plays its tone.
 
 A change is made where the program reaches it on its tone's line. One whose
 value a classical call answers, or that stands in an arm of a branch on an
 outcome, cannot be made before the answer or the outcome is in: it is made
-then, and what follows it on the line follows it, as written. So a wait
+then, and what follows it on the line that next plays the tone follows it,
+as written: its own line, another qudit's, or the one that plays a tone of
+its own. So a wait
 written after a retune by an answer is a settling time that starts once the
 retune is made, and a kept loop places each round's change where the loop
 written out places it, under every policy.
@@ -25,6 +27,7 @@ from cudaq_pulse.ops import (
     get_readout_line,
     readout,
     shift_frequency,
+    shift_phase,
     square,
     sync,
     wait,
@@ -209,3 +212,197 @@ def test_a_retune_an_outcome_chooses_holds_its_line_until_the_outcome_is_in():
     assert changes == [(0, 140)]
     assert ("wait", 0, 140, 340) in events
     assert [s for kind, line, s, _ in events if kind == "drive" and line == 0] == [0, 340]
+
+
+@pulse.kernel
+def own_tone_retuned(q):
+    d, r = get_drive_line(q), get_readout_line(q)
+    t = d.tones[(1, 2)]
+    drive(d, square(32, 0.1), tone=t)
+    outcome = readout(r, square(40, 0.05))
+    shift_frequency(t, detuning.submit([outcome]).result())
+    wait(d, SETTLE)
+    drive(d, square(32, 0.1), tone=t)
+
+
+@pulse.kernel
+def own_tone_chosen(q):
+    d, r = get_drive_line(q), get_readout_line(q)
+    t = d.tones[(1, 2)]
+    drive(d, square(32, 0.1), tone=t)
+    if readout(r, square(40, 0.05)):
+        shift_frequency(t, 1.0e5)
+    wait(d, SETTLE)
+    drive(d, square(32, 0.1), tone=t)
+
+
+@pulse.kernel
+def retuned_for_another_line(q, other):
+    d, r, o = get_drive_line(q), get_readout_line(q), get_drive_line(other)
+    drive(o, square(32, 0.1), tone=d.tone)
+    outcome = readout(r, square(40, 0.05))
+    shift_frequency(d.tone, detuning.submit([outcome]).result())
+    wait(o, SETTLE)
+    drive(o, square(32, 0.1), tone=d.tone)
+
+
+def _settles_after(scheduled, value_in):
+    """The one wait starts once every tone change is made, each no earlier
+    than `value_in` of the events, and the drive after it starts as it ends."""
+    events, changes = _timeline(scheduled)
+    [(line, start, end)] = [(line, s, e) for kind, line, s, e in events if kind == "wait"]
+    made = [at for _, at in changes]
+    assert made and all(at >= value_in(events) for at in made), (made, events)
+    assert start >= max(made), (start, made)
+    assert any(k == "drive" and at == line and s == end for k, at, s, _ in events), events
+    return start, made
+
+
+def _answer_in(events):
+    return max(s for kind, _, s, _ in events if kind == "answer")
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_tone_of_its_own_retuned_by_an_answer_holds_the_line_that_plays_it(policy):
+    """t = d.tones[(1, 2)] is a tone of its own: the drive line that plays it
+    next waits from the answer (on main the wait ran 32 to 232, and the drive
+    played as the answer came in, at 348 with its link's latency here)."""
+    cs = pulse.ControlSystem(links={"estimator": Link(fixed_ns=4)})
+    start, made = _settles_after(_lower(own_tone_retuned, (Q,), cs, policy), _answer_in)
+    assert made == [start]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_tone_of_its_own_an_outcome_chooses_holds_the_line_that_plays_it(policy):
+    cs = pulse.ControlSystem(controllers=[pulse.Controller(feedback_latency_cycles=100)])
+
+    def outcome_in(events):
+        return max(e for kind, _, _, e in events if kind == "readout") + 100
+
+    _settles_after(_lower(own_tone_chosen, (Q,), cs, policy), outcome_in)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_retune_for_another_line_holds_that_line_not_its_own(policy):
+    """d's tone, retuned by an answer, plays next on the drive line of
+    another qudit: that line's wait settles it, from the answer on."""
+    cs = pulse.ControlSystem(links={"estimator": Link(fixed_ns=4)})
+    scheduled = _lower(retuned_for_another_line, (Q, OTHER), cs, policy)
+    start, made = _settles_after(scheduled, _answer_in)
+    assert made == [start]
+
+
+def played_elsewhere_round(q, other):
+    d, r, o = get_drive_line(q), get_readout_line(q), get_drive_line(other)
+    outcome = readout(r, square(40, 0.05))
+    shift_frequency(d.tone, detuning.submit([outcome]).result())
+    drive(o, square(400, 0.1), tone=d.tone)
+
+
+@pulse.kernel(unroll_threshold=0)
+def played_elsewhere_kept(q, other):
+    d = get_drive_line(q)
+    drive(d, square(32, 0.1))
+    for _ in range(12):
+        played_elsewhere_round(q, other)
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel(unroll_threshold=13)
+def played_elsewhere_written_out(q, other):
+    d = get_drive_line(q)
+    drive(d, square(32, 0.1))
+    for _ in range(12):
+        played_elsewhere_round(q, other)
+    drive(d, square(32, 0.1))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_retuning_a_tone_another_line_plays_changes_it_between_its_pulses(policy):
+    """Each round retunes d's tone by an answer and plays it on another
+    qudit's line for 400 cycles. A change cannot be made while that line
+    still plays the tone: the kept loop makes each at the next pulse, as the
+    rounds written out do (an earlier version of this change made them at
+    388, 428, ..., inside the pulses at 348 to 748, 748 to 1148, ...)."""
+    cs = pulse.ControlSystem(
+        controllers=[pulse.Controller(feedback_latency_cycles=100)],
+        links={"estimator": Link(fixed_ns=4)},
+    )
+    rolled = _lower(played_elsewhere_kept, (Q, OTHER), cs, policy)
+    flat = _lower(played_elsewhere_written_out, (Q, OTHER), cs, policy)
+    assert _timeline(rolled) == _timeline(flat)
+    events, changes = _timeline(rolled)
+    long_pulses = [(s, e) for kind, _, s, e in events if kind == "drive" and e - s == 400]
+    assert len(long_pulses) == 12
+    assert not [c for c in changes if any(s < c[1] < e for s, e in long_pulses)], changes
+
+
+def inner_round(q):
+    d, r = get_drive_line(q), get_readout_line(q)
+    if readout(r, square(40, 0.05)):
+        shift_phase(d.tone, 0.25)
+
+
+def outer_round_of_3(q):
+    d = get_drive_line(q)
+    drive(d, square(32, 0.1))
+    for _ in range(3):
+        inner_round(q)
+    wait(d, 50)
+    drive(d, square(32, 0.1))
+
+
+def outer_round_of_12(q):
+    d = get_drive_line(q)
+    drive(d, square(32, 0.1))
+    for _ in range(12):
+        inner_round(q)
+    wait(d, 50)
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel(unroll_threshold=0)
+def nest_3x3_kept(q):
+    for _ in range(3):
+        outer_round_of_3(q)
+
+
+@pulse.kernel(unroll_threshold=1000)
+def nest_3x3_written_out(q):
+    for _ in range(3):
+        outer_round_of_3(q)
+
+
+@pulse.kernel(unroll_threshold=0)
+def nest_4x12_kept(q):
+    for _ in range(4):
+        outer_round_of_12(q)
+
+
+@pulse.kernel(unroll_threshold=1000)
+def nest_4x12_written_out(q):
+    for _ in range(4):
+        outer_round_of_12(q)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "kept, written_out",
+    [(nest_3x3_kept, nest_3x3_written_out), (nest_4x12_kept, nest_4x12_written_out)],
+    ids=["3x3", "4x12"],
+)
+def test_a_line_held_past_an_inner_loop_is_held_in_every_outer_round(policy, kept, written_out):
+    """The inner loop does not carry the drive line; the outer one does. Each
+    outer round's wait starts once its inner loop's last change is made (an
+    earlier version of this change, skipping rounds, started the second
+    round's wait of the 3x3 nest at 334, before that change at 340). The
+    waits and the end are compared: written out, the export joins drives
+    that meet into one event."""
+    cs = pulse.ControlSystem(controllers=[pulse.Controller(feedback_latency_cycles=100)])
+
+    def waits_and_end(kernel):
+        events, _ = _timeline(_lower(kernel, (Q,), cs, policy))
+        waits = [(start, end) for kind, _, start, end in events if kind == "wait"]
+        return waits, max(end for *_, end in events)
+
+    assert waits_and_end(kept) == waits_and_end(written_out)
