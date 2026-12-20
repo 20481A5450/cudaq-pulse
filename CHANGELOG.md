@@ -2270,8 +2270,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   kernel's own Python in the arm runs once. A loop kept as one loop around
   such an if fetches the line before the loop, a coupling line too, so its
   size does not grow with its rounds. A kernel that uses a line only
-  inside its arms compiles as before, to the same MLIR, with the fetch in
-  each arm. Still refused: a line of a qudit made inside the if, and a
+  inside its arms compiles as before, with the fetch in each arm, except
+  that a loop in one arm whose body fetches a coupling line also fetched in
+  the other arm now stays one loop, where it was written out round by
+  round; its drives play at the same times. Still refused: a line of a qudit made inside the if, and a
   line whose first fetch in the arm stays inside a loop or a schedule block
   there (a coupling line first fetched in the loop's own body).
 - **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
