@@ -559,8 +559,86 @@ def test_kept_rounds_retune_alike_skipped_and_walked():
         cwd=Path(__file__).parent.parent,
     )
     walked = json.loads(run.stdout)
-    skipped = {policy: _rounds_rows(policy) for policy in POLICIES}
+    skipped = {policy: (_rounds_rows(policy), _nest_rows(policy)) for policy in POLICIES}
     assert json.loads(json.dumps(skipped)) == walked
+
+
+def answer_nest_round(q):
+    """d plays, then three inner rounds retune its tone by an answer each, d
+    not carried by them; d settles and plays again."""
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(32, 0.1))
+    for _ in range(3):
+        shift_frequency(d.tone, detuning.submit([readout(r, square(40, 0.05))]).result())
+    wait(d, 50)
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel(unroll_threshold=0)
+def answer_nest_kept(q):
+    for _ in range(3):
+        answer_nest_round(q)
+
+
+@pulse.kernel(unroll_threshold=1000)
+def answer_nest_written_out(q):
+    for _ in range(3):
+        answer_nest_round(q)
+
+
+def _nest_rows(policy):
+    """For the nests whose inner rounds retune d's tone by an outcome (3x3)
+    or by an answer: the values' times (outcome usable or answer in), the
+    waits, the line-0 drives and waits, the tone changes and the end, kept
+    and written out, under `policy`."""
+    rows = {}
+    for nest, kept, written_out in (
+        ("outcome", nest_3x3_kept, nest_3x3_written_out),
+        ("answer", answer_nest_kept, answer_nest_written_out),
+    ):
+        for name, kernel in (("kept", kept), ("written_out", written_out)):
+            events, changes = _timeline(_lower(kernel, (Q,), _feedback_system(), policy))
+            if nest == "outcome":
+                values = sorted(e + 100 for kind, line, _, e in events if kind == "readout")
+            else:
+                values = sorted(s for kind, _, s, _ in events if kind == "answer")
+            rows[f"{nest}/{name}"] = (
+                values,
+                [(s, e) for kind, _, s, e in events if kind == "wait"],
+                [(s, e) for kind, line, s, e in events if line == 0 and kind in ("drive", "wait")],
+                [at for line, at in changes if line == 0],
+                max(e for *_, e in events),
+            )
+    return rows
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_nest_whose_values_come_in_round_by_round_retunes_where_written(policy):
+    """In each outer round the line is free at one time and the inner
+    rounds' values come in 40 cycles apart: earlier than the line is free
+    in some rounds and later in others, which no start and period of a kept
+    loop gives. The inner loop is written out, so each change is made where
+    its value is in, or where the line is free if that is later, as the
+    rounds written out make it (an earlier version of this change made the
+    kept nest's changes before the drive of their round, or else all at the
+    drive after the loop)."""
+    rows = _nest_rows(policy)
+    for nest in ("outcome", "answer"):
+        kept, written_out = rows[f"{nest}/kept"], rows[f"{nest}/written_out"]
+        # The export joins drives that meet when written out: their ends
+        # are compared through the changes and waits.
+        assert (kept[0], kept[1], kept[3], kept[4]) == (
+            written_out[0],
+            written_out[1],
+            written_out[3],
+            written_out[4],
+        ), (nest, kept, written_out)
+        values, _, line_ops, made, _ = written_out
+        assert len(made) == len(values) == 9, (nest, written_out)
+        for at, value in zip(sorted(made), values, strict=True):
+            assert at >= value, (nest, at, value)
+            assert at == value or any(e == at for _, e in line_ops), (nest, at, value, line_ops)
+            assert not any(s < at < e for s, e in line_ops), (nest, at, line_ops)
 
 
 @pulse.kernel
@@ -601,4 +679,5 @@ def test_a_line_fetched_after_the_retune_is_held_from_its_fetch(policy, kernel):
 
 
 if __name__ == "__main__":
-    print(json.dumps({policy: _rounds_rows(policy) for policy in json.loads(sys.argv[1])}))
+    policies = json.loads(sys.argv[1])
+    print(json.dumps({policy: (_rounds_rows(policy), _nest_rows(policy)) for policy in policies}))

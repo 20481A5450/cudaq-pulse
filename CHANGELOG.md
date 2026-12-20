@@ -2290,7 +2290,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   loop places each round's change, and the line's ops after it, where the
   loop written out does, under every policy: before, a shift by an answer
   in every round of a loop on a link of one slot was placed elsewhere than
-  written out in 39 of 40 rounds. The drive that plays with such a change
+  written out in 39 of 40 rounds. A kept loop whose values come in earlier
+  than the line is free in some rounds and later in others (inner rounds
+  that each wait for an answer after a drive of the round around them),
+  which no start and period can place, is written out, so each of its
+  changes is made where its value is in, or where the line is free if
+  that is later. The drive that plays with such a change
   already waited for its value; programs without such a change are
   unchanged. A controller without `runtime_frequency` or `runtime_phase`
   still refuses a change whose value is known only at run time. Schedules

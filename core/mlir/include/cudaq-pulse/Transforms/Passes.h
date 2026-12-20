@@ -166,6 +166,14 @@ std::unique_ptr<mlir::Pass> createPulseFrameChangesPass(int64_t readoutLatency);
 /// pulse-frame-changes as cudaq-pulse-opt runs it: the latency from its
 /// options (`readout-latency=<cycles>`, default 0).
 std::unique_ptr<mlir::Pass> createPulseFrameChangesPass();
+/// The loops of `function`, scheduled, in which a phase or frequency change
+/// made once its value is in (an answer or an outcome, `latency` cycles
+/// after its readout ends) is at no one start and period: the value is in
+/// later than its tone or line is free in some rounds and earlier in
+/// others. The schedule passes write each out, a known number of rounds,
+/// so that every change is made where its value is in, as written.
+llvm::SmallVector<mlir::Operation *>
+loopsAnswersCross(mlir::Operation *function, int64_t latency);
 /// Whether pulse-frame-changes would change `op`: it holds a frame change,
 /// or a loop or branch the pass marked.
 bool hasFrameChangeWork(mlir::Operation *op);

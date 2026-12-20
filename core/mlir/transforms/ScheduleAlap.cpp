@@ -17171,6 +17171,15 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       });
     if (problems.empty())
       problems = periodMismatch(region, root);
+    // A kept loop whose changes made once their values are in would be made
+    // later than written in some rounds (the value is in later than the
+    // tone or line is free in some, earlier in others) is written out.
+    if (problems.empty() && (classical || readsOutcomes) &&
+        mlir::isa<mlir::func::FuncOp>(root)) [[unlikely]]
+      for (mlir::Operation *loop : pulse::loopsAnswersCross(root, latency))
+        if (region.isAncestor(loop->getParentRegion()) &&
+            !loop->hasAttr(kStatedPeriodAttr))
+          problems.push_back(NotAffine{mlir::cast<mlir::scf::ForOp>(loop)});
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
       // backward round that would gave way to the forward schedule above
