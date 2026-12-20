@@ -3568,15 +3568,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A deadline or timeout past the cycles 64 bits count is long, not
-  negative.** Nanoseconds were turned into cycles by a cast that does not
-  hold past 2^63, so `deadline_ns=1e30` or `reaction_deadline_ns=1e30` came
-  out as -2^63 cycles and was refused as missed with a positive slack, and
-  `timeout_ns=math.inf` or `result(timeout=10**25)` gave a budget of -2^63
-  cycles, an answer due before its request. Such a deadline is now met, and
-  a call that takes more than 2^60 cycles to send or to answer is refused
-  before it is scheduled. `@pulse.classical` refuses an infinite
-  `timeout_ns` or `deadline_ns`, as it does an infinite latency (#1102).
+- **A kernel that returns its measurements in a NamedTuple, or returns
+  `not m`, returns their outcomes.** A call handed back the trace's values
+  (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
+  an error. A NamedTuple is now made again from the outcomes, in a call and
+  in `result.returned`, and `not m` is `True` where the measurement read 0.
+  A dataclass, a set or another object that holds measurements raises
+  `CompilationError` naming its type (#1104).
 
 - **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
   are run-time arguments.** They said a kernel is specialized on every
@@ -3624,6 +3622,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   over 100,000 slots took 12.7 s instead of 0.003 s. Only a branch in the
   loop's own rounds merges the lanes they leave, and only such a loop now
   keeps to the stricter test.
+
+- **A deadline or timeout past the cycles 64 bits count is long, not
+  negative.** Nanoseconds were turned into cycles by a cast that does not
+  hold past 2^63, so `deadline_ns=1e30` or `reaction_deadline_ns=1e30` came
+  out as -2^63 cycles and was refused as missed with a positive slack, and
+  `timeout_ns=math.inf` or `result(timeout=10**25)` gave a budget of -2^63
+  cycles, an answer due before its request. Such a deadline is now met, and
+  a call that takes more than 2^60 cycles to send or to answer is refused
+  before it is scheduled. `@pulse.classical` refuses an infinite
+  `timeout_ns` or `deadline_ns`, as it does an infinite latency (#1102).
 
 - **A kept loop after a run-time wait on two controllers skips its rounds
   under asap and alap.** Lines moving apart by periods of their own were
