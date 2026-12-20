@@ -747,6 +747,19 @@ public:
           source = by;
           afterValue = chosen;
         }
+      } else if (chosen && reached) {
+        // Its tone is free no earlier than its value is in, in some round:
+        // made where both are, and kept there in each round (finish).
+        Time both = notBeforeIn(*time, *reached, trips)
+                        ? *time
+                        : atOrAfterBoth(*time, *reached);
+        std::optional<Time> next = nextPulse(change->getResult(0), depth);
+        if (!next || notBeforeIn(*next, both, trips)) {
+          if (!notBeforeIn(*time, *reached, trips))
+            source = by;
+          time = std::move(both);
+          afterValue = true;
+        }
       }
       // On lines of different delays the tone can be free only after the
       // drive or readout that plays with the change starts (its last pulse
