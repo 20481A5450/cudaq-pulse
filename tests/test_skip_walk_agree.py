@@ -98,6 +98,10 @@ _DIFFERED = {
         "alap_rcp",
         {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
     ),
+    "kept_requests_in_an_arm_100_on_3": (
+        "alap_rcp",
+        {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
+    ),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
