@@ -713,8 +713,8 @@ public:
               nextPulse(change->getResult(0), depth, /*intoLoops=*/false);
           if (notBeforeIn(held->first, *known, trips) &&
               (!next || notBeforeIn(*next, held->first, trips)))
-            return finish(change, std::move(held->first), held->second,
-                          opener, depth, /*afterValue=*/true);
+            return finish(change, std::move(held->first), held->second, opener,
+                          depth, /*afterValue=*/true);
         }
       }
     mlir::Operation *source = nullptr;
