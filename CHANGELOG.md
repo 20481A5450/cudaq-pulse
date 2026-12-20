@@ -3476,6 +3476,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Acquisition windows on a controller of another clock are in its
+  cycles.** On a controller whose clock is not the program's,
+  `ScheduledKernel.detail()` gave a probe's start and length in the
+  controller's cycles but its windows' offsets and lengths, its envelope's
+  and its weights' times in the program's, and the detector check held each
+  detector over those mixed numbers: a window that opened while another
+  held its detector could pass, and one that did not could be refused. On
+  a system of several controllers, a probe was converted by the first
+  controller's clock instead of its line's, and a probe off its
+  controller's cycles was not refused. A window's offset and its length
+  are now each rounded up to whole cycles of the controller, as a probe's
+  start and length are, so no window shrinks to nothing; as the probe
+  starts on a cycle of the controller, the window's start is the probe's
+  start plus the offset rounded up. The check holds the detector over
+  these cycles: at 2 GHz on a controller of 1 GHz, a window 10 program
+  cycles into a probe for 30 opens 5 cycles in and lasts 15, and a window
+  of 1 program cycle lasts 1 cycle. The export's format is unchanged.
+
 - **A request starts at one instant on every controller.** A controller on
   a clock slower than the program's, or with several cycles a timestep,
   issues a request only at one of its own timesteps, and its export moved a
