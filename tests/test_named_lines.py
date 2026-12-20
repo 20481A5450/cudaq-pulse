@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import pickle
+import re
 
 import cudaq_pulse as pulse
 import pytest
@@ -1189,3 +1190,46 @@ def test_a_qudit_another_of_its_lines_drives_does_not_idle():
 
     assert on_qudit_0(own_ef_own) == [40, 400, 40]
     assert on_qudit_0(own_other_own) == [40, 40, 40]
+
+
+@pulse.kernel
+def ef_in_an_arm_then_again(q):
+    m = readout(get_readout_line(q), square(64, 0.1))
+    if m:
+        drive(get_drive_line(q, line="ef"), square(16, 0.1))
+    drive(get_drive_line(q, line="ef"), square(16, 0.1))
+
+
+@pulse.kernel
+def ef_before_the_if(q):
+    ef = get_drive_line(q, line="ef")
+    m = readout(get_readout_line(q), square(64, 0.1))
+    if m:
+        drive(ef, square(16, 0.1))
+    drive(ef, square(16, 0.1))
+
+
+@pulse.kernel
+def ef_fetched_before_the_if(q):
+    m = readout(get_readout_line(q), square(64, 0.1))
+    get_drive_line(q, line="ef")
+    if m:
+        drive(get_drive_line(q, line="ef"), square(16, 0.1))
+    drive(get_drive_line(q, line="ef"), square(16, 0.1))
+
+
+def test_a_named_line_first_fetched_in_an_arm_is_fetched_before_the_if():
+    """As a plain line is (tests/test_lines_fetched_in_arms.py): the program
+    is the one that fetches the named line before the if."""
+
+    def program(kernel):
+        low = pulse.compile(kernel, quantum_system=QPU).lower(QPU.qudits[0])
+        return re.sub(r"^module @\w+", "module", low.mlir(), count=1)
+
+    assert program(ef_in_an_arm_then_again) == program(ef_fetched_before_the_if)
+    counts = [
+        pulse.compile(k, quantum_system=QPU).lower(QPU.qudits[0]).metrics.op_count
+        for k in (ef_in_an_arm_then_again, ef_fetched_before_the_if)
+    ]
+    assert counts[0] == counts[1]
+    pulse.compile(ef_before_the_if, quantum_system=QPU).lower(QPU.qudits[0])
