@@ -58,7 +58,6 @@
 #include "llvm/ADT/SmallBitVector.h"
 
 #include <algorithm>
-#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -179,15 +178,6 @@ mlir::LogicalResult checkStatedPeriod(mlir::scf::ForOp loop);
 namespace {
 
 constexpr int64_t kNever = std::numeric_limits<int64_t>::max() / 4;
-static bool nksDbg() {
-  static bool on = std::getenv("NKS_DBG") != nullptr;
-  return on;
-}
-static void nksF(int line) {
-  if (nksDbg())
-    fprintf(stderr, "   LMA false@%d\n", line);
-}
-#define NKS_F(x) (nksF(__LINE__), x)
 
 /// Test only (Scheduler::testWalk): read once, as the library loads.
 static const bool testWalkLoops =
@@ -6116,8 +6106,6 @@ private:
             return r == 1 ? &**lastMargins : nullptr;
           },
           margins, 1, copies, sign, &reach);
-      if (nksDbg())
-        fprintf(stderr, "  GLM apart1=%d reach=%lld\n", moved, (long long)reach);
       if (moved) {
         if (apart) {
           apart->by = 1;
@@ -6167,18 +6155,7 @@ private:
     };
     std::optional<int64_t> drives = shiftOf(groups.driveGroups),
                            readouts = shiftOf(groups.readoutGroups);
-    bool dbgBy = drives && readouts && lanesMovedBy(before, *drives, *readouts);
-    if (nksDbg())
-      fprintf(stderr,
-              "  GLM copies=%lld sign=%lld last=%d hist=%zu margins=%zu "
-              "lastm=%zu drives=%lld readouts=%lld by=%d reach=%lld\n",
-              (long long)copies, (long long)sign,
-              lastMargins && *lastMargins ? 1 : 0,
-              history ? history->lanes.size() : 0, margins.size(),
-              lastMargins && *lastMargins ? (*lastMargins)->size() : 0,
-              drives ? (long long)*drives : -999,
-              readouts ? (long long)*readouts : -999, dbgBy, (long long)reach);
-    return dbgBy;
+    return drives && readouts && lanesMovedBy(before, *drives, *readouts);
   }
 
   /// The shifts of the groups whose ops take lanes of a kind (`kind`, a
@@ -6221,7 +6198,7 @@ private:
     if (reach)
       *reach = 0;
     if (n < 1 || copies < n)
-      return NKS_F(false);
+      return false;
     int64_t runs = copies / n;
     // The runs before a `gap` of at least 0 closed by `closing` a run
     // meets (one of 0 has met already), the fewest found.
@@ -6256,7 +6233,7 @@ private:
           int64_t owner = laneOwner(owners, t, i);
           bool idle = low && isIdle(x, y, *low, sign, owner);
           if (!idle && move != 0 && !llvm::is_contained(allowed, move))
-            return NKS_F(false);
+            return false;
           times.push_back(y);
           moves.push_back(move);
           gaps.push_back(maxLaneGap(owner));
@@ -6278,7 +6255,7 @@ private:
             int64_t ahead = sign * (times[j] - times[i]);
             int64_t closing = sign * (moves[i] - moves[j]);
             if (meets(ahead, ahead == 0 ? std::abs(closing) : closing))
-              return NKS_F(false);
+              return false;
           }
           continue;
         }
@@ -6295,9 +6272,9 @@ private:
               continue;
             int64_t clear = ahead - gaps[i] - gaps[j];
             if (clear <= 0 && (gaps[i] != 0 || gaps[j] != 0))
-              return NKS_F(false);
+              return false;
             if (meets(clear < 0 ? 0 : clear, sign * (moves[i] - moves[j])))
-              return NKS_F(false);
+              return false;
           }
       }
       return true;
@@ -6311,7 +6288,7 @@ private:
         if (wasUses[t] != nowUses[t])
           for (size_t i = 0; i < now[t].size(); ++i)
             if (now[t][i] - was[t][i] != was[t][i] - older[t][i])
-              return NKS_F(false);
+              return false;
       return true;
     };
     for (int64_t r = 0; r < n; ++r) {
@@ -6322,7 +6299,7 @@ private:
                   now->driveUses) ||
           !steady(now->readouts, was->readouts, older->readouts,
                   was->readoutUses, now->readoutUses))
-        return NKS_F(false);
+        return false;
       const llvm::SmallVector<int64_t> *wasMargins = noted(r + n);
       llvm::ArrayRef<int64_t> nowMargins =
           r == 0 ? margins
@@ -6330,38 +6307,34 @@ private:
                              : llvm::ArrayRef<int64_t>());
       if (!now || !was || !wasMargins || (r > 0 && !noted(r)) ||
           wasMargins->size() != nowMargins.size())
-        return NKS_F(false);
+        return false;
       if (several() && (was->driveOwners != now->driveOwners ||
                         was->readoutOwners != now->readoutOwners))
-        return NKS_F(false);
+        return false;
       if (!kind(was->drives, now->drives, now->driveOwners, was->driveUses,
                 now->driveUses, groups.driveGroups) ||
           !kind(was->readouts, now->readouts, now->readoutOwners,
                 was->readoutUses, now->readoutUses, groups.readoutGroups))
-        return NKS_F(false);
+        return false;
       for (auto [wasMargin, nowMargin] : llvm::zip(*wasMargins, nowMargins)) {
         if (wasMargin == kNever || nowMargin == kNever)
-          return NKS_F(false);
+          return false;
         // A margin that crossed 0 between the rounds compared: the op took
         // another lane in one of them.
         if ((wasMargin < 0) != (nowMargin < 0))
-          return NKS_F(false);
+          return false;
         int64_t move = nowMargin - wasMargin;
         if (move == 0)
           continue;
         if (nowMargin == 0 ||
             (nowMargin > 0 ? meets(nowMargin, -move) : meets(-nowMargin, move)))
-          return NKS_F(false);
+          return false;
       }
     }
     if (fewest < 0)
       fewest = 0;
     if (reach)
       *reach = fewest * n;
-    if (nksDbg())
-      fprintf(stderr, "   LMA end n=%lld fewest=%lld runs=%lld copies=%lld\n",
-              (long long)n, (long long)fewest, (long long)runs,
-              (long long)copies);
     return fewest >= runs && copies % n == 0;
   }
 
@@ -12894,13 +12867,6 @@ private:
         mayJump && !walkAll && !Gridded && !(classical && facts.runTime) &&
         !stated && count >= kFewestJumped &&
         (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
-    if (nksDbg())
-      fprintf(stderr,
-              "BWL count=%lld may=%d mayJump=%d walk=%d runTime=%d "
-              "unjumped=%d blocks=%d\n",
-              (long long)count, mayJumpHere, mayJump, walkAll,
-              classical && facts.runTime,
-              unjumped && unjumped->contains(loop), facts.blocks);
     bool jumpOverLinks = mayJumpHere && !links.empty();
     // With run-time waits, what the iteration being simulated places after
     // them is noted from `afterMark` in `placedAfter`, for the iterations
@@ -13065,8 +13031,6 @@ private:
       int64_t shift;
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
-      int64_t dbgTries = laneTries;
-      bool dbgHold = repeated && slotsHoldSteadyState(loop, -shift);
       bool steady =
           !lanesBound && repeated && shift <= 0 && offsetsKept &&
           (!Gridded ||
@@ -13075,15 +13039,6 @@ private:
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, true,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
-      if (std::getenv("NKS_DBG"))
-        fprintf(stderr,
-                "BW depth=%zu k=%lld/%lld shifted=%d shift=%lld repeated=%d "
-                "bound=%d kept=%d hold=%d tries=%lld->%lld steady=%d "
-                "cycle=%d groups=%d\n",
-                iteration.size(), (long long)k, (long long)count, shifted,
-                (long long)shift, repeated, lanesBound, offsetsKept, dbgHold,
-                (long long)dbgTries, (long long)laneTries, steady,
-                cycle.has_value(), groups != nullptr);
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
@@ -13104,9 +13059,6 @@ private:
                                  });
         steady = cycle->steady(k, others ? std::optional(shift) : std::nullopt,
                                true);
-        if (std::getenv("NKS_DBG"))
-          fprintf(stderr, "BW   cycle others=%d steady=%d skip=%lld\n", others,
-                  steady, (long long)cycle->skip());
       }
       lastShift = shifted ? std::optional<int64_t>(shift) : std::nullopt;
       // Lines that move by periods of their own repeat too, group by group.
@@ -13141,15 +13093,6 @@ private:
         }
         if (groups)
           nowGroups = groupShifts(*groups, carried, next, kinds, true);
-        if (nksDbg() && groups) {
-          fprintf(stderr, "BWS k=%lld ok=%d:", (long long)k,
-                  nowGroups.has_value());
-          for (auto [group, b, a, kind] :
-               llvm::zip(groups->argGroups(true), carried, next, kinds))
-            fprintf(stderr, " [g%u k%d %lld->%lld %lld]", group, (int)kind,
-                    (long long)b, (long long)a, (long long)(a - b));
-          fprintf(stderr, "\n");
-        }
       } else if (!grouped) {
         unshifted.reset();
       }
@@ -13180,18 +13123,6 @@ private:
                                                                         : k,
               -1, groupHistory.last == k + 1 ? &groupHistory : nullptr,
               &lanesApart);
-      if (nksDbg() && nowGroups) {
-        fprintf(stderr,
-                "BWG k=%lld same=%d earliest=%d kept=%d others=%d mixed=%d "
-                "steadyG=%d:",
-                (long long)k, lastGroups == nowGroups,
-                !track.earliest.empty(), offsetsKept, others, mixed,
-                lastGroups == nowGroups &&
-                    groupsSteady(loop, *groups, *nowGroups, -1, k));
-        for (auto &g : *nowGroups)
-          fprintf(stderr, " %lld", (long long)g.value_or(-999));
-        fprintf(stderr, "\n");
-      }
       // Where two of its lanes meet within the iterations left, the loop
       // skips those before they do and goes on from there.
       int64_t groupSkip = 0;
@@ -13413,17 +13344,12 @@ private:
           bool own = false;
           bool kept = offsetsKept && tracks.empty() &&
                       heldCeilings == heldCeilingsBefore;
-          bool dbgHeld =
-              kept &&
-              jumpHeld(*jump, loop, previous, carried, ceilings,
-                       ceilingsBefore, -1, jumpLanes ? &*jumpLanes : nullptr,
-                       jumpLinks,
-                       jumpOverLinks ? linkTimes(links)
-                                     : llvm::SmallVector<int64_t>());
-          if (nksDbg())
-            fprintf(stderr, "BWJ check k=%lld kept=%d held=%d\n",
-                    (long long)k, kept, dbgHeld);
-          if (!dbgHeld) {
+          if (!kept ||
+              !jumpHeld(*jump, loop, previous, carried, ceilings,
+                        ceilingsBefore, -1, jumpLanes ? &*jumpLanes : nullptr,
+                        jumpLinks,
+                        jumpOverLinks ? linkTimes(links)
+                                      : llvm::SmallVector<int64_t>())) {
             // Backward, no round goes past its paces of its own: what is
             // before the loop is placed after its first round. A round off
             // them was caught up with in the rounds jumped over, also by a
@@ -13475,46 +13401,17 @@ private:
               heldCeilings == heldCeilingsBefore)
             pace =
                 paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
-          bool dbgPace = pace.has_value();
           if (pace && (resources.enabled || jumpOverLinks)) [[unlikely]]
             if (!addLanesAndLinks(
                     *pace, jumpLanes ? &*jumpLanes : nullptr, lastMargins,
                     margins, jumpOverLinks ? &links : nullptr, jumpLinks, -1))
               pace.reset();
-          if (nksDbg() && pace) {
-            auto vec = [](const char *name, llvm::ArrayRef<int64_t> v) {
-              fprintf(stderr, " %s[%zu]:", name, v.size());
-              for (int64_t x : v.take_front(80))
-                fprintf(stderr, " %lld", (long long)x);
-            };
-            fprintf(stderr, "BWP k=%lld byTime=%d", (long long)k,
-                    pace->more().byTime);
-            vec("moves", pace->moves);
-            vec("bound", pace->boundMoves);
-            vec("lanes", pace->more().laneMoves);
-            vec("mm", pace->more().marginMoves);
-            vec("m", pace->more().margins);
-            vec("links", pace->more().linkMoves);
-            fprintf(stderr, "\n");
-          }
-          if (nksDbg())
-            fprintf(stderr,
-                    "BWJ k=%lld paced=%d added=%d last=%d same=%d tries=%lld "
-                    "links=%d lastm=%d margins=%zu\n",
-                    (long long)k, dbgPace, pace.has_value(),
-                    lastPace.has_value(),
-                    pace && lastPace && *pace == *lastPace,
-                    (long long)jumpTries, jumpOverLinks,
-                    lastMargins.has_value(), margins.size());
           if (pace && lastPace && *pace == *lastPace && jumpTries > 0) {
             if (auto made = jumpOverLinks
                                 ? jumpWithLinks(loop, k, *pace, carried,
                                                 ceilings, links)
                                 : jumpRounds(loop, k, 0, -1, *pace, carried,
                                              ceilings)) {
-              if (nksDbg())
-                fprintf(stderr, "BWJ made k=%lld check=%lld\n", (long long)k,
-                        (long long)made->check);
               --jumpTries;
               jump = std::move(made);
               jumped = true;
