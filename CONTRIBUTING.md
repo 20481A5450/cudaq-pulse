@@ -1001,7 +1001,8 @@ after its release. [zizmor](https://docs.zizmor.sh/) audits the workflows
   under a hash seed drawn for the run, which the job's name, the run's
   summary and the nightly issue give (replay one with
   `PYTHONHASHSEED=<seed>`), and one reports the coverage of the Python
-  package, without a threshold. GitHub
+  package, without a threshold. Each runs the suite in parts, side by side,
+  so that every job ends well inside its time limit. GitHub
   runs scheduled workflows from the default branch, so the schedule tests
   `main`; a manual dispatch tests the branch it is dispatched on. A scheduled
   run that fails opens or updates the one nightly issue (see
@@ -1129,7 +1130,7 @@ Versions have no local segment (`+g<commit>`), which package indexes reject.
   `cudaq_pulse.compiler`, `cudaq_pulse.systems`, `cudaq_pulse.quantum_systems`,
   `cudaq_pulse.quantum_systems.transmon_model`, `cudaq_pulse.runtime`,
   `cudaq_pulse.runtime.simulate`, `cudaq_pulse.viz`, `cudaq_pulse.controller`,
-  `cudaq_pulse.backends`, `cudaq_pulse.classical`,
+  `cudaq_pulse.electronics`, `cudaq_pulse.backends`, `cudaq_pulse.classical`,
   `cudaq_pulse.classical.wire`, `cudaq_pulse.classical.emulation`,
   `cudaq_pulse.classical.calibration`, `cudaq_pulse.classical.loop`,
   `cudaq_pulse.quantum_systems.drift`, `cudaq_pulse.quantum_systems.cat`,
