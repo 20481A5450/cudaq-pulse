@@ -140,9 +140,10 @@ func.func @a_nested_arm(%q0: !pulse.qudit, %q1: !pulse.qudit) {
 
 // -----
 
-// A kept loop whose round branches on its own readout: each round's change
-// at its readout's end plus the latency, one period apart (104, or 114 with
-// one drive at a time), and the drive after the loop where the last is.
+// A kept loop whose round branches on its own readout, retuning a tone its
+// line plays after the loop: each round's change is made where that drive
+// starts, once every answer is in (the rounds' readouts are 104 apart, or
+// 114 with one drive at a time), as the rounds written out make it.
 
 !d = !pulse.drive_line
 !r = !pulse.readout_line
@@ -155,8 +156,8 @@ func.func @a_nested_arm(%q0: !pulse.qudit, %q1: !pulse.qudit) {
 // ONE: pulse.readout {{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 104>, start_cycles = 40 : i64}>
 // LANES: pulse.readout {{.*}}<{duration_cycles = 64 : i64, period_cycles = array<i64: 114>, start_cycles = 40 : i64}>
 // CHECK: scf.if
-// ONE: pulse.shift_frequency {{.*}}<{duration_cycles = 0 : i64, period_cycles = array<i64: 104>, start_cycles = 114 : i64}>
-// LANES: pulse.shift_frequency {{.*}}<{duration_cycles = 0 : i64, period_cycles = array<i64: 114>, start_cycles = 114 : i64}>
+// ONE: pulse.shift_frequency {{.*}}<{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 322 : i64}>
+// LANES: pulse.shift_frequency {{.*}}<{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 342 : i64}>
 // ONE: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 322 : i64}>
 // LANES: pulse.drive {{.*}}<{duration_cycles = 40 : i64, start_cycles = 342 : i64}>
 func.func @a_kept_loop(%q0: !pulse.qudit, %q1: !pulse.qudit) {
