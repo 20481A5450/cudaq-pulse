@@ -3536,6 +3536,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop in an arm of a branch skips its rounds under alap_rcp
+  again.** Since lanes are picked best fit, a loop whose lines move apart
+  compared its lanes over runs of rounds only where no branch of the
+  whole program took lanes in both arms, so a kept loop in one arm of such
+  a branch was walked round by round: 1,000 rounds of a loop of requests
+  over 100,000 slots took 12.7 s instead of 0.003 s. Only a branch in the
+  loop's own rounds merges the lanes they leave, and only such a loop now
+  keeps to the stricter test.
+
+- **A kept loop schedules as its rounds walked one by one after a run-time
+  wait and before a request on its link.** A loop kept as a loop places a
+  few rounds one by one and moves the rest. Two things the rounds it moved
+  hold were not counted:
+  - Under `alap_rcp`, the late schedule is kept only where no pulse of a
+    controller starts before that controller can know a run-time wait on
+    another ended. The check saw only the rounds placed one by one, so a
+    kept loop after such a wait (also a loop three deep) kept a late
+    schedule its rounds walked give up for the early one. The rounds moved
+    are now counted, for the loops around too.
+  - On a link, only the slots still held past the loop's last request
+    moved. A request placed after the loop from an earlier time, as the
+    other arm of a branch is from the branch's start, could take a slot the
+    rounds walked still hold, and start earlier (under all four policies:
+    in an arm, nested, or in a loop). The rounds moved now take the link's
+    slots as they do walked.
+  - A request that slots delayed in the forward pass had the backward pass
+    walk every round of every loop after, so a loop around such a kept loop,
+    or one over many slots, took time growing with its rounds (a loop of
+    10**9 rounds did not finish). Each pass now notes only its own delays.
+    A time past the 64-bit range while rounds are moved refuses the loop
+    as too long instead of dropping that time.
 - **Acquisition windows on a controller of another clock are in its
   cycles.** On a controller whose clock is not the program's,
   `ScheduledKernel.detail()` gave a probe's start and length in the
@@ -3554,6 +3585,32 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   cycles into a probe for 30 opens 5 cycles in and lasts 15, and a window
   of 1 program cycle lasts 1 cycle. The export's format is unchanged.
 
+- **A request starts at one instant on every controller.** A controller on
+  a clock slower than the program's, or with several cycles a timestep,
+  issues a request only at one of its own timesteps, and its export moved a
+  request placed between them to its next one: a request with outcomes of a
+  2 GHz and a 0.5 GHz controller was scheduled at program cycle 258, which
+  the first controller's export gave as 258 and the second's as its cycle
+  65 (program cycle 260), and its answer was counted as due from 258. Every
+  schedule (`asap`, `alap`, `rcp`, `alap_rcp`) now starts each request on
+  the least common multiple of the controllers' timesteps, in program
+  cycles: the next one at or after where it is ready (under `alap`, a lazy
+  request the last one at or before where it is due), also when it waits
+  for a slot of its link. Every export starts it at that instant, and its
+  answer is due from there. A kept loop moves its requests by whole steps
+  of it, so its requests start as in its rounds written out. Programs whose
+  controllers all start operations on every program cycle are unchanged.
+  A loop that states its period (`pulse.round_period`) and holds a request
+  now needs a period of whole steps of that common timestep too, and is
+  refused otherwise, naming it ("the grid of the lines and requests its
+  body uses (6 cycles, a request starting on a timestep of every
+  controller)"); such a loop compiled before. Controllers whose timesteps
+  meet only past 2**40 program cycles are refused with a `ValueError`;
+  before, their common multiple overflowed and a request could start off
+  every timestep. A `reaction_deadline_ns` a request misses names the
+  cycles it waited for the shared timestep ("2 of them waiting for the
+  timestep all controllers share"), and counts as feedback latency only
+  the cycles the request waited after the readouts end.
 - **A value an op rejects names its kernel line under a controller's
   longest program too.** With `Controller(max_program_duration=...)`, an
   error such as "square amplitude must be finite" came without the line
