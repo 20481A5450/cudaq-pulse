@@ -3498,6 +3498,50 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     10**9 rounds did not finish). Each pass now notes only its own delays.
     A time past the 64-bit range while rounds are moved refuses the loop
     as too long instead of dropping that time.
+- **Acquisition windows on a controller of another clock are in its
+  cycles.** On a controller whose clock is not the program's,
+  `ScheduledKernel.detail()` gave a probe's start and length in the
+  controller's cycles but its windows' offsets and lengths, its envelope's
+  and its weights' times in the program's, and the detector check held each
+  detector over those mixed numbers: a window that opened while another
+  held its detector could pass, and one that did not could be refused. On
+  a system of several controllers, a probe was converted by the first
+  controller's clock instead of its line's, and a probe off its
+  controller's cycles was not refused. A window's offset and its length
+  are now each rounded up to whole cycles of the controller, as a probe's
+  start and length are, so no window shrinks to nothing; as the probe
+  starts on a cycle of the controller, the window's start is the probe's
+  start plus the offset rounded up. The check holds the detector over
+  these cycles: at 2 GHz on a controller of 1 GHz, a window 10 program
+  cycles into a probe for 30 opens 5 cycles in and lasts 15, and a window
+  of 1 program cycle lasts 1 cycle. The export's format is unchanged.
+
+- **A request starts at one instant on every controller.** A controller on
+  a clock slower than the program's, or with several cycles a timestep,
+  issues a request only at one of its own timesteps, and its export moved a
+  request placed between them to its next one: a request with outcomes of a
+  2 GHz and a 0.5 GHz controller was scheduled at program cycle 258, which
+  the first controller's export gave as 258 and the second's as its cycle
+  65 (program cycle 260), and its answer was counted as due from 258. Every
+  schedule (`asap`, `alap`, `rcp`, `alap_rcp`) now starts each request on
+  the least common multiple of the controllers' timesteps, in program
+  cycles: the next one at or after where it is ready (under `alap`, a lazy
+  request the last one at or before where it is due), also when it waits
+  for a slot of its link. Every export starts it at that instant, and its
+  answer is due from there. A kept loop moves its requests by whole steps
+  of it, so its requests start as in its rounds written out. Programs whose
+  controllers all start operations on every program cycle are unchanged.
+  A loop that states its period (`pulse.round_period`) and holds a request
+  now needs a period of whole steps of that common timestep too, and is
+  refused otherwise, naming it ("the grid of the lines and requests its
+  body uses (6 cycles, a request starting on a timestep of every
+  controller)"); such a loop compiled before. Controllers whose timesteps
+  meet only past 2**40 program cycles are refused with a `ValueError`;
+  before, their common multiple overflowed and a request could start off
+  every timestep. A `reaction_deadline_ns` a request misses names the
+  cycles it waited for the shared timestep ("2 of them waiting for the
+  timestep all controllers share"), and counts as feedback latency only
+  the cycles the request waited after the readouts end.
 - **A value an op rejects names its kernel line under a controller's
   longest program too.** With `Controller(max_program_duration=...)`, an
   error such as "square amplitude must be finite" came without the line
