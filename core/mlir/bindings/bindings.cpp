@@ -9620,7 +9620,8 @@ public:
                    int64_t detectorRecovery, int64_t feedbackLatency,
                    bool answerTimeouts,
                    const std::vector<std::string> &timeoutFunctions,
-                   bool resolve) {
+                   bool resolve,
+                   const std::map<int64_t, int64_t> &detectorLate) {
     ControllerWalk walk(*module_, ControllerWalk::Walk::Sampled);
     // A branch on a window waits for the window it reads (holdsProbe notes
     // which).
@@ -9647,6 +9648,7 @@ public:
     limits.maxFrequenciesPerLine = maxFrequenciesPerLine;
     limits.maxEvents = maxEvents;
     limits.detectors = detectors;
+    limits.detectorLate = detectorLate;
     limits.detectorRecovery = detectorRecovery;
     limits.feedbackLatency = feedbackLatency;
     limits.answerTimeouts = answerTimeouts;
@@ -18251,7 +18253,10 @@ NB_MODULE(_cudaq_pulse_native, m) {
            nb::arg("max_pulses"), nb::arg("detectors"),
            nb::arg("detector_recovery"), nb::arg("feedback_latency"),
            nb::arg("supports_timeouts"), nb::arg("timeout_functions"),
-           nb::arg("resolve"), "The controller limits the schedule exceeds")
+           nb::arg("resolve"),
+           nb::arg("detector_late") = std::map<int64_t, int64_t>{},
+           "The controller limits the schedule exceeds; `detector_late`: by "
+           "qudit, the cycles after their offsets its windows open")
       .def("parameter_roles", &PulseModule::parameter_roles,
            "What each float argument of main reaches")
       .def("keep_unscheduled", &PulseModule::keep_unscheduled,

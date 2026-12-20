@@ -7,7 +7,9 @@ Describe Your Control System
 
 This page covers how to describe control electronics to the compiler: each
 controller, its lines, its clocks, its waveform memory and its limits. It
-is for people who own the control electronics.
+is for people who own the control electronics. To derive these fields from
+the parts of your instruments instead (sequencers, converters, tone banks,
+cables and wires), see :doc:`hardware_composition`.
 
 .. contents:: On this page
    :local:
@@ -94,6 +96,13 @@ limit is in its own clock cycles.
      - 0.0
      - The longest delay, below one grid step, each line can add to its
        output, a time or a number of ns; 0 is none.
+   * - ``fine_delay_step_ns``
+     - 0.0
+     - The step that fine delay comes in, a time or a number of ns, at
+       most ``max_fine_delay_ns``: each line's fine delay is the whole
+       number of steps nearest the rest of its delay, up to the range in
+       whole steps, and a rest more than half a step from every such step
+       is refused; 0 is any delay up to ``max_fine_delay_ns``.
    * - ``alignment_tolerance_cycles``
      - 0
      - How far its pulses may land from where they are meant to be on
@@ -901,6 +910,30 @@ kernel written for those qudits has::
     control_system = pulse.ControlSystem(controllers=[box])
     # The drive line of qudit 0 moves 2 ns (4 cycles of a 2 GHz program
     # clock) and plays with fine_delay_ns = 0.3.
+
+A line's ``delay_ns`` is a delay its controller adds, as above: a
+calibration that lines up lines of different cables, each delayed by the
+longest line's travel time minus its own, so that operations scheduled
+together reach their qudits together. A readout line's ``return_delay_ns``
+is the time from its probe leaving the output to what the qudit sends back
+reaching the input that acquires it, the probe's travel and the return's,
+a time or a number of ns: one for every qudit of the line, or by qudit on a
+feedline, ``ReadoutLine([0, 1], max_concurrent_tones=2,
+return_delay_ns={0: 30.0, 1: 50.0})``. A window of ``pulse.acquire`` on the
+line opens the line's fine delay and its qudit's return delay after its
+offset, rounded up to whole cycles: ``ScheduledKernel.detail()`` gives each
+``Acquisition`` its ``window_start_cycles`` so, in the cycles of the
+controller it exports, a shot lasts until the last window so placed ends,
+and the window holds its qudit's detector (``Controller.detectors``) from
+there: on a shared feedline each qudit's windows open at its own time. A
+plain ``readout()`` has no window to place. The controller's
+``feedback_latency_cycles``, from the end of a readout to the first
+operation that may depend on it, counts the round trip and what follows it
+at the input (an ADC's pipeline, a discriminator), which do not move the
+window. The export does not carry the return delays: a backend reads them
+from ``detail()`` or from the line. A system file holds them as
+``"return_delay_ns"`` on the line, and ``fine_delay_step_ns`` on the
+controller, where they are set.
 
 In a system file a delayed line is ``{"qudit": 0, "delay_ns": 2.3}`` and an
 undelayed one its carrier index. Compiling a kernel again with only other

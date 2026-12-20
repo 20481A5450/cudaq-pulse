@@ -717,19 +717,160 @@ def test_a_probe_on_an_outcome_from_a_rolled_loop_is_forwarded_like_a_drive(monk
     assert taken and all(result is None for result in taken)
 
 
-# ── A controller on another clock ────────────────────────────────────────────
+# ── Return delays: windows open at the input ─────────────────────────────────
 
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+
+
+def _feed(returns: dict[int, float]) -> Controller:
+    """Qudits 0 and 1 on one feedline whose return delays are *returns* (ns
+    by qudit), both on detector 0 with a recovery of 16 cycles; qudit 2 on
+    a line of its own."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    feed = ReadoutLine([0, 1], max_concurrent_tones=2, return_delay_ns=returns)
+    return Controller(
+        drive_lines=[0, 1, 2],
+        readout_lines=[feed, 2],
+        detectors={0: 0, 1: 0},
+        detector_recovery_cycles=16,
+    )
+
+
+def _on_feed(kernel: Any, limits: Controller, policy: str, threshold: int = 1) -> Any:
+    """*kernel*'s windows (``detail()``) and its detector violations on a
+    system of *limits* alone: () where it compiles."""
+    qpu = _target(ControlSystem(controllers=[limits]))
+    compiled = pulse.compile(
+        kernel, quantum_system=qpu, schedule=policy, unroll_threshold=threshold
+    )
+    try:
+        program = compiled.lower(*qpu.qudits)
+    except ControllerLimitError as error:
+        return None, _detector(error.violations)
+    windows = [(w.probe.qudit, w.window_start_cycles) for w in program.detail().acquisitions]
+    return windows, ()
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("returns", "offset", "found"),
+    [
+        # Qudit 0's window opens 30 cycles (15 ns) late: it holds the
+        # detector over 40 to 70, and 16 more.
+        ({0: 15.0}, 72, "qudit 1 at 72 starts before the detector is free at 86"),
+        ({0: 15.0}, 90, None),
+        # On one feedline each qudit keeps its own: qudit 1's opens 20 late.
+        ({0: 15.0, 1: 10.0}, 72, None),
+        # Without them, the window at 72 is clear of the one over 10 to 40.
+        ({}, 72, None),
+    ],
+)
+def test_a_window_holds_its_detector_from_where_its_qudits_return_delay_opens_it(
+    monkeypatch, policy, returns, offset, found
+):
+    """Each qudit's return delay on its readout line moves where its windows
+    hold the detector, as ``detail()`` places them. The native check is
+    given them and agrees with the walks."""
+    limits = _feed(returns)
+    assert controller._checks_natively(limits, None)
+    windows, violations = _on_feed(_kernel(offset), limits, policy)
+    late = {q: round(ns * QPU.clock_ghz) for q, ns in returns.items()}
+    if found is None:
+        assert violations == ()
+        assert windows == [(0, 10 + late.get(0, 0)), (1, offset + late.get(1, 0))]
+    else:
+        assert violations == [
+            f"detector 0: the acquisition window of {found} (the acquisition window of "
+            "qudit 0 at 40)"
+        ]
+    lowered = _lowered(_kernel(offset))
+    walked = _walked(monkeypatch, lowered, limits, True)
+    assert _walked(monkeypatch, lowered, limits, False) == walked
+    assert walked == list(violations)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_window_opens_after_the_fine_delay_its_probes_output_adds(policy):
+    """The probe leaves its output the line's fine delay after its start:
+    a 2.3 ns line delay at 2 GHz moves the probe 4 cycles and adds 0.3 ns,
+    so qudit 0's window opens 15.3 ns, 31 cycles, after its offset (30 with
+    no fine delay), holds the detector to 87, and refuses qudit 1's at 86."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    def feed(delay_ns: float) -> Controller:
+        line = ReadoutLine([0, 1], delay_ns, max_concurrent_tones=2, return_delay_ns={0: 15.0})
+        return Controller(
+            drive_lines=[0, 1, 2],
+            readout_lines=[line, 2],
+            detectors={0: 0, 1: 0},
+            detector_recovery_cycles=16,
+            max_fine_delay_ns=1.0,
+        )
+
+    fine, whole = (_on_feed(_kernel(86), feed(ns), policy) for ns in (2.3, 2.0))
+    assert whole[1] == ()
+    first = next(start for qudit, start in whole[0] if qudit == 0)
+    assert fine[1] == [
+        f"detector 0: the acquisition window of qudit 1 at {first + 46} starts before the "
+        f"detector is free at {first + 47} (the acquisition window of qudit 0 at {first + 1})"
+    ]
+    # detail() places it there too.
+    placed, _ = _on_feed(_kernel(90), feed(2.3), policy)
+    assert (0, first + 1) in placed
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_holds_return_delays_as_written_out(monkeypatch, policy):
+    """Three rounds of 100 cycles: qudit 1's window, 10 cycles (5 ns) late,
+    holds the detector over 100 to 130 of each round and 16 more, past the
+    start of qudit 0's in the next, 30 cycles late at 140; 2 cycles (1 ns)
+    late, it is free at 138. The loop kept and written out place and refuse
+    alike."""
+    limits = _feed({0: 15.0, 1: 5.0})
+    kernel = _kernel(90, rounds=3)
+    kept, written = (_on_feed(kernel, limits, policy, t) for t in (1, 1_000_000))
+    assert kept == written
+    assert kept[1] == [
+        f"detector 0: the acquisition window of qudit 0 at {start + 40} starts before the "
+        f"detector is free at {start + 46} (the acquisition window of qudit 1 at {start})"
+        for start in (100, 200)
+    ]
+    free = _feed({0: 15.0, 1: 1.0})
+    kept, written = (_on_feed(kernel, free, policy, t) for t in (1, 1_000_000))
+    assert kept == written
+    assert kept[0] == [(0, 40), (1, 92), (0, 140), (1, 192), (0, 240), (1, 292)]
+    lowered = _lowered(kernel)
+    assert _walked(monkeypatch, lowered, limits, True) == _walked(
+        monkeypatch, lowered, limits, False
+    )
+
+
+def test_a_loop_of_a_million_rounds_holds_return_delays_without_playing_it():
+    lowered = _lowered(_kernel(90, rounds=1_000_000))
+    found = check(lowered, _feed({0: 15.0, 1: 5.0}))
+    assert len(found) == 999_999
+    assert found[999_998] == (
+        f"detector 0: the acquisition window of qudit 0 at {99_999_940} starts before the "
+        f"detector is free at {99_999_946} (the acquisition window of qudit 1 at "
+        f"{99_999_900})"
+    )
+    assert check(lowered, _feed({0: 15.0, 1: 1.0})) == []
+
+
+# ── A controller on another clock ────────────────────────────────────────────
+
 W = ((0.0, 0.0, 0.002), (1.0, 0.0, 0.0))
 
 
-def _on_clock(*controllers: Controller) -> Any:
-    """The three qudits at a program clock of 2 GHz, on *controllers*."""
+def _on_clock(*controllers: Controller, reference: float | None = 0.01) -> Any:
+    """The three qudits at a program clock of 2 GHz, on *controllers*, with
+    a *reference* clock."""
     qudits = {
         k: PhysicalQudit(k, 4.5e9 + 0.1e9 * k, 37.7, 9.2, anharmonicity_hz=-215e6)
         for k in range(QUDITS)
     }
-    system = ControlSystem(controllers=list(controllers), reference_clock_ghz=0.01)
+    system = ControlSystem(controllers=list(controllers), reference_clock_ghz=reference)
     return pulse.quantum_system(name="three", qudits=qudits, clock_ghz=2.0, control_system=system)
 
 
@@ -979,3 +1120,184 @@ def test_a_probe_off_a_slower_controllers_cycles_is_refused_on_several_controlle
         with pytest.raises(ControllerLimitError) as error:
             pulse.load(text, entry="main", qudits=list(qpu.qudits), values={"thr": 0.002})
         assert any("the probe starts at cycle 5" in v for v in error.value.violations)
+
+
+def _rounds_beside(offset: int, rounds: int = 3) -> Any:
+    """*rounds* rounds of 200-cycle probes of qudits 1 and 2 at once: qudit
+    1's window of 30 cycles 10 cycles in, qudit 2's *offset* cycles in."""
+
+    @pulse.kernel
+    def rounds_beside(q0, q1, q2):
+        r1, r2 = get_readout_line(q1), get_readout_line(q2)
+        for _ in range(rounds):
+            first = probe(r1, square(200, 0.05))
+            acquire(first, 10, (square(30, 1.0), square(30, 0.0)), W)
+            second = probe(r2, square(200, 0.05))
+            acquire(second, offset, (square(30, 1.0), square(30, 0.0)), W)
+
+    return rounds_beside
+
+
+def _slow_feed(returns: dict[int, float], reference: float | None = 0.01) -> Any:
+    """Qudits 1 and 2 on a controller at half the 2 GHz program clock, beside
+    one at the program clock: qudit 1's line states *returns*, both share
+    detector 7 with a recovery of 16 of the slow controller's cycles."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    line = ReadoutLine(1, return_delay_ns=returns[1]) if returns else 1
+    slow = Controller(
+        clock_ghz=1.0,
+        drive_lines=[1, 2],
+        readout_lines=[line, 2],
+        detectors={1: 7, 2: 7},
+        detector_recovery_cycles=16,
+    )
+    return _on_clock(Controller(drive_lines=[0], readout_lines=[0]), slow, reference=reference)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_return_delay_on_a_slower_controller_is_counted_in_its_cycles(policy):
+    """Qudit 1's 15 ns return delay is 15 cycles of its 1 GHz controller:
+    its window, 5 of those cycles into its probe, opens at 20 and holds the
+    detector to 35 and 16 more, 51, so qudit 2's window 90 program cycles
+    (45 of the controller's) into its probe is refused and one 110 in (55)
+    is not. The loop kept, which a summarizing walk checks, and written out
+    agree, and detail() places the window there."""
+
+    def lowered(offset: int, returns: dict[int, float], threshold: int) -> Any:
+        qpu = _slow_feed(returns)
+        compiled = pulse.compile(
+            _rounds_beside(offset),
+            quantum_system=qpu,
+            schedule=policy,
+            unroll_threshold=threshold,
+        )
+        try:
+            return compiled.lower(*qpu.qudits), ()
+        except ControllerLimitError as error:
+            return None, [v for v in error.violations if "detector" in v]
+
+    for threshold in (1, 1_000_000):
+        refused, found = lowered(90, {1: 15.0}, threshold)
+        assert refused is None and found, threshold
+        assert lowered(90, {}, threshold)[1] == ()
+        placed, none = lowered(110, {1: 15.0}, threshold)
+        assert none == ()
+        windows = placed.detail(controller=1).acquisitions
+        late = [w for w in windows if w.probe.qudit == 1]
+        assert late and all(
+            w.window_start_cycles == w.probe.start_cycles + w.offset_cycles + 15 for w in late
+        )
+        assert all(w.offset_cycles == 5 and w.window_cycles == 15 for w in late)
+    kept, written = (lowered(90, {1: 15.0}, t)[1] for t in (1, 1_000_000))
+    assert kept == written
+
+
+def test_a_long_loop_on_a_slower_controller_holds_return_delays_in_its_cycles():
+    """Ten thousand rounds kept: a control system whose controllers count
+    cycles of their own is walked in full, and qudit 1's return delay counts
+    in its 1 GHz controller's cycles in every round, refusing qudit 2's
+    window 45 of them in and not one 55 in."""
+    qpu = _slow_feed({1: 15.0})
+
+    def lowered(offset: int) -> Any:
+        compiled = pulse.compile(
+            _rounds_beside(offset, 10_000), quantum_system=qpu, unroll_threshold=1
+        )
+        try:
+            return compiled.lower(*qpu.qudits), []
+        except ControllerLimitError as error:
+            return None, [v for v in error.violations if "detector" in v]
+
+    refused, found = lowered(90)
+    assert refused is None and len(found) == 10_000
+    assert found[-1] == (
+        "controllers[1]: detector 7: the acquisition window of qudit 2 at 999945 starts "
+        "before the detector is free at 999951 (the acquisition window of qudit 1 at 999920)"
+    )
+    assert lowered(110)[1] == []
+
+
+def _rounds_beside_at(offset: int) -> Any:
+    """``_rounds_beside`` with its probes' amplitude a parameter, so that a
+    call binds it."""
+
+    @pulse.kernel
+    def rounds_beside_at(q0, q1, q2, amplitude: float):
+        r1, r2 = get_readout_line(q1), get_readout_line(q2)
+        for _ in range(3):
+            first = probe(r1, square(200, amplitude))
+            acquire(first, 10, (square(30, 1.0), square(30, 0.0)), W)
+            second = probe(r2, square(200, amplitude))
+            acquire(second, offset, (square(30, 1.0), square(30, 0.0)), W)
+
+    return rounds_beside_at
+
+
+def test_a_check_against_another_controller_counts_return_delays_in_its_cycles(monkeypatch):
+    """A program made for the slower controller of two, checked against a
+    controller at the program clock: qudit 1's 15 ns return delay is 30 of
+    its cycles, so its window holds the detector to 86 and qudit 2's at 80
+    is refused, not counted in the slower controller's cycles of the
+    program's own plan."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    # No reference clock: a controller at the program clock has no plan of
+    # its own, and the program's (whose qudit 1 is on the slower one) must
+    # not stand in for it.
+    qpu = _slow_feed({}, reference=None)
+    call = pulse.compile(_rounds_beside(80), quantum_system=qpu).lower(*qpu.qudits)
+    lowered = call._generic or call
+    assert lowered.clocks is not None
+    other = Controller(
+        drive_lines=[0, 1, 2],
+        readout_lines=[0, ReadoutLine(1, return_delay_ns=15.0), 2],
+        detectors={1: 7, 2: 7},
+        detector_recovery_cycles=16,
+    )
+    found = _walked(monkeypatch, lowered, other, False)
+    assert found[0] == (
+        "detector 7: the acquisition window of qudit 2 at 80 starts before the detector is "
+        "free at 86 (the acquisition window of qudit 1 at 40)"
+    )
+    assert _detector(check(lowered, other)) == found
+
+
+def test_a_bound_call_counts_return_delays_in_its_controllers_cycles():
+    """A call that binds a value checks and places windows as its generic
+    program does: qudit 1's return delay in its 1 GHz controller's cycles."""
+    qpu = _slow_feed({1: 15.0})
+    call = pulse.compile(_rounds_beside_at(110), quantum_system=qpu).lower(*qpu.qudits, 0.05)
+    bound = call.generic.bind([0.04])
+    assert bound._generic is not None and bound.clocks is None
+    assert check(bound) == []
+    late = [w for w in bound.detail(controller=1).acquisitions if w.probe.qudit == 1]
+    assert late and all(
+        w.window_start_cycles == w.probe.start_cycles + w.offset_cycles + 15 for w in late
+    )
+    with pytest.raises(ControllerLimitError):
+        pulse.compile(_rounds_beside_at(90), quantum_system=qpu).lower(*qpu.qudits, 0.05)
+
+
+def test_a_bound_call_opens_windows_after_its_lines_fine_delay():
+    """The probe's fine delay (0.3 ns of a 2.3 ns line delay at 2 GHz) opens
+    a bound call's windows a cycle later, as its generic program's."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    def opened(delay_ns: float) -> list[int]:
+        line = ReadoutLine([0, 1], delay_ns, max_concurrent_tones=2, return_delay_ns={0: 15.0})
+        limits = Controller(drive_lines=[0, 1, 2], readout_lines=[line, 2], max_fine_delay_ns=1.0)
+        qpu = _target(ControlSystem(controllers=[limits]))
+
+        @pulse.kernel
+        def windows_at(q0, q1, q2, amplitude: float):
+            first = probe(get_readout_line(q0), square(100, amplitude))
+            acquire(first, 10, (square(30, 1.0), square(30, 0.0)), W)
+
+        call = pulse.compile(windows_at, quantum_system=qpu).lower(*qpu.qudits, 0.05)
+        bound = call.generic.bind([0.04])
+        assert bound._generic is not None
+        return [w.window_start_cycles - w.probe.start_cycles for w in bound.detail().acquisitions]
+
+    assert opened(2.0) == [10 + 30]
+    assert opened(2.3) == [10 + 31]
