@@ -321,8 +321,12 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
 # leave out rounds whose requests fill the link's 64 slots, and a loop over
 # 100_000 slots. A request in the other arm that the slots delayed forward
 # had the backward pass walk every round, at a cost that grew with the
-# rounds and with the square of the slots.
+# rounds and with the square of the slots. In kept_requests_in_a_loop_7 the
+# kept loop is in an arm of a branch in each round of the outer loop, whose
+# other arm takes lanes too: under alap_rcp its rounds were walked, as the
+# lanes each round leaves are the two arms' merged.
 _KEPT = {
+    "kept_requests_in_a_loop_7": ("64", "%c3 = arith.constant {} : index"),
     "kept_requests_nested_7": ("64", "%c2 = arith.constant {} : index"),
     "kept_requests_then_7": ("100000", "%c7 = arith.constant {} : index"),
 }
@@ -339,9 +343,7 @@ def kept(name: str, rounds: int | None) -> str:
 
 
 def test_kept_loops_of_requests_schedule_10_9_rounds_in_bounded_time_and_memory():
-    # Under alap_rcp both are walked by the lanes' test of a loop whose lines
-    # move by periods of their own (groupLanesMoved) on main too: left out.
-    spec = [["kept", name, "asap", "alap", "rcp"] for name in sorted(_KEPT)]
+    spec = [["kept", name] for name in sorted(_KEPT)]
     found = _bounded(spec, cpu_s=20)
     few = verdicts(spec, None)
     assert found == few, (found, few)

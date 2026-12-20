@@ -3025,7 +3025,9 @@ private:
   /// After the else arm: each lane either arm changed (the then arm's in
   /// `changed`, the else arm's on the undo list from `mark`) as busy as the
   /// busier arm left it (`later`; the less busy, backward), its owner
-  /// either arm's.
+  /// either arm's. Under a watch (marginWatch), each such lane's margin
+  /// between the arms, in lane order: which arm's time a lane keeps changes
+  /// only where that margin crosses 0, as for an op's (lanesMovedApart).
   void mergeArms(size_t mark, ArmLanes &changed, bool later) {
     for (size_t i = mark; i < laneUndo.size(); ++i) {
       const LaneUndo &u = laneUndo[i];
@@ -3034,6 +3036,23 @@ private:
       // Only the else arm changed it: the then arm left it as it was.
       if (inserted)
         it->second = {u.time, u.owner};
+    }
+    if (!marginWatch.empty()) [[unlikely]] {
+      llvm::SmallVector<
+          std::pair<std::tuple<uint8_t, uint32_t, uint32_t>, int64_t>, 8>
+          between;
+      for (auto &[key, arm] : changed) {
+        auto [readout, t, lane] = key;
+        int64_t now = (readout ? readoutLanes : driveLanes)[t][lane];
+        auto known = [](int64_t time) {
+          return time != kNever && time != -kNever;
+        };
+        between.push_back(
+            {key, known(now) && known(arm.then) ? now - arm.then : kNever});
+      }
+      llvm::sort(between, llvm::less_first());
+      for (auto &entry : between)
+        noteMargin(entry.second);
     }
     for (auto &[key, arm] : changed) {
       auto [readout, t, lane] = key;
@@ -4532,16 +4551,6 @@ private:
                      : mlir::WalkResult::advance();
         })
         .wasInterrupted();
-  }
-
-  /// armsMergeLanes of `loop`'s body, found once per loop: only a branch in
-  /// a round merges the lanes a round leaves (one around the loop merges
-  /// them after its last round).
-  bool roundsMergeLanes(mlir::scf::ForOp loop) {
-    auto [it, inserted] = roundsMerge.try_emplace(loop, false);
-    if (inserted)
-      it->second = armsMergeLanes(loop.getRegion());
-    return it->second;
   }
 
   /// Whether lanes of equal times are interchangeable for the rest of the
@@ -6057,7 +6066,7 @@ private:
   /// the shift of one of the groups, from each of the last n rounds; the
   /// copies then whole runs (`apart`). True without resources.
   bool groupLanesMoved(
-      mlir::scf::ForOp loop, const LaneState &before, const LoopGroups &groups,
+      const LaneState &before, const LoopGroups &groups,
       const GroupShifts &shifts, llvm::ArrayRef<int64_t> margins = {},
       const std::optional<llvm::SmallVector<int64_t>> *lastMargins = nullptr,
       int64_t copies = 0, int64_t sign = 1,
@@ -6070,12 +6079,9 @@ private:
     }
     LaneState now = laneState();
     // Where the arms of a branch in a round both take lanes, the lanes
-    // after the round are the two arms' merged lane by lane, and which
-    // arm's time a lane keeps may change as groups move apart without any
-    // two lanes or an op and a lane meeting: the lanes must move by one
-    // shift per kind. A branch around the loop merges them only after it.
+    // after the round are the two arms' merged lane by lane: which arm's
+    // time a lane keeps is watched as a margin too (mergeArms).
     lanesByTime();
-    bool apartAllowed = !roundsMergeLanes(loop);
     // The most iterations found before two lanes meet, for a skip short
     // of them.
     auto notePartial = [&](int64_t reach, int64_t n, const LaneState &from) {
@@ -6086,7 +6092,7 @@ private:
       }
     };
     int64_t reach = 0;
-    if (apartAllowed && lastMargins && *lastMargins) {
+    if (lastMargins && *lastMargins) {
       bool moved = lanesMovedApart(
           groups, shifts,
           [&](int64_t r) -> const LaneState * {
@@ -6107,7 +6113,7 @@ private:
       }
       notePartial(reach, 1, before);
     }
-    if (apartAllowed && history && apart && copies >= 2) {
+    if (history && apart && copies >= 2) {
       int64_t kept = static_cast<int64_t>(history->lanes.size());
       // The groups moved by the shifts they move by now in each round
       // compared (3n - 1 rounds back): lanes and margins that repeat every n
@@ -10774,7 +10780,7 @@ private:
           nowGroups && bounded && lastGroups == nowGroups &&
           groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
           slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-          groupLanesMoved(loop, groupLanes, *groups, *nowGroups, groupMargins,
+          groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
                           groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
                           count - 1 - k, 1,
                           groupHistory.last == k - 1 ? &groupHistory : nullptr,
@@ -11376,7 +11382,7 @@ private:
           nowGroups && bounded && lastGroups == nowGroups &&
           groupsSteady(loop, *groups, *nowGroups, 1, count - 1 - k) &&
           slotsHoldGroups(loop, *groups, *nowGroups, 1) &&
-          groupLanesMoved(loop, groupLanes, *groups, *nowGroups, groupMargins,
+          groupLanesMoved(groupLanes, *groups, *nowGroups, groupMargins,
                           groupMarginsAt == k - 1 ? &lastGroupMargins : nullptr,
                           count - 1 - k, 1,
                           groupHistory.last == k - 1 ? &groupHistory : nullptr,
@@ -13093,7 +13099,7 @@ private:
       mixed =
           others &&
           groupLanesMoved(
-              loop, groupLanes, *groups, *nowGroups, groupMargins,
+              groupLanes, *groups, *nowGroups, groupMargins,
               groupMarginsAt == k + 1 ? &lastGroupMargins : nullptr,
               groups->outside || (classical && readsAnswerBefore(loop)) ? k - 1
                                                                         : k,
@@ -13938,9 +13944,6 @@ private:
   /// Per timeline, how many ops have taken its drive and readout lanes.
   llvm::SmallVector<int64_t, 1> driveUses, readoutUses;
   bool lanesKnown = false, lanesInterchangeable = false, lanesOnSeveral = false;
-  /// Whether some branch has arms that both take lanes (lanesByTime).
-  /// roundsMergeLanes, by loop.
-  llvm::DenseMap<mlir::Operation *, bool> roundsMerge;
   /// The iterations left to skip of the loop whose lanes are being checked
   /// (lanesByTime).
   int64_t lanesLeft = 0;
