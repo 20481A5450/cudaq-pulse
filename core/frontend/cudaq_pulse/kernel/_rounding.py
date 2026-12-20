@@ -58,7 +58,7 @@ def whole_timesteps(b: Any, cycles: int, grid: int) -> int:
     i64 = _NUMERIC_TYPE["i64"]
 
     def binary(op: str, lhs: int, rhs: int) -> int:
-        result = b._next_id
+        result: int = b._next_id
         b._next_id += 1
         b._put((_header(_NUM_BINARY, 5), result, i64, _BINARY_OP[op], lhs, rhs))
         return result
