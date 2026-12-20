@@ -275,6 +275,16 @@ bool notBeforeIn(const Time &a, const Time &b,
   return least >= 0;
 }
 
+/// A time at or after both `a` and `b` in every iteration: the later base
+/// and, in each loop, the larger period.
+Time atOrAfterBoth(const Time &a, const Time &b) {
+  Time both = a;
+  both.base = std::max(a.base, b.base);
+  for (size_t l = 0; l < both.periods.size() && l < b.periods.size(); ++l)
+    both.periods[l] = std::max(both.periods[l], b.periods[l]);
+  return both;
+}
+
 bool passesThrough(mlir::scf::ForOp loop, unsigned index);
 
 /// Where the program makes each frame change on the line of its tone: the
@@ -715,10 +725,17 @@ public:
           return later(a, b);
         return !b || (notBeforeIn(a, *b, trips) && !notBeforeIn(*b, a, trips));
       };
-      // Where the line is free as the value is in, the value places it.
-      if (chosen && (!reached || notBeforeIn(*known, *reached, trips))) {
-        reached = std::move(known);
-        by = readout;
+      if (chosen) {
+        // Where the line is free as the value is in, the value places it;
+        // where neither is the later in every iteration, both are in by
+        // the later base and period.
+        if (!reached || notBeforeIn(*known, *reached, trips)) {
+          reached = std::move(known);
+          by = readout;
+        } else if (!notBeforeIn(*reached, *known, trips)) {
+          reached = atOrAfterBoth(*reached, *known);
+          by = readout;
+        }
       }
       // Later than its tone is free, and no later than the drive or readout
       // that plays with it (on another line, it can be earlier).
@@ -756,13 +773,18 @@ public:
         if (std::optional<Time> known = measured(change, line, depth, readout))
           if (std::optional<Time> reached = freeAt(line)) {
             reached->periods.resize(depth, 0);
-            if (later(*known, reached))
+            // Compared over the iterations the loops make, as above.
+            llvm::SmallVector<std::optional<int64_t>, 2> trips;
+            for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
+              trips.push_back(pulse::constantTripCount(loop));
+            if (notBeforeIn(*known, *reached, trips))
               reached = std::move(known);
-            else
-              readout = sourceOf(line);
-            if (notBefore(*time, *reached)) {
+            else if (!notBeforeIn(*reached, *known, trips))
+              reached = atOrAfterBoth(*reached, *known);
+            if (notBeforeIn(*time, *reached, trips)) {
               time = std::move(reached);
               source = readout;
+              afterValue = true;
             }
           }
     } else {
