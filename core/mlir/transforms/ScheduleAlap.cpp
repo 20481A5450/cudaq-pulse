@@ -6899,8 +6899,9 @@ private:
   /// of the longest: rounds whose paces repeat every n rounds have the last
   /// n paces those of the n before them.
   struct RecentPaces {
-    /// Grown as paces are noted: most loops note none.
-    llvm::SmallVector<RoundPace, 0> ring;
+    /// Filled as paces are noted, in place: a round's pace is noted
+    /// without an allocation, as the one pace kept before was.
+    llvm::SmallVector<RoundPace, 2 * kMostRun> ring;
     int64_t size = 0, next = 0;
     void reset() { size = 0; }
     /// The pace `back` rounds before the last noted (0: the last).
