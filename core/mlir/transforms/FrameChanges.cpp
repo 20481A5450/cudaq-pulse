@@ -700,6 +700,10 @@ public:
     std::optional<Time> time = freeAt(change->getOperand(0));
     if (time) {
       source = sourceOf(change->getOperand(0));
+      // Free after a change made once its value is in: that change, in
+      // its loops, is where the tone is free from (finish).
+      if (mlir::Operation *last = chosenBefore(change->getOperand(0)))
+        source = last;
       time->periods.resize(depth, 0);
       std::optional<Time> reached = line ? freeAt(line) : std::nullopt;
       mlir::Operation *by = nullptr;
@@ -3222,6 +3226,32 @@ private:
     return first;
   }
 
+  /// The latest change before `tone` on it, back to the pulse sourceOf
+  /// finds, whose value is chosen while the program runs (valueChosen), or
+  /// null.
+  mlir::Operation *chosenBefore(mlir::Value tone) {
+    llvm::SmallVector<mlir::Value, 4> path;
+    mlir::Operation *found = nullptr;
+    while (true) {
+      if (auto known = chosenAt.find(tone); known != chosenAt.end()) {
+        found = known->second;
+        break;
+      }
+      mlir::Operation *def = tone.getDefiningOp();
+      if (!def || !isFrameChange(def))
+        break;
+      path.push_back(tone);
+      if (valueChosen(def)) {
+        found = def;
+        break;
+      }
+      tone = def->getOperand(0);
+    }
+    for (mlir::Value value : path)
+      chosenAt[value] = found;
+    return found;
+  }
+
   /// The op `freeAt(tone)` times: the drive, readout, loop or branch before
   /// the frame changes `tone` follows and the loops it passes through, or
   /// none for the function's tone. For a line, the op that made the version.
@@ -3495,6 +3525,8 @@ private:
   llvm::DenseMap<mlir::Operation *, std::optional<Time>> firsts;
   llvm::DenseMap<mlir::Value, std::optional<Time>> free;
   llvm::DenseMap<mlir::Value, mlir::Operation *> sources;
+  /// chosenBefore's change by value.
+  llvm::DenseMap<mlir::Value, mlir::Operation *> chosenAt;
   llvm::DenseMap<mlir::Value, mlir::Operation *> pulses[2];
   /// readoutsIn's node by value, and the nodes: a readout, or the nodes it
   /// lists. The first node is the empty one.
