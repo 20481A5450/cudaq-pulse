@@ -6966,6 +6966,13 @@ private:
   /// that shows in a round of either turn. A jump over runs leaves two
   /// runs before round 0 to be simulated; one over single rounds, none.
   static int64_t runMargin(int64_t run) { return run > 1 ? 2 * run : 0; }
+  /// Whether a whole run of `run` rounds fits between the round a jump
+  /// would start from and the round `left` rounds on, the way the pass runs,
+  /// before which it stops (jumpRounds): where none does, a jump over runs
+  /// is not tried, and is not counted as one that could not be made.
+  static bool runFits(int64_t run, int64_t left) {
+    return run == 1 || left - 1 >= run;
+  }
 
   /// How many jumps a loop tries each time a pass goes through it, and how
   /// many more it gets back, one after each jump that stopped short of
@@ -11305,7 +11312,7 @@ private:
           } else {
             lastPaces.reset();
           }
-          if (run > 0 && jumpTries > 0) {
+          if (run > 0 && jumpTries > 0 && runFits(run, count - 1 - k)) {
             if (auto made = jumpRounds(loop, k, count - 1, 1,
                                        lastPaces.last(run), carried, floors)) {
               --jumpTries;
@@ -13855,7 +13862,7 @@ private:
           } else {
             lastPaces.reset();
           }
-          if (run > 0 && jumpTries > 0) {
+          if (run > 0 && jumpTries > 0 && runFits(run, k - runMargin(run))) {
             if (auto made =
                     jumpOverLinks
                         ? jumpWithLinks(loop, k, lastPaces.last(run), carried,
