@@ -3568,10 +3568,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A system file reports an invalid qudit index at `qudits[i].index`.**
-  Boolean, float, string, list, mapping and null indices now raise
-  `QuantumSystemDefinitionError` with the same diagnostic as `quantum_system()`,
-  instead of failing while building or validating the qudit mapping (#955).
+- **A kernel that returns its measurements in a NamedTuple, or returns
+  `not m`, returns their outcomes.** A call handed back the trace's values
+  (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
+  an error. A NamedTuple is now made again from the outcomes, in a call and
+  in `result.returned`, and `not m` is `True` where the measurement read 0.
+  A dataclass, a set or another object that holds measurements raises
+  `CompilationError` naming its type (#1104).
 
 - **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
   are run-time arguments.** They said a kernel is specialized on every
@@ -3727,6 +3730,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ClassicalFunction`, and for one whose `submit()` is overridden the
   error names `ClassicalFunction.submit(...)`. Outside a kernel nothing
   changes.
+
+- **A system file reports an invalid qudit index at `qudits[i].index`.**
+  Boolean, float, string, list, mapping and null indices now raise
+  `QuantumSystemDefinitionError` with the same diagnostic as `quantum_system()`,
+  instead of failing while building or validating the qudit mapping (#955).
 
 - **A kernel that calls definitions on a static qudit and on one bound at
   each call compiles.** With a parameter annotated `Qudit` beside an
