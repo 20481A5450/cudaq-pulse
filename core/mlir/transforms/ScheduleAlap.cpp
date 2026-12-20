@@ -6925,14 +6925,16 @@ private:
     const RoundPace &at(int64_t back) const {
       return ring[(next - 1 - back + 2 * kMostRun) % (2 * kMostRun)];
     }
-    void note(RoundPace &&pace) {
+    /// Note a round's pace, counting the repeats of runs of up to `most`
+    /// rounds.
+    void note(RoundPace &&pace, int64_t most) {
       if (next == static_cast<int64_t>(ring.size()))
         ring.push_back(std::move(pace));
       else
         ring[next] = std::move(pace);
       next = (next + 1) % (2 * kMostRun);
       size = std::min(size + 1, 2 * kMostRun);
-      for (int64_t n = 1; n <= kMostRun; ++n) {
+      for (int64_t n = 1; n <= most; ++n) {
         int64_t &count = repeated[static_cast<size_t>(n - 1)];
         count = n < size && at(0) == at(n) ? count + 1 : 0;
       }
@@ -6956,9 +6958,17 @@ private:
     }
   };
 
-  /// Whether `loop` may jump over whole runs of rounds (runsUnjumped).
-  bool mayJumpRuns(mlir::scf::ForOp loop) const {
-    return !runsUnjumped || !runsUnjumped->contains(loop);
+  /// The fewest rounds of a loop that jumps over runs: in fewer, a jump over
+  /// runs leaves too few rounds out to make up for the pass gone through
+  /// again where its check fails.
+  static constexpr int64_t kFewestRunRounds = 64;
+  /// The most rounds of a run `loop`, of `count` rounds, jumps over whole:
+  /// 1 where it may not jump over runs (runsUnjumped, kFewestRunRounds).
+  int64_t mostRun(mlir::scf::ForOp loop, int64_t count) const {
+    return count >= kFewestRunRounds &&
+                   (!runsUnjumped || !runsUnjumped->contains(loop))
+               ? kMostRun
+               : 1;
   }
   /// Backward, the round before which a jump over runs of `run` rounds
   /// stops (jumpRounds' `last`): the first rounds of a loop can be held by
@@ -11307,8 +11317,9 @@ private:
               pace.reset();
           int64_t run = 0;
           if (pace) {
-            lastPaces.note(std::move(*pace));
-            run = lastPaces.run(mayJumpRuns(loop) ? kMostRun : 1);
+            int64_t most = mostRun(loop, count);
+            lastPaces.note(std::move(*pace), most);
+            run = lastPaces.run(most);
           } else {
             lastPaces.reset();
           }
@@ -13857,8 +13868,9 @@ private:
               pace.reset();
           int64_t run = 0;
           if (pace) {
-            lastPaces.note(std::move(*pace));
-            run = lastPaces.run(mayJumpRuns(loop) ? kMostRun : 1);
+            int64_t most = mostRun(loop, count);
+            lastPaces.note(std::move(*pace), most);
+            run = lastPaces.run(most);
           } else {
             lastPaces.reset();
           }
