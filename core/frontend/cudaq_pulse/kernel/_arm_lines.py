@@ -165,6 +165,18 @@ def first_fetch(
             _hook(b)
 
 
+def kept_entry(emitter: Any, key: tuple[Any, str]) -> Any:
+    """What is kept of the line *key* fetched in an arm, past what a trace
+    undid (``first_fetch``); None where nothing is."""
+    seen = emitter.b._arm_lines.get(key)
+    acquired = emitter._lines.log
+    while seen is not None and seen[2] is not None:
+        if seen[1] < len(acquired) and acquired[seen[1]] is seen[2]:
+            break
+        seen = seen[4] if len(seen) > 4 else None
+    return seen
+
+
 def _other_arm(path: tuple[Any, ...], regions: list[dict[str, Any]]) -> list[int] | None:
     """The mark of the if open in *regions* in whose other arm the line
     of *path* was fetched, in ifs only; None if there is none."""

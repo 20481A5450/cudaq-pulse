@@ -1577,14 +1577,61 @@ def a_coupling_line_in_one_arm_and_a_loop_in_the_other(a, b, n):
             drive(get_drive_line(b), square(8, 0.1))
 
 
-def test_a_coupling_line_first_fetched_in_a_loop_in_the_other_arm_writes_the_loop_out():
-    """Each arm's fetch is its own, and the loop whose body first fetches
-    the coupling line is written out round by round, as on main."""
+@pulse.kernel
+def a_coupling_line_in_one_arm_and_a_loop_in_the_other_fetched_before(a, b, n):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    get_coupling_line(a, b)
+    if m:
+        drive(get_coupling_line(a, b), square(16, 0.1))
+    else:
+        for _ in range(n):
+            drive(get_coupling_line(a, b), square(8, 0.1))
+            drive(get_drive_line(b), square(8, 0.1))
+
+
+@pulse.kernel
+def a_coupling_line_in_one_arm_and_a_loop_in_the_other_then_again(a, b, n):
+    m0 = readout(get_readout_line(a), square(64, 0.1))
+    if m0:
+        drive(get_coupling_line(a, b), square(8, 0.1))
+    else:
+        for _ in range(n):
+            drive(get_coupling_line(a, b), square(8, 0.1))
+    drive(get_coupling_line(a, b), square(16, 0.1))
+
+
+@pulse.kernel
+def a_coupling_line_before_one_arm_and_a_loop_in_the_other_then_again(a, b, n):
+    m0 = readout(get_readout_line(a), square(64, 0.1))
+    get_coupling_line(a, b)
+    if m0:
+        drive(get_coupling_line(a, b), square(8, 0.1))
+    else:
+        for _ in range(n):
+            drive(get_coupling_line(a, b), square(8, 0.1))
+    drive(get_coupling_line(a, b), square(16, 0.1))
+
+
+@pytest.mark.parametrize(
+    ("kernel", "fetched_before"),
+    [
+        (
+            a_coupling_line_in_one_arm_and_a_loop_in_the_other,
+            a_coupling_line_in_one_arm_and_a_loop_in_the_other_fetched_before,
+        ),
+        (
+            a_coupling_line_in_one_arm_and_a_loop_in_the_other_then_again,
+            a_coupling_line_before_one_arm_and_a_loop_in_the_other_then_again,
+        ),
+    ],
+)
+def test_a_coupling_line_fetched_in_one_arm_keeps_a_loop_in_the_other_arm_kept(
+    kernel, fetched_before
+):
+    """The loop in the other arm fetches the line before it, as for a drive
+    line: its ops do not grow with its rounds, and its schedule is the one
+    of the kernel that fetches the line before the if."""
     a, b = CS.qudits
-    counts = [
-        pulse.compile(a_coupling_line_in_one_arm_and_a_loop_in_the_other)
-        .lower(a, b, n)
-        .metrics.op_count
-        for n in (3, 6)
-    ]
-    assert counts == [23, 35]
+    lows = [pulse.compile(kernel).lower(a, b, n) for n in (3, 10_000)]
+    assert lows[0].metrics.op_count == lows[1].metrics.op_count
+    assert events(lows[0]) == events(pulse.compile(fetched_before).lower(a, b, 3))
