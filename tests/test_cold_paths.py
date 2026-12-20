@@ -162,6 +162,25 @@ def test_an_idle_replacement_with_no_control_system_loads_no_control_systems(tmp
     assert _loaded(code, tmp_path, ("cudaq_pulse._system", "cudaq_pulse.classical._link")) == []
 
 
+def test_detail_and_shot_duration_of_a_plain_program_load_no_control_systems(tmp_path):
+    # Return delays (_acquire_offsets) are looked for only where a control
+    # system has been made: a plain program's detail() and shot_duration()
+    # import neither.
+    code = (
+        "import sys\nimport cudaq_pulse as p\n"
+        "@p.kernel\n"
+        "def k(q):\n"
+        "    r = get_readout_line(q)\n"
+        "    held = probe(r, square(100, 0.05))\n"
+        "    acquire(held, 10, (square(30, 1.0), square(30, 0.0)), "
+        "((0.0, 0.0, 0.002), (1.0, 0.0, 0.0)))\n"
+        "dev = p.quantum_system('transmon_surface17')\n"
+        "low = p.compile(k).lower(dev.qudits[0])\n"
+        "low.detail()\nlow.shot_duration()\n"
+    )
+    assert _loaded(code, tmp_path, ("cudaq_pulse._system", "cudaq_pulse._acquire_offsets")) == []
+
+
 def test_the_classical_call_helpers_load_neither_numpy_nor_ctypes(tmp_path):
     code = "import sys\nimport cudaq_pulse.runtime._calls\nimport cudaq_pulse.classical.wire\n"
     assert _loaded(code, tmp_path, ("numpy", "ctypes")) == []
