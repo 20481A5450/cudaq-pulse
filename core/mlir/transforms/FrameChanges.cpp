@@ -706,6 +706,24 @@ public:
       // At the next drive or readout at its own depth: one in a loop
       // inside would hold the change past where the line reaches it.
       source = change;
+      // A change made once an answer or an outcome is in holds its tone's
+      // own line there (the schedule passes' holdLine), and the tone plays
+      // only on that line: it is made where the line reaches it or where
+      // its value is in, the later, as the rounds written out make it.
+      mlir::Operation *readout = nullptr;
+      if (line && ownLine(change->getOperand(0), line))
+        if (std::optional<Time> known = measured(change, line, depth, readout))
+          if (std::optional<Time> reached = freeAt(line)) {
+            reached->periods.resize(depth, 0);
+            if (later(*known, reached))
+              reached = std::move(known);
+            else
+              readout = sourceOf(line);
+            if (notBefore(*time, *reached)) {
+              time = std::move(reached);
+              source = readout;
+            }
+          }
     } else {
       // When its tone is free is no one pattern (a loop carries the tone
       // through a branch) and no pulse plays with the change: it is made
@@ -2704,6 +2722,15 @@ private:
     return !b || (notBefore(a, *b) && !notBefore(*b, a));
   }
 
+  /// Whether `line` is a version of the line `tone` was acquired with.
+  bool ownLine(mlir::Value tone, mlir::Value line) {
+    mlir::Operation *acquired = lineTrace(tone);
+    return acquired &&
+           mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(
+               acquired) &&
+           lineTrace(line) == acquired;
+  }
+
   /// When the outcomes are usable on the controller of `line` of the
   /// measurements `change` depends on directly, those the branches around
   /// it test and those its value is computed from, and the `readout` whose
@@ -3352,6 +3379,8 @@ private:
   llvm::DenseMap<mlir::Value, mlir::Operation *> pulses[2];
   /// readoutsIn's node by value, and the nodes: a readout, or the nodes it
   /// lists. The first node is the empty one.
+  /// ownLine's acquisitions.
+  pulse::AllocationTracer lineTrace;
   struct ReadoutNode {
     mlir::Operation *readout;
     llvm::SmallVector<unsigned, 2> from;

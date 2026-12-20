@@ -2216,7 +2216,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   written out in 39 of 40 rounds. The drive that plays with such a change
   already waited for its value; programs without such a change are
   unchanged. A controller without `runtime_frequency` or `runtime_phase`
-  still refuses a change whose value is known only at run time.
+  still refuses a change whose value is known only at run time. Schedules
+  this changes: a `shift_frequency` by an answer followed by a drive is
+  exported at the answer (cycle 501 where it was 0); the validation
+  program `runtime_frequency`, which retunes by an answer and then waits,
+  is 513 ns long where it was 344 ns, and its first drive, scheduled late,
+  starts at 172 where it started at 0.
 
 - **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
   drive or readout takes, of the lanes of its kind free when it is ready, the

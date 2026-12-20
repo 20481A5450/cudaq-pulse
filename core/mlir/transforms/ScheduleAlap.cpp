@@ -9860,17 +9860,20 @@ private:
   /// Forward: a tone change made once an answer or an outcome is in holds
   /// its line there, as written: what follows it on the line starts no
   /// earlier than its value is in (`time`, when its operands are) or than
-  /// the branch it is in may start (`floor`). One whose value is in by the
-  /// time its tone is free holds nothing.
+  /// the branch it is in may start (`floor`). It is noted (heldLines) in
+  /// every round, also where its value is in before its line is free, so
+  /// that the backward pass holds it too.
   [[gnu::noinline]] void holdLine(mlir::Operation *change, int64_t time) {
-    int64_t hold = std::max(time, floor);
-    if (hold <= ready(change->getOperand(0)))
+    // A value of none of these (a constant, an argument) is in from the
+    // start; outside a branch on a run-time value the floor is 0.
+    if (floor <= 0 &&
+        (change->getNumOperands() < 2 || ready(change->getOperand(1)) <= 0))
       return;
     mlir::Value line = heldLineOf(change);
     if (!line)
       return;
     int64_t &at = readyAt[line];
-    at = std::max(at, hold);
+    at = std::max({at, time, floor});
   }
 
   /// The version of the line of the tone `change` changes that is current
@@ -9897,6 +9900,7 @@ private:
       if (mlir::isa<mlir::scf::ForOp>(parent))
         outermost = parent;
     if (outermost) {
+      heldAcrossLoops.insert(change);
       auto &held = heldPastLoops[outermost];
       if (!llvm::is_contained(held, std::make_pair(line, allocation)))
         held.push_back({line, allocation});
@@ -9920,12 +9924,28 @@ private:
         }
   }
 
+  /// Backward, before `loop`: the tone it hands on, changed in it where a
+  /// line it does not carry is held (holdPastLoop), is ready by the time
+  /// what follows on that line needs it.
+  [[gnu::noinline]] void boundPastLoop(mlir::scf::ForOp loop) {
+    auto found = heldPastLoops.find(loop.getOperation());
+    if (found == heldPastLoops.end())
+      return;
+    for (auto [line, allocation] : found->second)
+      for (mlir::Value result : loop.getResults())
+        if (mlir::isa<pulse::ToneType>(result.getType()) &&
+            trace(result) == allocation)
+          bound(result, late(line));
+  }
+
   /// Backward: the latest a tone change that holds its line (heldLines)
   /// may be made, its value in: where what follows it on the line starts.
   /// In an arm, the branch's condition is in by then too.
   [[gnu::noinline]] int64_t heldLate(mlir::Operation *change) {
     mlir::Value line = heldLines.lookup(change);
-    if (!line)
+    // A line a loop around the change does not carry bounds the tone the
+    // loop hands on instead (boundPastLoop): its last round's change.
+    if (!line || heldAcrossLoops.contains(change))
       return kNever;
     int64_t at = late(line);
     if (armsAround > 0 && at != kNever)
@@ -12443,8 +12463,11 @@ private:
         }
       return mlir::success();
     }
-    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
+    if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+      if (!heldPastLoops.empty()) [[unlikely]]
+        boundPastLoop(loop);
       return backwardLoop(loop);
+    }
     if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op))
       return backwardIf(branch);
     int64_t time = kNever;
@@ -13489,6 +13512,8 @@ private:
   /// The tone changes met forward that hold their line (holdLine), each
   /// with the version of the line current at it (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> heldLines;
+  /// Of those, the ones whose line a loop around them does not carry.
+  llvm::DenseSet<mlir::Operation *> heldAcrossLoops;
   /// Per loop, the lines held at such a change in it that the loop does
   /// not carry, with their acquisition (holdPastLoop).
   llvm::SmallDenseMap<

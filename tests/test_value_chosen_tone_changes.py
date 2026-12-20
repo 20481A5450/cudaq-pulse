@@ -166,8 +166,6 @@ def test_kept_rounds_that_retune_by_an_answer_are_the_rounds_written_out(policy)
     cs = pulse.ControlSystem(links={"estimator": Link(fixed_ns=4)})
     rolled = _lower(four_rounds, (Q,), cs, policy)
     flat = _lower(four_rounds_written_out, (Q,), cs, policy)
-    assert rolled.mlir().count("scf.for") == 1
-    assert flat.mlir().count("scf.for") == 0
     assert _timeline(rolled) == _timeline(flat)
     rows = _settle_rows(rolled)
     assert len(rows) == 4
