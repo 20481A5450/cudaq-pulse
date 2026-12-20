@@ -2081,11 +2081,6 @@ public:
 
   int64_t pushed = 0;
 
-  /// On timelines of their own, the checks by groups (noteRecent) wait as
-  /// GroupPause has the round's: the decisions gone through, the first one
-  /// that checks again, and how many the next miss skips.
-  int64_t groupDecisions = 0, groupResume = 0, groupHold = 1;
-
   /// How many states before the last one it keeps.
   static constexpr int64_t kKept = 2 * kMostRegrouped;
 
@@ -5582,11 +5577,10 @@ private:
   /// loop walked before them never paid for: a round that moves a
   /// timeline's floor or ceiling leaves no groups out, nor, without lanes,
   /// one whose groups were compared with the round before, or fit no
-  /// shifts, and were not left out. Each such round holds the tests (and the
-  /// regroup's by groups, noteRecent) off for twice as many rounds as the one
-  /// before, so a loop whose rounds settle tries again within twice the rounds
-  /// they took, and one that never does tests in a logarithmic number of
-  /// rounds.
+  /// shifts, and were not left out. Each such round holds the tests off for
+  /// twice as many rounds as the one before, so a loop whose rounds settle
+  /// tries again within twice the rounds they took, and one that never does
+  /// tests in a logarithmic number of rounds.
   struct GroupPause {
     /// Rounds gone through, the way the pass runs, and the first one
     /// tested again.
@@ -7431,7 +7425,7 @@ private:
   void noteRecent(RecentStates &recent, mlir::scf::ForOp loop,
                   llvm::ArrayRef<int64_t> state, llvm::ArrayRef<Carried> kinds,
                   int64_t left, int64_t sign, RecentLanes *lanes,
-                  bool decide = true, bool byGroups = true) {
+                  bool decide = true) {
     if (testWalk()) [[unlikely]]
       return;
     recent.push(state);
@@ -7443,18 +7437,6 @@ private:
       return;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
-    // On timelines of their own, a loop walked before groups applied there
-    // never paid for checking them: after a decision that checked them and
-    // found nothing, the next ones skip them, twice as many each time.
-    if (isolated() && recent.groupDecisions++ < recent.groupResume)
-      byGroups = false;
-    auto missed = llvm::make_scope_exit([&] {
-      if (groups && !regroup && isolated()) {
-        recent.groupResume = recent.groupDecisions + recent.groupHold;
-        recent.groupHold =
-            std::min<int64_t>(recent.groupHold * 2, int64_t{1} << 40);
-      }
-    });
     int64_t most = mostRegrouped(loop);
     for (int64_t n = 2; n <= most && 2 * n < recent.pushed; ++n) {
       if (left < 2 * n)
@@ -7469,10 +7451,13 @@ private:
         regroup = Regroup{loop, n, Gridded && first % grid.lcm() != 0};
         return;
       }
-      // Or each group by a shift of its own.
+      // Or each group by a shift of its own; not on timelines of their own,
+      // where the rounds regrouped were walked all the same (a run-time wait
+      // in each round), at the cost of the regroups.
       if (!grouped) {
         grouped = true;
-        groups = groupsApply() && byGroups ? groupsOf(loop, sign < 0) : nullptr;
+        groups =
+            groupsApply() && !isolated() ? groupsOf(loop, sign < 0) : nullptr;
       }
       if (!groups)
         continue;
@@ -11119,7 +11104,7 @@ private:
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1,
                    recentLanes ? &*recentLanes : nullptr,
-                   !repeated && !groupsRepeated, tryGroups);
+                   !repeated && !groupsRepeated);
         if (regroup)
           break;
       }
@@ -11692,7 +11677,7 @@ private:
       // checks above.
       if (k >= 2 && mayRegroup && !Stated) {
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1, nullptr,
-                   !repeated && !groupsRepeated, tryGroups);
+                   !repeated && !groupsRepeated);
         if (regroup)
           break;
       }
@@ -13623,7 +13608,7 @@ private:
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, k, -1,
                    recentLanes ? &*recentLanes : nullptr,
-                   !repeated && !groupsRepeated, tryGroups);
+                   !repeated && !groupsRepeated);
         if (regroup)
           break;
       }
