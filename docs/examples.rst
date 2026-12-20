@@ -524,3 +524,5 @@ has starter problems you can solve and score locally:
 - **Schedule golf:** Make a five-qubit program finish sooner without changing what it does.
 - **Fix the kernel:** Find the five mistakes in a kernel, by what it plays.
 - **Reset one qubit:** Bring a qubit in an unknown state to its ground state, in time.
+
+Every verified entry is listed on :doc:`challenge_results`.
