@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import os
+import re
 import subprocess
 import sys
 from typing import Any
@@ -158,6 +159,7 @@ def _outcome(make: Any) -> Any:
 _CALL_LIMITS = [*LIMITS, Controller(supports_timeouts=False, feedback_latency_cycles=500)]
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("trips", [65, 100])
 @pytest.mark.parametrize("name", list(_calls(1)))
@@ -354,6 +356,7 @@ class _Expansion:
         return value
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("name", [*_calls(1), *_frames(1)])
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 def test_a_summarizing_walk_has_every_iteration_s_events_copy_by_copy(name, schedule):
@@ -483,18 +486,22 @@ def _branches(n: int) -> dict[str, Any]:
     }
 
 
+# The cases beside the cover each catch a fault it misses.
+@pytest.mark.each_value(keep=["asap-overlapped"])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
 def test_a_rolled_loop_branching_on_answers_has_every_iteration_s_events(name, schedule):
     lowered = _lowered(_branches(1100)[name], schedule)
+    # That a loop kept rolled has repeats: test/Python/rolled_calls_branching_repeats.py.
     events, repeats = _summarizing(lowered)
-    if "scf.for" in lowered.mlir("pulse"):
-        # Kept rolled, with at most 16 iterations in each of the loop's.
-        assert repeats
     got = json.dumps(_Expansion(events, repeats).run(), sort_keys=True)
     assert got == json.dumps(_every(lowered), sort_keys=True)
 
 
+# The cases beside the pairs each catch a fault the pairs miss.
+@pytest.mark.pairwise(
+    keep=["alap-timed_apart-None", "alap_rcp-nested_timed-1", "asap-nested_timed-2"]
+)
 @pytest.mark.parametrize("clock", [None, *range(len(OWN_CLOCKS))])
 @pytest.mark.parametrize("name", list(_branches(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp", "alap_rcp"])
@@ -586,12 +593,15 @@ def test_the_events_of_calls_are_the_event_tree_unless_no_answer_is_used():
     assert taken.call_events(50, 2) == [("readout", -1, 0, 0, 0)]
 
 
+def _without_starts(text: str) -> tuple[str, int]:
+    """*text* without the start of any op, and how many it had."""
+    return re.subn(r", start_cycles = \d+ : i64", "", text)
+
+
 def test_the_events_of_calls_are_of_the_module_as_it_is():
     """The module notes how many calls it has and whether an answer is used
     when its calls are listed. The events are of the module as it is: one
     whose calls were never listed, and one rewritten since they were."""
-    import re
-
     from cudaq_pulse._native._cudaq_pulse_native import MLIRPipeline
 
     text = _lowered(_calls(40)["valued"], "asap").mlir()
@@ -609,7 +619,7 @@ def test_the_events_of_calls_are_of_the_module_as_it_is():
     assert plain.call_events(50, 2) == []
     # Listed before it is scheduled, when no call has a start: it has no
     # call to list. Scheduling rewrites it in place.
-    unscheduled, starts = re.subn(r", start_cycles = \d+ : i64", "", text)
+    unscheduled, starts = _without_starts(text)
     assert starts and "start_cycles" not in unscheduled
     module = MLIRPipeline().parse_to_module(unscheduled)
     assert module.classical_calls() == []
@@ -676,6 +686,7 @@ def _on_system(kernel: Any, schedule: str, qpu: Any) -> Any:
         return list(error.violations)
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("name", list(_calls(1)))
 @pytest.mark.parametrize("schedule", ["asap", "alap", "rcp"])
 @pytest.mark.parametrize("system", list(_systems()))

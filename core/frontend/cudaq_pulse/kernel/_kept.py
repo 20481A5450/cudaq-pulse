@@ -22,7 +22,6 @@ from ._emitter import (
     _choice_map,
     _describe,
     _in_arm,
-    _made_in_if,
     _NotMeasurement,
 )
 from .ir_builder import (
@@ -38,9 +37,11 @@ if TYPE_CHECKING:
     from ._bytecode_normalize import DecodedCode
     from ._emitter import PulseIREmitter
 
+from .._errors import _hide
 from ._conditions import (
     _bit_select,
     _held,
+    _made_in_if,
     _truth_arm,
     _watch_choices,
     bit_select,
@@ -50,6 +51,9 @@ from ._conditions import (
     truth_choice,
     truth_value,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 def _forced(builder: Any, tested: IRValue, held: bool) -> Any:

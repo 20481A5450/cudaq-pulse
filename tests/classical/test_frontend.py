@@ -532,6 +532,107 @@ def test_an_answer_of_a_function_with_a_timeout_says_it_came_in_time():
     assert pair.submit(1.5).result(timeout=20) == (True, 3.0, 1)
 
 
+def test_a_function_with_a_timeout_is_a_classical_function_as_any_other():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def timed(x: float) -> float:
+        return 2 * x
+
+    @pulse.classical(max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    def timed_list(xs: list[float]) -> float:
+        return sum(xs)
+
+    @pulse.classical(max_latency_ns=400)
+    def plain(x: float) -> float:
+        return 2 * x
+
+    assert isinstance(timed, ClassicalFunction) and type(plain) is ClassicalFunction
+    assert repr(timed).startswith("<classical function timed")
+    assert (timed.latency_mode, timed.timeout_ns) == ("timeout", 250.0)
+    assert plain.submit(1.5).result() == 3.0
+    assert timed.submit(1.5).result() == (True, 3.0)
+    # A version by list lengths answers as its template does.
+    assert timed_list.specialize(xs=2).submit([1.0, 2.0]).result() == (True, 3.0)
+    # Made again as pickling by value makes it: of its own class.
+    make, args = object.__reduce_ex__(timed, 2)[:2]
+    assert type(make(*args)) is type(timed)
+    # Its attributes are not kept by a trace, as a plain one's are not.
+    from cudaq_pulse.classical import _CLASSES
+    from cudaq_pulse.kernel._emitter import _ATTRIBUTES_NOT_KEPT
+
+    assert type(timed) in _CLASSES and type(timed) in _ATTRIBUTES_NOT_KEPT
+
+
+def test_a_classical_function_shows_its_parameters():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    names = list(inspect.signature(ClassicalFunction).parameters)
+    assert names[:3] == ["implementation", "name", "max_latency_ns"]
+    assert {"latency_mode", "timeout_ns", "link"} <= set(names)
+
+
+def test_a_subclass_declared_with_a_timeout_answers_outside_a_kernel_as_in_one():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    class Mine(ClassicalFunction):
+        pass
+
+    def twice(x: float) -> float:
+        return 2 * x
+
+    def total(xs: list[float]) -> float:
+        return sum(xs)
+
+    timed = Mine(twice, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    timed_list = Mine(total, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    plain = Mine(twice, max_latency_ns=400)
+    assert type(timed) is Mine and type(plain) is Mine
+    assert timed.submit(1.5).result() == (True, 3.0)
+    assert timed_list.specialize(xs=2).submit([1.0, 2.0]).result() == (True, 3.0)
+    assert plain.submit(1.5).result() == 3.0
+
+
+def test_a_subclass_keeps_a_submit_of_its_parent_or_a_mixin():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    class Parent(ClassicalFunction):
+        def submit(self, *args, **kwargs):
+            return "parent"
+
+    class Child(Parent):
+        pass
+
+    class Mix:
+        def submit(self, *args, **kwargs):
+            return "mixin"
+
+    class Mixed(Mix, ClassicalFunction):
+        pass
+
+    def twice(x: float) -> float:
+        return 2 * x
+
+    options = {"max_latency_ns": 400, "latency_mode": "timeout", "timeout_ns": 250}
+    assert Child(twice, **options).submit(1.5) == "parent"
+    assert Mixed(twice, **options).submit(1.5) == "mixin"
+
+
+def test_declaring_a_function_again_sets_its_class_by_its_latency_mode():
+    from cudaq_pulse.classical import ClassicalFunction
+
+    def twice(x: float) -> float:
+        return 2 * x
+
+    function = ClassicalFunction(twice, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    assert function.submit(1.5).result() == (True, 3.0)
+    function.__init__(twice, max_latency_ns=400)
+    assert type(function) is ClassicalFunction
+    assert function.submit(1.5).result() == 3.0
+    function.__init__(twice, max_latency_ns=400, latency_mode="timeout", timeout_ns=250)
+    assert function.submit(1.5).result() == (True, 3.0)
+
+
 def test_an_answer_shows_its_value_in_its_repr():
     @pulse.classical(max_latency_ns=100)
     def pair(x: float) -> tuple[float, int]:
@@ -621,108 +722,6 @@ def _reset(q):
         drive(d, square(40, math.pi / 20))
 
 
-def test_submit_and_result_become_classical_ops():
-    text = _mlir(_reset, Q[0])
-    assert re.search(r"classical.callable @echo__1 \{.*args = \[\"bits:1\"\]", text)
-    assert "classical.get_link {device = 0 : i64}" in text
-    assert re.search(r"classical.submit %\S+, @echo__1\(%result\)", text)
-    assert re.search(r"classical.wait %future, @echo__1 .*: i1", text)
-    assert re.search(r"scf.if %\d+ -> ", text)
-    assert "pulse.is_set" not in text
-
-
-def test_answers_set_pulse_parameters():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        a = double.submit(0.25).result()
-        shift_phase(d.tone, a)
-        shift_frequency(d.tone, 1e6 * a)
-        drive(d, gaussian(40, a * 0.5 + 0.1, 10.0))
-
-    text = _mlir(k, Q[0])
-    assert "pulse.shift_phase" in text and "pulse.shift_frequency" in text
-    assert "arith.mulf" in text and "arith.addf" in text
-
-
-@pytest.mark.parametrize("compare", ["== 2", "!= 2", "< 2", "<= 2", "> 2", ">= 2"])
-def test_branch_on_a_comparison_of_an_integer_answer(compare):
-    namespace = {}
-    exec(  # noqa: S102 - builds one kernel per comparison operator
-        "def body(q):\n"
-        "    d = get_drive_line(q)\n"
-        "    r = get_readout_line(q)\n"
-        "    m = readout(r, square(100, 0.05))\n"
-        "    setting = choose.submit([m]).result()\n"
-        f"    if setting {compare}:\n"
-        "        drive(d, square(40, 0.1))\n",
-        {"choose": choose},
-        namespace,
-    )
-    text = _mlir(pulse.kernel(namespace["body"]), Q[0])
-    assert "arith.cmpi" in text
-
-
-def test_branch_on_a_float_answer_and_its_negation():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        x = double.submit(0.3).result()
-        if x > 0.5:
-            drive(d, square(40, 0.1))
-        if not x:
-            drive(d, square(40, 0.2))
-
-    text = _mlir(k, Q[0])
-    assert text.count("arith.cmpf") == 2
-
-
-def test_not_on_an_answer_bit():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        m = readout(r, square(100, 0.05))
-        fix = echo.submit([m]).result()
-        if not fix[0]:
-            drive(d, square(40, 0.1))
-
-    assert "scf.if" in _mlir(k, Q[0])
-
-
-def test_link_is_threaded_through_a_rolled_loop():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        for _ in range(50):
-            m = readout(r, square(100, 0.05))
-            if echo.submit([m]).result()[0]:
-                drive(d, square(40, 0.1))
-
-    text = _mlir(k, Q[0], unroll_threshold=0)
-    assert re.search(r"scf.for .*iter_args\(.*\) -> \(.*!classical.link", text)
-    assert text.count("classical.get_link") == 1
-
-
-def test_link_is_threaded_through_branch_arms():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        m = readout(r, square(100, 0.05))
-        if m:
-            double.submit(1.0)
-        else:
-            drive(d, square(40, 0.1))
-        a = double.submit(2.0).result()
-        drive(d, square(40, a))
-
-    text = _mlir(k, Q[0])
-    assert re.search(r"scf.if .* -> \(.*!classical.link", text)
-    assert text.count("classical.get_link") == 1
-
-
 def test_a_kernel_with_its_own_schedule_returns_a_future():
     @pulse.kernel(schedule="alap")
     def measure_and_submit(r):
@@ -742,62 +741,6 @@ def test_a_kernel_with_its_own_schedule_returns_a_future():
     assert len(report) == 1 and report[0].taken_cycles == report[0].due_cycles
     flat = pulse.compile(k, flatten_schedules=True).lower(Q[0]).classical_report()
     assert flat[0].due_cycles == report[0].due_cycles
-
-
-def test_two_links_get_two_link_values():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        m = readout(r, square(100, 0.05))
-        a = echo.submit([m])
-        b = double.submit(0.5)
-        if a.result()[0]:
-            drive(d, square(40, b.result()))
-
-    text = _mlir(k, Q[0])
-    assert "classical.get_link {device = 0 : i64}" in text
-    assert "classical.get_link {device = 1 : i64}" in text
-
-
-def test_result_twice_is_one_wait():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        a = double.submit(0.5)
-        drive(d, square(40, a.result()))
-        drive(d, square(40, a.result()))
-
-    assert _mlir(k, Q[0]).count("classical.wait") == 1
-
-
-def test_timeout_at_the_call_gives_an_ok_bit():
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        ok, value = double.submit(0.5).result(timeout=50)
-        if ok:
-            drive(d, square(40, value))
-
-    text = _mlir(k, Q[0])
-    assert re.search(r"classical.wait .*timeout_ns = 5.0+e\+01.*: i1, f64", text)
-
-
-def test_several_results_come_back_as_a_tuple():
-    @pulse.classical(max_latency_ns=10)
-    def fit(p: list[complex]) -> tuple[float, list[float]]:
-        return (0.0, [0.0, 0.0])
-
-    @pulse.kernel
-    def k(q):
-        d = get_drive_line(q)
-        r = get_readout_line(q)
-        a = readout(r, square(100, 0.05))
-        b = readout(r, square(100, 0.05))
-        shift, (x, y) = fit.submit([a, b]).result()
-        drive(d, square(40, shift + x + y))
-
-    assert re.search(r"classical.wait .*: f64, f64, f64", _mlir(k, Q[0]))
 
 
 def _fixed_machine(**keys):

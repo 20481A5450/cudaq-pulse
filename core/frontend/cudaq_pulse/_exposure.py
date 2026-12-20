@@ -19,8 +19,11 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 from typing import Any
 
-from ._errors import UnsupportedError
+from ._errors import UnsupportedError, _hide
 from ._idle_windows import read
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["Exposure", "QuditExposure"]
 
@@ -332,7 +335,7 @@ def report(program: Any, module: Any = None) -> Exposure:
         raise UnsupportedError(
             "exposure: the program is not scheduled without its arguments' values"
         ) from None
-    if program.waits is not None and program.parameters:
+    if program.waits and program.parameters:
         # A module that still waits for its float values has the times of
         # its lowest wait lengths.
         found = [replace(row, exact=False) for row in found]

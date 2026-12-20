@@ -44,7 +44,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from .._errors import ExecutionError, InvalidValueError, UnsupportedError
+from .._errors import ExecutionError, InvalidValueError, UnsupportedError, _hide
 from ..compiler import _LISTED_EVENTS
 from ..kernel._expectation import Expected, Taken
 from ..kernel._kernel import _Sequence
@@ -63,6 +63,9 @@ from .simulate import (
     _kernel_numbered,
     _thermal_state,
 )
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__: list[str] = []
 
@@ -283,7 +286,7 @@ def _simulated(
         if v.__class__ is not float and v.__class__ is not int or v - v != 0.0:
             arguments = compiled._checked_arguments()
             break
-    if compiled.waits is not None:
+    if compiled.waits:
         module = compiled._concrete()
     elif compiled.carriers:
         from .._programs import _placement
@@ -340,7 +343,6 @@ def _simulated(
             target,
             qudits,
             dims,
-            decay=readout == "model_with_decay",
             matrices=readout if isinstance(readout, Mapping) else None,
         )
 

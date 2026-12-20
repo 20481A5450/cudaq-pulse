@@ -31,6 +31,7 @@ from cudaq_pulse.controller import (
 )
 from cudaq_pulse.ops import Waveform
 from cudaq_pulse.quantum_systems import (
+    Amplifier,
     Coupling,
     DispersiveReadout,
     DragPulse,
@@ -44,14 +45,18 @@ from cudaq_pulse.quantum_systems import (
     ResidualZZ,
     VirtualZ,
 )
-from cudaq_pulse.quantum_systems.cat import CatModel, cat_chain, pump_fill
+from cudaq_pulse.quantum_systems.cat import CatModel, pump_fill
 from cudaq_pulse.quantum_systems.neutral_atom import FluorescenceReadout, NeutralAtomModel
 from cudaq_pulse.quantum_systems.transmon import CZ_LAYERS, transmon_surface17_flux_cz
 from cudaq_pulse.quantum_systems.tuning import CouplingPoint, ExchangeControl, FluxTuning, Table
 from cudaq_pulse.runtime._expectations import CodeState
 from cudaq_pulse.summary import summary
+from cudaq_pulse.systems import cat_chain
 
 wave = pulse.ops.gaussian(40, 0.1, 10.0)
+pulse.ops.gaussian(40, 0.1)  # type: ignore[call-overload]
+pulse.ops.drag(40, 0.1, 10.0)  # type: ignore[call-overload]
+pulse.ops.gaussian(40, area=1.0)  # type: ignore[call-overload]
 assert_type(wave, Waveform)
 assert_type(pulse.ops.wf_scale(wave, 0.5), Waveform)
 pulse.ops.wf_scale(0.5, wave)  # type: ignore[arg-type]
@@ -82,6 +87,17 @@ def x_gate(amplitude: float, q: pulse.Qudit) -> None:
 
 
 assert_type(dev.replace(mlir_definitions={"x": x_gate}), pulse.QuantumSystem)
+
+
+# A kernel calls a definition by name: its qudits, then its values by keyword.
+@pulse.kernel
+def calls_x(q: pulse.Qudit, amplitude: float) -> None:
+    pulse.ops.call("x", q, amplitude=amplitude)
+    pulse.ops.call("x", q, amplitude=0.2, length=40)
+    pulse.ops.call(q, amplitude=0.2)  # type: ignore[arg-type]
+    pulse.ops.call("x", q, amplitude="high")  # type: ignore[arg-type]
+
+
 assert_type(
     dev.replace(mlir_definitions={**dev.mlir_definitions, "x": x_gate, "y": "module {}"}),
     pulse.QuantumSystem,
@@ -175,8 +191,12 @@ assert_type(pulse.controller.Shot(period=1 * pulse.us).period, float | pulse.Tim
 assert_type(lowered.generic, pulse.ScheduledKernel)
 assert_type(pulse.simulate(lowered.generic, 0.7), pulse.SimulationResult)
 # Readout errors by qudit for one simulation, and each shot's true levels.
-modelled = pulse.simulate(lowered, readout={0: [[0.9, 0.1], [0.2, 0.8]]}, shots_count=10)
+modelled = pulse.simulate(lowered, readout={0: [[0.9, 0.1], [0.2, 0.8]]}, shots_count=10, iq=True)
 assert_type(modelled.true_records, npt.NDArray[np.int64] | None)
+assert_type(modelled.iq, npt.NDArray[np.complex128])
+assert_type(modelled.iq_trace(0), npt.NDArray[np.complex64])
+assert_type(modelled.iq_trace(modelled.measurements[0]), npt.NDArray[np.complex64])
+modelled.iq_trace("0")  # type: ignore[arg-type]
 assert_type(lowered.generic.bind([0.7]), pulse.ScheduledKernel)
 # A program's values are rebound by name, the schedule kept.
 assert_type(lowered.rebind({"amp": 0.7}), pulse.ScheduledKernel)
@@ -354,12 +374,21 @@ pulse.controller(3)  # type: ignore[arg-type]
 
 readout = DispersiveReadout(frequency_hz=7.0e9, linewidth_hz=1.0e6)
 assert_type(readout.frequency_hz, float | None)
-assert_type(readout.efficiency, float)
+assert_type(readout.efficiency, float | None)
+chained = DispersiveReadout(
+    loss_db=1.0, amplifiers=[Amplifier(gain_db=20.0, noise_temperature_k=0.3)]
+)
+assert_type(chained.amplifiers, tuple[Amplifier, ...])
+assert_type(chained.amplifiers[0].gain_db, float)
+Amplifier(20.0, 0.3)  # type: ignore[call-arg]
 assert_type(readout.confusion, tuple[tuple[float, ...], ...] | None)
 DispersiveReadout(confusion=[[0.98, 0.02], [0.1, 0.9]])
 assert_type(readout.replace(linewidth_hz=2.0e6), DispersiveReadout)
 DispersiveReadout(7.0e9)  # type: ignore[call-arg]
 DispersiveReadout(photon_number=4.0)  # type: ignore[call-arg]
+assert_type(readout.photons_at_unit_amplitude, float | None)
+DispersiveReadout(photons_at_unit_amplitude=1600.0)
+ReadoutPulse(amplitude=0.05, photon_number=4.0)  # type: ignore[arg-type]
 readout.linewidth_hz = 2.0e6  # type: ignore[misc]
 imaged = FluorescenceReadout(error_1to0=0.01, error_0to1=0.002)
 assert_type(imaged.error_1to0, float)
@@ -380,6 +409,19 @@ assert_type(cats_model.alpha(0), float)
 assert_type(cat_chain(2), pulse.QuantumSystem)
 assert_type(pump_fill(cat_chain(2)), pulse.Kernel[...])
 assert_type(pump_fill(cat_chain(2), pump=0.5), pulse.Kernel[...])
+# The shipped quantum systems are functions in pulse.systems, and not in
+# pulse.quantum_systems, which holds their parts.
+assert_type(pulse.systems.transmon_surface17(), pulse.QuantumSystem)
+assert_type(pulse.systems.transmon_surface17(calibration=None), pulse.QuantumSystem)
+assert_type(pulse.systems.transmon_lattice(4), pulse.QuantumSystem)
+assert_type(pulse.systems.transmon_lattice(4, topology="ring"), pulse.QuantumSystem)
+assert_type(pulse.systems.cat_chain(3), pulse.QuantumSystem)
+assert_type(pulse.systems.atom_array(16, grid=True), pulse.QuantumSystem)
+assert_type(pulse.systems.available_quantum_systems(), list[str])
+pulse.systems.register_quantum_system("pair", lambda arg: dev)
+pulse.systems.transmon_lattice(4, base_frequency_hz=5.0e9)  # type: ignore[call-arg]
+pulse.quantum_systems.cat_chain(3)  # type: ignore[attr-defined]
+pulse.quantum_systems.transmon_surface17()  # type: ignore[attr-defined]
 cats_model.photons = 1.0  # type: ignore[misc]
 MicrowaveDrive(x_amplitude=0.2)  # type: ignore[call-arg]
 assert_type(Drive(amplitude_scale_rad_per_ns=0.2).amplitude_scale_rad_per_ns, float | None)
@@ -502,3 +544,42 @@ assert_type(Table((0.0, 1.0), (1e6, 2e6))(0.5), Any)
 assert_type(flux.frequency_at(0.1), Any)
 PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=3)  # type: ignore[arg-type]
 pulse.quantum_system("transmon_lattice:3", tunings={0: flux})  # type: ignore[call-arg]
+
+
+# Control hardware composed from parts (pulse.electronics).
+class TypedCore(pulse.electronics.Component):
+    sequencer = pulse.electronics.Sequencer(0.3, reference=pulse.electronics.Reference(0.1))
+    tones = pulse.electronics.Tones(4)
+    out = pulse.electronics.Output(
+        sequencer,
+        (pulse.electronics.DAC(2.4, grid_samples=16),),
+        tones,
+        pulse.electronics.Memory(64),
+    )
+
+
+typed_core = TypedCore(tones=pulse.electronics.Tones(8))
+assert_type(typed_core.tones[1], pulse.electronics.Port)
+assert_type(
+    pulse.electronics.replace(typed_core, lambda c: c.tones, pulse.electronics.Tones(16)), TypedCore
+)
+typed_line = pulse.electronics.Line(
+    typed_core.out,
+    pulse.electronics.Cable(20.0, loss_db=2),
+    pulse.electronics.QuantumElement(0).drive,
+)
+assert_type(typed_line.delay_ns, float)
+assert_type(typed_line.element, int)
+typed_fine = pulse.electronics.Output(
+    TypedCore.sequencer,
+    (pulse.electronics.DAC(2.4),),
+    TypedCore.tones,
+    pulse.electronics.Memory(64),
+    pulse.electronics.FineDelay(0.5, 4.0),
+)
+assert_type(typed_fine.fine_delay, pulse.electronics.FineDelay | None)
+typed_electronics = pulse.electronics.System(parts={"core": typed_core}, lines=[typed_line])
+assert_type(typed_electronics.control_system, pulse.ControlSystem)
+assert_type(typed_electronics.explain(), str)
+pulse.electronics.Tones("4")  # type: ignore[arg-type]
+pulse.electronics.Line(typed_core.out, typed_core.tones, pulse.electronics.QuantumElement(0).drive)  # type: ignore[arg-type]

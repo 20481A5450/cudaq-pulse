@@ -23,6 +23,7 @@ TOP_LEVEL = {
     "BranchCoverage",
     "quantum_system",
     "QuantumSystem",
+    "systems",
     "Qudit",
     "Register",
     "Controller",
@@ -66,11 +67,13 @@ TOP_LEVEL = {
     "controller",
     "backends",
     "gates",
+    "electronics",
     "Event",
     "__version__",
 }
 
 DSL = {
+    "call",
     "get_drive_line",
     "get_readout_line",
     "get_coupling_line",
@@ -132,7 +135,7 @@ def test_names_that_moved_or_went_are_not_top_level():
 
 def test_the_kernel_language_is_in_ops():
     assert DSL <= set(dir(pulse.ops))
-    assert len(DSL) == 29
+    assert len(DSL) == 30
 
 
 def test_ops_all_is_the_kernel_language_the_tracer_lowers():
@@ -226,6 +229,7 @@ def test_every_public_error_is_a_pulse_error_and_keeps_its_builtin_base():
     import cudaq_pulse.controller
     import cudaq_pulse.quantum_systems
     import cudaq_pulse.runtime
+    import cudaq_pulse.systems
 
     builtin = {
         "InvalidValueError": ValueError,
@@ -261,6 +265,7 @@ def test_every_public_error_is_a_pulse_error_and_keeps_its_builtin_base():
             cudaq_pulse.controller,
             cudaq_pulse.runtime,
             cudaq_pulse.quantum_systems,
+            cudaq_pulse.systems,
         )
         for name in module.__all__
         if isinstance(getattr(module, name), type)

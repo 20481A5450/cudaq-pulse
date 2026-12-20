@@ -390,15 +390,25 @@ def _passes(report):
     ],
 )
 def test_the_corpus_lasts_long_enough_for_the_controller_to_play_it(ideal, limits, stretch):
-    # As written, the corpus has a pulse or a wait the controller cannot play.
+    # As written, the corpus has a pulse the controller cannot play; under
+    # a timestep alone, only its wait of 100 cycles is off the grid, and a
+    # wait lasts the whole timesteps that cover it.
     backend = ToyBackend(limits)
     dev = _validation._device(backend.control_system())
-    with pytest.raises(pulse.controller.ControllerLimitError):
-        pulse.compile(
+
+    def as_written():
+        return pulse.compile(
             _validation._corpus()[pulse.Event.WAIT],
             quantum_system=dev,
             control_system=backend.control_system(),
         ).lower(*dev.qudits[:2])
+
+    if limits.min_pulse_cycles or limits.sample_rate_ghz:
+        with pytest.raises(pulse.controller.ControllerLimitError):
+            as_written()
+    else:
+        events = as_written().export_to_controller()["events"]
+        assert [e["duration_cycles"] for e in events] == [16, 104, 16]
     assert _validation._stretch(backend.control_system(), dev.clock_ghz) == stretch
     report = backends.validate(backend)
     assert report.ok, str(report)
@@ -459,10 +469,9 @@ def test_an_emulator_that_disagrees_with_the_simulator_fails(monkeypatch):
 
 
 def test_the_emulator_is_compared_with_the_simulator():
-    lowered = pulse.compile(
-        _validation._corpus()[pulse.Event.READOUT],
-        quantum_system=_validation._device(ControlSystem()),
-    ).lower(*_validation._device(ControlSystem()).qudits[:2])
+    dev = _validation._device(ControlSystem())
+    compiled = pulse.compile(_validation._corpus()[pulse.Event.READOUT], quantum_system=dev)
+    lowered = compiled.lower(*dev.qudits[:2])
     (p,) = _validation._simulated(lowered)
     assert 0.0 < p < 1.0
 
@@ -534,9 +543,10 @@ def test_validation_costs_nothing_until_it_is_called():
 
 
 def test_the_installable_example_backend_passes_validation(monkeypatch):
-    monkeypatch.syspath_prepend(
-        Path(__file__).resolve().parents[1] / "examples" / "controller_backend"
-    )
+    example = Path(__file__).resolve().parents[1] / "examples" / "controller_backend"
+    if not example.is_dir():
+        pytest.skip("needs the source tree's examples/controller_backend/")
+    monkeypatch.syspath_prepend(example)
     from toy_controller import ToyBackend as Installable
 
     assert backends.validate(Installable()).ok

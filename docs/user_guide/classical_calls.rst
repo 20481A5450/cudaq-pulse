@@ -317,7 +317,11 @@ same way:
   requests at once: one more waits until a slot is free, so a program never
   fails for having too many requests in flight. A request holds its slot
   from its submission until its answer is due, whenever the kernel takes
-  the answer.
+  the answer. Where a controller starts operations only every few program
+  cycles (a clock slower than the program's, or ``cycles_per_timestep``),
+  a request starts on a timestep of every controller: the least common
+  multiple of their timesteps, so each controller's export starts it at the
+  same instant.
 - Its answer is due after the budget: the maximum latency (or the timeout),
   plus the link's feedback time.
 - An operation whose amplitude, phase, frequency, duration or branch
@@ -388,19 +392,44 @@ it.
   in time, with the probability of the latency model; with ``shots_count`` that
   outcome is sampled.
 - ``readout="model"`` reports outcomes through each qudit's confusion
-  matrix, and ``"model_with_decay"`` adds relaxation during the readout.
+  matrix; ``"model_with_decay"`` reports the same, and differs in the IQ
+  points below.
   Calls and branches see the reported outcome; the state is projected on the
   true one, which ``result.true_records`` holds for each shot.
 - A function that takes IQ points (``complex`` or ``list[complex]``) gets
   them synthesized per shot from a
-  dispersive readout model, at the true level of each readout, from the
-  frequency of its tone and the amplitude of its pulse. It needs ``shots_count``.
+  dispersive readout model, from the frequency of each readout's tone and
+  the amplitude of its pulse. The true level is taken at the end of the
+  readout, after any relaxation in it; a point is drawn at the level the
+  readout starts at, inferred from the populations of all simulated levels
+  at its end (a qutrit that ends at ``|0>`` may have started at ``|2>``),
+  with the default ``readout="ideal"`` as with the others. With
+  ``"model_with_decay"`` a qubit that relaxed during the readout holds the
+  field of each level it passed through until it changed, ringing towards
+  the next level's. A point holds each level at
+  most once in the readout: exact without thermal population, and with one
+  it misses a qubit that was excited and relaxed again during the readout,
+  which matters only for a readout long against T1 (off by 0.095 of the
+  separation of ``|0>`` and ``|1>`` for a 2 us readout at T1 = 0.3 us and
+  thermal population 0.15, by 0.005 at T1 = 3 us). It needs
+  ``shots_count``.
   The model reads each qubit's ``DispersiveReadout`` and its ``READOUT``
   calibration (a ``ReadoutPulse``): it puts the resonator at the readout's
-  ``frequency_hz`` and scales the points by the pulse's amplitude over the
-  calibration's ``amplitude``; without the first every tone is on
-  resonance, and without the second the amplitude does not change the
-  points. A tone frequency or amplitude it
+  ``frequency_hz`` (without one every tone is on resonance) and drives it
+  with the pulse's envelope, an envelope of 1 holding the readout's
+  ``photons_at_unit_amplitude`` midway between the pulled frequencies.
+  Left out, those are ``4 / A**2`` of the calibration's ``amplitude`` A
+  (1.0 when it publishes none), so the calibrated readout holds 4 photons
+  and one at a tenth of its amplitude a hundredth of them. The resonator rings up while the
+  pulse drives it and down after, and the receiver integrates what it hears
+  over the window: a readout's starts with its pulse and lasts the
+  calibration's ``integration_ns`` (else the pulse's length); an
+  ``acquire``'s starts at its offset from its probe and is weighted by its
+  weights, whose size scales the point and its noise alike. The receiver
+  hears the resonator the readout's ``delay_ns`` late and turns every point
+  by its ``phase_rad``; a ``shift_phase`` of the readout's tone before the
+  readout turns the signal and the receiver's reference alike, and so no
+  point. A tone frequency or amplitude it
   needs and cannot compute where the readout plays (from constants, float
   arguments and earlier answers; an amplitude only of a built-in waveform)
   is ``UnsupportedError``.

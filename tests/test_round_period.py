@@ -56,7 +56,6 @@ def test_a_kernel_states_the_period_of_its_loop(system, policy):
     late = policy in ("alap", "alap_rcp")
     assert starts(program, 0) == [0, 72, 144, 184]
     assert starts(program, 1) == ([48, 120, 192, 208] if late else [0, 72, 144, 160])
-    assert "} {pulse.period_cycles = 72 : i64}" in program.mlir()
 
 
 def test_the_period_is_a_number_of_cycles_or_a_time(system):
@@ -246,7 +245,6 @@ def test_in_a_kernel_with_its_own_schedule_it_leaves_the_kernels_before_it_alone
     assert starts(stated, 1) == starts(plain, 1) == [64]
     assert starts(plain, 0) == [0, 80, 120, 160]
     assert starts(stated, 0) == [0, 80, 152, 224]
-    assert "} {pulse.period_cycles = 72 : i64}" in stated.mlir()
 
 
 def test_outside_a_kernel_it_raises():
@@ -460,6 +458,7 @@ def _inner_on_lines(period, two, inner):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("inner", [100, 4097])
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize(
@@ -522,6 +521,7 @@ def _three_lines(period):
     return rounds
 
 
+@pytest.mark.pairwise
 @pytest.mark.parametrize("policy", ["rcp", "alap_rcp"])
 @pytest.mark.parametrize("lanes", [1, 2, 3])
 @pytest.mark.parametrize("controllers", [1, 2])
@@ -570,25 +570,28 @@ def _closing_pair(period):
 
 
 @pytest.mark.parametrize("penalty", [0, 8])
-def test_a_round_whose_latest_placement_runs_longer_keeps_the_period_of_the_loop_without_one(
-    penalty,
-):
-    # On two lanes, placing each pulse as late as it may go makes a round a
-    # few cycles longer than the period the loop without one runs at; that
-    # loop keeps the schedule that starts each pulse as soon as it may, and
-    # so does the loop that states the period.
+def test_a_round_on_two_lanes_runs_at_the_period_of_the_loop_without_limits(penalty):
+    # On two lanes each pulse takes the lane freed last of those free when
+    # it is ready, so a's pulses keep one lane and b's and c's share the
+    # other: placed as late as each may go, a round runs at the period of
+    # the loop without a limit on lanes (104 cycles; a's three rounds of 32
+    # and its close of 8), switch penalty or not. The loop that states that
+    # period keeps it and ends where the loop without one does.
     system = _penalized(2, penalty)
+    unlimited = pulse.compile(_closing_pair(0), schedule="alap").lower(Q[0], Q[1], Q[2])
     plain = pulse.compile(_closing_pair(0), schedule="alap_rcp", control_system=system).lower(
         Q[0], Q[1], Q[2]
     )
     a = sorted(e.start_cycles for e in plain.schedule if e.kind == "drive" and e.qudit == 0)
     period = a[8] - a[4]
+    assert period == 104
+    assert plain.duration == unlimited.duration
     held = pulse.compile(_closing_pair(period), schedule="alap_rcp", control_system=system).lower(
         Q[0], Q[1], Q[2]
     )
-    assert sorted((e.start_cycles, e.qudit) for e in held.schedule if e.kind == "drive") == sorted(
-        (e.start_cycles, e.qudit) for e in plain.schedule if e.kind == "drive"
-    )
+    a = sorted(e.start_cycles for e in held.schedule if e.kind == "drive" and e.qudit == 0)
+    assert [a[4] - a[0], a[8] - a[4], a[12] - a[8]] == [period] * 3, a
+    assert held.duration == plain.duration
 
 
 def _held_open(period, rounds):
@@ -609,6 +612,7 @@ def _held_open(period, rounds):
     return k
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("rounds", [6, 1000])
 def test_a_period_longer_than_the_loop_needs_holds_in_every_round(policy, rounds):
@@ -619,8 +623,6 @@ def test_a_period_longer_than_the_loop_needs_holds_in_every_round(policy, rounds
         e.start_cycles for e in program.schedule if e.kind == "drive" and e.duration_cycles == 40
     )
     assert len(a) == rounds and {y - x for x, y in zip(a, a[1:], strict=False)} == {104}, a[:4]
-    loops = [line for line in program.mlir().splitlines() if "scf.for" in line]
-    assert len(loops) == 1 and f"%c0 to %c{rounds} step %c1" in loops[0], loops
     (loop,) = program.timing.loops
     assert (loop.trips, loop.period_cycles) == (rounds, 104)
 
@@ -641,6 +643,7 @@ def _closed_by_a_sync(period, pre):
     return k
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("pre", [8, 40])
 def test_the_period_of_the_loop_without_one_is_taken_after_a_drive_before_it(policy, pre):

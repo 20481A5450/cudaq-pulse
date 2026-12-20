@@ -21,9 +21,13 @@ from collections.abc import Sequence
 from operator import itemgetter
 from typing import Any
 
+from ._errors import _hide
 from ._named_values import _COPIED, _copied, copy_programs
 from ._programs import _CheckedPerCall, _schedule_args
 from .compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _View
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # For a _KeptValuesChecked module (on a control system with a limit that
 # reads the values): how many checked calls with some lengths come before
@@ -109,7 +113,7 @@ def _remember(generic: _KeptLowered | _KeptChecked, values: Sequence[float], tim
     its lengths takes it without asking the module."""
     last = generic._kept_last
     if last is None:
-        positions = generic._module.length_positions()
+        positions = _key_positions(generic)
         if not positions:
             return
         get = itemgetter(*positions)
@@ -189,9 +193,28 @@ def keep_module(lowered: _KeptLowered | _KeptChecked) -> None:
         positions = lowered._module.length_positions()
         # A module with no lengths to keep a module for (none: kept_checked
         # makes one for a module with them) has each call checked.
-        get: Any = itemgetter(*positions) if positions else _no_lengths
+        lengths: Any = itemgetter(*positions) if positions else _no_lengths
+        # The getter of the last call's key (_remember): the lengths, and
+        # the values its sigmas read where it has some. Calls are counted
+        # and accepted by their lengths alone (the last entry).
+        key = _key_positions(lowered)
+        get: Any = lengths if tuple(key) == tuple(positions) else itemgetter(*key)
         counts: dict[Any, int] | None = {} if lowered._values_read else None
-        lowered._kept_last = [get, _NONE, None, -1, 0, counts]
+        lowered._kept_last = [get, _NONE, None, -1, 0, counts, lengths]
+
+
+def _key_positions(generic: ScheduledKernel) -> Sequence[int]:
+    """The positions of the values a call's kept module is taken by: its
+    lengths', and those of the values its sigmas are computed from, which a
+    call that takes the module of its lengths unchecked must keep."""
+    positions = generic._module.length_positions()
+    waits = generic.waits
+    if waits is not None and waits.sigmas:
+        from ._waits import sigma_positions
+
+        if positions:
+            return sorted({*positions, *sigma_positions(waits)})
+    return positions  # type: ignore[no-any-return]
 
 
 def _no_lengths(values: Sequence[float]) -> tuple[()]:
@@ -284,6 +307,7 @@ _VALUE_FREE = frozenset(
         "feedback_latency_cycles",
         "acquisition_stop_dead_cycles",
         "max_fine_delay_ns",
+        "fine_delay_step_ns",
         "alignment_tolerance_cycles",
         "supports_timeouts",
         "max_program_duration",
@@ -390,9 +414,10 @@ class _KeptChecked(_CheckedPerCall):
     # the limits whatever the other values, needs no check.
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
         last = self._kept_last
-        lengths = last[0](values)
-        if lengths == last[1] and last[2].limits_hold:
+        key = last[0](values)
+        if key == last[1] and last[2].limits_hold:
             return _view_of(self, values, last[2])
+        lengths = key if last[6] is last[0] else last[6](values)
         # _accept's first call with some lengths, written in.
         accepted = self._accepted
         if lengths in accepted:
@@ -410,7 +435,7 @@ class _KeptChecked(_CheckedPerCall):
         last = self._kept_last
         accepted = self._accepted
         try:
-            lengths = last[0](view.arguments)
+            lengths = last[6](view.arguments)
             within = lengths in accepted
         except (IndexError, TypeError):
             return _CheckedPerCall._accept(self, view, placement)
@@ -466,7 +491,7 @@ class _KeptValuesChecked(_KeptChecked):
 
     def _with_values(self, values: Sequence[float]) -> ScheduledKernel:
         last = self._kept_last
-        lengths = last[0](values)
+        lengths = last[6](values)
         counts = last[5]
         seen = counts.get(lengths, 0)
         if seen < _VALUES_AFTER:
@@ -485,7 +510,7 @@ class _KeptValuesChecked(_KeptChecked):
             return _CheckedPerCall._accept(self, view, placement)
         last = self._kept_last
         try:
-            lengths = last[0](view.arguments)
+            lengths = last[6](view.arguments)
             seen = last[5].get(lengths, 0)
         except (IndexError, TypeError):
             return _CheckedPerCall._accept(self, view, placement)

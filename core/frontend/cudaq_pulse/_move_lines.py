@@ -13,8 +13,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
-from ._errors import InvalidTypeError, InvalidValueError
+from ._errors import InvalidTypeError, InvalidValueError, _hide
 from ._waits import _GridWaitLengths, _WaitLengths
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 __all__ = ["MoveLine"]
 
@@ -513,6 +516,7 @@ def checked_waits(waits: Any, lowered: Any, moves: Mapping[int, Iterable[int]] |
     made.waits = waits.waits
     made.length = waits.length
     made.shapes = waits.shapes
+    made.sigmas = waits.sigmas
     made.ok = waits.ok
     if grid:
         made.grids = waits.grids

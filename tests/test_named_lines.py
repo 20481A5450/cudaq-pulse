@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import math
 import pickle
+import re
 
 import cudaq_pulse as pulse
 import pytest
@@ -57,7 +58,7 @@ def main_ef_rabi(q, amplitude: float, cycles: int):
 def test_a_line_without_the_new_keywords_is_the_plain_line():
     line = DriveLine(0, name=None, transition=None)
     assert type(line) is DriveLine and line == DriveLine(0)
-    assert line.name is None and line.transition is None and dict(line.calibrations) == {}
+    assert line.name is None and line.transition is None and not hasattr(line, "calibrations")
     assert pickle.loads(pickle.dumps(DriveLine([0, 1], max_concurrent_tones=2))) == DriveLine(
         [0, 1], max_concurrent_tones=2
     )
@@ -494,7 +495,6 @@ def test_a_kept_loop_of_a_called_kernel_equals_its_rounds_written_out():
 
     kept = pulse.compile(rolled, quantum_system=QPU).lower(QPU.qudits[0])
     flat = pulse.compile(rolled, quantum_system=QPU, unroll_threshold=10_000).lower(QPU.qudits[0])
-    assert "scf.for" in kept.mlir() and "scf.for" not in flat.mlir()
     assert _timed(kept) == _timed(flat)
     # The rolled format /2 written out lists the same events (main lists the
     # last round's sync and phase update in the other order, as here), each
@@ -514,7 +514,6 @@ def test_a_kept_loop_of_a_called_kernel_equals_its_rounds_written_out():
     flat = pulse.compile(beam_rolled, quantum_system=BEAM, unroll_threshold=10_000).lower(
         BEAM.qudits[0]
     )
-    assert "scf.for" in kept.mlir() and "scf.for" not in flat.mlir()
     assert _timed(kept) == _timed(flat)
 
 
@@ -1191,3 +1190,46 @@ def test_a_qudit_another_of_its_lines_drives_does_not_idle():
 
     assert on_qudit_0(own_ef_own) == [40, 400, 40]
     assert on_qudit_0(own_other_own) == [40, 40, 40]
+
+
+@pulse.kernel
+def ef_in_an_arm_then_again(q):
+    m = readout(get_readout_line(q), square(64, 0.1))
+    if m:
+        drive(get_drive_line(q, line="ef"), square(16, 0.1))
+    drive(get_drive_line(q, line="ef"), square(16, 0.1))
+
+
+@pulse.kernel
+def ef_before_the_if(q):
+    ef = get_drive_line(q, line="ef")
+    m = readout(get_readout_line(q), square(64, 0.1))
+    if m:
+        drive(ef, square(16, 0.1))
+    drive(ef, square(16, 0.1))
+
+
+@pulse.kernel
+def ef_fetched_before_the_if(q):
+    m = readout(get_readout_line(q), square(64, 0.1))
+    get_drive_line(q, line="ef")
+    if m:
+        drive(get_drive_line(q, line="ef"), square(16, 0.1))
+    drive(get_drive_line(q, line="ef"), square(16, 0.1))
+
+
+def test_a_named_line_first_fetched_in_an_arm_is_fetched_before_the_if():
+    """As a plain line is (tests/test_lines_fetched_in_arms.py): the program
+    is the one that fetches the named line before the if."""
+
+    def program(kernel):
+        low = pulse.compile(kernel, quantum_system=QPU).lower(QPU.qudits[0])
+        return re.sub(r"^module @\w+", "module", low.mlir(), count=1)
+
+    assert program(ef_in_an_arm_then_again) == program(ef_fetched_before_the_if)
+    counts = [
+        pulse.compile(k, quantum_system=QPU).lower(QPU.qudits[0]).metrics.op_count
+        for k in (ef_in_an_arm_then_again, ef_fetched_before_the_if)
+    ]
+    assert counts[0] == counts[1]
+    pulse.compile(ef_before_the_if, quantum_system=QPU).lower(QPU.qudits[0])

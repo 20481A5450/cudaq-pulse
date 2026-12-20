@@ -443,7 +443,7 @@ def test_a_controller_clock_converts_a_length_that_names_terms():
         assert evaluate_expression(expression, answers={answer: [0.0, n]}) == cycles
 
 
-def test_a_length_on_a_controller_clock_nests_three_terms_more_at_most():
+def test_a_length_on_a_controller_clock_nests_six_terms_more_at_most():
     machine = ControlSystem(controllers=[Controller(clock_ghz=2.0, cycles_per_timestep=4)])
     deepest = 0
     for depth in (10, *range(56, 68), 300):
@@ -453,9 +453,12 @@ def test_a_length_on_a_controller_clock_nests_three_terms_more_at_most():
         expression = _value(lowered.export_to_controller())
         assert expression["op"] == "controller_cycles"
         assert _nesting(plain) <= _NESTED
-        # Its bounds and the conversion are terms over the length.
-        assert _nesting(plain) <= _nesting(expression) <= _nesting(plain) + 3
+        # Its rounding up to a whole timestep (add, floor_div, mul), its
+        # bounds and the conversion are terms over the length.
+        assert _nesting(plain) <= _nesting(expression) <= _nesting(plain) + 6
         deepest = max(deepest, _nesting(expression))
+    # The deepest expression stays three over the limit, as before the
+    # rounding.
     assert deepest == _NESTED + 3
 
 
@@ -768,16 +771,23 @@ def _looped(q):
         wait(d, 200)  # noqa: F821
 
 
-def test_a_condition_in_a_rolled_loop_computes_from_the_readout_of_its_iteration():
-    lowered = pulse.compile(_looped).lower(Q[0])
-    text = lowered._concrete().print()
+def _tested_by_its_outcome(text):
+    """*text* with its first test of a readout, ``%a = pulse.is_set %b``,
+    a comparison of the readout's outcome with 1 (the line's form is
+    checked in test/Python/controller_expressions_text.py)."""
     line = next(line for line in text.splitlines() if "pulse.is_set" in line)
     condition, measurement = re.match(r"\s*(%\S+) = pulse.is_set (%\S+) :", line).groups()
     level = (
         f"%k = pulse.outcome {measurement} : !pulse.measurement -> i64\n"
         f"%one = arith.constant 1 : i64\n{condition} = arith.cmpi eq, %k, %one : i64"
     )
-    module = MLIRPipeline().parse_to_module(text.replace(line, level))
+    return text.replace(line, level)
+
+
+def test_a_condition_in_a_rolled_loop_computes_from_the_readout_of_its_iteration():
+    lowered = pulse.compile(_looped).lower(Q[0])
+    text = lowered._concrete().print()
+    module = MLIRPipeline().parse_to_module(_tested_by_its_outcome(text))
     object.__setattr__(lowered, "_module", module)
     structured = lowered.export_to_controller(version=2)
     [loop] = (e for e in structured["events"] if e["kind"] == "loop")
@@ -900,6 +910,7 @@ def _traced_condition(condition: str, version: int) -> dict:
     return found
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("version", [1, 2])
 @pytest.mark.parametrize("condition", _TRACED)
 def test_a_traced_condition_exports_the_branch_python_takes(condition, version):
@@ -1030,8 +1041,8 @@ def test_the_check_walk_computes_at_run_time_as_the_export(body):
 @pytest.mark.parametrize("version", [1, 2])
 def test_an_operation_outside_the_vocabulary_is_an_export_error(version):
     lowered = pulse.compile(_kernel(["shift_phase(d.tone, x / 3.0)"])).lower(Q[0])
+    # It computes with arith.divf: test/Python/controller_expressions_text.py.
     text = lowered._concrete().print()
-    assert "arith.divf" in text
     object.__setattr__(
         lowered, "_module", MLIRPipeline().parse_to_module(text.replace("arith.divf", "arith.remf"))
     )

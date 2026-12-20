@@ -25,15 +25,18 @@ quantum systems with different clocks. ``pulse.round_duration(line, n)`` rounds 
 length to whole timesteps of the line, for controllers that start
 operations only every few program cycles.
 Compiler types (``CompileMetrics``, ``ScheduledEvent``,
-``DEFAULT_PASSES``) are in ``cudaq_pulse.compiler``, the shipped quantum systems,
-their parts and calibrations in ``cudaq_pulse.quantum_systems``. ``pulse.classical`` declares the
+``DEFAULT_PASSES``) are in ``cudaq_pulse.compiler``. The shipped quantum
+systems are functions in ``pulse.systems`` (``pulse.systems.cat_chain(3)`` is
+``pulse.quantum_system("cat_chain:3")``), and the parts and calibrations
+systems are built from are in ``cudaq_pulse.quantum_systems``. ``pulse.classical`` declares the
 classical functions a kernel calls while the QPU runs; ``pulse.Bits`` and
 ``pulse.Length`` (``typing.Annotated``, for a fixed list length) type their
 parameters and results. ``pulse.gates`` names the gates a quantum system is
 calibrated for, whose pulses ``get_calibration`` gives. ``pulse.controller``
 exports a compiled kernel to a controller and states a controller's limits,
-and ``pulse.backends`` finds the controller backends installed beside
-cudaq-pulse.
+``pulse.backends`` finds the controller backends installed beside
+cudaq-pulse, and ``pulse.electronics`` composes control hardware from parts
+(sequencers, converters, tone banks, lines, wires) into a ``ControlSystem``.
 """
 
 from __future__ import annotations
@@ -79,6 +82,11 @@ from .quantum_systems._registry import NoProcessQuantumSystemError as NoProcessQ
 # in their order. Freezing TransmonModel freezes its base OscillatorModel first.
 from . import _native, quantum_systems  # isort: skip
 
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 _native.freeze_type(quantum_systems.models.SimulationModel)
 _native.freeze_type(quantum_systems.models.TransmonModel)
 
@@ -99,7 +107,9 @@ __version__: str = _build_config.PACKAGE_VERSION
 # use.
 if TYPE_CHECKING:
     from . import backends as backends
+    from . import electronics as electronics
     from . import gates as gates
+    from . import systems as systems
     from . import viz as viz
     from ._capability import Capability as Capability
     from ._error_codes import ErrorCode as ErrorCode
@@ -159,6 +169,9 @@ _LAZY_MODULES = {
     "backends": ".backends",
     "controller": ".controller",
     "gates": ".gates",
+    "systems": ".systems",
+    # Composing control hardware from parts is not what compiling needs.
+    "electronics": ".electronics",
 }
 
 __all__ = [
@@ -176,6 +189,7 @@ __all__ = [
     "BranchCoverage",
     "quantum_system",
     "QuantumSystem",
+    "systems",
     "Qudit",
     "Register",
     "Controller",
@@ -219,6 +233,7 @@ __all__ = [
     "controller",
     "backends",
     "gates",
+    "electronics",
     "Event",
 ]
 

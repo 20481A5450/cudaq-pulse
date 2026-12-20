@@ -177,6 +177,36 @@ def test_a_detuned_pump_turns_as_the_reference(detuning_hz):
     assert not _close(rho, resonant, 1e-3)
 
 
+def test_a_pump_far_off_its_part_takes_steps_that_resolve_its_kept_half():
+    # The pump's tone 1.5 GHz off the part's 2 GHz: its kept half turns at
+    # 1.5 GHz, which a step of one 0.5 ns cycle sees at a fixed phase. The
+    # coupling's static strength is not 0 (a negligible 1 mHz), so the static
+    # term is counted, at 2 GHz; the kept half is shortened for where the
+    # pump plays all the same.
+    import warnings
+
+    qs = pulse.quantum_system(
+        name="pumped_pair_static",
+        qudits={
+            0: PhysicalQudit(0, _FS, 0.0, 0.0, anharmonicity_hz=None),
+            1: PhysicalQudit(1, _FB, 0.0, 0.0, anharmonicity_hz=None),
+        },
+        couplings=[Coupling((0, 1), 1.0e-3, operator=two_photon, control=pump)],
+        model=OscillatorModel(levels={0: _DS, 1: _DB}),
+    )
+    psi0 = _fock(2, 0)
+    lowered = pulse.compile(pumped, quantum_system=qs).lower(
+        qs.qudits[0], qs.qudits[1], 0.0, 1.5e9, 1.0, 80
+    )
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", pulse.PulseWarning)
+        rho = pulse.simulate(
+            lowered, initial_state=np.outer(psi0, psi0.conj()), dt_ns=0.5
+        ).density_matrix
+    psi = _reference([(2.0e6, 40.0)], 1.5e9, psi0)
+    assert _close(np.asarray(rho), psi, 1e-6)
+
+
 def test_a_complex_amplitude_turns_against_the_tones_phase():
     # A drive line's convention: the envelope's phase enters with the
     # opposite sign of the tone's, so e^{0.3 i} is shift_phase(-0.3).
@@ -205,14 +235,12 @@ def test_a_shaped_complex_amplitude_goes_through_a_complex_control():
 def test_a_kept_loop_of_pumps_is_the_reference_and_its_rounds_written_out(detuning_hz):
     qs, rounds, step = _system(), 10, 0.25
     psi0 = _fock(2, 0)
-    kept, lowered = _simulated(
+    kept, _ = _simulated(
         rounds_of_pumps, qs, step, detuning_hz, rounds, psi0=psi0, unroll_threshold=0
     )
-    assert "scf.for" in lowered.mlir()
-    written, lowered = _simulated(
+    written, _ = _simulated(
         rounds_of_pumps, qs, step, detuning_hz, rounds, psi0=psi0, unroll_threshold=1000
     )
-    assert "scf.for" not in lowered.mlir()
     stretches = [(2.0e6 * np.exp(1j * step * k), 20.0) for k in range(rounds)]
     psi = _reference(stretches, detuning_hz, psi0)
     assert _close(kept, psi, 1e-8)

@@ -17,6 +17,7 @@ import operator
 import sys
 from typing import TYPE_CHECKING, Any
 
+from .._errors import _hide
 from .._native._cudaq_pulse_native import identity_keys
 from ._emitter import (
     PulseIREmitter,
@@ -30,6 +31,9 @@ from ._emitter import (
     _slot_holds,
 )
 from .ir_builder import LINEAR_TYPES, IRValue
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 
 class _LoggedSlots(dict):  # type: ignore[type-arg]
@@ -411,6 +415,32 @@ class JournalLines(_Lines):
         logged.backed = backed
         logged.repeats = repeats
         return logged
+
+    def drop_acquired(self, held_count: int, builder: Any, then: bool = False) -> None:
+        """Drop the channels an arm of an if acquired: those after the first
+        *held_count*, which the if began with; *then*: as the then arm ends,
+        else as the if does. The channel of a line first fetched in an arm
+        is kept in *builder*'s record of such lines, under None, with where
+        the trace is, for a fetch of the line after the if
+        (kernel/_arm_lines.py)."""
+        held = self.held
+        kept = builder._arm_lines
+        # The newest only: the channels of a large program are not listed.
+        for key in list(itertools.islice(reversed(held), len(held) - held_count)):
+            if kept and key in kept:
+                # A log of drops, and by key the place of its newest one,
+                # each naming the one before.
+                drops = kept.get(None)
+                if drops is None:
+                    drops = kept[None] = ([], {})
+                    # A rollback takes back the drops after its cursor.
+                    from ._arm_lines import _hook
+
+                    _hook(builder, False)
+                log, newest = drops
+                log.append((builder._cur, key, held[key], then, newest.get(key)))
+                newest[key] = len(log) - 1
+            del held[key]
 
     def add(self, key: tuple[Any, ...], values: tuple[IRValue, ...]) -> None:
         # Only a channel not held is added, and ``held`` only ever loses its

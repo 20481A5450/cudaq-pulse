@@ -286,7 +286,10 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
 
     def wrapped(program, *args, **kwargs):
         result = real(program, *args, **kwargs)
-        if kwargs.get("dt_ns") is None and kwargs.get("backend", "cpu") == "cpu":
+        # Above 4 levels in all the default step is the adaptive
+        # Dormand-Prince one, held to its own tolerance, not this one.
+        small = np.shape(result.density_matrix)[0] <= _propagate.MAX_MAPPED_DIM
+        if small and kwargs.get("dt_ns") is None and kwargs.get("backend", "cpu") == "cpu":
             lowered = _lowered_call(program, args)
             if lowered is not None:
                 schedule = _default_step(lowered, levels=kwargs.get("levels"))

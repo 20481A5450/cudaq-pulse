@@ -18,9 +18,9 @@ from cudaq_pulse.quantum_systems import (
     PhysicalQudit,
     SimulationModel,
     TransmonModel,
-    transmon_lattice,
 )
 from cudaq_pulse.quantum_systems.base import _Description
+from cudaq_pulse.systems import transmon_lattice
 
 
 def _target(model=TransmonModel, n=3):
@@ -215,8 +215,9 @@ def test_a_transmon_model_is_an_oscillator_model():
     for model in (OscillatorModel(), OscillatorModel(levels={0: 12, 2: 2})):
         moved = pickle.loads(pickle.dumps(model))
         assert type(moved) is OscillatorModel and moved == model
-    with pytest.raises(pulse.InvalidValueError, match="OscillatorModel is none of them"):
-        _target(OscillatorModel).as_dict()
+    data = _target(OscillatorModel).as_dict()
+    assert data["model"] == {"kind": "oscillator"}
+    assert pulse.QuantumSystem.from_dict(data).model == OscillatorModel()
 
 
 def test_the_oscillator_model_is_a_public_name_of_quantum_systems():
@@ -294,6 +295,32 @@ def _mode(model, anharmonicity_hz):
         },
         model=model,
     )
+
+
+@pytest.mark.parametrize("alpha", [-200e6, None])
+def test_a_drive_at_the_models_transition_excites_the_simulated_level(alpha):
+    class Spread(TransmonModel):
+        def energies_hz(self, qudit, levels):
+            return [k * qudit.frequency_hz - k * (k - 1) * 200e6 for k in range(levels)]
+
+    @pulse.kernel
+    def excite(q):
+        d = get_drive_line(q)
+        drive(d, square(40 * pulse.ns, math.pi / 40 / math.sqrt(2)), tone=d.tones[(1, 2)])
+
+    qs = _mode(Spread(), alpha)
+    result = pulse.simulate(excite, qs.qudits[0], initial_state=np.diag([0.0, 1.0, 0.0]))
+    assert result.level_population(2) > 0.99
+
+
+def test_a_model_whose_levels_need_more_than_one_anharmonicity_is_refused():
+    class Uneven(TransmonModel):
+        def energies_hz(self, qudit, levels):
+            return [0.0, 5e9, 9.8e9, 14e9][:levels]
+
+    qs = _mode(Uneven(), -200e6)
+    with pytest.raises(pulse.UnsupportedError, match="Uneven.*qudit 0"):
+        pulse.simulate(_displace, qs.qudits[0], levels=4)
 
 
 def test_a_linear_mode_is_displaced_into_a_coherent_state():

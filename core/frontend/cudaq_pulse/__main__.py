@@ -18,7 +18,11 @@ import runpy
 import sys
 
 from . import __version__
+from ._errors import _hide
 from .quantum_systems._registry import ENV_VAR, available_quantum_systems, make_quantum_system
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # One example of each built-in name that takes an argument after a colon.
 _ARGUMENT_EXAMPLES = {"transmon_lattice": "transmon_lattice:4", "atom_array": "atom_array:16"}
@@ -116,6 +120,10 @@ def main(argv: list[str] | None = None) -> int:
     if ns.module is not None:
         runpy.run_module(argv_target[0], run_name="__main__", alter_sys=True)
     else:
+        # For a file, run_path leaves the working directory from python -m
+        # first. Match python script.py, including its -P option.
+        if not sys.flags.safe_path:
+            sys.path[0] = os.path.dirname(os.path.realpath(argv_target[0]))
         runpy.run_path(argv_target[0], run_name="__main__")
     return 0
 

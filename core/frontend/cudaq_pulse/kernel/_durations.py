@@ -21,6 +21,7 @@ import operator
 from collections.abc import Mapping
 from typing import Any
 
+from .._errors import _hide
 from .._units import Time, UnitError, in_cycles
 from .ir_builder import (
     ARITHMETIC,
@@ -34,6 +35,9 @@ from .ir_builder import (
     is_symbolic,
 )
 from .packed_ir_builder import MAX_CUSTOM_SAMPLES
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 # The times of each op: (attribute, whole cycles, the call with it as {}).
 TIMES: dict[str, tuple[tuple[str, bool, str], ...]] = {
@@ -130,6 +134,15 @@ class Cycles(float):
 
     def __abs__(self) -> Cycles:
         return Cycles(abs(float(self)))
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        # Pickled by its number: the class is named float (below).
+        return (_cycles, (float(self),))
+
+
+def _cycles(value: float) -> Cycles:
+    """A pickled ``Cycles``."""
+    return Cycles(value)
 
 
 # Errors name a value's type; this is the float the user passed.

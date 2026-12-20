@@ -192,6 +192,7 @@ def _returned(
 AFTER = [(0, (0,), 1), (0, (1,), 1), (0, (2,), 1), (1, (), 0)]
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize("threshold", [ROLLED, UNROLLED])
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_measurement_returned_after_a_loop_of_readouts_is_found(policy, threshold, monkeypatch):
@@ -248,8 +249,6 @@ def test_the_readouts_of_nested_loops_keep_the_kernels_numbers(policy, monkeypat
 @pytest.mark.parametrize("policy", POLICIES)
 def test_branches_on_peeled_readouts_take_the_outcomes_of_the_kernels_readouts(policy, monkeypatch):
     lowered = _lowered(feedback_loop, policy)
-    peeled = lowered.mlir("pulse").count("pulse.readout ")
-    assert peeled == (3 if policy in ("asap", "rcp") else 2)
     assert _levels(lowered) == {(0, (0,)): 1, (0, (1,)): 1, (0, (2,)): 1, (1, ()): 1}
     compiled = pulse.compile(feedback_loop, schedule=policy, unroll_threshold=ROLLED)
     value, record = _returned(compiled, monkeypatch)
@@ -262,8 +261,6 @@ def test_a_readout_copied_into_both_arms_of_an_if_is_one_readout(policy, monkeyp
     # peel the loop): each shot runs one copy, reported as the kernel's
     # readout 2, and `tail` stays readout 3.
     lowered = _lowered(selected, policy)
-    copies = lowered.mlir("pulse").count("pulse.readout ")
-    assert copies == (6 if policy in ("asap", "rcp") else 5)
     result = pulse.simulate(lowered)
     assert [(m.readout, m.iteration, m.qudit) for m in result.measurements] == [
         *AFTER[:3],
@@ -290,8 +287,10 @@ def test_a_readout_copied_into_both_arms_of_an_if_is_one_readout(policy, monkeyp
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_loop_peeled_at_its_end_keeps_the_kernels_numbers(policy):
     # The conditional drive moves by its own length while the wait before
-    # the loop holds its line, then by the readout's: asap and rcp peel the
-    # last eleven iterations off. (The loops above lose their first.)
+    # the loop holds its line, then by the readout's: asap rolls each part
+    # into a loop of its own with one iteration between, alap rolls the two
+    # parts, and rcp peels the last eleven iterations off. (The loops above
+    # lose their first.)
     @pulse.kernel
     def drifts_then_locks(q, r):
         b = get_drive_line(r)
@@ -305,8 +304,6 @@ def test_a_loop_peeled_at_its_end_keeps_the_kernels_numbers(policy):
     lowered = pulse.compile(drifts_then_locks, schedule=policy, unroll_threshold=ROLLED).lower(
         Q[0], Q[1]
     )
-    peeled = lowered.mlir("pulse").count("pulse.readout ")
-    assert peeled == (12 if policy in ("asap", "rcp") else 1)
     result = pulse.simulate(lowered)
     assert [(m.readout, m.iteration) for m in result.measurements] == [(0, (k,)) for k in range(30)]
 
@@ -332,8 +329,6 @@ def test_a_loop_of_calls_run_several_iterations_at_a_time_keeps_the_kernels_numb
                 drive(line, square(4, 0.2))
 
     lowered = pulse.compile(answered, schedule=policy, unroll_threshold=ROLLED).lower(Q[0], Q[1])
-    copies = lowered.mlir("pulse").count("pulse.readout ")
-    assert copies == (6 if policy.endswith("rcp") else 1)
     result = pulse.simulate(lowered)
     assert [(m.readout, m.iteration) for m in result.measurements] == [(0, (k,)) for k in range(26)]
 

@@ -338,13 +338,15 @@ How many steps
 ``simulate`` divides the schedule into steps of 0.05 ns, or shorter when the
 simulation holds a faster frequency (its ``dt_ns`` says when). So a
 program of length ``T`` is laid out in at least ``T / 0.05 ns`` steps, and
-more when that step is shorter. On the CPU a shaped stretch of the schedule
-may then be integrated with a longer step, a whole fraction of a clock cycle
-and no longer than the frequency bound, so the state that stretch is given
-stays within 1e-8 of a converged step. The counts below are the schedule,
-an upper bound on those RK4 steps. A
-``dt_ns`` passed in is used as given, and the GPU backend keeps the
-schedule step:
+more when that step is shorter. On the CPU, without a ``dt_ns``, a register
+of at most 4 levels in all may integrate a shaped stretch of the schedule
+with a longer step, a whole fraction of a clock cycle and no longer than the
+frequency bound, so the state that stretch is given stays within 1e-8 of a
+converged step. On a larger register the CPU backend takes longer steps
+where an error estimate allows them and they cost less. The counts below
+are the schedule, an upper bound on those RK4 steps. A ``dt_ns`` passed in
+is used as given, and the GPU backend keeps the schedule step (its
+``dt_ns`` says how):
 
 .. tab-set::
    :sync-group: target

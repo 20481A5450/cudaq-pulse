@@ -45,7 +45,7 @@ from .._device import (
     Qudit,
     Register,
 )
-from .._errors import InvalidTypeError
+from .._errors import InvalidTypeError, PulseError, _short_traceback
 from ..compiler import (
     _DEFAULT_MACHINE,
     CompileOptions,
@@ -53,13 +53,26 @@ from ..compiler import (
     build,
     with_line_delays,
 )
+from ._captured import captured as _find_captured
+from ._captured import holds as _holds
+from ._captured import kept as _kept_uses
+from ._captured import same as _same_system
+from ._captured import tables as _helper_tables
+from ._captured import tables_kept as _helper_tables_kept
+from ._captured import unchanged as _unchanged
+from ._captured import uses as _uses
 from ._guard import Guard, build_guard, pin_arguments
 
 if typing.TYPE_CHECKING:
     from .._idle import IdleReplacement
+    from ._captured import _Check, _Found, _Reads, _Tables, _Use
+from .._errors import _hide
 from ._schedule_blocks import root_schedule, validate_kernel_schedule, validate_max_duration
 from ._unroll import resolve_unroll_threshold
 from .ir_builder import CompilationError, Parameter, SymbolicValueError
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 CACHE_SIZE_ENV = "CUDAQ_PULSE_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = 32
@@ -77,6 +90,7 @@ def _release_compiled_modules() -> None:
     for dispatcher in list(_dispatchers):
         dispatcher._entries.clear()
         dispatcher.general = None
+        dispatcher.kernel._capture = None
         dispatcher.kernel._traced.clear()
 
 
@@ -348,23 +362,33 @@ def _two_systems(name: str, found: QuantumSystem, quantum_system: QuantumSystem)
             "the same definition, as two pulse.quantum_system() calls make; pass handles "
             "of one quantum system"
         )
-    from .._errors import _ranges
-
     both = (
         f"both named {quantum_system.name!r}"
         if found.name == quantum_system.name
         else f"named {found.name!r} and {quantum_system.name!r}"
     )
+    differences = _differences(found, quantum_system, "one", "the other")
+    return (
+        f"{name}() got qudits of two different quantum systems, {both}: "
+        f"{'; '.join(differences)}; pass handles of one quantum system"
+    )
+
+
+# What makes *first* and *second*, two quantum systems that are not equal,
+# differ, one clause each; *one* and *other* name them in the clauses.
+def _differences(first: QuantumSystem, second: QuantumSystem, one: str, other: str) -> list[str]:
+    from .._errors import _ranges
+
     differences = []
-    if found.layout != quantum_system.layout:
+    if first.layout != second.layout:
         differences.append(
-            f"one with layout {_ranges(found.layout)}, the other with layout "
-            f"{_ranges(quantum_system.layout)}"
+            f"{one} with layout {_ranges(first.layout)}, {other} with layout "
+            f"{_ranges(second.layout)}"
         )
-    elif found.fingerprint != quantum_system.fingerprint:
+    elif first.fingerprint != second.fingerprint:
         differences.append("the same layout, but different qudits, couplings or calibration")
-    one, other = found.control_system, quantum_system.control_system
-    if one != other:
+    a, b = first.control_system, second.control_system
+    if a != b:
 
         def described(system: Any) -> str:
             if system is None:
@@ -372,31 +396,37 @@ def _two_systems(name: str, found: QuantumSystem, quantum_system: QuantumSystem)
             count = len(system.controllers)
             return f"{count} controller{'' if count == 1 else 's'}"
 
-        def first_difference(a: Any, b: Any, path: str) -> str | None:
-            if isinstance(a, dict) and isinstance(b, dict):
-                for key in [*a, *(k for k in b if k not in a)]:
-                    if a.get(key) != b.get(key):
-                        return first_difference(a.get(key), b.get(key), f"{path}.{key}")
+        def first_difference(x: Any, y: Any, path: str) -> str | None:
+            if isinstance(x, dict) and isinstance(y, dict):
+                for key in [*x, *(k for k in y if k not in x)]:
+                    if key not in x or key not in y:
+                        return f"{path} has no {key!r} in {one if key not in x else other}"
+                    if x[key] != y[key]:
+                        return first_difference(x[key], y[key], f"{path}.{key}")
                 return None
-            if isinstance(a, list) and isinstance(b, list):
-                if len(a) != len(b):
-                    return f"{path} has {len(a)} in one and {len(b)} in the other"
-                for i, (x, y) in enumerate(zip(a, b, strict=True)):
-                    if x != y:
-                        return first_difference(x, y, f"{path}[{i}]")
+            if isinstance(x, list) and isinstance(y, list):
+                if len(x) != len(y):
+                    return f"{path} has {len(x)} in {one} and {len(y)} in {other}"
+                for i, (u, v) in enumerate(zip(x, y, strict=True)):
+                    if u != v:
+                        return first_difference(u, v, f"{path}[{i}]")
                 return None
-            return None if a == b else f"{path} is {a!r} in one and {b!r} in the other"
+            return None if x == y else f"{path} is {x!r} in {one} and {y!r} in {other}"
 
         where: str | None
-        if one is None or other is None:
-            where = f"one has {described(one)}, the other {described(other)}"
+        if a is None or b is None:
+            where = f"{one} has {described(a)}, {other} {described(b)}"
         else:
-            where = first_difference(one.as_dict(), other.as_dict(), "control_system")
+            from .._errors import UnsupportedError
+
+            try:
+                where = first_difference(a.as_dict(), b.as_dict(), "control_system")
+            except UnsupportedError:
+                # A control system a system file cannot hold (move lines, a
+                # backend without an id): no field to name.
+                where = None
         differences.append("their control systems differ" + (f" ({where})" if where else ""))
-    return (
-        f"{name}() got qudits of two different quantum systems, {both}: "
-        f"{'; '.join(differences)}; pass handles of one quantum system"
-    )
+    return differences
 
 
 # How many handles in *value* are of the qudit at *index*.
@@ -513,7 +543,54 @@ class _Dispatcher:
             return pin
         if found is not None:
             return found
-        raise _no_device(kernel.__name__)
+        return self._captured(kernel)
+
+    # The quantum system of the handles *kernel* reads from its globals and
+    # closures, for a call that passes none: searched for again only when a
+    # value the search read handles from, or walked into, is another object,
+    # as Python reads globals at the call.
+    def _captured(self, kernel: Kernel[...]) -> QuantumSystem:
+        held = kernel._capture
+        if held is not None and _unchanged(held[0]) and (not held[3] or _kept_uses(held[3])):
+            return held[1]
+        with self._lock:
+            held = kernel._capture
+            if held is not None and _unchanged(held[0]) and (not held[3] or _kept_uses(held[3])):
+                return held[1]
+            return self._search(kernel)
+
+    # Search *kernel*'s reads for its quantum system, under the lock.
+    def _search(self, kernel: Kernel[...]) -> QuantumSystem:
+        found, checks, reads = _find_captured(kernel.__pulse_kernel_fn__)
+        if not found:
+            raise _no_device(kernel.__name__)
+        system = _one_captured(kernel.__name__, found)
+        # Another drift age's handles in a list or dict pass the guard,
+        # which compares them equal: such a kernel checks, at each call,
+        # the handles each read through a list or dict finds, by identity.
+        drifting = _uses(reads) if system._drift else ()
+        # A list or dict of helpers changed in place calls others, whose
+        # handles only a search finds: what each holds, by identity.
+        kernel._capture = (checks, system, reads, drifting, _helper_tables(checks, reads))
+        return system
+
+    # On a miss, under the lock: the quantum system to compile for. The
+    # handles of one the call took from the kernel's reads are checked
+    # again, as a list or dict read changed in place (which the guard saw,
+    # and no identity check does) may now hold another quantum system's;
+    # only then is it searched for again.
+    def _settle(
+        self, kernel: Kernel[...], values: tuple[Any, ...], target: QuantumSystem
+    ) -> QuantumSystem:
+        held = kernel._capture
+        if held is None or held[1] is not target or self.pin is not None:
+            return target
+        for i in (*kernel._split[0], *kernel._slotted):
+            if _systems(values[i], None, kernel, set()) is not None:
+                return target
+        if _helper_tables_kept(held[4]) and _holds(held[2], target):
+            return target
+        return self._search(kernel)
 
     def lookup(self, values: tuple[Any, ...]) -> _Entry:
         kernel = self.kernel
@@ -538,6 +615,19 @@ class _Dispatcher:
 
                     return _entry_for(entry, target)
                 return entry
+            if kernel._capture is not None:
+                # Only a kernel that read its quantum system pays for this.
+                settled = self._settle(kernel, values, target)
+                if settled is not target:
+                    target = settled
+                    key = (target._identity, static, *[_static_key(values[i]) for i in static])
+                    entry = self._entries.get(key)
+                    if entry is not None and entry.guard.check():
+                        if target._drift:
+                            from ..quantum_systems.drift import _entry_for
+
+                            return _entry_for(entry, target)
+                        return entry
             entry = kernel._specialize(values, target, self.options)
             self.misses += 1
             # Tracing may have made float parameters static.
@@ -581,6 +671,7 @@ class _Dispatcher:
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
+            self.kernel._capture = None
         twins = self._twins
         if twins is not None:
             for made in twins.values():
@@ -604,6 +695,14 @@ def _pin_mismatch(name: str, pin: QuantumSystem, got: QuantumSystem) -> QuantumS
             "another, separate quantum system of it with the same definition; pass "
             "handles of the quantum system it is compiled for"
         )
+    if got.name == pin.name:
+        # Two systems of one name: say what differs, as the names cannot.
+        differences = _differences(pin, got, "the system it is compiled for", "the qudits' system")
+        return QuantumSystemMismatchError(
+            f"{name}() is compiled for quantum system {pin.name!r} and got qudits of another "
+            f"quantum system of that name: {'; '.join(differences)}; take the qudits from the "
+            "quantum system it is compiled for (its qudits[i])"
+        )
     return QuantumSystemMismatchError(
         f"{name}() is compiled for quantum system {pin.name!r} and got qudits of {got.name!r}"
     )
@@ -611,10 +710,49 @@ def _pin_mismatch(name: str, pin: QuantumSystem, got: QuantumSystem) -> QuantumS
 
 def _no_device(name: str) -> NoQuantumSystemError:
     return NoQuantumSystemError(
-        f"{name}() was called without qudit handles, so it has no quantum system: pass "
-        "handles of a quantum system (qs.qudits[i]), or compile it for one with "
-        "cudaq_pulse.compile(k, quantum_system=qs)"
+        f"{name}() was called without qudit handles and reads none from its globals or "
+        "closures, so it has no quantum system: pass handles of a quantum system "
+        "(qs.qudits[i]), read them in the kernel from a global or closure, or compile it "
+        "for one with cudaq_pulse.compile(k, quantum_system=qs)"
     )
+
+
+# The one quantum system of the handles *found* (``_captured.captured``)
+# that the kernel *name* reads; the error for handles of two.
+def _one_captured(name: str, found: list[_Found]) -> QuantumSystem:
+    where, path, system = found[0]
+    for other_where, other_path, other in found[1:]:
+        if not _same_system(system, other):
+            # One read that holds both is named once.
+            second = (other_where if other_path is not path else "", other)
+            raise QuantumSystemMismatchError(_two_captured(name, (where, system), second))
+    return system
+
+
+def _named(system: QuantumSystem) -> str:
+    return f"quantum system {system.name!r}"
+
+
+# Why *name*() cannot read the handles of both *first* and *second*, each
+# (where it read them, their quantum system); *second*'s where is empty
+# when one read holds both.
+def _two_captured(
+    name: str, first: tuple[str, QuantumSystem], second: tuple[str, QuantumSystem]
+) -> str:
+    (a_where, a), (b_where, b) = first, second
+    if a == b:
+        why = f"two drift ages of quantum system {a.name!r}, which hold different true values"
+    elif a.name == b.name:
+        differences = _differences(a, b, "one", "the other")
+        why = f"two different quantum systems, both named {a.name!r}: {'; '.join(differences)}"
+    else:
+        why = f"two different quantum systems, {a.name!r} and {b.name!r}"
+    if not b_where:
+        # One read holds both (a list of handles of two quantum systems).
+        held = f"{a_where} holds handles of both"
+    else:
+        held = f"{a_where} holds handles of {_named(a)}, {b_where} of {_named(b)}"
+    return f"{name}() reads qudits of {why}: {held}; read handles of one quantum system"
 
 
 class Kernel[**P]:
@@ -624,6 +762,16 @@ class Kernel[**P]:
     ``k.lower(*args)`` returns the compiled module without running it.
     ``cudaq_pulse.compile(k)`` compiles ahead of the call. ``P`` is the
     decorated function's signature, so calls are checked against it.
+
+    A kernel runs on the quantum system of the qudit handles it is passed,
+    or of the handles it reads from its globals and closures: a kernel that
+    reads ``qs.qudits[0]`` from a global ``qs`` runs on ``qs`` when called
+    without handles, as if the handle had been passed. A global is read at
+    each call, as Python reads it, so bound to another quantum system it
+    moves the next call there (compiled once for it). Passed handles of two
+    quantum systems, read handles of two in a call without handles, and a
+    read handle that names a qudit of a quantum system other than the one
+    the kernel compiles for raise ``QuantumSystemMismatchError``.
 
     A kernel pickles as a function does. One that its module and qualified
     name find, outside ``__main__``, pickles as that name. Any other (in
@@ -641,9 +789,16 @@ class Kernel[**P]:
         def excite(q):
             drive(get_drive_line(q), square(40 * pulse.ns, 0.3))
 
-        q = pulse.quantum_system("transmon_surface17").qudits[0]
-        program = excite.lower(q)  # Compile without simulating a shot.
+        qs = pulse.systems.transmon_surface17()
+        program = excite.lower(qs.qudits[0])  # Compile without simulating a shot.
         print(program.schedule)
+
+        @pulse.kernel
+        def excite_first():
+            excite(qs.qudits[0])  # Its qudit, and so its quantum system, from a global.
+
+        assert excite_first.lower().schedule == program.schedule
+        excite_first()  # One shot on qs.
     """
 
     __name__: str
@@ -731,6 +886,17 @@ class Kernel[**P]:
         self._loop_exit_twins: dict[str, Any] | None = None
         self._pickle_token: str | None = None
         self._pickled_fn: types.FunctionType | None = None
+        # For calls without handles: the values the search for the quantum
+        # system of the handles the kernel reads found, and that quantum
+        # system (_Dispatcher._captured). The kernel's, not a dispatcher's:
+        # a compile() makes a dispatcher, and the reads are the kernel's.
+        # The checks, the quantum system, the reads handles were found at,
+        # the reads through a list or dict a drift age's kernel checks at
+        # each call (where, constant keys, the handles found), and the
+        # lists and dicts of helpers it read, with the helpers they held.
+        self._capture: (
+            tuple[tuple[_Check, ...], QuantumSystem, _Reads, tuple[_Use, ...], _Tables] | None
+        ) = None
         # The latest scheduled specializations with line delays of the
         # programs it traced, the last _TRACED_KEPT of them, which other line
         # delays schedule again without tracing.
@@ -776,11 +942,25 @@ class Kernel[**P]:
         returns ``None``. One call is one shot: for many, pass
         ``k.lower(*args)`` to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """Compile for these arguments without running; see ``ScheduledKernel``."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def cache_info(self) -> CacheInfo:
         """Specializations held, compiled and evicted by ``k(...)`` calls."""
@@ -899,8 +1079,10 @@ class Kernel[**P]:
                     raise
                 operation = e.operation or "an operation that needs its value"
                 where = _traced_line(e)
+                # Lengths a call of a definition takes: compiled for quietly.
+                quiet = getattr(e, "quiet", False)
             promoted = self._promote(promote)
-            if promoted:
+            if promoted and not quiet:
                 _warn_static(self.__name__, [names[i] for i in promoted], operation, where)
         returns = _return_spec(builder, lowered, self)
         guard = build_guard(
@@ -1041,8 +1223,9 @@ def _warn_static(kernel: str, params: list[str], operation: str, where: str = ""
 class CompiledKernel[**P]:
     """A kernel compiled ahead of its call by ``cudaq_pulse.compile``.
 
-    ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed
-    and returns what the kernel returns. It holds one specialization per
+    ``ck(*args)`` runs the kernel on the quantum system of the qudit handles passed,
+    or of those the kernel reads from its globals and closures, and returns
+    what the kernel returns. It holds one specialization per
     quantum system and static argument values, built on first use and never
     evicted. A kernel pinned to a quantum system whose parameters are all
     ``float`` is built when it is compiled.
@@ -1091,11 +1274,25 @@ class CompiledKernel[**P]:
         returns ``None``. One call is one shot: for many, pass what
         ``.lower(*args)`` returns to ``cudaq_pulse.simulate`` with ``shots_count``.
         """
-        return self._dispatch.call(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.call(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def lower(self, *args: P.args, **kwargs: P.kwargs) -> ScheduledKernel:
         """The module for these arguments, specialized and scheduled."""
-        return self._dispatch.lower(args, kwargs)
+        # On one line, the try adds no instruction to a call that raises
+        # nothing; an error leaves with the caller's own lines.
+        # fmt: off
+        try: return self._dispatch.lower(args, kwargs)  # noqa: E701
+        except PulseError as error:
+            _short_traceback(error)
+            raise
+        # fmt: on
 
     def _view(self) -> ScheduledKernel:
         general = self._dispatch.general

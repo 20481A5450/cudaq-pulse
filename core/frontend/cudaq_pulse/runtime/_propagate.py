@@ -25,6 +25,11 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from .._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
 if TYPE_CHECKING:
     import numpy.typing as npt
 
@@ -160,6 +165,12 @@ def liouvillian(
 def apply(
     propagator: npt.NDArray[np.complex128], rho: npt.NDArray[np.complex128]
 ) -> npt.NDArray[np.complex128]:
+    if rho.ndim == 3:
+        # A batch of states (simulate_map), each a row.
+        batch: npt.NDArray[np.complex128] = (rho.reshape(len(rho), -1) @ propagator.T).reshape(
+            rho.shape
+        )
+        return batch
     dim = rho.shape[0]
     out: npt.NDArray[np.complex128] = (propagator @ rho.reshape(-1)).reshape(dim, dim)
     return out

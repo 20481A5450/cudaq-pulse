@@ -39,8 +39,12 @@ from cudaq_pulse.ops import (
     wait,
     wf_scale,
 )
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
+from tests import _seeds
 from tests._handles import ladder_target
+from tests.property_settings import examples
 
 # Qudit i at 5 GHz + i * 100 MHz, on a 1 GHz clock: a line that plays one
 # sample per cycle plays one per ns.
@@ -626,7 +630,8 @@ def test_the_export_lists_every_field_of_a_controller_but_these():
     # The analog limits of its lines, its move lines, whose rules are code,
     # what a shot costs it beside its program (its shot, and the dead time
     # after each acquisition window), and the instructions a line holds and
-    # the readouts a decision reads: no export lists them.
+    # the readouts a decision reads, and the step of fine delay: no export
+    # lists them.
     limits = (
         "acquisition_stop_dead_cycles",
         "max_slew_per_ns",
@@ -635,6 +640,7 @@ def test_the_export_lists_every_field_of_a_controller_but_these():
         "shot",
         "max_line_instructions",
         "max_condition_readouts",
+        "fine_delay_step_ns",
     )
     assert pulse.Controller._exported == tuple(n for n in names if n not in limits)
 
@@ -1043,7 +1049,7 @@ def _generated(seed):
             made.append((kind, line, value))
         return made
 
-    # A loop that turns a phase is read round by round: a third of them.
+    # A third of them turn a phase in a loop.
     plan = [steps(k in (0, 4) or seed % 3 == 0) for k in range(5)]
     return plan, rng.randint(65, 140), rng.choice([1, 3, rng.randint(65, 90)])
 
@@ -1088,9 +1094,10 @@ _LIMITED_BOXES = [
 ]
 
 
-@pytest.mark.parametrize(
-    "seed", [s if s < 4 else pytest.param(s, marks=pytest.mark.level2) for s in range(150)]
-)
+_FIVE_ROUNDS_SEEDS = [s if s < 4 else pytest.param(s, marks=pytest.mark.level2) for s in range(20)]
+
+
+@pytest.mark.parametrize("seed", _FIVE_ROUNDS_SEEDS)
 def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round(seed, monkeypatch):
     from cudaq_pulse import _line_limits
 
@@ -1107,6 +1114,16 @@ def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round(see
         monkeypatch.setattr(_line_limits, "_SUMMARIZE", True)
         assert summarized[1] == every[1]
         assert list(summarized[0]) == list(every[0])
+
+
+@pytest.mark.level3
+def test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round_at_every_seed():
+    _seeds.every_seed(
+        test_kept_loops_read_from_five_rounds_give_the_violations_of_every_round,
+        range(150),
+        keep="_FIVE_ROUNDS_SEEDS",
+        monkeypatch=True,
+    )
 
 
 _ROUNDS_TURNED = 70
@@ -1536,10 +1553,10 @@ def _fuzz_reference(kernel, rate, bases, counted=None):
     return worst * rate
 
 
+# Level 1, every seed: 400 programs take 11 s, which made seed 1 the slowest
+# case of level 0; level 0 keeps the written-out cases of each rule above.
 @pytest.mark.parametrize(
-    "seed",
-    [pytest.param(1, marks=pytest.mark.level0)]
-    + [pytest.param(seed, marks=pytest.mark.level1) for seed in range(2, 6)],
+    "seed", [pytest.param(seed, marks=pytest.mark.level1) for seed in range(1, 6)]
 )
 def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
     # Random programs on the 0-1, 1-2 and 0-2 tones of one line (envelopes
@@ -1547,7 +1564,7 @@ def test_random_programs_are_checked_as_the_line_plays_them(seed, tmp_path):
     # random, tones moved off their frequencies onto each other's, measured
     # branches, loops kept or written out, 1 to 3 samples per cycle) against
     # the largest step of the export's own samples, under a limit near that
-    # step: no false fit, no false refusal. 5 x 400 programs (400 at level 0),
+    # step: no false fit, no false refusal. 5 x 400 programs,
     # which catch a wrong sign of the turn and a phase counted from the wrong
     # frequency; more seeds found nothing more.
     import importlib.util
@@ -1995,9 +2012,14 @@ _TURNING_BOXES = [
 ]
 
 
-@pytest.mark.parametrize(
-    "seed", [s if s in (0, 47) else pytest.param(s, marks=pytest.mark.level2) for s in range(60)]
-)
+#: 0 and 47: the seeds at level 1 since the test came with the fix of a kept
+#: loop read with the phases of its third round.
+_FOLDED_SEEDS = [
+    s if s in (0, 47) else pytest.param(s, marks=pytest.mark.level2) for s in [*range(19), 47]
+]
+
+
+@pytest.mark.parametrize("seed", _FOLDED_SEEDS)
 def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round(seed, monkeypatch):
     from cudaq_pulse import _line_limits
 
@@ -2017,6 +2039,16 @@ def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round(se
         _alike_written_out(
             summarized[0], _line_limits.violations(written, limits)[0], kept, written
         )
+
+
+@pytest.mark.level3
+def test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round_at_every_seed():
+    _seeds.every_seed(
+        test_kept_loops_whose_turns_are_folded_give_the_violations_of_every_round,
+        range(60),
+        keep="_FOLDED_SEEDS",
+        monkeypatch=True,
+    )
 
 
 def _phase_turns(seed):
@@ -2097,9 +2129,10 @@ def _phase_turns_kernel(offsets, plan, outer, inner, threshold):
     return pulse.kernel(body, unroll_threshold=threshold)
 
 
-@pytest.mark.parametrize(
-    "seed", [s if s < 2 else pytest.param(s, marks=pytest.mark.level2) for s in range(80)]
-)
+_TURN_PHASES_SEEDS = [s if s < 2 else pytest.param(s, marks=pytest.mark.level2) for s in range(20)]
+
+
+@pytest.mark.parametrize("seed", _TURN_PHASES_SEEDS)
 def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_out(
     seed, monkeypatch
 ):
@@ -2122,3 +2155,380 @@ def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_ou
         assert summarized[1] == every[1] == out[1]
         assert list(summarized[0]) == list(every[0])
         _alike_written_out(summarized[0], out[0], kept, written)
+
+
+@pytest.mark.level3
+def test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_out_at_every_seed():
+    _seeds.every_seed(
+        test_kept_loops_that_turn_phases_give_the_violations_of_the_loops_written_out,
+        range(80),
+        keep="_TURN_PHASES_SEEDS",
+        monkeypatch=True,
+    )
+
+
+# A step of a kept loop: (kind, value, tone), the tone 0 for the line's own
+# and 1 for its 1-2 transition's. A turn followed by a wait is an op of its
+# own, not folded into the next drive; "param" sets a phase a call gives.
+_TURNS = (0.5, -0.7, math.pi, 2 * math.pi, 1e-3, math.pi / 3, 2 * math.pi / 7)
+
+
+def _tone_steps(tones, tunes=(5.0e9, 5.0e9 + 2.5e6, 4.7e9)):
+    which = st.sampled_from(tones)
+    kinds = [
+        st.tuples(st.just("drive"), st.sampled_from(range(len(_TURN_STEPS))), which),
+        st.tuples(st.just("wait"), st.sampled_from((2, 4, 8)), which),
+        st.tuples(st.just("set"), st.sampled_from((0.0, 0.3, -1.2, math.pi, 2 * math.pi)), which),
+        st.tuples(st.just("turn"), st.sampled_from(_TURNS), which),
+        st.tuples(st.just("loose"), st.sampled_from(_TURNS), which),
+        st.tuples(st.just("param"), st.just(0.0), which),
+    ]
+    if tunes:
+        kinds.append(st.tuples(st.just("tune"), st.sampled_from(tunes), which))
+    return st.one_of(*kinds)
+
+
+def _apart_rounds(tones):
+    """Rounds whose only change is a turn folded into the next drive, of one
+    tone, with a drive of each tone after it (the round's own last drive,
+    of the line's own tone, touching them): two tones that turn apart."""
+    if len(tones) < 2:
+        return st.nothing()
+    drive_of = st.sampled_from(range(len(_TURN_STEPS)))
+    return st.tuples(st.sampled_from(_TURNS), st.sampled_from(tones), drive_of, drive_of).map(
+        lambda r: [("turn", r[0], r[1]), ("drive", r[2], 0), ("drive", r[3], 1)]
+    )
+
+
+def _tone_plan(tones, param, offsets=(0.0, 2.5e6, -37.7e6, -3.0e8), tunes=None):
+    step = _tone_steps(tones) if tunes is None else _tone_steps(tones, tunes)
+    changing = st.lists(step, min_size=1, max_size=5).filter(
+        lambda steps: any(kind in ("set", "loose", "tune", "param") for kind, *_ in steps)
+    )
+    return st.tuples(
+        # Before the loop, its rounds, a kept loop in it (or none), after it.
+        st.lists(step, max_size=3),
+        st.one_of(changing, _apart_rounds(tones)),
+        st.one_of(st.none(), st.tuples(st.lists(step, max_size=3), st.sampled_from((3, 65)))),
+        st.lists(step, max_size=3),
+        # The line's own tone off its frequency before the loop, or not; -300
+        # MHz puts it at the frequency of the 1-2 transition's tone, so half
+        # the plans of two tones take it.
+        st.one_of(st.just(-3.0e8), st.sampled_from(offsets))
+        if -3.0e8 in offsets
+        else st.sampled_from(offsets),
+        # Whether a call gives the phase "param" sets, or it is 0.7.
+        st.booleans() if param else st.just(False),
+    )
+
+
+_TONE_PLAN = _tone_plan((0, 1), True)
+# One tone, each phase known: the five-round reading holds for every plan.
+_ONE_TONE_PLAN = _tone_plan((0,), False)
+# Two tones never at one frequency (no -300 MHz offset, no set frequency),
+# each phase known: the five-round reading holds for every plan too.
+_TWO_TONE_PLAN = _tone_plan((0, 1), False, offsets=(0.0, 2.5e6, -37.7e6), tunes=())
+
+
+def _tone_loop_kernel(plan, rounds):
+    """One drive line: a kept loop of *rounds* rounds whose steps change the
+    line's tones by ops of their own (``set_phase``, a turn the walk cannot
+    fold, ``set_frequency``) and drive either, each round ending in a drive,
+    with a kept loop of 3 or 65 rounds in it or none, and a drive before and
+    after it that touch its first and last round. With a phase a call gives,
+    the kernel takes it (``phi``) and plays on qudit 0, compiled for it."""
+    from cudaq_pulse.ops import set_frequency, set_phase
+
+    before, steps, nested, after, offset, param = plan
+
+    def run(d, tones, items, phi):
+        for kind, value, which in items:
+            tone = tones[which]
+            if kind == "drive":
+                drive(d, _TURN_STEPS[value](), tone=tone)
+            elif kind == "wait":
+                wait(d, value)
+            elif kind == "set":
+                set_phase(tone, value)
+            elif kind == "turn":
+                shift_phase(tone, value)
+            elif kind == "loose":
+                shift_phase(tone, value)
+                wait(d, 4)
+            elif kind == "param":
+                set_phase(tone, phi)
+            else:
+                set_frequency(tone, value)
+
+    def shot(d, phi):
+        # Both tones taken before the loops: a loop that first takes one
+        # changes Python state, and is unrolled.
+        tones = (d.tone, d.tones[(1, 2)])
+        if offset:
+            shift_frequency(d.tone, offset)
+        run(d, tones, before, phi)
+        drive(d, square(4, 0.1))
+        for _ in range(rounds):
+            run(d, tones, steps, phi)
+            drive(d, square(8, 0.05))
+            if nested is not None:
+                for _ in range(nested[1]):
+                    run(d, tones, nested[0], phi)
+                    drive(d, square(4, 0.05))
+        drive(d, square(4, 0.1))
+        run(d, tones, after, phi)
+
+    if param:
+
+        def given(phi: float):
+            shot(get_drive_line(Q[0]), phi)
+
+        return pulse.kernel(given, unroll_threshold=0)
+
+    def body(q):
+        shot(get_drive_line(q), 0.7)
+
+    return pulse.kernel(body, unroll_threshold=0)
+
+
+def _tone_lowered(plan, rounds):
+    if not plan[5]:
+        return pulse.compile(_tone_loop_kernel(plan, rounds)).lower(Q[0])
+    # With a phase a call gives, the module without the call's values.
+    compiled = pulse.compile(_tone_loop_kernel(plan, rounds), quantum_system=CHIP)
+    return compiled.lower(0.7).generic
+
+
+_TONE_BOX = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.08)], readout_lines=[0])
+
+
+def _counted_check(lowered, box=None):
+    """The violations of *lowered* on *box* (``_TONE_BOX``), and how many
+    drives the check built (``_line_limits._Played``)."""
+    from cudaq_pulse import _line_limits
+
+    made = [0]
+    real = _line_limits._Played
+
+    class Counted(real):  # type: ignore[misc, valid-type]
+        __slots__ = ()
+
+        def __init__(self, *args):
+            made[0] += 1
+            super().__init__(*args)
+
+    _line_limits._Played = Counted
+    try:
+        found = _line_limits.violations(lowered, box or _TONE_BOX)
+    finally:
+        _line_limits._Played = real
+    return found, made[0]
+
+
+def _walked(lowered, box=None):
+    """The violations of *lowered* on *box* (``_TONE_BOX``), every round
+    walked."""
+    from cudaq_pulse import _line_limits
+
+    _line_limits._SUMMARIZE = False
+    try:
+        return _line_limits.violations(lowered, box or _TONE_BOX)
+    finally:
+        _line_limits._SUMMARIZE = True
+
+
+@settings(max_examples=examples(60), deadline=None)
+@given(plan=_TONE_PLAN, rounds=st.one_of(st.sampled_from((8, 9, 70)), st.integers(65, 300)))
+def test_a_kept_loop_that_changes_its_tone_is_checked_as_walking_every_round(plan, rounds):
+    """A kept loop whose rounds set or turn the phase of either of a line's
+    tones, or set its frequency, by ops of their own, and drive either: the
+    slew check, which reads it from five rounds with each round's phase
+    counted from the walk's exact turns (or walks every round where those do
+    not give every round's steps), finds the violations, and as exactly,
+    that a walk of every round finds; also where a call gives a phase."""
+    lowered = _tone_lowered(plan, rounds)
+    summarized = _counted_check(lowered)[0]
+    every = _walked(lowered)
+    assert summarized[1] == every[1]
+    assert list(summarized[0]) == list(every[0])
+
+
+@settings(max_examples=examples(15), deadline=None)
+@given(plan=st.one_of(_ONE_TONE_PLAN, _TWO_TONE_PLAN))
+def test_the_slew_check_of_a_kept_loop_that_changes_its_tone_builds_as_many_drives_at_any_count(
+    plan,
+):
+    """The drives the slew check builds for a kept loop that changes its
+    tone, or either of two tones at different frequencies, by ops of its
+    own do not grow with its rounds, from 1e3 to 1e8; at 1e3 it finds what
+    a walk of every round finds."""
+    counts = []
+    for rounds in (10**3, 10**4, 10**5, 10**8):
+        lowered = _tone_lowered(plan, rounds)
+        found, made = _counted_check(lowered)
+        counts.append(made)
+        if rounds == 10**3:
+            every = _walked(lowered)
+            assert found[1] == every[1]
+            assert list(found[0]) == list(every[0])
+    assert len(set(counts)) == 1, counts
+
+
+def test_the_slew_check_of_a_kept_loop_that_sets_its_phase_does_not_walk_its_rounds():
+    """The loop the slew check walked round by round: a set_phase before
+    each round's drive. As many drives at any count as without it."""
+    from cudaq_pulse.ops import set_phase
+
+    box = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=10.0)], readout_lines=[0])
+
+    def kernel(rounds, turn):
+        def kept(q):
+            d = get_drive_line(q)
+            drive(d, square(4, 0.02))
+            for _ in range(rounds):
+                if turn:
+                    set_phase(d.tone, 0.3)
+                drive(d, square(8, 0.1))
+                wait(d, 4)
+            drive(d, square(4, 0.02))
+
+        return pulse.kernel(kept, unroll_threshold=0)
+
+    from cudaq_pulse import _line_limits
+
+    made = [0]
+    real = _line_limits._Played
+
+    class Counted(real):  # type: ignore[misc, valid-type]
+        __slots__ = ()
+
+        def __init__(self, *args):
+            made[0] += 1
+            super().__init__(*args)
+
+    counts = []
+    for rounds in (10**3, 10**5, 10**8):
+        for turn in (False, True):
+            lowered = pulse.compile(kernel(rounds, turn)).lower(Q[0])
+            made[0] = 0
+            _line_limits._Played = Counted
+            try:
+                assert list(_line_limits.violations(lowered, box)[0]) == []
+            finally:
+                _line_limits._Played = real
+            counts.append(made[0])
+    assert counts == [counts[0]] * 6, counts
+
+
+@pytest.mark.parametrize("folded", [False, True])
+@pytest.mark.parametrize("rounds", [8, 70])
+def test_two_tones_of_a_line_that_turn_apart_each_round_are_checked_in_every_round(folded, rounds):
+    """A kept loop turns the line's own tone by pi/3 a round (folded into
+    the next drive or not), at the frequency of its 1-2 transition, and
+    then drives that transition's tone, which does not turn, touching the
+    first drive: the turn between the two drives grows by pi/3 a round, and
+    the step where they touch passes the limit in some rounds and not in
+    others. The check finds them all, as a walk of every round does."""
+
+    def body(q):
+        d = get_drive_line(q)
+        # Taken before the loop, which would otherwise be unrolled.
+        other = d.tones[(1, 2)]
+        shift_frequency(d.tone, -3.0e8)
+        for _ in range(rounds):
+            shift_phase(d.tone, math.pi / 3)
+            if not folded:
+                wait(d, 4)
+            drive(d, square(8, 0.05))
+            drive(d, square(8, 0.05), tone=other)
+            wait(d, 4)
+
+    from cudaq_pulse import _line_limits
+
+    box = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.09)], readout_lines=[0])
+    lowered = pulse.compile(pulse.kernel(body, unroll_threshold=0)).lower(Q[0])
+    found = _line_limits.violations(lowered, box)
+    _line_limits._SUMMARIZE = False
+    try:
+        every = _line_limits.violations(lowered, box)
+    finally:
+        _line_limits._SUMMARIZE = True
+    assert list(every[0]), "some rounds pass the limit"
+    assert len(list(every[0])) < rounds, "and some do not"
+    assert found[1] == every[1]
+    assert list(found[0]) == list(every[0])
+
+
+@pytest.mark.parametrize("turn", [math.pi / 3, 2 * math.pi])
+def test_two_tones_at_one_frequency_that_turn_apart_but_never_touch_are_not_walked(turn):
+    """Two tones of one line at one frequency, one turning by *turn* a round
+    (2 pi: its exact turns fall just short of a whole one, so the turn a
+    round is not 0) and one not, whose drives never touch: each steps only
+    from and into idle, where its phase does not matter. The check builds
+    as many drives at 1e3 to 1e8 rounds, and at 70 finds the violations
+    (each drive of the first tone passes the limit into and out of idle) a
+    walk of every round finds."""
+
+    def kernel(rounds):
+        def body(q):
+            d = get_drive_line(q)
+            # Taken before the loop, which would otherwise be unrolled.
+            other = d.tones[(1, 2)]
+            shift_frequency(d.tone, -3.0e8)
+            for _ in range(rounds):
+                shift_phase(d.tone, turn)
+                drive(d, square(8, 0.1))
+                wait(d, 100)
+                drive(d, square(8, 0.05), tone=other)
+                # Apart from the next round's first drive too.
+                wait(d, 4)
+
+        return pulse.kernel(body, unroll_threshold=0)
+
+    from cudaq_pulse import _line_limits
+
+    box = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.09)], readout_lines=[0])
+    counts = [
+        _counted_check(pulse.compile(kernel(n)).lower(Q[0]), box)[1] for n in (10**3, 10**5, 10**8)
+    ]
+    lowered = pulse.compile(kernel(70)).lower(Q[0])
+    found = _line_limits.violations(lowered, box)
+    every = _walked(lowered, box)
+    assert len(set(counts)) == 1, counts
+    assert counts[0] < 100
+    assert list(every[0]), "the first tone's drives pass the limit"
+    assert found[1] == every[1]
+    assert list(found[0]) == list(every[0])
+
+
+@pytest.mark.parametrize("rounds", [2, 3, 5])
+def test_two_tones_that_turn_apart_in_a_loop_of_five_rounds_or_fewer_are_read_round_by_round(
+    rounds,
+):
+    """The touching drives of two tones that turn apart, in a kept loop of
+    at most five rounds, which the check reads round by round: what a walk
+    of every round finds."""
+
+    def body(q):
+        d = get_drive_line(q)
+        # Taken before the loop, which would otherwise be unrolled.
+        other = d.tones[(1, 2)]
+        shift_frequency(d.tone, -3.0e8)
+        for _ in range(rounds):
+            shift_phase(d.tone, math.pi / 3)
+            drive(d, square(8, 0.05))
+            drive(d, square(8, 0.05), tone=other)
+            wait(d, 4)
+
+    from cudaq_pulse import _line_limits
+
+    box = pulse.Controller(drive_lines=[DriveLine(0, max_slew_per_ns=0.09)], readout_lines=[0])
+    lowered = pulse.compile(pulse.kernel(body, unroll_threshold=0)).lower(Q[0])
+    found = _line_limits.violations(lowered, box)
+    _line_limits._SUMMARIZE = False
+    try:
+        every = _line_limits.violations(lowered, box)
+    finally:
+        _line_limits._SUMMARIZE = True
+    assert found[1] == every[1]
+    assert list(found[0]) == list(every[0])

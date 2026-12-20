@@ -25,6 +25,10 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ._device import QuantumSystem
+from ._errors import _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._errors import Problem
@@ -160,6 +164,7 @@ def attach(system: QuantumSystem, definitions: Mapping[str, str]) -> QuantumSyst
     system.__class__ = _WithDefinitions
     system.__dict__["_mlir_definitions"] = MappingProxyType(kept)
     system.__dict__["_identity"] = (identity, tuple(kept.items()))
+    system.__dict__["_definitions_key"] = tuple(kept.items())
     return system
 
 

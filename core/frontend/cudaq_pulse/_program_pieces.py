@@ -52,7 +52,10 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from ._errors import CompilationError
+from ._errors import CompilationError, _hide
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 if TYPE_CHECKING:
     from ._system import Controller, ControlSystem
@@ -191,7 +194,7 @@ def _not_split(lowered: ScheduledKernel, system: ControlSystem | None) -> str | 
         return "it plays on several controllers"
     if lowered.classical:
         return "it calls classical functions"
-    if lowered.waits is not None:
+    if lowered.waits:
         return "a wait's length is a float value"
     if lowered.fine_delays is not None:
         return "its lines have delays"

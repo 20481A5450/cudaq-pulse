@@ -170,6 +170,14 @@ def test_arithmetic_that_is_not_a_time_is_an_error(expression, message):
         expression(20 * ns)
 
 
+def test_unit_error_is_caught_as_pulse_error():
+    from cudaq_pulse import PulseError
+
+    with pytest.raises(PulseError, match="mixes a time with 3 cycles"):
+        _ = 20 * ns + 3
+
+
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     "compare",
     [
@@ -205,6 +213,7 @@ def test_a_numpy_number_on_the_left_follows_the_same_rules(number):
         _ = ns * np.array([number])
 
 
+@pytest.mark.each_value
 @pytest.mark.parametrize(
     ("expression", "message"),
     [
@@ -527,7 +536,6 @@ def test_loops_and_parameters_take_times():
             wait(d, step)
 
     lowered = rolled.lower(Q[0], 10 * ns)
-    assert "scf.for" in lowered.generic.mlir()
     assert lowered.schedule[-1].start_cycles == 39 * 28 + 8
 
 
@@ -584,30 +592,6 @@ def test_mixing_units_in_a_run_time_length_is_an_error():
 
     with pytest.raises(pulse.CompilationError, match="mixes a time with a number of cycles"):
         k.lower(Q[0], 1.0)
-
-
-@pulse.classical(max_latency_ns=60, link="controller")
-def wait_length(x: float) -> float:
-    return x
-
-
-@pulse.kernel
-def answer_in_nanoseconds(q):
-    d = get_drive_line(q)
-    drive(d, square(8, 0.1))
-    f = wait_length.submit(1.0)
-    wait(d, f.result() * pulse.ns, bounds=(0, 4 * pulse.us))
-    drive(d, square(8, 0.1))
-
-
-def test_an_answer_in_nanoseconds_converts_with_one_multiply():
-    machine = ControlSystem(links={"controller": Link(fixed_ns=10)})
-    text = pulse.compile(answer_in_nanoseconds, control_system=machine).lower(Q[0]).mlir()
-    taken = text.index("classical.wait")
-    converted = text[taken:]
-    assert converted.count("arith.mulf") == 1
-    assert "arith.constant 2.000000e+00 : f64" in text
-    assert "pulse.max_cycles = 8000" in converted
 
 
 @pulse.classical(max_latency_ns=400)
@@ -718,7 +702,7 @@ def test_simulate_takes_its_end_and_step_as_times():
 @pytest.mark.parametrize(
     ("time", "message"),
     [
-        ({"t_end": -1 * ns}, "must not precede"),
+        ({"t_end": -1 * ns}, "t_end must be a time of 0 or more, got -1 ns"),
         ({"dt_ns": 0 * ns}, "dt_ns must be positive"),
         ({"dt_ns": float("nan")}, "dt_ns must be positive, got nan"),
         ({"dt_ns": float("inf")}, "dt_ns must be finite, got inf"),

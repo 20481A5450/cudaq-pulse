@@ -33,7 +33,10 @@ from ._errors import (
     QuantumSystemDefinitionError,
     _closest,
     _count,
+    _hide,
+    _public_name,
     _ranges,
+    _short_traceback,
 )
 from .quantum_systems._registry import (
     NoProcessQuantumSystemError,
@@ -46,11 +49,15 @@ from .quantum_systems.base import (
     _DRIVE_FRAMES,
     _TRANSMON,
     PhysicalQudit,
+    _as_float,
     _Description,
     _DressedTones,
     dressed_frequencies,
 )
 from .quantum_systems.models import SimulationModel
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
 
 try:
     # hashlib's own blake2b, without hashlib's import of OpenSSL (a millisecond).
@@ -90,13 +97,18 @@ __all__ = [
 
 
 class NoQuantumSystemError(NoProcessQuantumSystemError):
-    """A kernel was called without qudit handles and was not compiled for a
-    quantum system, so it has no quantum system to run on. The process quantum system is never used
-    for a kernel call."""
+    """A kernel was called without qudit handles, reads none from its globals
+    or closures, and was not compiled for a quantum system, so it has no
+    quantum system to run on. The process quantum system is never used for a
+    kernel call."""
 
 
 class QuantumSystemMismatchError(PulseError, RuntimeError):
-    """A kernel call mixes handles of different quantum systems, or of an unpinned one."""
+    """A kernel call mixes handles of different quantum systems, passed or read
+    from the kernel's globals and closures, or of an unpinned one."""
+
+
+_public_name(NoQuantumSystemError, QuantumSystemMismatchError)
 
 
 _CARRIER = "qudit"
@@ -135,33 +147,50 @@ def _read_only(array: Any) -> Any:
     return array
 
 
+# What a readout adds to a fingerprint: its ``_content`` if it says what to
+# hold (a DispersiveReadout leaves out fields it took later while they keep
+# their defaults, so that a quantum system that does not state them keeps
+# the fingerprint it had), else its values.
+def _readout_content(readout: Any) -> tuple[Any, ...]:
+    content = getattr(readout, "_content", None)
+    values: tuple[Any, ...] = readout._values if content is None else content()
+    return values
+
+
 # Content hash of everything a compiled kernel depends on, and of the
 # calibration the quantum system holds: quantum systems of one fingerprint are one quantum
 # system.
 def _fingerprint(target: _Description, layout: tuple[int, ...], calibration: Any) -> str:
+    def component(part: Any) -> Any:
+        if part is None:
+            return None
+        return type(part).__name__, tuple(map(_as_float, part._values))
+
     qudits = [
         (
             q.index,
-            q.frequency_hz,
-            q.anharmonicity_hz,
-            q.t1_us,
-            q.t2_star_us,
-            q.t2_echo_us,
-            q.thermal_population,
-            None if (drive := q.drive) is None else (type(drive).__name__, drive._values),
-            None if (readout := q.readout) is None else (type(readout).__name__, readout._values),
+            _as_float(q.frequency_hz),
+            _as_float(q.anharmonicity_hz),
+            _as_float(q.t1_us),
+            _as_float(q.t2_star_us),
+            _as_float(q.t2_echo_us),
+            _as_float(q.thermal_population),
+            component(q.drive),
+            None
+            if (readout := q.readout) is None
+            else (type(readout).__name__, tuple(map(_as_float, _readout_content(readout)))),
             q._calibrations._content,  # type: ignore[attr-defined]
         )
         for q in sorted(target.qudits.values(), key=lambda q: q.index)
     ]
     couplings = [
-        (c.qudits, c.strength_hz, c._calibrations._content)  # type: ignore[attr-defined]
+        (c.qudits, _as_float(c.strength_hz), c._calibrations._content)  # type: ignore[attr-defined]
         for c in target.couplings
     ]
-    residual_zz = [(x.qudits, x.rate_hz) for x in target.residual_zz]
+    residual_zz = [(x.qudits, _as_float(x.rate_hz)) for x in target.residual_zz]
     content: tuple[Any, ...] = (
         target.model,
-        target.clock_ghz,
+        _as_float(target.clock_ghz),
         qudits,
         couplings,
         residual_zz,
@@ -472,6 +501,10 @@ class QuantumSystem:
     # What a kernel whose qudits are runtime parameters depends on, made by
     # the first such kernel (_programs._structure).
     _structure: str | None = None
+    # The calibration definitions, as (name, text) pairs: part of what a
+    # compiled kernel that calls one reads (kernel/_definition_calls.py), so
+    # of the keys of its caches. Empty for a system without definitions.
+    _definitions_key: tuple[tuple[str, str], ...] = ()
 
     def __init__(
         self,
@@ -760,8 +793,18 @@ class QuantumSystem:
                     f"{handle!r}"
                 )
             if handle.quantum_system is not self and handle.quantum_system != self:
+                if handle.quantum_system.name != self.name:
+                    raise QuantumSystemMismatchError(
+                        f"{handle!r} is a qudit of {handle.quantum_system.name!r}, "
+                        f"not of {self.name!r}"
+                    )
+                from .kernel._kernel import _differences
+
+                differences = _differences(self, handle.quantum_system, "this one", "the qudit's")
                 raise QuantumSystemMismatchError(
-                    f"{handle!r} is a qudit of {handle.quantum_system.name!r}, not of {self.name!r}"
+                    f"{handle!r} is a qudit of another quantum system named {self.name!r}: "
+                    f"{'; '.join(differences)}; take the qudits from this quantum system "
+                    "(its qudits[i])"
                 )
         return self._description.coupling(a.index, b.index)
 
@@ -1516,8 +1559,9 @@ def quantum_system(
 
     ``quantum_system("transmon_surface17")`` is a registered quantum system, with
     every carrier in order (a name takes its argument after a colon, as in
-    ``"transmon_lattice:4"``); ``cudaq_pulse.quantum_systems.available_quantum_systems()``
-    lists the names. A string is always a name: ``QuantumSystem.load(path)`` reads
+    ``"transmon_lattice:4"``); ``pulse.systems.available_quantum_systems()``
+    lists the names, and ``pulse.systems`` has a function for each shipped
+    one. A string is always a name: ``QuantumSystem.load(path)`` reads
     a system file, and ``QuantumSystem.from_dict(data)`` its data. ``quantum_system()`` is
     the process quantum system, named by ``CUDAQ_PULSE_QUANTUM_SYSTEM`` (``python -m
     cudaq_pulse --quantum-system NAME`` sets it); without one it raises
@@ -1583,150 +1627,159 @@ def quantum_system(
     Arguments with problems raise ``QuantumSystemDefinitionError`` listing all of
     them, each at the argument it is in.
     """
-    if qudits is not None:
-        if name.__class__ is not str:
-            _not_a_name(name)
-            raise InvalidTypeError(
-                "pulse.quantum_system(qudits=...) builds a quantum system and needs its name=, "
-                f"got {type(name).__name__}"
-            )
-        if not name:
-            raise InvalidValueError(
-                "pulse.quantum_system(qudits=...) builds a quantum system and needs a name that "
-                "is not empty"
-            )
-        if not isinstance(attribution, str):
-            raise InvalidTypeError(
-                "pulse.quantum_system's attribution must be a str, "
-                f"got {type(attribution).__name__}"
-            )
-        if not isinstance(qudits, Mapping):
-            raise InvalidTypeError(
-                "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; "
-                f"got {type(qudits).__name__}"
-            )
-        for key, qudit in qudits.items():
-            if not isinstance(qudit, PhysicalQudit):
+    # An error leaves with the caller's own lines.
+    try:
+        if qudits is not None:
+            if name.__class__ is not str:
+                _not_a_name(name)
                 raise InvalidTypeError(
-                    f"qudits[{key!r}] must be a PhysicalQudit, got {type(qudit).__name__}"
+                    "pulse.quantum_system(qudits=...) builds a quantum system and needs its name=, "
+                    f"got {type(name).__name__}"
                 )
-        described: _Description = _Description(
-            name=name,
-            qudits=qudits,
-            couplings=couplings,
-            residual_zz=residual_zz,
-            model=model,
-            attribution=attribution,
-            # A clock that is no positive number is the program clock's problem.
-            **(
-                {"clock_ghz": clock_ghz}
-                if clock_ghz is not None
-                and isinstance(clock_ghz, (int, float))
-                and not isinstance(clock_ghz, bool)
-                and 0 < clock_ghz < float("inf")
-                else {}
-            ),
-        )
-        if sites is not None or zones is not None or not _UNSITED(map(_SITE, qudits.values())):
-            from .quantum_systems._sited import sited
-
-            described = sited(described, sites, zones)
-    elif name.__class__ is str and name.partition(":")[0] not in _registry():
-        _unknown_target(name)
-    elif (
-        couplings
-        or residual_zz
-        or attribution
-        or model is not _TRANSMON
-        or sites is not None
-        or zones is not None
-    ):
-        _not_a_name(name)
-        given = (
-            "couplings"
-            if couplings
-            else "residual_zz"
-            if residual_zz
-            else "attribution"
-            if attribution
-            else "sites"
-            if sites is not None
-            else "zones"
-        )
-        raise InvalidTypeError(
-            f"pulse.quantum_system's {'model' if model is not _TRANSMON else given} builds a "
-            "quantum system with qudits=; a registered name gives its own"
-        )
-    elif name.__class__ is str:
-        if (
-            layout is None
-            and calibration is None
-            and measurement_run is None
-            and control_system is None
-            and clock_ghz is None
-            and frames == "dressed"
-        ):
-            return _calibrated(
-                make_quantum_system(name), name, f"quantum system {name}", None, None
+            if not name:
+                raise InvalidValueError(
+                    "pulse.quantum_system(qudits=...) builds a quantum system and needs a name "
+                    "that is not empty"
+                )
+            if not isinstance(attribution, str):
+                raise InvalidTypeError(
+                    "pulse.quantum_system's attribution must be a str, "
+                    f"got {type(attribution).__name__}"
+                )
+            if not isinstance(qudits, Mapping):
+                raise InvalidTypeError(
+                    "qudits= maps each index to a PhysicalQudit, as in {0: PhysicalQudit(0, ...)}; "
+                    f"got {type(qudits).__name__}"
+                )
+            for key, qudit in qudits.items():
+                if not isinstance(qudit, PhysicalQudit):
+                    raise InvalidTypeError(
+                        f"qudits[{key!r}] must be a PhysicalQudit, got {type(qudit).__name__}"
+                    )
+            described: _Description = _Description(
+                name=name,
+                qudits=qudits,
+                couplings=couplings,
+                residual_zz=residual_zz,
+                model=model,
+                attribution=attribution,
+                # A clock that is no positive number is the program clock's problem.
+                **(
+                    {"clock_ghz": clock_ghz}
+                    if clock_ghz is not None
+                    and isinstance(clock_ghz, (int, float))
+                    and not isinstance(clock_ghz, bool)
+                    and 0 < clock_ghz < float("inf")
+                    else {}
+                ),
             )
-    elif name is None:
-        if (
-            layout is None
-            and calibration is None
-            and measurement_run is None
-            and control_system is None
-            and clock_ghz is None
-            and frames == "dressed"
+            if sites is not None or zones is not None or not _UNSITED(map(_SITE, qudits.values())):
+                from .quantum_systems._sited import sited
+
+                described = sited(described, sites, zones)
+        elif name.__class__ is str and name.partition(":")[0] not in _registry():
+            _unknown_target(name)
+        elif (
+            couplings
+            or residual_zz
+            or attribution
+            or model is not _TRANSMON
+            or sites is not None
+            or zones is not None
         ):
-            from .quantum_systems._registry import current_quantum_system
+            _not_a_name(name)
+            given = (
+                "couplings"
+                if couplings
+                else "residual_zz"
+                if residual_zz
+                else "attribution"
+                if attribution
+                else "sites"
+                if sites is not None
+                else "zones"
+            )
+            raise InvalidTypeError(
+                f"pulse.quantum_system's {'model' if model is not _TRANSMON else given} builds a "
+                "quantum system with qudits=; a registered name gives its own"
+            )
+        elif name.__class__ is str:
+            if (
+                layout is None
+                and calibration is None
+                and measurement_run is None
+                and control_system is None
+                and clock_ghz is None
+                and frames == "dressed"
+            ):
+                return _calibrated(
+                    make_quantum_system(name), name, f"quantum system {name}", None, None
+                )
+        elif name is None:
+            if (
+                layout is None
+                and calibration is None
+                and measurement_run is None
+                and control_system is None
+                and clock_ghz is None
+                and frames == "dressed"
+            ):
+                from .quantum_systems._registry import current_quantum_system
 
-            return current_quantum_system()
-        from .quantum_systems._registry import ENV_VAR, _no_quantum_system_message
+                return current_quantum_system()
+            from .quantum_systems._registry import ENV_VAR, _no_quantum_system_message
 
-        name = os.environ.get(ENV_VAR)
-        if not name:
-            raise NoProcessQuantumSystemError(_no_quantum_system_message())
-        if name.partition(":")[0] not in _registry():
-            _unknown_target(name)
-    elif isinstance(name, str):
-        if name.partition(":")[0] not in _registry():
-            _unknown_target(name)
-    else:
-        _not_a_name(name)
-        fix = (
-            "; QuantumSystem.from_dict(data) reads a system file's data"
-            if isinstance(name, Mapping)
-            else ""
-        )
-        raise InvalidTypeError(
-            "pulse.quantum_system takes a registered name, or name= and qudits= to build "
-            f"one, got {type(name).__name__}{fix}"
-        )
-    if isinstance(control_system, Mapping) or isinstance(calibration, Mapping):
-        given = "control_system" if isinstance(control_system, Mapping) else "calibration"
-        raise InvalidTypeError(
-            f"pulse.quantum_system's {given} is a "
-            + ("ControlSystem" if given == "control_system" else "Calibration, a name or a path")
-            + ", not data; QuantumSystem.from_dict(data) reads a system file's data"
-        )
-    arguments = {
-        "name": name if qudits is None else described,
-        "layout": layout,
-        "calibration": calibration,
-        "measurement_run": measurement_run,
-        "control_system": control_system,
-        "clock_ghz": clock_ghz,
-    }
-    defined: dict[str, Any] = {k: v for k, v in arguments.items() if v is not None}
-    if frames != "dressed":
-        defined["frames"] = frames
-    problems: list[Problem] = []
-    found = _definition(defined, "arguments", problems)
-    if found is None:
-        raise QuantumSystemDefinitionError(
-            f"{_count(len(problems), 'problem')} in pulse.quantum_system()", problems=problems
-        )
-    return found
+            name = os.environ.get(ENV_VAR)
+            if not name:
+                raise NoProcessQuantumSystemError(_no_quantum_system_message())
+            if name.partition(":")[0] not in _registry():
+                _unknown_target(name)
+        elif isinstance(name, str):
+            if name.partition(":")[0] not in _registry():
+                _unknown_target(name)
+        else:
+            _not_a_name(name)
+            fix = (
+                "; QuantumSystem.from_dict(data) reads a system file's data"
+                if isinstance(name, Mapping)
+                else ""
+            )
+            raise InvalidTypeError(
+                "pulse.quantum_system takes a registered name, or name= and qudits= to build "
+                f"one, got {type(name).__name__}{fix}"
+            )
+        if isinstance(control_system, Mapping) or isinstance(calibration, Mapping):
+            given = "control_system" if isinstance(control_system, Mapping) else "calibration"
+            raise InvalidTypeError(
+                f"pulse.quantum_system's {given} is a "
+                + (
+                    "ControlSystem"
+                    if given == "control_system"
+                    else "Calibration, a name or a path"
+                )
+                + ", not data; QuantumSystem.from_dict(data) reads a system file's data"
+            )
+        arguments = {
+            "name": name if qudits is None else described,
+            "layout": layout,
+            "calibration": calibration,
+            "measurement_run": measurement_run,
+            "control_system": control_system,
+            "clock_ghz": clock_ghz,
+        }
+        defined: dict[str, Any] = {k: v for k, v in arguments.items() if v is not None}
+        if frames != "dressed":
+            defined["frames"] = frames
+        problems: list[Problem] = []
+        found = _definition(defined, "arguments", problems)
+        if found is None:
+            raise QuantumSystemDefinitionError(
+                f"{_count(len(problems), 'problem')} in pulse.quantum_system()", problems=problems
+            )
+        return found
+    except PulseError as error:
+        _short_traceback(error)
+        raise
 
 
 # *target* with the readout crosstalk entries of a system file, *given*
