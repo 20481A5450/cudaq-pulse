@@ -10128,7 +10128,6 @@ private:
       if (!holds)
         return;
       line = heldLineOf(change);
-      version = line ? line : linesAt.lookup(change);
       // A loop around the change that does not carry the line holds it
       // after its last round (holdPastLoop), from the tone it hands on:
       // raising the line in each round would make no two rounds alike. In
@@ -10146,7 +10145,16 @@ private:
     // No line held is handed on where the line that plays the tone is
     // current here (it plays the tone next, as written), or where no line
     // plays it at all; not where that line is yet to be acquired.
-    bool handable = version || passed || heldNowhere.contains(change);
+    // heldShapeOf notes a version (null where none is acquired yet) at each
+    // change whose tone a drive or readout line plays.
+    bool handable = passed || line;
+    if (!handable) {
+      auto noted = linesAt.find(change);
+      version = noted == linesAt.end() ? mlir::Value() : noted->second;
+      handable = version || noted == linesAt.end();
+    } else if (!passed) {
+      version = line;
+    }
     if (mlir::Operation *next = handable ? nextChangeOf(change) : nullptr;
         next && !changedBetween(version, change, next)) {
       // Each pending hand-on waits for its own next change; the oldest is
@@ -10215,8 +10223,6 @@ private:
     mlir::Value line;
     mlir::Operation *outermost = nullptr;
     unsigned result = 0;
-    /// No drive or readout line plays the tone: true at every change of it.
-    bool nowhere = false;
   };
   HeldShape
   heldShapeOf(mlir::Operation *change,
@@ -10226,11 +10232,8 @@ private:
     mlir::Operation *allocation =
         player ? trace(player->getOperand(0)) : nullptr;
     if (!allocation ||
-        !mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(
-            allocation)) {
-      shape.nowhere = true;
+        !mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(allocation))
       return shape;
-    }
     mlir::Value line =
         lineBefore(change, allocation, region->getParentOp(), trace, known);
     linesAt[change] = line;
@@ -10332,8 +10335,6 @@ private:
           }))
         held.push_back({shape.line, shape.result});
     }
-    if (shape.nowhere)
-      heldNowhere.insert(change);
     heldLines[change] = shape.line;
     return shape.line;
   }
@@ -14070,8 +14071,6 @@ private:
     int64_t floor = 0;
   };
   llvm::SmallVector<HandedOn, 4> handedOn;
-  /// The changes met whose tone no drive or readout line plays.
-  llvm::DenseSet<mlir::Operation *> heldNowhere;
   /// Of the changes in heldLines, the ones whose line a loop around them
   /// does not carry: the outermost such loop and its result that hands the
   /// tone on.
