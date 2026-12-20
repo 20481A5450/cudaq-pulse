@@ -6960,6 +6960,12 @@ private:
   bool mayJumpRuns(mlir::scf::ForOp loop) const {
     return !runsUnjumped || !runsUnjumped->contains(loop);
   }
+  /// Backward, the round before which a jump over runs of `run` rounds
+  /// stops (jumpRounds' `last`): the first rounds of a loop can be held by
+  /// what is before it in ways no pace shows, and where they take turns
+  /// that shows in a round of either turn. A jump over runs leaves two
+  /// runs before round 0 to be simulated; one over single rounds, none.
+  static int64_t runMargin(int64_t run) { return run > 1 ? 2 * run : 0; }
 
   /// How many jumps a loop tries each time a pass goes through it, and how
   /// many more it gets back, one after each jump that stopped short of
@@ -9540,14 +9546,15 @@ private:
   jumpWithLinks(mlir::scf::ForOp loop, int64_t k,
                 llvm::ArrayRef<const RoundPace *> run,
                 llvm::MutableArrayRef<int64_t> carried,
-                llvm::MutableArrayRef<int64_t> bounds, const LoopLinks &links) {
+                llvm::MutableArrayRef<int64_t> bounds, const LoopLinks &links,
+                int64_t last) {
     llvm::SmallVector<int64_t> times = linkTimes(links);
     // Inside a loop around that moves the slots (moveSlots), what the
     // rounds jumped over left in them is noted as taken.
     llvm::SmallVector<int64_t> before;
     if (slotRounds > 1) [[unlikely]]
       before = times;
-    auto made = jumpRounds(loop, k, 0, -1, run, carried, bounds, times);
+    auto made = jumpRounds(loop, k, last, -1, run, carried, bounds, times);
     if (!made)
       return made;
     setLinkTimes(links, times, -1);
@@ -13786,14 +13793,10 @@ private:
             // came, or, where that is not known, gone through again
             // without jumps.
             ++jumpCheckCounts.failed;
-            // A jump over whole runs that failed is split as one over
-            // single rounds is, from the paces of the round that checked;
-            // where that finds no round, the pass is gone through again
-            // with the loop jumping over single rounds only.
+            // A jump over whole runs that failed: as forward.
             if (jump->run > 1) [[unlikely]] {
-              int64_t at = jumpSplitAt(*jump, previous, carried, -1, own);
-              jumpSplit = Regroup{loop, at};
-              runJumpFailed = at <= 0;
+              jumpSplit = Regroup{loop, 0};
+              runJumpFailed = true;
               break;
             }
             jumpSplit =
@@ -13856,9 +13859,9 @@ private:
             if (auto made =
                     jumpOverLinks
                         ? jumpWithLinks(loop, k, lastPaces.last(run), carried,
-                                        ceilings, links)
-                        : jumpRounds(loop, k, 0, -1, lastPaces.last(run),
-                                     carried, ceilings)) {
+                                        ceilings, links, runMargin(run))
+                        : jumpRounds(loop, k, runMargin(run), -1,
+                                     lastPaces.last(run), carried, ceilings)) {
               --jumpTries;
               jump = std::move(made);
               jumped = true;
