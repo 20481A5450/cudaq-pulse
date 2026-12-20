@@ -3485,6 +3485,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   loop's own rounds merges the lanes they leave, and only such a loop now
   keeps to the stricter test.
 
+- **A kept loop after a run-time wait on two controllers skips its rounds
+  again under rcp and alap_rcp.** Since lanes are picked best fit, the lines
+  of such a loop move by periods of their own under rcp and alap_rcp too,
+  and lines moving apart were left out only where no wait gave lines
+  timelines of their own, so the loop was walked round by round: 10,000
+  rounds of a kept loop of kept loops after a wait whose length is an
+  answer took 0.74 s instead of 0.003 s. Such loops now skip where a round
+  leaves each timeline's floors, run-time waits and ceilings as they were,
+  each line ending on its own timeline; under asap and alap, which walked
+  them before too, as well.
+
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
   few rounds one by one and moves the rest. Two things the rounds it moved

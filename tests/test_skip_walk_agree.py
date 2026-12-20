@@ -214,6 +214,89 @@ def grouped_in_a_round(trips: int) -> str:
 """
 
 
+def apart_after_wait(trips: int, lengths: tuple[int, int] = (20, 12)) -> str:
+    """A loop of `trips` rounds in the arm of a branch on an answer taken
+    when it comes, on two controllers: each round drives a line of each,
+    for `lengths` cycles, so the two lines move apart, each on its own
+    timeline (groups). After the branch each line drives once more, and a
+    second answer, taken once every line of its timeline is done, holds a
+    drive on the second controller: where the rounds left out end matters.
+    A drive on a line no wait holds back puts that line on a timeline of
+    its own, apart from the others."""
+    a, b = lengths
+    return f"""{_ALIASES}!m = !pulse.measurement
+!k = !classical.link
+!f = !classical.future
+module attributes {{classical.links = {{"0" = {{bytes_per_ns = 0.0 : f64,
+      feedback_ns = 0.0 : f64, fixed_ns = 10.0 : f64, slot_bytes = 1024 : i64, slots = 4 : i64}}}},
+    pulse.control_system = #pulse.control_system<clock_period_fs = 500000,
+      lines = [#pulse.line<drive, qudits = [0]>, #pulse.line<drive, qudits = [1]>,
+               #pulse.line<drive, qudits = [2], controller = 1>,
+               #pulse.line<drive, qudits = [3], controller = 1>,
+               #pulse.line<readout, qudits = [0]>, #pulse.line<readout, qudits = [1]>,
+               #pulse.line<readout, qudits = [2], controller = 1>,
+               #pulse.line<readout, qudits = [3], controller = 1>],
+      controllers = [#pulse.controller<peer_latency_cycles = 50>,
+                     #pulse.controller<peer_latency_cycles = 8>]>,
+    pulse.quantum_system = #pulse.quantum_system<qudit_frequency_hz =
+      [5.0e+09, 5.1e+09, 5.2e+09, 5.3e+09]>, pulse.qudit_count = 4 : i64}} {{
+  classical.callable @when_it_comes {{args = ["bits:1"], device = 0 : i64,
+    dispatch_key = 445387633 : i64, latency_max_ns = 200.0 : f64, latency_min_ns = 0.0 : f64,
+    latency_nominal_ns = 200.0 : f64, mode = "blocking", results = ["bits:1"], submit = "eager"}}
+  func.func @main() {{
+    %q0 = pulse.qudit_alloc {{qudit = 0 : i64}} : !pulse.qudit
+    %q1 = pulse.qudit_alloc {{qudit = 1 : i64}} : !pulse.qudit
+    %q2 = pulse.qudit_alloc {{qudit = 2 : i64}} : !pulse.qudit
+    %q3 = pulse.qudit_alloc {{qudit = 3 : i64}} : !pulse.qudit
+    %r0, %s0 = pulse.get_readout_line %q0 : (!pulse.qudit) -> ({_R}, {_T})
+    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})
+    %d1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({_D}, {_T})
+    %d2, %t2 = pulse.get_drive_line %q2 : (!pulse.qudit) -> ({_D}, {_T})
+    %d3, %t3 = pulse.get_drive_line %q3 : (!pulse.qudit) -> ({_D}, {_T})
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %cn = arith.constant {trips} : index
+    %n16 = arith.constant 16 : i64
+    %na = arith.constant {a} : i64
+    %nb = arith.constant {b} : i64
+    %amp = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+    %w16 = pulse.square %n16, %amp, %z : i64, f64, f64 -> {_W}
+    %wa = pulse.square %na, %amp, %z : i64, f64, f64 -> {_W}
+    %wb = pulse.square %nb, %amp, %z : i64, f64, f64 -> {_W}
+    %e0, %u0 = pulse.drive %d0, %w16, %t0 : {_D}, {_W}, {_T} -> {_D}, {_T}
+    %r1, %s1, %m = pulse.readout %r0, %w16, %s0, iq : {_R}, {_W}, {_T} -> {_R}, {_T}, !m
+    %k0 = classical.get_link {{device = 0 : i64}} : !k
+    %k1, %f = classical.submit %k0, @when_it_comes(%m) : (!m) -> (!k, !f)
+    %x = classical.wait %f, @when_it_comes : i1
+    %o:4 = scf.if %x -> ({_D}, {_T}, {_D}, {_T}) {{
+      %p:4 = scf.for %j = %c0 to %cn step %c1
+          iter_args(%a1 = %d1, %b1 = %t1, %a2 = %d2, %b2 = %t2) -> ({_D}, {_T}, {_D}, {_T}) {{
+        %e1, %u1 = pulse.drive %a1, %wa, %b1 : {_D}, {_W}, {_T} -> {_D}, {_T}
+        %e2, %u2 = pulse.drive %a2, %wb, %b2 : {_D}, {_W}, {_T} -> {_D}, {_T}
+        scf.yield %e1, %u1, %e2, %u2 : {_D}, {_T}, {_D}, {_T}
+      }}
+      scf.yield %p#0, %p#1, %p#2, %p#3 : {_D}, {_T}, {_D}, {_T}
+    }} else {{
+      scf.yield %d1, %t1, %d2, %t2 : {_D}, {_T}, {_D}, {_T}
+    }}
+    %g1, %h1 = pulse.drive %o#0, %w16, %o#1 : {_D}, {_W}, {_T} -> {_D}, {_T}
+    %g2, %h2 = pulse.drive %o#2, %w16, %o#3 : {_D}, {_W}, {_T} -> {_D}, {_T}
+    %r2, %s2, %m2 = pulse.readout %r1, %w16, %s1, iq : {_R}, {_W}, {_T} -> {_R}, {_T}, !m
+    %k2, %f2 = classical.submit %k1, @when_it_comes(%m2) : (!m) -> (!k, !f)
+    %y = classical.wait %f2, @when_it_comes : i1
+    %v:2 = scf.if %y -> ({_D}, {_T}) {{
+      %g3, %h3 = pulse.drive %d3, %w16, %t3 : {_D}, {_W}, {_T} -> {_D}, {_T}
+      scf.yield %g3, %h3 : {_D}, {_T}
+    }} else {{
+      scf.yield %d3, %t3 : {_D}, {_T}
+    }}
+    return
+  }}
+}}
+"""
+
+
 def many_lanes(lines: int, lanes: int, trips: int) -> str:
     """A loop of `trips` rounds on `lines` drive lines, each its own group:
     line i drives 16 cycles and waits i % 3 more, so the lines move apart
@@ -617,7 +700,8 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
     ["huge", n] (seed n, each loop not in a loop of 10**9 rounds, asap and
     alap), ["huge-few", n] (those cases at their own rounds), ["long", n]
     (held_long(n)) or
-    ["grouped", n] (grouped_in_a_round(n)) or ["lanes", lines, lanes, n]
+    ["grouped", n] (grouped_in_a_round(n)), ["after-wait", n, a, b]
+    (apart_after_wait(n, (a, b))) or ["lanes", lines, lanes, n]
     (many_lanes(lines, lanes, n), under the rcp policies)."""
     out = []
     for kind, *args in spec:
@@ -636,6 +720,10 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         elif kind == "grouped":
             text = grouped_in_a_round(args[0])
+            out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "after-wait":
+            trips, *lengths = args
+            text = apart_after_wait(trips, tuple(lengths))
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         elif kind == "lanes":
             lines, lanes, trips = args
@@ -760,6 +848,23 @@ def test_stated_loop_in_a_stated_loop_keeps_both_periods():
 
 def test_groups_in_a_round_schedule_alike_skipped_and_walked():
     compare([["grouped", trips] for trips in (7, 40, 300)])
+
+
+# Lines on two controllers that move apart after a run-time wait, the longer
+# drive on either: the rounds left out end where walked, which a later
+# answer, taken once every line of its timeline is done, shows.
+_AFTER_WAIT = [
+    ["after-wait", trips, *lengths] for trips in (7, 40, 300) for lengths in ((20, 12), (12, 20))
+]
+
+
+def test_groups_after_a_run_time_wait_schedule_alike_skipped_and_walked():
+    compare(_AFTER_WAIT)
+
+
+def test_groups_after_a_run_time_wait_of_10_9_rounds_schedule_in_bounded_time():
+    found, _ = bounded([["after-wait", 10**9, 20, 12], ["after-wait", 10**9, 12, 20]], cpu_s=60)
+    assert found == ["accepted"] * 2 * len(POLICIES), found
 
 
 def test_loops_on_more_lanes_than_a_heap_keeps_schedule_alike_skipped_and_walked():
