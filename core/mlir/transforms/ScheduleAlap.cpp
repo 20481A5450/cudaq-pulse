@@ -10169,6 +10169,9 @@ private:
       holds = (!def || !def->hasTrait<mlir::OpTrait::ConstantLike>()) &&
               ready(value) > 0;
     }
+    if (holds && !chosenRetune &&
+        mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
+      chosenRetune = change->getParentOfType<mlir::scf::ForOp>() != nullptr;
     mlir::Value line, version;
     auto pending = llvm::find_if(
         handedOn, [&](const HandedOn &h) { return h.next == change; });
@@ -14344,6 +14347,9 @@ private:
   /// The tone changes met forward that hold their line (holdLine), each
   /// with the version of the line current at it (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> heldLines;
+  /// Whether holdLine met a frequency change in a loop that waits for its
+  /// value (pulse::loopsAnswersCross looks only then).
+  bool chosenRetune = false;
   /// playerOf's drive, readout or probe for each tone it went through.
   llvm::DenseMap<mlir::Value, mlir::Operation *> players;
   /// rootOf's op for each tone version it went through.
@@ -16838,26 +16844,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // rounds last peeled.
   llvm::DenseMap<mlir::Operation *, int64_t> frontPeels;
   int64_t latency = readoutLatencyOf(resources, controllers);
-  // Whether a loop of `root` holds a frequency change whose value is chosen
-  // while the program runs (pulse::loopsAnswersCross), found once.
-  std::optional<bool> crosses;
-  auto mayCross = [&](mlir::Operation *root) {
-    if (!crosses)
-      crosses =
-          root->walk([](mlir::Operation *op) {
-                if (!mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
-                        op) ||
-                    !op->getParentOfType<mlir::scf::ForOp>())
-                  return mlir::WalkResult::advance();
-                mlir::Operation *value = op->getOperand(1).getDefiningOp();
-                if (!value || !value->hasTrait<mlir::OpTrait::ConstantLike>() ||
-                    op->getParentOfType<mlir::scf::IfOp>())
-                  return mlir::WalkResult::interrupt();
-                return mlir::WalkResult::advance();
-              })
-              .wasInterrupted();
-    return *crosses;
-  };
+  // Whether a round met a frequency change in a loop that waits for its
+  // value (Scheduler::chosenRetune): only then can a loop's retunes cross
+  // (pulse::loopsAnswersCross).
+  bool retunesChosen = false;
   // The loops a jump did not hold in where no split helps (jumpSplitAt).
   llvm::DenseSet<mlir::Operation *> unjumped;
   // The loops left by a split after the round a jump started from
@@ -17210,8 +17200,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     // out, or with the rounds before or after the two cross taken off.
     // Where no block of at most 1024 rounds does, the loop is refused
     // rather than make a change elsewhere than written.
-    if (problems.empty() && (classical || readsOutcomes) &&
-        mlir::isa<mlir::func::FuncOp>(root) && mayCross(root)) [[unlikely]]
+    retunesChosen = retunesChosen || scheduler.chosenRetune;
+    if (problems.empty() && retunesChosen &&
+        mlir::isa<mlir::func::FuncOp>(root)) [[unlikely]]
       for (auto [loop, front, back, change] :
            pulse::loopsAnswersCross(root, latency)) {
         if (!region.isAncestor(loop->getParentRegion()) ||
