@@ -3476,6 +3476,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop whose lanes take turns round by round skips its rounds under
+  alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
+  can take turns: one round moves them by 72 and 96 cycles, the next by
+  96 and 72. Rounds were jumped over only where a round moved every lane
+  as the one before did, so such a loop was walked round by round: 10,000
+  rounds of a loop around a kept loop of requests took 0.28 s instead of
+  0.002 s on 64 slots, and 1.65 s instead of 0.03 s on 1,000. Rounds whose
+  paces repeat every two to four rounds are now jumped over in whole runs
+  of them, each moving every time by the paces of its rounds together.
+
 - **A kept loop in an arm of a branch skips its rounds under alap_rcp
   again.** Since lanes are picked best fit, a loop whose lines move apart
   compared its lanes over runs of rounds only where no branch of the

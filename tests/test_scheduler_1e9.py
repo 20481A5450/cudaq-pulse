@@ -292,7 +292,7 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
         if kind == "shape":
             cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
         elif kind == "kept":
-            cases = [(kept(arg, rounds), policy, lim) for policy, lim in case_list(arg)]
+            cases = [(kept(arg, rounds), policy, lim) for policy, lim in case_list(_kept_case(arg))]
         elif kind == "case":
             # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
             # under each policy with the limits tests/test_skip_walk_agree
@@ -327,22 +327,29 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
 # After a run-time wait on two controllers (after_wait_*), a kept loop of
 # kept loops whose lines move by periods of their own on timelines of
 # their own (their own slots: None), which were walked.
+#
+# kept_requests_in_a_loop_7 on 64 and on 1000 slots: under alap_rcp its two
+# drive lanes, picked best fit, take turns every round of the outer loop, so
+# no round moves its lanes as the one before did; runs of two rounds do.
 _KEPT = {
     "after_wait_answer": (None, "%c4 = arith.constant {} : index"),
     "after_wait_length": (None, "%c5 = arith.constant {} : index"),
     "kept_requests_in_a_loop_7": ("64", "%c3 = arith.constant {} : index"),
+    "kept_requests_in_a_loop_7_on_1000": ("1000", "%c3 = arith.constant {} : index"),
     "kept_requests_nested_7": ("64", "%c2 = arith.constant {} : index"),
     "kept_requests_then_7": ("100000", "%c7 = arith.constant {} : index"),
 }
 
 
-_KEPT_WALKED = {("kept_requests_in_a_loop_7", "alap_rcp")}
+def _kept_case(name: str) -> str:
+    """The case of tests/skip_walk_cases that `name` of _KEPT is."""
+    return name.split("_on_")[0]
 
 
 def kept(name: str, rounds: int | None) -> str:
     """The case `name` of _KEPT, its outer loop of `rounds` (its own: None)."""
     slots, trip = _KEPT[name]
-    text = (ROOT / "tests" / "skip_walk_cases" / f"{name}.mlir").read_text()
+    text = (ROOT / "tests" / "skip_walk_cases" / f"{_kept_case(name)}.mlir").read_text()
     own = trip.format(trip.split()[0][2:])
     assert own in text, name
     if slots is not None:
@@ -352,13 +359,7 @@ def kept(name: str, rounds: int | None) -> str:
 
 
 def test_kept_loops_of_requests_schedule_10_9_rounds_in_bounded_time_and_memory():
-    # Under alap_rcp, kept_requests_in_a_loop_7 is still walked: its two
-    # drive lanes swap every round of the outer loop, so no round moves its
-    # lanes as the one before did (left out).
-    spec = [
-        ["kept", name, *(p for p in POLICIES if (name, p) not in _KEPT_WALKED)]
-        for name in sorted(_KEPT)
-    ]
+    spec = [["kept", name] for name in sorted(_KEPT)]
     found = _bounded(spec, cpu_s=20)
     few = verdicts(spec, None)
     assert found == few, (found, few)
