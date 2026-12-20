@@ -1273,14 +1273,23 @@ def _walk(
     if own is not None:
         _clocks = _CLOCKS or _load_clocks()
 
-        if waveforms and ratio != 1:
+        if ratio != 1:
             # The events of one op share its waveform's parameters.
             factor = float(ratio)
-            scaled: set[int] = set()
-            for event in _played(events):
-                tree = event["waveform"]
-                if tree is not None:
-                    _clocks._scale(tree, factor, scaled)
+            scaled: set[int] | None = set() if waveforms else None
+            if scaled is not None:
+                for event in _played(events):
+                    tree = event["waveform"]
+                    if tree is not None:
+                        _clocks._scale(tree, factor, scaled)
+            # A probe's pulse and its windows (_detail, _lease) too, in a
+            # program that has probes.
+            for event in events if lowered._module.holds_probes() else ():
+                if event["kind"] == "probe":
+                    tree = event["waveform"]
+                    if tree is not None and scaled is not None:
+                        _clocks._scale(tree, factor, scaled)
+                    _clocks.own_windows(event, ratio.numerator, ratio.denominator, scaled)
         if _computes_at_run_time(lowered):
             _clocks = _CLOCKS or _load_clocks()
 
@@ -2648,7 +2657,7 @@ def _part_index(
 
 # The nested values of an event that converting it to its controller's cycles
 # rewrites (``_clocks.off_grid``).
-_CONVERTED = ("frame_updates", "waveform")
+_CONVERTED = ("frame_updates", "waveform", "acquisitions")
 
 
 class _Parts:

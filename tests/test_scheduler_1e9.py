@@ -291,6 +291,8 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     for kind, arg, *only in spec:
         if kind == "shape":
             cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
+        elif kind == "kept":
+            cases = [(kept(arg, rounds), policy, lim) for policy, lim in case_list(arg)]
         elif kind == "case":
             # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
             # under each policy with the limits tests/test_skip_walk_agree
@@ -312,6 +314,37 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
             if not only or policy in only
         ]
     return found
+
+
+# Kept loops of requests of tests/skip_walk_cases, each with more slots and
+# its outer loop at `rounds`: a loop around a kept loop of 7 rounds, which
+# leave out rounds whose requests fill the link's 64 slots, and a loop over
+# 100_000 slots. A request in the other arm that the slots delayed forward
+# had the backward pass walk every round, at a cost that grew with the
+# rounds and with the square of the slots.
+_KEPT = {
+    "kept_requests_nested_7": ("64", "%c2 = arith.constant {} : index"),
+    "kept_requests_then_7": ("100000", "%c7 = arith.constant {} : index"),
+}
+
+
+def kept(name: str, rounds: int | None) -> str:
+    """The case `name` of _KEPT, its outer loop of `rounds` (its own: None)."""
+    slots, trip = _KEPT[name]
+    text = (ROOT / "tests" / "skip_walk_cases" / f"{name}.mlir").read_text()
+    own = trip.format(trip.split()[0][2:])
+    assert "slots = 3 : i64" in text and own in text, name
+    text = text.replace("slots = 3 : i64", f"slots = {slots} : i64")
+    return text if rounds is None else text.replace(own, trip.format(rounds))
+
+
+def test_kept_loops_of_requests_schedule_10_9_rounds_in_bounded_time_and_memory():
+    # Under alap_rcp both are walked by the lanes' test of a loop whose lines
+    # move by periods of their own (groupLanesMoved) on main too: left out.
+    spec = [["kept", name, "asap", "alap", "rcp"] for name in sorted(_KEPT)]
+    found = _bounded(spec, cpu_s=20)
+    few = verdicts(spec, None)
+    assert found == few, (found, few)
 
 
 def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():
