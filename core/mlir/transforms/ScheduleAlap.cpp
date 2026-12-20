@@ -58,6 +58,7 @@
 #include "llvm/ADT/SmallBitVector.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <limits>
@@ -13031,6 +13032,8 @@ private:
       int64_t shift;
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
+      int64_t dbgTries = laneTries;
+      bool dbgHold = repeated && slotsHoldSteadyState(loop, -shift);
       bool steady =
           !lanesBound && repeated && shift <= 0 && offsetsKept &&
           (!Gridded ||
@@ -13039,6 +13042,15 @@ private:
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, true,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
+      if (std::getenv("NKS_DBG"))
+        fprintf(stderr,
+                "BW depth=%zu k=%lld/%lld shifted=%d shift=%lld repeated=%d "
+                "bound=%d kept=%d hold=%d tries=%lld->%lld steady=%d "
+                "cycle=%d groups=%d\n",
+                iteration.size(), (long long)k, (long long)count, shifted,
+                (long long)shift, repeated, lanesBound, offsetsKept, dbgHold,
+                (long long)dbgTries, (long long)laneTries, steady,
+                cycle.has_value(), groups != nullptr);
       // Past their tries, a LaneCycle stands in for the lanes' part of the
       // test only: it is told the shift only when every other part holds.
       if (resources.enabled && !steady && laneTries <= 0) {
@@ -13059,6 +13071,9 @@ private:
                                  });
         steady = cycle->steady(k, others ? std::optional(shift) : std::nullopt,
                                true);
+        if (std::getenv("NKS_DBG"))
+          fprintf(stderr, "BW   cycle others=%d steady=%d skip=%lld\n", others,
+                  steady, (long long)cycle->skip());
       }
       lastShift = shifted ? std::optional<int64_t>(shift) : std::nullopt;
       // Lines that move by periods of their own repeat too, group by group.
