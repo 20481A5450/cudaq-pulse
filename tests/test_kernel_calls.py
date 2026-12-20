@@ -1181,10 +1181,10 @@ def bus_calls(a, b):
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_calls_on_a_spaced_update_bus(lengths, policy):
-    """asap and rcp hold updates back until they settle; a late schedule of
-    a program that takes values is refused, naming the schedules that
-    space it."""
-    from cudaq_pulse.controller import UpdateBus
+    """Spacing holds the calls back whole under each schedule: asap and rcp
+    hold b's calls after a's, alap and alap_rcp move a's ahead; gap keeps
+    its 24 cycles between drives."""
+    from cudaq_pulse.controller import UpdateBus, check
 
     bus = UpdateBus(drive_lines=[0, 1], cycles_per_update=8)
     machine = pulse.ControlSystem(
@@ -1192,19 +1192,15 @@ def test_calls_on_a_spaced_update_bus(lengths, policy):
     )
     compiled = pulse.compile(bus_calls, schedule=policy, control_system=machine)
     a, b = lengths.qudits[0], lengths.qudits[1]
-    if policy in ("alap", "alap_rcp"):
-        with pytest.raises(
-            CompilationError, match=r"takes values or qudits when called .*schedule='asap'"
-        ):
-            compiled.lower(a, b)
-        return
     program = compiled.lower(a, b)
     drives = [
         (e["line"], e["start_cycles"])
         for e in program.export_to_controller()["events"]
         if e["kind"] == "drive"
     ]
-    assert drives == [(0, 0), (1, 0), (0, 40), (0, 64), (1, 48), (1, 72)]
+    first = 0 if policy in ("asap", "rcp") else 8
+    assert drives == [(0, 0), (1, first), (0, 40), (0, 64), (1, 48), (1, 72)]
+    assert check(program, machine.controllers[0]) == []
 
 
 def _width_beside_a_call(ns):
@@ -1247,6 +1243,15 @@ def x_in_an_arm_then_rz(qa, qc):
 
 
 @pulse.kernel
+def x_in_an_arm_then_rz_fetched_before(qa, qc):
+    m = call("mr", qc, amp=0.1)
+    get_drive_line(qa)
+    if m:
+        call("x", qa, amp=0.2)
+    call("rz", qa, phi=0.3)
+
+
+@pulse.kernel
 def x_in_an_arm_then_rz_of(qa, qc, f: float):
     m = call("mr", qc, amp=0.1)
     if m:
@@ -1254,19 +1259,30 @@ def x_in_an_arm_then_rz_of(qa, qc, f: float):
     call("rz", qa, phi=f)
 
 
+@pulse.kernel
+def x_in_an_arm_then_rz_of_fetched_before(qa, qc, f: float):
+    m = call("mr", qc, amp=0.1)
+    get_drive_line(qa)
+    if m:
+        call("x", qa, amp=0.2)
+    call("rz", qa, phi=f)
+
+
 @pytest.mark.parametrize("policy", POLICIES)
-def test_a_line_a_call_first_fetched_in_an_arm_is_refused_after_the_if(lengths, policy):
+def test_a_line_a_call_first_fetched_in_an_arm_is_fetched_before_the_if(lengths, policy):
     """A call in an arm of an if that is the first to fetch its qudit's line
-    fetches it for that arm alone: a call after the if that takes the same
-    line is refused as the kernel is traced, with or without values of the
-    kernel's own, saying to fetch the line before the if
+    has the line fetched before the if, with or without values of the
+    kernel's own: the program is the one that fetches it there
     (tests/test_lines_fetched_in_arms.py)."""
     qa, qc = lengths.qudits[2], lengths.qudits[3]
-    before = r"rz takes the drive line of its qudit 1: .* fetch it before the if"
-    with pytest.raises(CompilationError, match=before):
-        pulse.compile(x_in_an_arm_then_rz, schedule=policy).lower(qa, qc)
-    with pytest.raises(CompilationError, match=before):
-        pulse.compile(x_in_an_arm_then_rz_of, schedule=policy).lower(qa, qc, 0.3)
+    for kernel, fetched_before, args in (
+        (x_in_an_arm_then_rz, x_in_an_arm_then_rz_fetched_before, ()),
+        (x_in_an_arm_then_rz_of, x_in_an_arm_then_rz_of_fetched_before, (0.3,)),
+    ):
+        low = pulse.compile(kernel, schedule=policy).lower(qa, qc, *args)
+        expected = pulse.compile(fetched_before, schedule=policy).lower(qa, qc, *args)
+        assert events(low) == events(expected)
+        assert low.metrics.op_count == expected.metrics.op_count
 
 
 def test_a_kernel_that_calls_nothing_is_not_compiled_again_for_other_definitions(plain, lengths):
@@ -1302,6 +1318,223 @@ def test_a_kernel_that_calls_nothing_is_not_compiled_again_for_other_definitions
     assert exported(short)["program_id"] != exported(long)["program_id"]
     compiled.lower(systems[0].qudits[3], 0.3)
     assert compiled.cache_info().compiled == 2
+
+
+@pulse.kernel
+def calls_static_and_bound(a, c: pulse.Qudit):
+    call("x", a, amp=0.2)
+    call("x", c, amp=0.3)
+
+
+@pulse.kernel
+def calls_bound(a: pulse.Qudit, c: pulse.Qudit):
+    call("x", a, amp=0.2)
+    call("x", c, amp=0.3)
+
+
+@pulse.kernel
+def calls_static(a, c):
+    call("x", a, amp=0.2)
+    call("x", c, amp=0.3)
+
+
+@pulse.kernel
+def drives_static_and_bound(a, c: pulse.Qudit):
+    drive(get_drive_line(a), square(40, 0.2))
+    drive(get_drive_line(c), square(40, 0.3))
+
+
+def _setups():
+    from cudaq_pulse.controller import UpdateBus
+
+    def bus(spaced):
+        buses = [UpdateBus(drive_lines=[2, 3, 4], cycles_per_update=8)]
+        controller = pulse.Controller(update_buses=buses, space_updates=spaced)
+        return pulse.ControlSystem(controllers=[controller])
+
+    return {
+        "none": {},
+        "plain": {"control_system": pulse.ControlSystem(controllers=[pulse.Controller()])},
+        "bus": {"control_system": bus(False)},
+        "spaced": {"control_system": bus(True)},
+    }
+
+
+def _drives(program):
+    return [e for e in events(program) if e[0] == "drive"]
+
+
+@pytest.mark.parametrize("setup", ["none", "plain", "bus", "spaced"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_on_a_static_qudit_and_a_qudit_bound_at_each_call(lengths, policy, setup):
+    """A kernel that calls definitions on a static qudit and on one bound
+    at each call lowers as the kernel with both qudits static, the kernel
+    with both bound at each call, and its drives written out by hand do,
+    on each qudit it is placed on. The number the call on the static qudit
+    names is the program's value, which its export names."""
+    options = {"schedule": policy, **_setups()[setup]}
+    compiled = pulse.compile(calls_static_and_bound, **options)
+    q = lengths.qudits
+    for c in (q[3], q[4]):
+        program = compiled.lower(q[2], c)
+        static = pulse.compile(calls_static, **options).lower(q[2], c)
+        assert events(program) == events(static)
+        assert events(program) == events(pulse.compile(calls_bound, **options).lower(q[2], c))
+        by_hand = pulse.compile(drives_static_and_bound, **options).lower(q[2], c)
+        assert _drives(program) == _drives(by_hand)
+        assert program.generic.parameters == ("D3.x.amp",)
+        assert program.arguments == (0.2,)
+    out = exported(program)
+    named = {s["symbol"]: s.get("value") for s in out["symbols"]}
+    assert named["D3.x.amp"] == 0.2 and named["s0"] == q[4].index
+    drives = [e for e in out["events"] if e["kind"] == "drive"]
+    assert drives[0]["symbols"] == {"waveform": ["D3.x.amp"]}
+    assert drives[1]["symbols"]["frequency_hz"] == ["s0.f01"]
+
+
+@pulse.kernel
+def own_values_static_and_bound(a, c: pulse.Qudit, amp: float, w: float):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, w))
+    call("x", c, amp=amp)
+
+
+@pulse.kernel
+def own_values_static(a, c, amp: float, w: float):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, w))
+    call("x", c, amp=amp)
+
+
+@pulse.kernel
+def listed_static_and_bound(a, c: pulse.Qudit, amps: list[float]):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, amps[1]))
+    call("x", c, amp=amps[0])
+
+
+@pulse.kernel
+def listed_static(a, c, amps: list[float]):
+    call("x", a, amp=0.2)
+    drive(get_drive_line(c), square(40, amps[1]))
+    call("x", c, amp=amps[0])
+
+
+def _event_symbols(program):
+    """Of each drive of *program*'s export, its waveform's symbols and the
+    slot of its qudit, if any; and the export's symbol values by name."""
+    out = exported(program)
+    drives = sorted(
+        (
+            tuple(e.get("symbols", {}).get("waveform", ())),
+            e.get("symbols", {}).get("qudit"),
+            tuple(e.get("symbols", {}).get("frequency_hz", ())),
+        )
+        for e in out["events"]
+        if e["kind"] == "drive"
+    )
+    return drives, {s["symbol"]: s.get("value") for s in out["symbols"]}
+
+
+@pytest.mark.parametrize("setup", ["none", "bus"])
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("kernel", "twin", "names"),
+    [
+        (own_values_static_and_bound, own_values_static, ("amp", "w")),
+        (listed_static_and_bound, listed_static, ("amps[0]", "amps[1]")),
+    ],
+)
+def test_own_values_beside_calls_on_a_static_qudit_and_a_bound_one(
+    lengths, policy, setup, kernel, twin, names
+):
+    """A kernel with values of its own, a qudit bound at each call and a
+    call on a static qudit: a call of the kernel gives its own values, the
+    number the call on the static qudit names follows them, on each qudit
+    it is placed on and for each set of values, as its static twin; the
+    export names each by its symbol; the program pickles."""
+    options = {"schedule": policy, **_setups()[setup]}
+    compiled = pulse.compile(kernel, **options)
+    q = lengths.qudits
+    for c in (q[3], q[4]):
+        for amp, w in ((0.3, 0.1), (0.25, 0.15)):
+            given = (amp, w) if len(names) == 2 and names[0] == "amp" else ([amp, w],)
+            program = compiled.lower(q[2], c, *given)
+            static = pulse.compile(twin, **options).lower(q[2], c, *given)
+            assert events(program) == events(static)
+            assert program.generic.parameters == (*names, "D3.x.amp")
+            assert program.arguments == (amp, w, 0.2)
+            drives, values = _event_symbols(program)
+            assert values[names[0]] == amp and values[names[1]] == w
+            assert values["D3.x.amp"] == 0.2 and values["s0"] == c.index
+            assert drives == [
+                (("D3.x.amp",), None, ()),
+                ((names[0],), "s0", ("s0.f01",)),
+                ((names[1],), "s0", ("s0.f01",)),
+            ]
+            again = pickle.loads(pickle.dumps(program))
+            assert events(again) == events(program)
+            assert exported(again) == exported(program)
+
+
+@pytest.mark.parametrize("setup", ["none", "plain", "bus"])
+def test_bind_of_a_program_of_calls_takes_every_value(lengths, setup):
+    """``generic.bind`` places the program with every value it takes, the
+    number a call names too, on a controller that checks each call and on
+    one that does not alike: given only the kernel's own, it is refused."""
+    compiled = pulse.compile(own_values_static_and_bound, **_setups()[setup])
+    q = lengths.qudits
+    program = compiled.lower(q[2], q[3], 0.3, 0.1)
+    generic = program.generic
+    with pytest.raises(pulse.InvalidTypeError, match="missing the value of 'D3.x.amp'"):
+        generic.bind([0.3, 0.1], (q[4].index,), lengths)
+    placed = generic.bind([0.3, 0.1, 0.2], (q[4].index,), lengths)
+    assert events(placed) == events(compiled.lower(q[2], q[4], 0.3, 0.1))
+
+
+@pulse.kernel
+def looped_static_and_bound(a, c: pulse.Qudit):
+    for _ in range(3):
+        call("x", a, amp=0.2)
+        m = call("mz", c, amp=0.1)
+        if m:
+            call("x", a, amp=0.2)
+
+
+@pulse.kernel
+def looped_static(a, c):
+    for _ in range(3):
+        call("x", a, amp=0.2)
+        m = call("mz", c, amp=0.1)
+        if m:
+            call("x", a, amp=0.2)
+
+
+@pytest.mark.parametrize("setup", ["none", "bus"])
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_loop_of_calls_with_a_measured_if_on_a_qudit_bound_at_each_call(lengths, policy, setup):
+    """A rolled loop of calls on a static qudit and one bound at each call,
+    an arm on the bound qudit's measurement: the program and its export
+    are those of the kernel with both qudits static, its waveforms named
+    after the value the calls name."""
+    options = {"schedule": policy, **_setups()[setup]}
+    compiled = pulse.compile(looped_static_and_bound, **options)
+    q = lengths.qudits
+    for c in (q[3], q[4]):
+        program = compiled.lower(q[2], c)
+        static = pulse.compile(looped_static, **options).lower(q[2], c)
+        assert events(program) == events(static)
+        ours, theirs = exported(program), exported(static)
+        assert [(e["kind"], e["start_cycles"]) for e in ours["events"]] == [
+            (e["kind"], e["start_cycles"]) for e in theirs["events"]
+        ]
+        waveforms = {
+            name
+            for e in ours["events"]
+            if e["kind"] == "drive"
+            for name in e.get("symbols", {}).get("waveform", ())
+        }
+        assert waveforms == {"D3.x.amp"}
 
 
 @pulse.kernel
@@ -1780,12 +2013,7 @@ def test_spacing_refuses_to_pull_a_call_apart(lengths, policy):
     from the other, so spacing says so instead."""
     a, b = lengths.qudits[0], lengths.qudits[1]
     compiled = pulse.compile(bus_mix, schedule=policy, control_system=_spaced(8))
-    match = (
-        r"schedule='asap'"
-        if policy in ("alap", "alap_rcp")
-        else r"did not settle: .* moves with the drive"
-    )
-    with pytest.raises(CompilationError, match=match):
+    with pytest.raises(CompilationError, match=r"did not settle: .* moves with the drive"):
         compiled.lower(a, b)
 
 
@@ -1819,6 +2047,171 @@ def test_calls_spaced_on_a_bus_as_the_program_written_out_by_hand(lengths, polic
     for line in (0, 1):
         gap = [e[2] for e in ours if e[0] == "drive" and e[1] == line and e[3] == 16]
         assert gap[1] - gap[0] == 24
+
+
+@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
+def test_calls_spaced_late_on_a_bus_as_the_program_written_out_by_hand(lengths, policy):
+    """A late schedule spaces bus_calls by moving a's calls ahead whole, as
+    it moves the program written out by hand: the same drives, but for the
+    second drive of a's gap, which the call keeps 24 cycles after the first
+    where the program by hand moves its first drive ahead alone."""
+    from cudaq_pulse.controller import check
+
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    machine = _spaced(8)
+    program = pulse.compile(bus_calls, schedule=policy, control_system=machine).lower(a, b)
+    ours = [e for e in events(program) if e[0] == "drive"]
+    theirs = [
+        e
+        for e in events(
+            pulse.compile(bus_by_hand, schedule=policy, control_system=machine).lower(a, b)
+        )
+        if e[0] == "drive"
+    ]
+    moved = [(o, t) for o, t in zip(ours, theirs, strict=True) if o != t]
+    assert moved == [(("drive", 0, 64, 16), ("drive", 0, 72, 16))]
+    assert check(program, machine.controllers[0]) == []
+
+
+@pulse.kernel
+def bus_calls_valued(a, b, g: float, amp: float):
+    call("x", a, amp=amp)
+    call("x", b, amp=0.2)
+    call("rz", a, phi=0.5)
+    call("rz", b, phi=0.5)
+    call("gap", a, g=g, amp=0.2)
+    call("gap", b, g=8.0, amp=amp)
+
+
+def _bus_calls_with(g, amp):
+    @pulse.kernel
+    def fixed(a, b):
+        call("x", a, amp=amp)
+        call("x", b, amp=0.2)
+        call("rz", a, phi=0.5)
+        call("rz", b, phi=0.5)
+        call("gap", a, g=g, amp=0.2)
+        call("gap", b, g=8.0, amp=amp)
+
+    return fixed
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_spaced_on_a_bus_keep_their_places_when_values_change(lengths, policy):
+    """A program of calls that takes values is spaced under each schedule,
+    and a change of its values places the calls as a compile with the new
+    numbers does, spaced."""
+    from cudaq_pulse.controller import check
+
+    a, b = lengths.qudits[0], lengths.qudits[1]
+    machine = _spaced(8)
+    program = pulse.compile(bus_calls_valued, schedule=policy, control_system=machine).lower(
+        a, b, 8.0, 0.2
+    )
+    for g, amp, view in (
+        (8.0, 0.2, program),
+        (24.0, 0.3, program.rebind({"g": 24.0, "amp": 0.3})),
+    ):
+        fresh = pulse.compile(
+            _bus_calls_with(g, amp), schedule=policy, control_system=machine
+        ).lower(a, b)
+        assert events(view) == events(fresh)
+        assert check(view, machine.controllers[0]) == []
+
+
+@pulse.kernel
+def held_past_an_outcome_by_call(a, b, c):
+    m = call("mz", a, amp=0.1)
+    drive(get_drive_line(b), square(16, 0.2))
+    shift_phase(get_drive_line(b).tone, 0.5)
+    wait(get_drive_line(c), 62)
+    shift_phase(get_drive_line(c).tone, 0.5)
+    if m:
+        call("x", b, amp=0.2)
+
+
+@pulse.kernel
+def held_past_an_outcome_by_hand(a, b, c):
+    m = call("mz", a, amp=0.1)
+    drive(get_drive_line(b), square(16, 0.2))
+    shift_phase(get_drive_line(b).tone, 0.5)
+    wait(get_drive_line(c), 62)
+    shift_phase(get_drive_line(c).tone, 0.5)
+    if m:
+        drive(get_drive_line(b), square(40, 0.2))
+
+
+def _updates(program):
+    return [
+        (e["kind"], e["line"], e["start_cycles"])
+        for e in program.export_to_controller()["events"]
+        if e["kind"] in ("drive", "frame_update")
+    ]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_an_update_an_outcome_starts_is_held_past_the_slack_of_its_line(lengths, policy):
+    """x in the arm on a's outcome (T = 64) is an update of b's tone 2
+    cycles after c's at T - 2, on a bus of 8 cycles; b's line has been idle
+    since cycle 16, so holding x back 6 cycles keeps it at T. Spacing holds
+    it back further until it moves, then back to T + 6, as the same drive
+    written out by hand. A late schedule leaves nothing to space here."""
+    from cudaq_pulse.controller import UpdateBus, check
+
+    bus = UpdateBus(drive_lines=[1, 2], cycles_per_update=8)
+    machine = pulse.ControlSystem(
+        controllers=[pulse.Controller(update_buses=[bus], space_updates=True)]
+    )
+    q = lengths.qudits[:3]
+    ours, theirs = (
+        pulse.compile(k, schedule=policy, control_system=machine).lower(*q)
+        for k in (held_past_an_outcome_by_call, held_past_an_outcome_by_hand)
+    )
+    free = _updates(pulse.compile(held_past_an_outcome_by_call, schedule=policy).lower(*q))
+    assert _updates(ours) == _updates(theirs)
+    assert check(ours, machine.controllers[0]) == check(theirs, machine.controllers[0]) == []
+    if policy in ("alap", "alap_rcp"):
+        assert _updates(ours) == free
+        return
+    held = [u for u in _updates(ours) if u[0] == "drive" and u[2] >= 64]
+    assert held == [("drive", 2, 70)]
+    assert ("drive", 2, 64) in free
+
+
+@pulse.kernel
+def bus_calls_bound(a: pulse.Qudit, b: pulse.Qudit):
+    call("x", a, amp=0.2)
+    call("x", b, amp=0.2)
+    call("rz", a, phi=0.5)
+    call("rz", b, phi=0.5)
+    call("gap", a, g=8.0, amp=0.2)
+    call("gap", b, g=8.0, amp=0.2)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_calls_of_qudits_bound_at_each_call_meet_the_bus_of_those_qudits(lengths, policy):
+    """A kernel compiled once for qudits bound at each call is placed on
+    each call's qudits: off every bus it is the program the qudits give
+    unspaced; on a bus, of 8 cycles or of 16, it is refused naming that
+    bus, which its placement does not space."""
+    from cudaq_pulse.controller import ControllerLimitError, UpdateBus, check
+
+    buses = [
+        UpdateBus(drive_lines=[0, 1], cycles_per_update=8),
+        UpdateBus(drive_lines=[2, 3], cycles_per_update=16),
+    ]
+    controller = pulse.Controller(update_buses=buses, space_updates=True)
+    machine = pulse.ControlSystem(controllers=[controller])
+    compiled = pulse.compile(bus_calls_bound, schedule=policy, control_system=machine)
+    q = lengths.qudits
+    off = compiled.lower(q[4], q[5])
+    assert check(off, controller) == []
+    assert events(off) == events(pulse.compile(bus_calls, schedule=policy).lower(q[4], q[5]))
+    for pair, (index, cycles) in (((q[0], q[1]), (0, 8)), ((q[2], q[3]), (1, 16))):
+        with pytest.raises(
+            ControllerLimitError, match=rf"update bus {index} .* per {cycles} cycles"
+        ):
+            compiled.lower(*pair)
 
 
 @pulse.kernel

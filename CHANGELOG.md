@@ -13,6 +13,66 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`pulse.electronics`: control hardware composed from parts.** Sequencers,
+  DACs and ADCs, `Tones` banks, waveform `Memory`, a `FineDelay`, a
+  `Discriminator`, a `Reference` clock and `DigitalLink`s make `Output` and
+  `Input` parts; a `Component` is a class whose class attributes are parts,
+  declared once and copied by each call, with `Cls(name=part)` and
+  `pulse.electronics.replace(obj, selector, part)` to swap a part everywhere
+  it is used, the wires beside it included; `replace` copies the part it
+  is given, and replacing inside a leaf (an `Output`) keeps the leaf's
+  other parts, those of its component. A component's lists of parts are
+  tuples. One object passed to two places
+  is shared, and a `Wire` carries a measured bit between instruments. A
+  `Line` runs through `Cable`, `Attenuator`, `Amplifier` and `Stage` parts
+  (each a frozen dataclass with an optional `band_hz`):
+  from an output to `QuantumElement(k).drive`, or, for a readout, from an
+  output to `QuantumElement(k).readout` (the probe) and from there to an
+  input (the return). `pulse.electronics.System(parts=, lines=, wires=,
+  measured=)` derives a `pulse.ControlSystem` (each controller's clock,
+  sample rate, timestep, shortest pulse in whole timesteps, memory, tones
+  per line, line delays, feedback latency and per-wire peer latency) and
+  `explain()` says where each number comes from. Each line's `delay_ns` is
+  what its controller adds so that every line reaches its element at once:
+  the longest drive or probe line's delay minus its own, split between the
+  timestep grid and fine delay. A measured wire latency, readout round trip or probe half
+  (`QuantumElement(k).readout.probe`) below what the parts add up to is an
+  error naming the wire or the element; one above it is used and the gap
+  reported. Each element's round trip, probe and return, becomes its
+  line's `return_delay_ns`; the feedback latency counts the round trip,
+  the ADC's pipeline and the discriminator, and the pipeline does not move
+  the window. A line delay neither the sequencer's timestep grid nor the
+  output's `FineDelay` can reach is refused when the system is made, as
+  are a DAC or ADC that two sequencers use and a system without lines; the
+  split holds at program clocks on which a timestep is whole program
+  cycles, and at another the program compiles the delays on the fewest
+  whole program cycles that are whole timesteps, refusing one that does
+  not fit with an error naming the program clocks that keep the timestep. The
+  clock rules (a sequencer's clock a whole
+  multiple of its reference, a DAC's rate a ratio of small whole numbers to
+  its sequencer's clock) are checked when the system is made. Lines that
+  share a tone bank are each held to the bank's count; the bank-wide check
+  of the tones they use at once comes in a later release. `pulse.electronics`
+  loads on first use. Guide: "Compose Control Hardware from Parts"; example:
+  `examples/35_compose_control_hardware.py`.
+
+- **`Controller.fine_delay_step_ns` and `ReadoutLine.return_delay_ns`.**
+  A controller whose fine delay comes in steps states the step (at most
+  its `max_fine_delay_ns`), and each line's fine delay is the whole number
+  of steps nearest the rest of its delay, up to the range in whole steps;
+  a rest more than half a step from those is refused. A readout line
+  states the time from its probe leaving the output to what each qudit it
+  reaches sends back reaching the input that acquires it, one for all or
+  by qudit (`return_delay_ns={0: 30.0, 1: 50.0}`);
+  `ScheduledKernel.detail()` opens each `pulse.acquire` window the line's
+  fine delay and its qudit's return delay after its offset, a
+  shot lasts until the last window so placed ends, and the controller check
+  holds the qudit's detector from there: on a feedline shared by qudits 0
+  and 1, a window of qudit 1 that opens while qudit 0's, opened later by its
+  return delay, still holds their detector is refused. Both default to 0, today's behaviour. A
+  system file holds both, `Controller(**as_dict())` reads them back, and
+  the export does not list them.
+
 - **A kernel runs a calibration definition by name: `call("cz", aux, data,
   amplitude=0.21, plateau=62)`.** The call fetches the lines the definition
   plays on, as `get_drive_line`, `get_readout_line` and `get_coupling_line`
@@ -2201,6 +2261,45 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A line first fetched in an arm of an if and fetched again after the
+  if is fetched before the if.** `get_drive_line`, `get_readout_line`,
+  `get_coupling_line`, `get_move_line`, a named line, or a `call` that
+  takes the line, first reached inside an arm and reached again after the
+  if, was refused, saying to fetch the line before the if. That covers an
+  arm of a nested if or of an `elif` chain, an if in a loop, a line first
+  reached in an if inside one arm and again in the other arm, and a line
+  reached again inside a loop after the if. The kernel compiles now, to
+  the program of the kernel that fetches the line before the if: the arm's
+  fetch is moved before the outermost if as the kernel is traced, and the
+  kernel's own Python in the arm runs once. A loop kept as one loop around
+  such an if fetches the line before the loop, a coupling line too, so its
+  size does not grow with its rounds. A kernel that uses a line only
+  inside its arms compiles as before, with the fetch in each arm, except
+  that a loop in one arm whose body fetches a coupling line also fetched in
+  the other arm now stays one loop, where it was written out round by
+  round; its drives play at the same times. Still refused: a line of a qudit made inside the if, and a
+  line whose first fetch in the arm stays inside a loop or a schedule block
+  there (a coupling line first fetched in the loop's own body).
+- **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
+  drive or readout takes, of the lanes of its kind free when it is ready, the
+  one freed last (`alap_rcp`'s backward pass: the one freed first from its
+  end), and the lane free first only when none is free; calls take their
+  lanes the same way, their pulses in the order of the function's body, as
+  written in place. Before, every op took the lane free first, so a line's
+  ops in a row spread over every lane and an op on another line could wait
+  for a lane that a different program order, or one longer pulse in place
+  of the row, left free: four 8-cycle drives in a row on one line held a
+  drive on another line, ready at cycle 0, to cycle 8. A schedule now
+  depends on when its ops are ready, not on how many ops came before on
+  other lines, and a pass list with `fuse_pulses` no longer changes the
+  simulated state under `rcp`. Many schedules under the two policies now
+  match `asap` and `alap` where the lanes suffice: ops start earlier, programs
+  end sooner, loops stay rolled in fewer operations, and idle fills that
+  were left alone for the lanes are made. Loops whose lanes take turns, or
+  that leave lanes between those they take, are still skipped in bounded
+  time; loops whose groups of lines drift through each other on shared lanes
+  without settling are scheduled round by round.
+
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,
@@ -3459,6 +3558,167 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   unchanged: it still names the frequency as a symbol (#959).
 
 ### Fixed
+
+- **The instruction spacing holds at every length of a wait a run gives.**
+  A `Controller` with `instruction_cycles` and `min_idle_cycles` starts two
+  operations of a line exactly `instruction_cycles` apart or at least
+  `instruction_cycles + min_idle_cycles` apart. Compiling and `check()`
+  measured that distance with each wait whose length a run gives (a length
+  from an answer, an answer taken when it comes) at its lowest length, and
+  accepted a program in which a longer length within the bounds starts the
+  later operation at a distance the controller cannot issue: with
+  `instruction_cycles=24, min_idle_cycles=8`, `drive(d, square(8, a))`,
+  `wait(d, length, bounds=(16, 64))`, `drive(d, square(8, a))` compiled,
+  and an answer of 17 to 23 cycles puts the drives 25 to 31 cycles apart.
+  Such a program is now refused, naming the line, the wait, the lengths
+  that break the spacing and the distances they give (`... and 25 to 31
+  cycles after it when the wait of run-time length on line 0 between them
+  lasts 17 to 23 cycles; the controller needs exactly 24 or at least 32`);
+  bounds whose every length fits, such as `(24, 64)` or `(16, 16)`, compile.
+  A call whose float argument sets a wait's length is refused alike. Waits
+  that take their length from one answer are checked as if each could take
+  any length in its bounds on its own. The lengths move the lines in whole timesteps of the program, so a line
+  of a controller with a slower clock, or with `cycles_per_timestep`, moves
+  by a timestep's worth of its own cycles, and only the lengths that land
+  on a distance it cannot issue are refused. An answer between two
+  timesteps now waits until the next one, in the program a controller runs
+  and in emulation alike: with lines that move in timesteps of 2 cycles, an
+  answer of 17 waits 18 (it waited 17, off the slower controller's grid).
+  A loop kept rolled is checked as its rounds written out, at the same
+  cost for 10**9 rounds as for two.
+  Programs without classical calls, controllers with `min_idle_cycles`
+  of 0 or 1 (which issue every longer distance), and programs whose every
+  such wait moves only its own line and lasts at least `instruction_cycles`
+  are checked as before.
+- **A kept loop in an arm of a branch skips its rounds under alap_rcp
+  again.** Since lanes are picked best fit, a loop whose lines move apart
+  compared its lanes over runs of rounds only where no branch of the
+  whole program took lanes in both arms, so a kept loop in one arm of such
+  a branch was walked round by round: 1,000 rounds of a loop of requests
+  over 100,000 slots took 12.7 s instead of 0.003 s. Only a branch in the
+  loop's own rounds merges the lanes they leave, and only such a loop now
+  keeps to the stricter test.
+
+- **A kept loop schedules as its rounds walked one by one after a run-time
+  wait and before a request on its link.** A loop kept as a loop places a
+  few rounds one by one and moves the rest. Two things the rounds it moved
+  hold were not counted:
+  - Under `alap_rcp`, the late schedule is kept only where no pulse of a
+    controller starts before that controller can know a run-time wait on
+    another ended. The check saw only the rounds placed one by one, so a
+    kept loop after such a wait (also a loop three deep) kept a late
+    schedule its rounds walked give up for the early one. The rounds moved
+    are now counted, for the loops around too.
+  - On a link, only the slots still held past the loop's last request
+    moved. A request placed after the loop from an earlier time, as the
+    other arm of a branch is from the branch's start, could take a slot the
+    rounds walked still hold, and start earlier (under all four policies:
+    in an arm, nested, or in a loop). The rounds moved now take the link's
+    slots as they do walked.
+  - A request that slots delayed in the forward pass had the backward pass
+    walk every round of every loop after, so a loop around such a kept loop,
+    or one over many slots, took time growing with its rounds (a loop of
+    10**9 rounds did not finish). Each pass now notes only its own delays.
+    A time past the 64-bit range while rounds are moved refuses the loop
+    as too long instead of dropping that time.
+- **Acquisition windows on a controller of another clock are in its
+  cycles.** On a controller whose clock is not the program's,
+  `ScheduledKernel.detail()` gave a probe's start and length in the
+  controller's cycles but its windows' offsets and lengths, its envelope's
+  and its weights' times in the program's, and the detector check held each
+  detector over those mixed numbers: a window that opened while another
+  held its detector could pass, and one that did not could be refused. On
+  a system of several controllers, a probe was converted by the first
+  controller's clock instead of its line's, and a probe off its
+  controller's cycles was not refused. A window's offset and its length
+  are now each rounded up to whole cycles of the controller, as a probe's
+  start and length are, so no window shrinks to nothing; as the probe
+  starts on a cycle of the controller, the window's start is the probe's
+  start plus the offset rounded up. The check holds the detector over
+  these cycles: at 2 GHz on a controller of 1 GHz, a window 10 program
+  cycles into a probe for 30 opens 5 cycles in and lasts 15, and a window
+  of 1 program cycle lasts 1 cycle. The export's format is unchanged.
+
+- **A request starts at one instant on every controller.** A controller on
+  a clock slower than the program's, or with several cycles a timestep,
+  issues a request only at one of its own timesteps, and its export moved a
+  request placed between them to its next one: a request with outcomes of a
+  2 GHz and a 0.5 GHz controller was scheduled at program cycle 258, which
+  the first controller's export gave as 258 and the second's as its cycle
+  65 (program cycle 260), and its answer was counted as due from 258. Every
+  schedule (`asap`, `alap`, `rcp`, `alap_rcp`) now starts each request on
+  the least common multiple of the controllers' timesteps, in program
+  cycles: the next one at or after where it is ready (under `alap`, a lazy
+  request the last one at or before where it is due), also when it waits
+  for a slot of its link. Every export starts it at that instant, and its
+  answer is due from there. A kept loop moves its requests by whole steps
+  of it, so its requests start as in its rounds written out. Programs whose
+  controllers all start operations on every program cycle are unchanged.
+  A loop that states its period (`pulse.round_period`) and holds a request
+  now needs a period of whole steps of that common timestep too, and is
+  refused otherwise, naming it ("the grid of the lines and requests its
+  body uses (6 cycles, a request starting on a timestep of every
+  controller)"); such a loop compiled before. Controllers whose timesteps
+  meet only past 2**40 program cycles are refused with a `ValueError`;
+  before, their common multiple overflowed and a request could start off
+  every timestep. A `reaction_deadline_ns` a request misses names the
+  cycles it waited for the shared timestep ("2 of them waiting for the
+  timestep all controllers share"), and counts as feedback latency only
+  the cycles the request waited after the readouts end.
+- **A value an op rejects names its kernel line under a controller's
+  longest program too.** With `Controller(max_program_duration=...)`, an
+  error such as "square amplitude must be finite" came without the line
+  that wrote the value: the compile writes the program's limit before the
+  kernel's records, and the second trace that finds the line looked two
+  words off. It now looks past that record.
+- **A subclass of `ClassicalFunction` sends a request from a kernel.** In a
+  kernel, `submit()` on an instance of a subclass ran its host
+  implementation while the kernel was traced, on the traced values, and the
+  program compiled with no classical call; calling the instance directly
+  was not refused either. A subclass that keeps `ClassicalFunction`'s
+  `submit()` now sends a request as its parent class does, plain or
+  declared with a timeout, and compiles to the same program; so does a
+  subclass of that subclass, and `submit()` read off the class
+  (`Mine.submit(function, ...)`, `type(function).submit(function, ...)`).
+  A subclass whose `submit()` is its own, its parent's or a mixin's, of
+  any kind (a method, a classmethod, a staticmethod, a `partialmethod`, a
+  descriptor, one set after the class was made, or one set on the
+  function), is refused in a kernel, naming the class: that `submit()` is
+  host Python and cannot run on the controller.
+  `ClassicalFunction.submit(function, ...)` sends the request for any
+  classical function, also one whose `submit()` is overridden. Calling a
+  subclass's instance directly in a kernel is refused as for a
+  `ClassicalFunction`, and for one whose `submit()` is overridden the
+  error names `ClassicalFunction.submit(...)`. Outside a kernel nothing
+  changes.
+
+- **A kernel that calls definitions on a static qudit and on one bound at
+  each call compiles.** With a parameter annotated `Qudit` beside an
+  unannotated one, such a kernel raised `InvalidTypeError` ("argument 'c'
+  must be a real number, not Qudit") on a lower or a call, and on a
+  controller with update buses an internal `ValueError` ("runtime qudits
+  need carriers"). The number a call on the static qudit names was bound
+  to the program before its qudits were, which dropped what places it on
+  each call's qudits. It now lowers as the kernel with both qudits static
+  does, and as the same drives written out by hand, under every policy, in
+  rolled loops and in arms of a branch on a measurement. Its export names
+  that number as a symbol (`D3.x.amp`); before, the symbols of such a
+  program's events were named after the wrong arguments.
+- **Calls of calibration definitions are spaced on update buses under
+  `alap` and `alap_rcp` too, and an update held back behind an outcome is
+  spaced instead of refused.** On a controller that spaces the updates of
+  its buses (`Controller(space_updates=True)`), a kernel that calls
+  definitions was refused under the late schedules. Its calls are now
+  spaced there as each is placed, as a whole: the earlier of two clashing
+  calls moves ahead, with a wait after it on each line it uses, and its
+  pulses keep their places in it. Under `asap` and `rcp`, an update that
+  something other than its own lines starts (the outcome an arm waits for,
+  a wait of run-time length, or a tone) was refused when its lines had
+  been idle longer than it had to be held back ("cannot be held back to
+  space update bus"); it is now held back until it moves, to the start the
+  bus needs. A call in an arm on an outcome at cycle 64, two cycles after
+  another update on a bus of 8 cycles, starts at cycle 70, as the same
+  drive written out by hand does.
 
 - **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
   drives before the schedule gave the fused drive a length but no start, so

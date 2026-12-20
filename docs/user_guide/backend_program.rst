@@ -58,6 +58,8 @@ program whose qudits are bound per call), or ``None`` when the controller
 states none for that qudit. The windows of one probe are one acquisition on that detector: it is
 held from the first window's start to the last window's end, gaps between
 windows included, and ``detector_recovery_cycles`` follows the last window.
+A window starts where ``window_start_cycles`` says: its readout line's
+``return_delay_ns`` for its qudit after its offset.
 The controller check refuses a readout or acquisition that starts while
 another holds the same detector.
 
@@ -71,7 +73,8 @@ another holds the same detector.
        weights sampled at sample midpoints."""
        for window in program.detail().acquisitions:
            weights = sample_waveform(window.weights, window.window_cycles, at=0.5)
-           # The start is the probe's start plus the offset.
+           # The start is the probe's start plus the offset, plus the
+           # return delay of the probe's qudit on its readout line.
            yield (
                window.probe.line,
                window.window_start_cycles,
@@ -478,8 +481,11 @@ complement and floats IEEE 754 binary64, rounded to nearest, ties to even.
 ``controller_cycles``
     A length of ``a`` program cycles in the controller's cycles, ``a *
     num / den``, with ``num``, ``den`` and ``timestep`` beside ``of`` (see
-    :ref:`Clocks <control-systems-clocks>`); the controller fails the run when ``a`` is
-    not a whole number of timesteps.
+    :ref:`Clocks <control-systems-clocks>`); the controller fails the run
+    when ``a`` is not a whole number of timesteps. A length from an answer
+    always is: the frontend writes its rounding up to a whole timestep of
+    the program, ``T`` cycles (a multiple of every line's timestep), into
+    ``a`` as ``mul(floor_div(add(n, T - 1), T), T)``.
 
 A frontend computes an integer answer used as a time in floats, so
 ``wait(d, n + 4)`` is ``to_int(add(add(to_float(n), 4), 0.5))``. Whether
