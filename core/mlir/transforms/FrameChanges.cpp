@@ -14,18 +14,21 @@
 // after the readouts it depends on (in an arm of a branch on one, or with
 // a value computed from one) once their outcomes are usable, where the
 // schedule starts an op in such an arm: the feedback latency after the
-// readout ends; never later than the drive or readout that
-// plays with it. On lines with a delay each line's timeline starts its
-// delay late: its first op, and the sync it reaches, that much after the
-// schedule places them. So a frequency changed before a wait and changed back
-// after it runs at the changed frequency through the wait. Where that time
-// is not one pattern over the iterations of a loop (a change before the
-// first pulse of an iteration on a tone the previous iteration played), the
-// change is placed at the start of the next drive or readout that plays
-// with it. In a loop whose iterations do not play its tone, a change is at
-// the start of each iteration, or, where it depends on readouts, once they
-// are in. A change takes no time: no drive, readout,
-// loop or program starts, ends or lasts otherwise for it.
+// readout ends; and after the answers of classical calls its value or the
+// branches around it are computed from, where the wait for each is placed;
+// never later than the drive or readout that plays with it. The schedule
+// passes hold the change's line there (holdLine in ScheduleAlap.cpp): what
+// follows it on the line starts no earlier, as written. On lines with a delay
+// each line's timeline starts its delay late: its first op, and the sync it
+// reaches, that much after the schedule places them. So a frequency changed
+// before a wait and changed back after it runs at the changed frequency through
+// the wait. Where that time is not one pattern over the iterations of a loop (a
+// change before the first pulse of an iteration on a tone the previous
+// iteration played), the change is placed at the start of the next drive or
+// readout that plays with it. In a loop whose iterations do not play its tone,
+// a change is at the start of each iteration, or, where it depends on readouts,
+// once they are in. A change takes no time: no drive, readout, loop or program
+// starts, ends or lasts otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -2738,9 +2741,16 @@ private:
       mlir::Operation *def = value.getDefiningOp();
       if (!def || !seen.insert(value).second)
         continue;
-      if (auto made = pulse::makesMeasurement(def)
-                          ? mlir::cast<pulse::MeasurementProducer>(def)
-                          : pulse::MeasurementProducer()) {
+      std::optional<Time> found;
+      if (mlir::isa<classical::WaitOp>(def)) [[unlikely]] {
+        // An answer of a classical call: in where the wait for it is
+        // placed, as an op that reads it starts.
+        if (!pulse::hasStart(def))
+          continue;
+        found = timeOf(def, 0);
+      } else if (auto made = pulse::makesMeasurement(def)
+                                 ? mlir::cast<pulse::MeasurementProducer>(def)
+                                 : pulse::MeasurementProducer()) {
         // Complete at its window's end: a readout's end, or an
         // acquisition's offset and weights past its probe's start.
         mlir::Operation *anchor = made.getAnchor();
@@ -2749,7 +2759,10 @@ private:
         int64_t window = mlir::isa<pulse::ReadoutOp>(def)
                              ? pulse::scheduledDuration(def).value_or(0)
                              : made.getWindowEndCycles().value_or(0);
-        Time end = timeOf(anchor, window + outcomes.after(anchor, line));
+        found = timeOf(anchor, window + outcomes.after(anchor, line));
+      }
+      if (found) {
+        Time end = std::move(*found);
         end.base = outcomes.onLine(line, end.base);
         end.periods.resize(depth, 0);
         if (later(end, latest)) {
@@ -2853,8 +2866,10 @@ private:
           work.pop_back();
           if (pulse::hasStart(def)) {
             Time end = placement.timeOf(
-                def, pulse::scheduledDuration(def).value_or(0) +
-                         placement.outcomes.after(def, line));
+                def, mlir::isa<classical::WaitOp>(def)
+                         ? 0
+                         : pulse::scheduledDuration(def).value_or(0) +
+                               placement.outcomes.after(def, line));
             end.base = placement.outcomes.onLine(line, end.base);
             end.periods.resize(depth, 0);
             known.latest[node] = std::move(end);
@@ -2962,6 +2977,10 @@ private:
     // A value's own node, if it has one before its operands are looked at:
     // none (0) for no op, one with regions or a classical one; a readout's.
     auto own = [&](mlir::Operation *def) -> std::optional<unsigned> {
+      if (def && mlir::isa<classical::WaitOp>(def)) [[unlikely]] {
+        readoutNodes.push_back({def, {}});
+        return static_cast<unsigned>(readoutNodes.size() - 1);
+      }
       if (!def || def->getNumRegions() != 0 ||
           mlir::isa<classical::ClassicalDialect>(def->getDialect()))
         return 0u;

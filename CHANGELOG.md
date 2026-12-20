@@ -2197,6 +2197,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A tone change whose value is an answer, or which an outcome chooses,
+  holds its line until that value is in.** A change is made where the
+  program reaches it on its tone's line; one whose value a classical call
+  answers, or that stands in an arm of a branch on an outcome, is now made
+  once the answer or the outcome is in, and what follows it on the line
+  starts no earlier, in written order. A wait written after such a retune
+  is a settling time from the retune: `shift_frequency(d.tone,
+  estimate.submit([m]).result())`, `wait(d, 200)` and a drive now play the
+  drive 200 cycles after the answer is in (cycle 448 where the answer is in
+  at 248), where before the retune was placed at cycle 32, before its answer,
+  the wait ran from 32 and the drive played as the answer came in. A
+  retune in an arm of a branch on an outcome, then a wait of 200, now plays
+  the drive at 340 where the outcome is usable at 140 (before: 232). A kept
+  loop places each round's change, and the line's ops after it, where the
+  loop written out does, under every policy: before, a shift by an answer
+  in every round of a loop on a link of one slot was placed elsewhere than
+  written out in 39 of 40 rounds. The drive that plays with such a change
+  already waited for its value; programs without such a change are
+  unchanged. A controller without `runtime_frequency` or `runtime_phase`
+  still refuses a change whose value is known only at run time.
+
 - **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
   drive or readout takes, of the lanes of its kind free when it is ready, the
   one freed last (`alap_rcp`'s backward pass: the one freed first from its

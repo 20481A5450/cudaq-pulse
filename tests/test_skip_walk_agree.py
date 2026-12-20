@@ -75,6 +75,13 @@ _DIFFERED = {
     "forward_pass_that_stands": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "lane_taken_over_by_another_group": ("rcp", {"max_drives": 2, "max_readouts": 1}),
     "group_shifts_change_within_a_run": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
+    # A tone change made once an answer or an outcome is in, which holds its
+    # line there: a settling wait after it, a link of one slot, a branch on
+    # the outcome, and a loop that does not carry the line it holds.
+    "answer_retune_settle": ("asap", {}),
+    "answer_retune_every_round": ("asap", {}),
+    "outcome_arm_retune_settle": ("asap", {"readout_latency": 30}),
+    "answer_retune_line_not_carried": ("asap", {}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -813,6 +820,21 @@ def test_branch_tails_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     # Each tail is placed where walking ends it (the agreement cases above), at 10**9
     # rounds as at 1000, so the loop is never walked to place it.
     found, _ = bounded([["file-huge", name] for name in _TAILS])
+    assert found == ["accepted"] * len(found), found
+
+
+_HELD_LINES = (
+    "answer_retune_settle",
+    "answer_retune_every_round",
+    "outcome_arm_retune_settle",
+    "answer_retune_line_not_carried",
+)
+
+
+def test_lines_held_at_value_chosen_tone_changes_over_10_9_rounds_schedule_in_bounded_time():
+    # A line held until an answer or an outcome is in, in each of 10**9
+    # rounds: the rounds repeat, so they are left out as at 1000.
+    found, _ = bounded([["file-huge", name] for name in _HELD_LINES])
     assert found == ["accepted"] * len(found), found
 
 
