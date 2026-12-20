@@ -54,6 +54,9 @@ from cudaq_pulse.summary import summary
 from cudaq_pulse.systems import cat_chain
 
 wave = pulse.ops.gaussian(40, 0.1, 10.0)
+pulse.ops.gaussian(40, 0.1)  # type: ignore[call-overload]
+pulse.ops.drag(40, 0.1, 10.0)  # type: ignore[call-overload]
+pulse.ops.gaussian(40, area=1.0)  # type: ignore[call-overload]
 assert_type(wave, Waveform)
 assert_type(pulse.ops.wf_scale(wave, 0.5), Waveform)
 pulse.ops.wf_scale(0.5, wave)  # type: ignore[arg-type]
@@ -84,6 +87,17 @@ def x_gate(amplitude: float, q: pulse.Qudit) -> None:
 
 
 assert_type(dev.replace(mlir_definitions={"x": x_gate}), pulse.QuantumSystem)
+
+
+# A kernel calls a definition by name: its qudits, then its values by keyword.
+@pulse.kernel
+def calls_x(q: pulse.Qudit, amplitude: float) -> None:
+    pulse.ops.call("x", q, amplitude=amplitude)
+    pulse.ops.call("x", q, amplitude=0.2, length=40)
+    pulse.ops.call(q, amplitude=0.2)  # type: ignore[arg-type]
+    pulse.ops.call("x", q, amplitude="high")  # type: ignore[arg-type]
+
+
 assert_type(
     dev.replace(mlir_definitions={**dev.mlir_definitions, "x": x_gate, "y": "module {}"}),
     pulse.QuantumSystem,
@@ -530,3 +544,42 @@ assert_type(Table((0.0, 1.0), (1e6, 2e6))(0.5), Any)
 assert_type(flux.frequency_at(0.1), Any)
 PhysicalQudit(0, 5.0e9, 50.0, 30.0, tuning=3)  # type: ignore[arg-type]
 pulse.quantum_system("transmon_lattice:3", tunings={0: flux})  # type: ignore[call-arg]
+
+
+# Control hardware composed from parts (pulse.electronics).
+class TypedCore(pulse.electronics.Component):
+    sequencer = pulse.electronics.Sequencer(0.3, reference=pulse.electronics.Reference(0.1))
+    tones = pulse.electronics.Tones(4)
+    out = pulse.electronics.Output(
+        sequencer,
+        (pulse.electronics.DAC(2.4, grid_samples=16),),
+        tones,
+        pulse.electronics.Memory(64),
+    )
+
+
+typed_core = TypedCore(tones=pulse.electronics.Tones(8))
+assert_type(typed_core.tones[1], pulse.electronics.Port)
+assert_type(
+    pulse.electronics.replace(typed_core, lambda c: c.tones, pulse.electronics.Tones(16)), TypedCore
+)
+typed_line = pulse.electronics.Line(
+    typed_core.out,
+    pulse.electronics.Cable(20.0, loss_db=2),
+    pulse.electronics.QuantumElement(0).drive,
+)
+assert_type(typed_line.delay_ns, float)
+assert_type(typed_line.element, int)
+typed_fine = pulse.electronics.Output(
+    TypedCore.sequencer,
+    (pulse.electronics.DAC(2.4),),
+    TypedCore.tones,
+    pulse.electronics.Memory(64),
+    pulse.electronics.FineDelay(0.5, 4.0),
+)
+assert_type(typed_fine.fine_delay, pulse.electronics.FineDelay | None)
+typed_electronics = pulse.electronics.System(parts={"core": typed_core}, lines=[typed_line])
+assert_type(typed_electronics.control_system, pulse.ControlSystem)
+assert_type(typed_electronics.explain(), str)
+pulse.electronics.Tones("4")  # type: ignore[arg-type]
+pulse.electronics.Line(typed_core.out, typed_core.tones, pulse.electronics.QuantumElement(0).drive)  # type: ignore[arg-type]

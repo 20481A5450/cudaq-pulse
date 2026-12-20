@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+import re
 import subprocess
 import sys
 import textwrap
@@ -1235,3 +1236,35 @@ def test_a_carried_qudit_idles_on_the_line_that_reaches_it_alone(policy):
 
     assert filled(reaching_box(DriveLine(0), DriveLine(0, name="raman", reaches_moving=True))) == []
     assert filled(reaching_box(DriveLine(0, reaches_moving=True), DriveLine(0, name="raman")))
+
+
+@pulse.kernel
+def move_line_first_fetched_in_an_arm(a, b, c, d):
+    m = readout(get_readout_line(c), square(400, 0.1))
+    if m:
+        move(get_move_line(), a, to=(16,))
+    move(get_move_line(), a, to=(20,))
+
+
+@pulse.kernel
+def move_line_fetched_before_the_if(a, b, c, d):
+    m = readout(get_readout_line(c), square(400, 0.1))
+    get_move_line()
+    if m:
+        move(get_move_line(), a, to=(16,))
+    move(get_move_line(), a, to=(20,))
+
+
+def test_a_move_line_first_fetched_in_an_arm_is_fetched_before_the_if():
+    """As a qudit's line is (tests/test_lines_fetched_in_arms.py): the
+    program is the one that fetches the move line before the if."""
+
+    def program(kernel):
+        return re.sub(r"^module @\w+", "module", lowered(kernel).mlir(), count=1)
+
+    assert program(move_line_first_fetched_in_an_arm) == program(move_line_fetched_before_the_if)
+    counts = [
+        lowered(k).metrics.op_count
+        for k in (move_line_first_fetched_in_an_arm, move_line_fetched_before_the_if)
+    ]
+    assert counts[0] == counts[1]
