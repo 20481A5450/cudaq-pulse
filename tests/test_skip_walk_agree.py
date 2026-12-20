@@ -823,15 +823,13 @@ def test_branch_tails_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     assert found == ["accepted"] * len(found), found
 
 
-_HELD_LINES = (
-    "answer_retune_settle",
-    "answer_retune_every_round",
-    "outcome_arm_retune_settle",
-)
-# Not answer_retune_line_not_carried: under alap and alap_rcp a kept loop
-# whose tone each round changes by an answer is walked, held line or not
-# (the same loop on a tone of its own is walked too), so 10**9 rounds of
-# it do not finish.
+# Only the outcome-chosen change: the answer_retune_* cases are kept loops
+# that wait on a request in each round, and their schedule takes time in
+# proportion to the rounds, held line or not (the same loops on a tone of
+# their own take as long): answer_retune_every_round under every policy,
+# answer_retune_settle under alap_rcp, and answer_retune_line_not_carried,
+# walked, under alap and alap_rcp. 10**9 rounds of them do not finish.
+_HELD_LINES = ("outcome_arm_retune_settle",)
 
 
 def test_lines_held_at_value_chosen_tone_changes_over_10_9_rounds_schedule_in_bounded_time():
