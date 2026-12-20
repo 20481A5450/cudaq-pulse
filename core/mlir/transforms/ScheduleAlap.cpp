@@ -10880,6 +10880,10 @@ private:
         mixed = false;
         groupSkip = 0;
       }
+      // On timelines of their own, each carried value ends on a timeline
+      // walking would note it on.
+      if (mixed && isolated() && !carriedEndsKnown(loop)) [[unlikely]]
+        mixed = false;
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
       // Groups tested and not left out (GroupPause), lanes aside.
@@ -10926,7 +10930,7 @@ private:
             mlir::Type type = loop.getInitArgs()[index].getType();
             if ((isLineType(type) || mlir::isa<classical::LinkType>(type)) &&
                 (*distances)[groups->ofArg[index]] > 0)
-              noteEnd(carried[index], carriedTimeline(loop, index));
+              noteEnd(carried[index], *carriedTimeline(loop, index));
           }
           for (auto [op, group] : groups->ofOp) {
             if (!mlir::isa<classical::WaitOp>(op) ||
@@ -11518,6 +11522,10 @@ private:
         mixed = false;
         groupSkip = 0;
       }
+      // On timelines of their own, each carried value ends on a timeline
+      // walking would note it on.
+      if (mixed && isolated() && !carriedEndsKnown(loop)) [[unlikely]]
+        mixed = false;
       // In a round of a loop that states its period, iterations are left
       // out only where walking them places them so.
       if (roundCaps) [[unlikely]] {
@@ -11598,7 +11606,7 @@ private:
             mlir::Type type = loop.getInitArgs()[index].getType();
             if ((isLineType(type) || mlir::isa<classical::LinkType>(type)) &&
                 (*distances)[groups->ofArg[index]] > 0)
-              noteEnd(carried[index], carriedTimeline(loop, index));
+              noteEnd(carried[index], *carriedTimeline(loop, index));
           }
           for (auto [op, group] : groups->ofOp) {
             if (!mlir::isa<classical::WaitOp>(op) ||
@@ -12123,17 +12131,34 @@ private:
 
   /// The timeline a value `loop` carries (its `index`th) ends on where
   /// rounds are left out, as walking them notes it: a line's own; a link's,
-  /// that of the submission in the body yielding it (forwardSubmit), else
-  /// the link's.
-  int64_t carriedTimeline(mlir::scf::ForOp loop, size_t index) {
+  /// that of the submission in the body yielding it (forwardSubmit), or the
+  /// link's where the body yields it unchanged. None for a link yielded
+  /// otherwise (a request in an arm of a branch): carriedEndsKnown.
+  std::optional<int64_t> carriedTimeline(mlir::scf::ForOp loop, size_t index) {
     mlir::Value init = loop.getInitArgs()[index];
-    if (mlir::isa<classical::LinkType>(init.getType()))
-      if (auto submit = loop.getBody()
-                            ->getTerminator()
-                            ->getOperand(static_cast<unsigned>(index))
-                            .getDefiningOp<classical::SubmitOp>())
+    if (mlir::isa<classical::LinkType>(init.getType())) {
+      mlir::Value yielded = loop.getBody()->getTerminator()->getOperand(
+          static_cast<unsigned>(index));
+      if (auto submit = yielded.getDefiningOp<classical::SubmitOp>())
         return timelineOf(submit);
+      if (yielded != loop.getRegionIterArgs()[index])
+        return std::nullopt;
+    }
     return timelineOfValue(init);
+  }
+
+  /// Whether each value `loop` carries ends on a timeline carriedTimeline
+  /// knows, found once per loop: else its rounds are walked rather than
+  /// left out group by group.
+  bool carriedEndsKnown(mlir::scf::ForOp loop) {
+    auto [it, inserted] = endsKnown.try_emplace(loop, true);
+    if (inserted)
+      for (size_t index = 0, n = loop.getInitArgs().size(); index < n; ++index)
+        if (!carriedTimeline(loop, index)) {
+          it->second = false;
+          break;
+        }
+    return it->second;
   }
 
   /// noteYieldTails where each timeline ends apart: the latest time of the
@@ -14150,6 +14175,8 @@ private:
   /// Whether some branch has arms that both take lanes (lanesByTime).
   /// roundsMergeLanes, by loop.
   llvm::DenseMap<mlir::Operation *, bool> roundsMerge;
+  /// carriedEndsKnown, by loop.
+  llvm::DenseMap<mlir::Operation *, bool> endsKnown;
   /// The iterations left to skip of the loop whose lanes are being checked
   /// (lanesByTime).
   int64_t lanesLeft = 0;

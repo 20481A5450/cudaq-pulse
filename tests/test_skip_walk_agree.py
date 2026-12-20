@@ -330,8 +330,10 @@ def beside_wait(trips: int, lengths: tuple[int, int] = (20, 12), body: str = "")
     drives line 3 (a tail on timeline 1, where the rounds left out end);
     "request", that readout sent on a link the loop carries, its answer
     awaited (a run-time wait in each round, which moves timeline 1's floor:
-    walked), and a branch on the answer that drives line 3."""
-    if body == "measured":
+    walked), and a branch on the answer that drives line 3; "in-branch",
+    the "measured" branch, whose arm sends the measurement on the link
+    too and yields the link: no submission yields it to the loop."""
+    if body in ("measured", "in-branch"):
         round_ops = f"""        %ra1, %rt1, %mm = pulse.readout %ra, %w16, %rt, iq
             : {_R}, {_W}, {_T} -> {_R}, {_T}, !m
         %bb = pulse.is_set %mm : !m -> i1
@@ -345,19 +347,29 @@ def beside_wait(trips: int, lengths: tuple[int, int] = (20, 12), body: str = "")
     else:
         assert body == "", body
         round_ops = ""
-    branch = (
-        f"""        %g:2 = scf.if %bb -> ({_D}, {_T}) {{
+    if body == "in-branch":
+        branch = f"""        %g:3 = scf.if %bb -> ({_D}, {_T}, !k) {{
+          %c1d, %c1t = pulse.drive %a3, %w16, %b3 : {_D}, {_W}, {_T} -> {_D}, {_T}
+          %lk2, %ff = classical.submit %lk, @ask_brief__1(%mm) : (!m) -> (!k, !f)
+          scf.yield %c1d, %c1t, %lk2 : {_D}, {_T}, !k
+        }} else {{
+          scf.yield %a3, %b3, %lk : {_D}, {_T}, !k
+        }}
+"""
+    else:
+        branch = (
+            f"""        %g:2 = scf.if %bb -> ({_D}, {_T}) {{
           %c1d, %c1t = pulse.drive %a3, %w16, %b3 : {_D}, {_W}, {_T} -> {_D}, {_T}
           scf.yield %c1d, %c1t : {_D}, {_T}
         }} else {{
           scf.yield %a3, %b3 : {_D}, {_T}
         }}
 """
-        if body
-        else ""
-    )
+            if body
+            else ""
+        )
     third = "%g#0, %g#1, %ra1, %rt1" if body else "%a3, %b3, %ra, %rt"
-    link = "%lk1" if body == "request" else "%lk"
+    link = {"request": "%lk1", "in-branch": "%g#2"}.get(body, "%lk")
     return (
         _after_wait_head(trips, lengths, True)
         + f"""    %x0:2 = scf.if %x -> ({_D}, {_T}) {{
@@ -965,12 +977,15 @@ def test_a_measured_branch_beside_a_run_time_wait_schedules_alike_skipped_and_wa
     the second controller drives a line of timeline 1. Where the rounds are
     left out, the branch's tail ends on that timeline, as walked: on
     timeline 0 it held the drive of the first answer's arm back under alap,
-    to 640 cycles at 40 rounds where walked it is at 436."""
+    to 640 cycles at 40 rounds where walked it is at 436. "in-branch": the
+    arm sends a request on the link the loop carries, which no submission
+    of the body yields."""
     compare(
         [
-            ["beside-wait", trips, *lengths, "measured"]
+            ["beside-wait", trips, *lengths, body]
             for trips in (40, 300, 10**4)
             for lengths in ((20, 12), (12, 20))
+            for body in ("measured", "in-branch")
         ]
     )
 
