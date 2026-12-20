@@ -783,23 +783,28 @@ public:
       // can still be playing there, so the change stays at the next pulse.
       mlir::Operation *readout = nullptr;
       if (line && valueChosen(change) && playsOnlyOn(change, line))
-        if (std::optional<Time> known = measured(change, line, depth, readout))
-          if (std::optional<Time> reached = freeAt(line)) {
+        if (std::optional<Time> known =
+                measured(change, line, depth, readout)) {
+          // Where the line is free is not one pattern (a loop carries it
+          // and plays on it after the change), the value places the
+          // change: the passes hold the line until it is in.
+          std::optional<Time> reached = freeAt(line);
+          if (reached)
             reached->periods.resize(depth, 0);
-            // Compared over the iterations the loops make, as above.
-            llvm::SmallVector<std::optional<int64_t>, 2> trips;
-            for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
-              trips.push_back(pulse::constantTripCount(loop));
-            if (notBeforeIn(*known, *reached, trips))
-              reached = std::move(known);
-            else if (!notBeforeIn(*reached, *known, trips))
-              reached = atOrAfterBoth(*reached, *known);
-            if (notBeforeIn(*time, *reached, trips)) {
-              time = std::move(reached);
-              source = readout;
-              afterValue = true;
-            }
+          // Compared over the iterations the loops make, as above.
+          llvm::SmallVector<std::optional<int64_t>, 2> trips;
+          for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
+            trips.push_back(pulse::constantTripCount(loop));
+          if (!reached || notBeforeIn(*known, *reached, trips))
+            reached = std::move(known);
+          else if (!notBeforeIn(*reached, *known, trips))
+            reached = atOrAfterBoth(*reached, *known);
+          if (notBeforeIn(*time, *reached, trips)) {
+            time = std::move(reached);
+            source = readout;
+            afterValue = true;
           }
+        }
     } else {
       // When its tone is free is no one pattern (a loop carries the tone
       // through a branch) and no pulse plays with the change: it is made
@@ -862,6 +867,10 @@ private:
         time = std::move(held);
     }
     pulse::setTiming(change, time->base, 0, time->periods);
+    // A change after it on its tone finds it where it is placed now, not
+    // where a lookup before it found it.
+    if (valueChosen(change))
+      free.erase(change->getResult(0));
   }
 
 #if PULSE_COUPLED
