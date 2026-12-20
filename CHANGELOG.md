@@ -3660,6 +3660,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     10**9 rounds did not finish). Each pass now notes only its own delays.
     A time past the 64-bit range while rounds are moved refuses the loop
     as too long instead of dropping that time.
+- **An op that reads several values one measurement-conditioned if chose
+  runs once in each arm.** With `n, amp, sigma, beta` set in the arms of
+  `if m:` and read by one `drag`, the drive was copied into 16 nested arms
+  on the same readout, 14 of them under contradictory conditions, and the
+  controller counted all of them against its limits: 12 such values made
+  4,096 drives. `pulse-lower-selects` now gives the copies in each arm that
+  arm's value of every select on the same measurement, so the op runs in
+  two arms, as when it is written in both (#1110).
+
 - **Acquisition windows on a controller of another clock are in its
   cycles.** On a controller whose clock is not the program's,
   `ScheduledKernel.detail()` gave a probe's start and length in the
