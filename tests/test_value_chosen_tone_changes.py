@@ -406,3 +406,76 @@ def test_a_line_held_past_an_inner_loop_is_held_in_every_outer_round(policy, kep
         return waits, max(end for *_, end in events)
 
     assert waits_and_end(kept) == waits_and_end(written_out)
+
+
+def retune_both_then_turn(q, other):
+    """A retune of each of two tones by the answer, then a constant turn of
+    each: the common pattern of a retune and a virtual Z after it."""
+    d, r, o = get_drive_line(q), get_readout_line(q), get_drive_line(other)
+    a = detuning.submit([readout(r, square(40, 0.05))]).result()
+    shift_frequency(d.tone, a)
+    shift_frequency(o.tone, a)
+    shift_frequency(d.tone, 1.0e5)
+    shift_frequency(o.tone, 2.0e5)
+    wait(d, SETTLE)
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel
+def retune_both_then_turn_once(q, other):
+    retune_both_then_turn(q, other)
+
+
+@pulse.kernel(unroll_threshold=0)
+def retune_both_then_turn_kept(q, other):
+    for _ in range(12):
+        retune_both_then_turn(q, other)
+
+
+@pulse.kernel(unroll_threshold=13)
+def retune_both_then_turn_written_out(q, other):
+    for _ in range(12):
+        retune_both_then_turn(q, other)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "kernel",
+    [retune_both_then_turn_once, retune_both_then_turn_kept, retune_both_then_turn_written_out],
+    ids=["once", "kept", "written_out"],
+)
+def test_a_retune_followed_by_a_constant_turn_still_holds_its_line(policy, kernel):
+    """The constant turn of d's tone holds nothing itself; the retune before
+    it holds d, also where the other tone's changes come between them (an
+    earlier version of this change started the wait at 0, before the answer
+    at 248, and in the loop started round 2's wait before its answer)."""
+    cs = pulse.ControlSystem(links={"estimator": Link(fixed_ns=4)})
+    events, _ = _timeline(_lower(kernel, (Q, OTHER), cs, policy))
+    answers = [start for kind, _, start, _ in events if kind == "answer"]
+    waits = [start for kind, line, start, _ in events if kind == "wait" and line == 0]
+    assert answers and len(answers) == len(waits), events
+    assert all(wait_at >= answer for answer, wait_at in zip(answers, waits, strict=True)), (
+        answers,
+        waits,
+    )
+
+
+@pulse.kernel
+def retuned_before_the_line_is_fetched(q, other):
+    d, r = get_drive_line(q), get_readout_line(q)
+    a = detuning.submit([readout(r, square(40, 0.05))]).result()
+    shift_frequency(d.tone, a)
+    o = get_drive_line(other)
+    shift_frequency(d.tone, a)
+    wait(o, SETTLE)
+    drive(o, square(32, 0.1), tone=d.tone)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_retune_before_the_playing_line_is_fetched_leaves_the_hold_to_the_next(policy):
+    """The line that plays d's tone is fetched between two retunes by the
+    answer: the second holds it, and its wait settles from the answer on (an
+    earlier version of this change started it at 0 or 48, before the answer
+    at 248)."""
+    cs = pulse.ControlSystem(links={"estimator": Link(fixed_ns=4)})
+    _settles_after(_lower(retuned_before_the_line_is_fetched, (Q, OTHER), cs, policy), _answer_in)
