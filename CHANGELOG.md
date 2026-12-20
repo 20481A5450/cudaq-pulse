@@ -2197,6 +2197,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
+  drive or readout takes, of the lanes of its kind free when it is ready, the
+  one freed last (`alap_rcp`'s backward pass: the one freed first from its
+  end), and the lane free first only when none is free; calls take their
+  lanes the same way, their pulses in the order of the function's body, as
+  written in place. Before, every op took the lane free first, so a line's
+  ops in a row spread over every lane and an op on another line could wait
+  for a lane that a different program order, or one longer pulse in place
+  of the row, left free: four 8-cycle drives in a row on one line held a
+  drive on another line, ready at cycle 0, to cycle 8. A schedule now
+  depends on when its ops are ready, not on how many ops came before on
+  other lines, and a pass list with `fuse_pulses` no longer changes the
+  simulated state under `rcp`. Many schedules under the two policies now
+  match `asap` and `alap` where the lanes suffice: ops start earlier, programs
+  end sooner, loops stay rolled in fewer operations, and idle fills that
+  were left alone for the lanes are made. Loops whose lanes take turns, or
+  that leave lanes between those they take, are still skipped in bounded
+  time; loops whose groups of lines drift through each other on shared lanes
+  without settling are scheduled round by round.
+
 - **`pulse.load` refuses an `f64` value that sets a length and is not a whole
   number of cycles.** `values={"g": 12.5}` for a value a definition waits
   for was truncated to 12 cycles by the definition; it is now refused,
@@ -3462,6 +3482,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   that wrote the value: the compile writes the program's limit before the
   kernel's records, and the second trace that finds the line looked two
   words off. It now looks past that record.
+- **A subclass of `ClassicalFunction` sends a request from a kernel.** In a
+  kernel, `submit()` on an instance of a subclass ran its host
+  implementation while the kernel was traced, on the traced values, and the
+  program compiled with no classical call; calling the instance directly
+  was not refused either. A subclass that keeps `ClassicalFunction`'s
+  `submit()` now sends a request as its parent class does, plain or
+  declared with a timeout, and compiles to the same program; so does a
+  subclass of that subclass, and `submit()` read off the class
+  (`Mine.submit(function, ...)`, `type(function).submit(function, ...)`).
+  A subclass whose `submit()` is its own, its parent's or a mixin's, of
+  any kind (a method, a classmethod, a staticmethod, a `partialmethod`, a
+  descriptor, one set after the class was made, or one set on the
+  function), is refused in a kernel, naming the class: that `submit()` is
+  host Python and cannot run on the controller.
+  `ClassicalFunction.submit(function, ...)` sends the request for any
+  classical function, also one whose `submit()` is overridden. Calling a
+  subclass's instance directly in a kernel is refused as for a
+  `ClassicalFunction`, and for one whose `submit()` is overridden the
+  error names `ClassicalFunction.submit(...)`. Outside a kernel nothing
+  changes.
 
 - **A kernel that calls definitions on a static qudit and on one bound at
   each call compiles.** With a parameter annotated `Qudit` beside an
