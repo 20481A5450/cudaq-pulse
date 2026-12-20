@@ -839,7 +839,8 @@ _FIRST_COMPILE = {
     # And 8 nodes (12,022 -> 12,030): the "mark" each if and loop region
     # gets as it opens, an object a checkpoint's copy of the region keeps;
     # an if's is a list of where its record ends, for a line's fetch moved
-    # before it (kernel/_arm_lines.py), within the same ceiling.
+    # before it (kernel/_arm_lines.py), and a loop's an empty dict, within
+    # the same ceiling.
     "cudaq_pulse.kernel.packed_ir_builder": 12_030,
 }
 # The standard library's modules packed_ir_builder imports with it.
