@@ -5573,6 +5573,25 @@ private:
   /// stay (groupLanesMoved), as they do for one shift (lanesMoved).
   bool groupsApply() const { return !lanesBound && !holding(); }
 
+  /// A loop's group tests held off on timelines of their own: a round
+  /// that moves a timeline's floor or ceiling leaves no groups out, and
+  /// testing them costs every round. Each such round holds the tests off
+  /// for twice as many rounds as the one before, so a loop whose timelines
+  /// settle tries again within twice the rounds they took, and one whose
+  /// timelines move every round tests in a logarithmic number of rounds.
+  struct GroupPause {
+    /// Rounds gone through, the way the pass runs, and the first one
+    /// tested again.
+    int64_t round = 0, resume = 0, length = 1;
+    /// Whether the round now begun may test groups; counts it.
+    bool test() { return round++ >= resume; }
+    /// The round just gone through moved a timeline's floor or ceiling.
+    void hold() {
+      resume = round + length;
+      length = std::min<int64_t>(length * 2, int64_t{1} << 40);
+    }
+  };
+
   /// readsAnswerFromBefore of `loop`, found once.
   bool readsAnswerBefore(mlir::scf::ForOp loop) {
     auto [it, inserted] = answersBefore.try_emplace(loop, false);
@@ -10576,6 +10595,7 @@ private:
     bool grouped = false;
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
+    GroupPause groupPause;
     RecentStates recent;
     std::optional<RecentLanes> recentLanes;
     // A loop regrouped on its own grids that is gone through past the
@@ -10663,9 +10683,11 @@ private:
       std::optional<LaneState> jumpLanes;
       if (mayJumpHere && resources.enabled) [[unlikely]]
         jumpLanes = laneState();
+      // Whether this round may test groups (GroupPause).
+      bool tryGroups = groupPause.test();
       if (resources.enabled) [[unlikely]]
         groupLanes = LaneState();
-      if (resources.enabled && groupsApply())
+      if (resources.enabled && groupsApply() && tryGroups)
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
         readyAt[arg] = time;
@@ -10679,8 +10701,8 @@ private:
       llvm::SmallVector<int64_t> groupMargins;
       // Only where the loop's groups may move apart (found, or not looked
       // for yet).
-      bool watchingGroups =
-          resources.enabled && groupsApply() && (!grouped || groups);
+      bool watchingGroups = resources.enabled && groupsApply() && tryGroups &&
+                            (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
       mlir::LogicalResult simulatedRound = forwardBlock(*loop.getBody());
@@ -10754,8 +10776,16 @@ private:
       }
       lastShift = shifted ? std::optional<int64_t>(shift) : std::nullopt;
       // Lines that move by periods of their own repeat too, group by group.
+      // On timelines of their own, groups move apart only where the round
+      // left the timelines' floors and run-time waits as they were.
       std::optional<GroupShifts> nowGroups;
-      if (!shifted && k + 1 < count && groupsApply()) [[unlikely]] {
+      bool testGroups = !shifted && k + 1 < count && groupsApply() && tryGroups;
+      if (testGroups && isolated() &&
+          (floors != floorsBefore || waitEnds != waitEndsBefore)) [[unlikely]] {
+        testGroups = false;
+        groupPause.hold();
+      }
+      if (testGroups) [[unlikely]] {
         if (!grouped && !unshifted) {
           unshifted = Unshifted{carried, next};
         } else if (!grouped) {
@@ -10799,7 +10829,8 @@ private:
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
-      if (resources.enabled && nowGroups && !mixed && groupsApply()) {
+      if (resources.enabled && nowGroups && !mixed && groupsApply() &&
+          tryGroups) {
         if (!cycle) {
           cycle.emplace(*this, loop, count, 1);
           cycleForGroups = true;
@@ -10833,10 +10864,11 @@ private:
       carried = std::move(next);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
-      // On timelines of their own, groups move apart only where the round
-      // left the timelines' floors and run-time waits as they were.
-      if ((mixed || groupSkip > 0) && isolated() &&
-          (floors != floorsBefore || waitEnds != waitEndsBefore)) [[unlikely]] {
+      // The orders of their own the loop's submissions keep move with them.
+      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
+      if ((mixed || groupSkip > 0) &&
+          !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
+                           linksBefore, linkShifts)) [[unlikely]] {
         mixed = false;
         groupSkip = 0;
       }
@@ -10846,16 +10878,17 @@ private:
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         if (!distances)
           return tooLong(loop);
-        // The branches' yield tails in the last iteration, or none left out.
-        llvm::SmallVector<int64_t, 4> tailEnds;
+        // The branches' yield tails in the last iteration, each with its
+        // timeline, or none left out.
+        llvm::SmallVector<std::pair<int64_t, int64_t>, 4> tailEnds;
         if (tailsMoved(loop, *groups, *distances, tailEnds)) {
           if (!extrapolateGroups(carried, previous, kinds, *groups, false,
                                  *distances))
             return tooLong(loop);
-          for (int64_t end : tailEnds) {
+          for (auto [end, t] : tailEnds) {
             tailNoted = true;
             tailsEnd = std::max(tailsEnd, end);
-            noteEnd(end, 0);
+            noteEnd(end, t);
           }
           if (cycleMixed)
             cycle->move(count - 1 - k);
@@ -10870,14 +10903,19 @@ private:
                   },
                   count - 1 - k))
             return tooLong(loop);
+          if (!moveLinkOrders(linkReady, linkShifts, count - 1 - k))
+            return tooLong(loop);
           // Each line ends its last iteration where it is carried to, and
           // each wait in the body where its group moves it.
-          for (auto [init, time, group] :
-               llvm::zip(loop.getInitArgs(), carried, groups->ofArg))
-            if ((isLineType(init.getType()) ||
-                 mlir::isa<classical::LinkType>(init.getType())) &&
-                (*distances)[group] > 0)
-              noteEnd(time, timelineOfValue(init));
+          for (size_t index = 0,
+                      n = std::min({loop.getInitArgs().size(), carried.size(),
+                                    groups->ofArg.size()});
+               index < n; ++index) {
+            mlir::Type type = loop.getInitArgs()[index].getType();
+            if ((isLineType(type) || mlir::isa<classical::LinkType>(type)) &&
+                (*distances)[groups->ofArg[index]] > 0)
+              noteEnd(carried[index], carriedTimeline(loop, index));
+          }
           for (auto [op, group] : groups->ofOp) {
             if (!mlir::isa<classical::WaitOp>(op) ||
                 op->template getParentOfType<mlir::scf::ForOp>() != loop)
@@ -11081,6 +11119,8 @@ private:
                 },
                 groupSkip))
           return tooLong(loop);
+        if (!moveLinkOrders(linkReady, linkShifts, groupSkip))
+          return tooLong(loop);
         skipGroupRounds(loop, k, groupSkip, 1, *groups, *lastGroups);
         moveBodyTails(loop, std::nullopt);
         k += groupSkip;
@@ -11204,6 +11244,7 @@ private:
     bool grouped = false;
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
+    GroupPause groupPause;
     RecentStates recent;
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
@@ -11260,9 +11301,11 @@ private:
         lanesBefore = laneState();
       if (regroupLanes)
         pushLanes(laneHistory);
+      // Whether this round may test groups (GroupPause).
+      bool tryGroups = groupPause.test();
       if (resources.enabled) [[unlikely]]
         groupLanes = LaneState();
-      if (resources.enabled && groupsApply())
+      if (resources.enabled && groupsApply() && tryGroups)
         groupLanes = laneState();
       for (auto [arg, time] : llvm::zip(args, carried))
         readyAt[arg] = time;
@@ -11281,8 +11324,8 @@ private:
       llvm::SmallVector<int64_t> groupMargins;
       // Only where the loop's groups may move apart (found, or not looked
       // for yet).
-      bool watchingGroups =
-          resources.enabled && groupsApply() && (!grouped || groups);
+      bool watchingGroups = resources.enabled && groupsApply() && tryGroups &&
+                            (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
       mlir::LogicalResult simulated = InRound
@@ -11364,8 +11407,16 @@ private:
       }
       lastShift = shifted ? std::optional<int64_t>(shift) : std::nullopt;
       // Lines that move by periods of their own repeat too, group by group.
+      // On timelines of their own, groups move apart only where the round
+      // left the timelines' floors and run-time waits as they were.
       std::optional<GroupShifts> nowGroups;
-      if (!shifted && k + 1 < count && groupsApply()) [[unlikely]] {
+      bool testGroups = !shifted && k + 1 < count && groupsApply() && tryGroups;
+      if (testGroups && isolated() &&
+          (floors != floorsBefore || waitEnds != waitEndsBefore)) [[unlikely]] {
+        testGroups = false;
+        groupPause.hold();
+      }
+      if (testGroups) [[unlikely]] {
         if (!grouped && !unshifted) {
           unshifted = Unshifted{carried, next};
         } else if (!grouped) {
@@ -11409,7 +11460,8 @@ private:
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
-      if (resources.enabled && nowGroups && !mixed && groupsApply()) {
+      if (resources.enabled && nowGroups && !mixed && groupsApply() &&
+          tryGroups) {
         if (!cycle) {
           cycle.emplace(*this, loop, count, 1);
           cycleForGroups = true;
@@ -11443,10 +11495,11 @@ private:
       carried = std::move(next);
       if (walkAll) [[unlikely]]
         mixed = steady = false;
-      // On timelines of their own, groups move apart only where the round
-      // left the timelines' floors and run-time waits as they were.
-      if ((mixed || groupSkip > 0) && isolated() &&
-          (floors != floorsBefore || waitEnds != waitEndsBefore)) [[unlikely]] {
+      // The orders of their own the loop's submissions keep move with them.
+      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
+      if ((mixed || groupSkip > 0) &&
+          !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
+                           linksBefore, linkShifts)) [[unlikely]] {
         mixed = false;
         groupSkip = 0;
       }
@@ -11490,16 +11543,17 @@ private:
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         if (!distances)
           return tooLong(loop);
-        // The branches' yield tails in the last iteration, or none left out.
-        llvm::SmallVector<int64_t, 4> tailEnds;
+        // The branches' yield tails in the last iteration, each with its
+        // timeline, or none left out.
+        llvm::SmallVector<std::pair<int64_t, int64_t>, 4> tailEnds;
         if (tailsMoved(loop, *groups, *distances, tailEnds)) {
           if (!extrapolateGroups(carried, previous, kinds, *groups, false,
                                  *distances))
             return tooLong(loop);
-          for (int64_t end : tailEnds) {
+          for (auto [end, t] : tailEnds) {
             tailNoted = true;
             tailsEnd = std::max(tailsEnd, end);
-            noteEnd(end, 0);
+            noteEnd(end, t);
           }
           if (cycleMixed)
             cycle->move(count - 1 - k);
@@ -11514,14 +11568,19 @@ private:
                   },
                   count - 1 - k))
             return tooLong(loop);
+          if (!moveLinkOrders(linkReady, linkShifts, count - 1 - k))
+            return tooLong(loop);
           // Each line ends its last iteration where it is carried to, and
           // each wait in the body where its group moves it.
-          for (auto [init, time, group] :
-               llvm::zip(loop.getInitArgs(), carried, groups->ofArg))
-            if ((isLineType(init.getType()) ||
-                 mlir::isa<classical::LinkType>(init.getType())) &&
-                (*distances)[group] > 0)
-              noteEnd(time, timelineOfValue(init));
+          for (size_t index = 0,
+                      n = std::min({loop.getInitArgs().size(), carried.size(),
+                                    groups->ofArg.size()});
+               index < n; ++index) {
+            mlir::Type type = loop.getInitArgs()[index].getType();
+            if ((isLineType(type) || mlir::isa<classical::LinkType>(type)) &&
+                (*distances)[groups->ofArg[index]] > 0)
+              noteEnd(carried[index], carriedTimeline(loop, index));
+          }
           for (auto [op, group] : groups->ofOp) {
             if (!mlir::isa<classical::WaitOp>(op) ||
                 op->template getParentOfType<mlir::scf::ForOp>() != loop)
@@ -11631,6 +11690,8 @@ private:
                   return *requestsShift(loop, *groups, *lastGroups, ops, false);
                 },
                 groupSkip))
+          return tooLong(loop);
+        if (!moveLinkOrders(linkReady, linkShifts, groupSkip))
           return tooLong(loop);
         skipGroupRounds(loop, k, groupSkip, 1, *groups, *lastGroups);
         moveBodyTails(loop, std::nullopt);
@@ -11773,11 +11834,12 @@ private:
   /// tails' ready times are those of its last iteration (moveBodyTails). False,
   /// so the iterations are walked, where a tail is in neither, its ready
   /// time is not known, or it is past 2**63. Each tail's ready time
-  /// becomes its end, as walking leaves it for a loop around.
+  /// becomes its end, on the tail's timeline (noteYieldTailsPerTimeline),
+  /// as walking leaves it for a loop around.
   [[gnu::cold, gnu::noinline]] bool
   tailsMoved(mlir::scf::ForOp loop, const LoopGroups &groups,
              llvm::ArrayRef<int64_t> distances,
-             llvm::SmallVectorImpl<int64_t> &ends) {
+             llvm::SmallVectorImpl<std::pair<int64_t, int64_t>> &ends) {
     if (mlir::isa_and_nonnull<pulse::ScheduleBlockOp>(region->getParentOp()))
       return true;
     llvm::SmallVector<std::pair<mlir::Value, int64_t>, 4> moved;
@@ -11807,12 +11869,60 @@ private:
         int64_t end;
         if (__builtin_add_overflow(ready->second, distances[*group], &end))
           return false;
-        ends.push_back(end);
+        ends.emplace_back(end, timelineOfValue(value));
         moved.emplace_back(value, end);
       }
     }
     for (auto [value, end] : moved)
       readyAt[value] = end;
+    return true;
+  }
+
+  /// Where a loop leaves rounds out group by group (`shifts`, the way the
+  /// pass runs): each order of its own a link keeps (linkReady forward,
+  /// linkLate backward: `orders`) that the round moved from `before` moves
+  /// each round by the shift of the groups of the loop's submissions on it
+  /// (requestsShift), as walking the rounds moves it and as moveSlots moves
+  /// their slots (`moved`). False, so the rounds are walked, where those
+  /// shifts differ or none of the loop's submissions keeps the order.
+  [[gnu::cold, gnu::noinline]] bool
+  linkOrderShifts(mlir::scf::ForOp loop, const LoopGroups &groups,
+                  const GroupShifts &shifts, bool backward,
+                  const std::map<LinkKey, int64_t> &orders,
+                  const std::map<LinkKey, int64_t> &before,
+                  llvm::SmallVectorImpl<std::pair<LinkKey, int64_t>> &moved) {
+    for (const auto &[key, time] : orders) {
+      auto was = before.find(key);
+      if (was != before.end() && was->second == time)
+        continue;
+      llvm::SmallVector<mlir::Operation *, 2> ops;
+      loop.getBody()->walk([&](classical::SubmitOp submit) {
+        mlir::Operation *op = submit;
+        if (ownOrder(op) && linkOf(op) == key)
+          ops.push_back(op);
+      });
+      std::optional<int64_t> shift;
+      if (!ops.empty())
+        shift = requestsShift(loop, groups, shifts, ops, backward);
+      if (!shift)
+        return false;
+      moved.emplace_back(key, *shift);
+    }
+    return true;
+  }
+
+  /// Move the orders linkOrderShifts found as `copies` rounds do. False
+  /// where a time overflows: the loop is refused (tooLong).
+  static bool moveLinkOrders(std::map<LinkKey, int64_t> &orders,
+                             llvm::ArrayRef<std::pair<LinkKey, int64_t>> shifts,
+                             int64_t copies) {
+    for (const auto &[key, shift] : shifts) {
+      int64_t distance;
+      int64_t &time = orders[key];
+      if (__builtin_mul_overflow(shift, copies, &distance) ||
+          __builtin_add_overflow(time, distance, &time))
+        return false;
+    }
     return true;
   }
 
@@ -11987,6 +12097,21 @@ private:
       }
     }
     return placed ? found : std::nullopt;
+  }
+
+  /// The timeline a value `loop` carries (its `index`th) ends on where
+  /// rounds are left out, as walking them notes it: a line's own; a link's,
+  /// that of the submission in the body yielding it (forwardSubmit), else
+  /// the link's.
+  int64_t carriedTimeline(mlir::scf::ForOp loop, size_t index) {
+    mlir::Value init = loop.getInitArgs()[index];
+    if (mlir::isa<classical::LinkType>(init.getType()))
+      if (auto submit = loop.getBody()
+                            ->getTerminator()
+                            ->getOperand(static_cast<unsigned>(index))
+                            .getDefiningOp<classical::SubmitOp>())
+        return timelineOf(submit);
+    return timelineOfValue(init);
   }
 
   /// noteYieldTails where each timeline ends apart: the latest time of the
@@ -12836,6 +12961,7 @@ private:
     bool grouped = false;
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
+    GroupPause groupPause;
     Track track;
     bool simulatedFirst = false;
     RecentStates recent;
@@ -12943,11 +13069,13 @@ private:
       llvm::SmallVector<int64_t> jumpLinks;
       if (jumpOverLinks) [[unlikely]]
         jumpLinks = linkTimes(links);
+      // Whether this round may test groups (GroupPause).
+      bool tryGroups = groupPause.test();
       if (resources.enabled) [[unlikely]]
         groupLanes = LaneState();
-      if (resources.enabled && groupsApply())
+      if (resources.enabled && groupsApply() && tryGroups)
         groupLanes = laneState();
-      if (groups) {
+      if (groups && tryGroups) {
         track.earliest.assign(groups->count, kNever);
         if constexpr (Gridded)
           if (several())
@@ -12959,7 +13087,7 @@ private:
           track.owned.starts.clear();
         tracks.push_back(&track);
       }
-      bool tracked = groups || unshifted;
+      bool tracked = (groups && tryGroups) || unshifted;
       // The earliest starts of this iteration, in the arm the loop is in.
       int64_t armBefore = std::exchange(armStart, kNever);
       ArmStarts armStartsBefore = takeArmStarts();
@@ -12983,8 +13111,8 @@ private:
       llvm::SmallVector<int64_t> groupMargins;
       // Only where the loop's groups may move apart (found, or not looked
       // for yet).
-      bool watchingGroups =
-          resources.enabled && groupsApply() && (!grouped || groups);
+      bool watchingGroups = resources.enabled && groupsApply() && tryGroups &&
+                            (!grouped || groups);
       if (watchingGroups) [[unlikely]]
         marginWatch.push_back(&groupMargins);
       mlir::LogicalResult simulated = backwardBlock(*loop.getBody());
@@ -13056,8 +13184,15 @@ private:
       }
       lastShift = shifted ? std::optional<int64_t>(shift) : std::nullopt;
       // Lines that move by periods of their own repeat too, group by group.
+      // On timelines of their own, groups move apart only where the round
+      // left the timelines' ceilings as they were.
       std::optional<GroupShifts> nowGroups;
-      if (!shifted && k > 0 && groupsApply()) [[unlikely]] {
+      bool testGroups = !shifted && k > 0 && groupsApply() && tryGroups;
+      if (testGroups && isolated() && ceilings != ceilingsBefore) [[unlikely]] {
+        testGroups = false;
+        groupPause.hold();
+      }
+      if (testGroups) [[unlikely]] {
         if (!grouped && !unshifted) {
           unshifted = Unshifted{carried, next};
         } else if (!grouped) {
@@ -13126,7 +13261,8 @@ private:
       // A LaneCycle may stand in for the lanes' part of that test, and only
       // for it, too.
       bool cycleMixed = false;
-      if (resources.enabled && nowGroups && !mixed && groupsApply()) {
+      if (resources.enabled && nowGroups && !mixed && groupsApply() &&
+          tryGroups) {
         if (!cycle) {
           cycle.emplace(*this, loop, count, -1);
           cycleForGroups = true;
@@ -13136,10 +13272,11 @@ private:
       }
       if (walkAll) [[unlikely]]
         mixed = steady = false;
-      // On timelines of their own, groups move apart only where the round
-      // left the timelines' ceilings as they were.
-      if ((mixed || groupSkip > 0) && isolated() && ceilings != ceilingsBefore)
-          [[unlikely]] {
+      // The orders of their own the loop's submissions keep move with them.
+      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
+      if ((mixed || groupSkip > 0) &&
+          !linkOrderShifts(loop, *groups, *nowGroups, true, linkLate,
+                           linksBefore, linkShifts)) [[unlikely]] {
         mixed = false;
         groupSkip = 0;
       }
@@ -13224,6 +13361,8 @@ private:
                                           true);
                   },
                   copies))
+            return tooLong(loop);
+          if (!moveLinkOrders(linkLate, linkShifts, copies))
             return tooLong(loop);
           // The iterations not simulated start their ops earlier, by
           // their group's distance in the first, and so the arm it is in.
@@ -13472,6 +13611,8 @@ private:
                   return *requestsShift(loop, *groups, *lastGroups, ops, true);
                 },
                 groupSkip))
+          return tooLong(loop);
+        if (!moveLinkOrders(linkLate, linkShifts, groupSkip))
           return tooLong(loop);
         skipGroupRounds(loop, k, groupSkip, -1, *groups, *lastGroups);
         k -= groupSkip;
