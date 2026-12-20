@@ -10604,6 +10604,8 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     GroupPause groupPause;
+    // The orders of their own a round left out moves (linkOrderShifts).
+    llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
     RecentStates recent;
     std::optional<RecentLanes> recentLanes;
     // A loop regrouped on its own grids that is gone through past the
@@ -10876,7 +10878,6 @@ private:
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
-      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
                            linksBefore, linkShifts)) [[unlikely]] {
@@ -11264,6 +11265,8 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     GroupPause groupPause;
+    // The orders of their own a round left out moves (linkOrderShifts).
+    llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
     RecentStates recent;
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
@@ -11518,7 +11521,6 @@ private:
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
-      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
                            linksBefore, linkShifts)) [[unlikely]] {
@@ -11921,6 +11923,7 @@ private:
                   const std::map<LinkKey, int64_t> &orders,
                   const std::map<LinkKey, int64_t> &before,
                   llvm::SmallVectorImpl<std::pair<LinkKey, int64_t>> &moved) {
+    moved.clear();
     // Not a structured binding: clang 14 does not capture one in a lambda.
     for (const auto &order : orders) {
       const LinkKey &key = order.first;
@@ -13023,6 +13026,8 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     GroupPause groupPause;
+    // The orders of their own a round left out moves (linkOrderShifts).
+    llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
     Track track;
     bool simulatedFirst = false;
     RecentStates recent;
@@ -13334,7 +13339,6 @@ private:
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
-      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *nowGroups, true, linkLate,
                            linksBefore, linkShifts)) [[unlikely]] {
@@ -14181,8 +14185,6 @@ private:
   /// Whether some branch has arms that both take lanes (lanesByTime).
   /// roundsMergeLanes, by loop.
   llvm::DenseMap<mlir::Operation *, bool> roundsMerge;
-  /// carriedEndsKnown, by loop.
-  llvm::DenseMap<mlir::Operation *, bool> endsKnown;
   /// The iterations left to skip of the loop whose lanes are being checked
   /// (lanesByTime).
   int64_t lanesLeft = 0;
@@ -14194,6 +14196,8 @@ private:
   /// time is from the lane's the way the pass runs, negative where the lane
   /// held it back (kNever where that is not known).
   llvm::SmallVector<llvm::SmallVector<int64_t> *, 2> marginWatch;
+  /// carriedEndsKnown, by loop.
+  llvm::DenseMap<mlir::Operation *, bool> endsKnown;
   void noteMargin(int64_t margin) {
     for (auto *margins : marginWatch)
       margins->push_back(margin);
