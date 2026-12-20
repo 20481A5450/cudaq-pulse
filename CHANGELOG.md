@@ -3476,6 +3476,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop in an arm of a branch skips its rounds under alap_rcp
+  again.** Since lanes are picked best fit, a loop whose lines move apart
+  compared its lanes over runs of rounds only where no branch of the
+  whole program took lanes in both arms, so a kept loop in one arm of such
+  a branch was walked round by round: 1,000 rounds of a loop of requests
+  over 100,000 slots took 12.7 s instead of 0.003 s. Only a branch in the
+  loop's own rounds merges the lanes they leave, and only such a loop now
+  keeps to the stricter test.
+
 - **Acquisition windows on a controller of another clock are in its
   cycles.** On a controller whose clock is not the program's,
   `ScheduledKernel.detail()` gave a probe's start and length in the
