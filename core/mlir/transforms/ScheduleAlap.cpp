@@ -2562,6 +2562,11 @@ public:
   /// Whether holdLine met a frequency change in a loop that waits for its
   /// value (pulse::loopsAnswersCross looks only then).
   bool chosenRetune = false;
+  /// Whether a tone change of the region may wait for its value, which
+  /// only one in a branch or of a value that is no constant can, in a
+  /// program that reads an answer or an outcome: the forward pass looks
+  /// for one to hold its line (holdLine) only then.
+  bool tonesWait = true;
   /// Whether the region is scheduled as one that holds a loop that states
   /// its period (scheduleRounds<..., true>).
   bool statedOK = false;
@@ -10133,7 +10138,7 @@ private:
         time = std::max(time, heldAheadAt(op));
       for (mlir::Value result : op->getResults())
         readyAt[result] = time;
-      if (isToneChange(op)) [[unlikely]]
+      if (tonesWait && isToneChange(op)) [[unlikely]]
         holdLine(op, time);
       return mlir::success();
     }
@@ -10148,7 +10153,7 @@ private:
         readyAt[result] = time;
     // Only an answer or an outcome holds a line (holdLine): a program that
     // reads neither pays nothing for it.
-    if ((classical || readsOutcomes) && isToneChange(op)) [[unlikely]]
+    if (tonesWait && isToneChange(op)) [[unlikely]]
       holdLine(op, time);
     return mlir::success();
   }
@@ -16866,6 +16871,24 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // value (Scheduler::chosenRetune): only then can a loop's retunes cross
   // (pulse::loopsAnswersCross).
   bool retunesChosen = false;
+  // Scheduler::tonesWait, found once: the rounds' copies of a loop's ops
+  // wait as the ops do.
+  bool tonesWait =
+      (classical || readsOutcomes) &&
+      region
+          .walk([](mlir::Operation *op) {
+            if (!isToneChange(op))
+              return mlir::WalkResult::advance();
+            mlir::Operation *value = op->getNumOperands() >= 2
+                                         ? op->getOperand(1).getDefiningOp()
+                                         : nullptr;
+            if ((op->getNumOperands() >= 2 &&
+                 (!value || !value->hasTrait<mlir::OpTrait::ConstantLike>())) ||
+                op->getParentOfType<mlir::scf::IfOp>())
+              return mlir::WalkResult::interrupt();
+            return mlir::WalkResult::advance();
+          })
+          .wasInterrupted();
   // The loops a jump did not hold in where no split helps (jumpSplitAt).
   llvm::DenseSet<mlir::Operation *> unjumped;
   // The loops left by a split after the round a jump started from
@@ -16928,6 +16951,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     const bool roundUncapped = std::exchange(uncapped, false);
     auto prepare = [&](Scheduler<Gridded> &next) {
       next.readsOutcomes = readsOutcomes;
+      next.tonesWait = tonesWait;
       next.lazyOutcomes = lazyOutcomes;
       next.mayRegroup = regroups < kRegroupRounds;
       next.mayPeelHead = headPeels < kRegroupRounds;
