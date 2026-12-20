@@ -12375,9 +12375,12 @@ private:
   /// How many of the first iterations of `loop`, the one the backward pass
   /// is in, an extrapolation from iteration `k` moving each op by
   /// `shiftOf(op)` each would misplace: those holding an op kept at its
-  /// forward start that the forward pass started off that line.
+  /// forward start that the forward pass started off that line. With
+  /// `any`, the first found to: whether there are any, at a cost that does
+  /// not grow with the iterations simulated before it.
   int64_t pinnedHead(mlir::scf::ForOp loop, int64_t k,
-                     llvm::function_ref<int64_t(mlir::Operation *)> shiftOf) {
+                     llvm::function_ref<int64_t(mlir::Operation *)> shiftOf,
+                     bool any = false) {
     size_t depth = iteration.size() - 1;
     llvm::SmallVector<int64_t, 2> saved = iteration;
     int64_t head = 0;
@@ -12397,8 +12400,13 @@ private:
           break;
         iteration.assign(at.begin(), at.end());
         iteration[depth] = k;
-        if (it->second != forwardStartOf(op) + (k - at[depth]) * shiftOf(op))
+        if (it->second != forwardStartOf(op) + (k - at[depth]) * shiftOf(op)) {
           head = std::max(head, at[depth] + 1);
+          if (any) {
+            iteration = std::move(saved);
+            return head;
+          }
+        }
       }
     }
     iteration = std::move(saved);
@@ -13323,12 +13331,15 @@ private:
       }
       if (mixed && k > 0 && !pinned.empty()) {
         const GroupShifts &shifts = *nowGroups;
-        int64_t head = pinnedHead(loop, k, [&](mlir::Operation *op) {
-          return groups->ofOp.contains(op)
-                     ? shifts[groups->groupOf(op, /*backward=*/true)].value_or(
-                           0)
-                     : 0;
-        });
+        int64_t head = pinnedHead(
+            loop, k,
+            [&](mlir::Operation *op) {
+              return groups->ofOp.contains(op)
+                         ? shifts[groups->groupOf(op, /*backward=*/true)]
+                               .value_or(0)
+                         : 0;
+            },
+            /*any=*/isolated());
         // On timelines of their own, the rounds are walked instead, as they
         // were before groups applied there: the head of such a loop, after a
         // run-time wait, can be every round but the last few, written out.
