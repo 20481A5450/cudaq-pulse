@@ -8989,11 +8989,6 @@ private:
       }
       facts.kinds.push_back(carriedKind(init.getType(), timed));
     }
-    // A tone a change in the loop hands on past a line the loop does not
-    // carry moves with the rounds (markHeldTones): only where an answer or
-    // an outcome may choose a change.
-    if (readsOutcomes || classical) [[unlikely]]
-      markHeldTones(loop, facts.kinds);
     // Only a region that keeps outcomes has entries to clear (endOutcomes).
     if (readsOutcomes && !lazyOutcomes)
       for (mlir::Value result : loop.getResults())
@@ -10110,7 +10105,9 @@ private:
     // its last round (holdPastLoop), from the tone it hands on: raising the
     // line in each round would make no two rounds alike. In an arm, that
     // tone is ready once the branch may start.
-    if (heldAcrossLoops.contains(change)) [[unlikely]] {
+    if (auto across = heldAcrossLoops.find(change);
+        across != heldAcrossLoops.end()) [[unlikely]] {
+      timeHeldTone(across->second.first, across->second.second);
       if (floor > time)
         for (mlir::Value result : change->getResults())
           readyAt[result] = std::max(ready(result), floor);
@@ -10181,7 +10178,7 @@ private:
     HeldShape shape = heldShapeOf(
         change, [&](mlir::Operation *op) { return heldLines.lookup(op); });
     if (shape.outermost) {
-      heldAcrossLoops.insert(change);
+      heldAcrossLoops[change] = {shape.outermost, shape.result};
       auto &held = heldPastLoops[shape.outermost];
       if (llvm::none_of(held, [&](const HeldPastLoop &h) {
             return h.line == shape.line && h.result == shape.result;
@@ -10192,95 +10189,17 @@ private:
     return shape.line;
   }
 
-  /// In the steady test of `loop`: a tone it carries that a change in it,
-  /// made once an answer or an outcome may be in (mayHold), hands on past a
-  /// line the loop does not carry (holdPastLoop) is ready once the change's
-  /// branch may start, so it moves with the rounds, as a timed value does.
-  /// Found once, with the loop's facts.
-  [[gnu::noinline]] void markHeldTones(mlir::scf::ForOp loop,
-                                       llvm::SmallVectorImpl<Carried> &kinds) {
-    for (auto [index, argument] : llvm::enumerate(loop.getRegionIterArgs())) {
-      if (index >= kinds.size() || kinds[index] != Carried::Tone ||
-          !mlir::isa<pulse::ToneType>(argument.getType()))
-        continue;
-      llvm::SmallVector<mlir::Value, 8> todo{argument};
-      llvm::DenseSet<mlir::Value> seen{argument};
-      bool held = false;
-      for (size_t at = 0; at < todo.size() && at < 256 && !held; ++at) {
-        mlir::Value value = todo[at];
-        for (mlir::OpOperand &use : value.getUses()) {
-          mlir::Operation *user = use.getOwner();
-          unsigned number = use.getOperandNumber();
-          llvm::SmallVector<mlir::Value, 2> next;
-          if (isToneChange(user) && number == 0) {
-            if (mayHold(user, loop) && heldShapeOf(user, [](mlir::Operation *) {
-                                         return mlir::Value();
-                                       }).outermost == loop.getOperation()) {
-              held = true;
-              break;
-            }
-            next.push_back(user->getResult(0));
-          } else if (toneOperand(user) == value) {
-            next.push_back(toneResult(user));
-          } else if (mlir::isa<mlir::scf::YieldOp>(user)) {
-            if (auto branch =
-                    mlir::dyn_cast<mlir::scf::IfOp>(user->getParentOp()))
-              next.push_back(branch.getResult(number));
-          } else if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(user)) {
-            unsigned controls = inner.getNumControlOperands();
-            if (number >= controls) {
-              next.push_back(inner.getRegionIterArgs()[number - controls]);
-              next.push_back(inner.getResult(number - controls));
-            }
-          }
-          for (mlir::Value found : next)
-            if (found && seen.insert(found).second)
-              todo.push_back(found);
-        }
+  /// In the steady test of `loop`, being gone through: the tone it hands on
+  /// at `result`, past a line it holds after its rounds (holdPastLoop), is
+  /// ready once a change's branch may start, so it moves with the rounds, as
+  /// a timed value does.
+  [[gnu::noinline]] void timeHeldTone(mlir::Operation *loop, unsigned result) {
+    for (auto &[running, kinds] : llvm::reverse(runningKinds))
+      if (running == loop) {
+        if (result < kinds->size() && (*kinds)[result] == Carried::Tone)
+          (*kinds)[result] = Carried::Timed;
+        return;
       }
-      if (held)
-        kinds[index] = Carried::Timed;
-    }
-  }
-
-  /// Whether `change`, in `loop`, may be made once an answer or an outcome
-  /// is in: it stands in an arm of a branch in the loop, or its value is
-  /// computed from an answer or a measurement (through what loops carry).
-  static bool mayHold(mlir::Operation *change, mlir::Operation *loop) {
-    for (mlir::Operation *parent = change->getParentOp();
-         parent && parent != loop; parent = parent->getParentOp())
-      if (mlir::isa<mlir::scf::IfOp>(parent))
-        return true;
-    if (change->getNumOperands() < 2)
-      return false;
-    llvm::SmallVector<mlir::Value, 8> todo{change->getOperand(1)};
-    llvm::DenseSet<mlir::Value> seen{change->getOperand(1)};
-    auto push = [&](mlir::Value value) {
-      if (value && seen.insert(value).second)
-        todo.push_back(value);
-    };
-    for (size_t at = 0; at < todo.size() && at < 64; ++at) {
-      mlir::Value value = todo[at];
-      if (mlir::isa<pulse::MeasurementType>(value.getType()))
-        return true;
-      mlir::Operation *def = value.getDefiningOp();
-      if (!def) {
-        auto argument = mlir::cast<mlir::BlockArgument>(value);
-        if (auto inner = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
-                argument.getOwner()->getParentOp());
-            inner && argument.getArgNumber() > 0) {
-          unsigned index = argument.getArgNumber() - 1;
-          push(inner.getInitArgs()[index]);
-          push(inner.getBody()->getTerminator()->getOperand(index));
-        }
-        continue;
-      }
-      if (mlir::isa<classical::WaitOp>(def))
-        return true;
-      for (mlir::Value operand : def->getOperands())
-        push(operand);
-    }
-    return false;
   }
 
   /// After `loop`: a line held at a change in it that the loop does not
@@ -10318,7 +10237,7 @@ private:
     // A line a loop around the change does not carry bounds the tone the
     // loop hands on instead (boundPastLoop), and through it each round's
     // change: the tone's need is the change's.
-    int64_t at = heldAcrossLoops.contains(change) ? needed : late(line);
+    int64_t at = heldAcrossLoops.count(change) ? needed : late(line);
     if (armsAround > 0 && at != kNever)
       noteArmStart(several() ? controllerOfLine(line) : kAnyOwner, at);
     return at;
@@ -10862,6 +10781,8 @@ private:
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
+    runningKinds.push_back({loop.getOperation(), &kinds});
+    auto stopped = llvm::make_scope_exit([&] { runningKinds.pop_back(); });
     // Times the body reads from outside the loop; like the enclosing floor,
     // they stop mattering once every carried value is past them.
     int64_t outside = floor;
@@ -11482,6 +11403,8 @@ private:
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
+    runningKinds.push_back({loop.getOperation(), &kinds});
+    auto stopped = llvm::make_scope_exit([&] { runningKinds.pop_back(); });
     // Times the body reads from outside the loop; like the enclosing floor,
     // they stop mattering once every carried value is past them.
     int64_t outside = floor;
@@ -13978,8 +13901,15 @@ private:
   /// The tone changes met forward that hold their line (holdLine), each
   /// with the version of the line current at it (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> heldLines;
-  /// Of those, the ones whose line a loop around them does not carry.
-  llvm::DenseSet<mlir::Operation *> heldAcrossLoops;
+  /// Of those, the ones whose line a loop around them does not carry: the
+  /// outermost such loop and its result that hands the tone on.
+  llvm::DenseMap<mlir::Operation *, std::pair<mlir::Operation *, unsigned>>
+      heldAcrossLoops;
+  /// The loops being gone through forward, innermost last, with the kinds
+  /// of their steady tests (timeHeldTone).
+  llvm::SmallVector<
+      std::pair<mlir::Operation *, llvm::SmallVectorImpl<Carried> *>, 4>
+      runningKinds;
   /// Per loop, the lines held at such a change in it that the loop does
   /// not carry, with the result that hands the changed tone on
   /// (holdPastLoop).
