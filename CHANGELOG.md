@@ -140,6 +140,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   integration step, and prints a table per sweep or one JSON object with
   `--json`. A change that makes a simulation slower is now measurable;
   nothing is gated (#870).
+- **Property tests of the system file reader,
+  `tests/test_property_system_file.py`.** At level 2, under the derandomized
+  `ci` Hypothesis profile: a system file that `as_dict` writes, with and
+  without each optional field, reads back equal; every single mistake (a key
+  deleted, misspelled or added, a value of another JSON type or out of
+  range, an index that names nothing) is one `QuantumSystemDefinitionError`
+  problem at its path; and two mistakes in different entries are two
+  problems. A mistake the reader does not report that way today is a strict
+  expected failure that cites its issue (#967).
 - **`result.iq` and `result.iq_trace(m)`: a simulation's IQ points and the
   received signal they integrate.** `result.iq` is a `complex128` array
   shaped as `records`, NaN where a shot did not measure, drawn when first
@@ -1219,6 +1228,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refused as a compiled program's are. The lines and tones are followed
   back once for each value, so a function loads in time linear in its
   pulses.
+- **Examples for `controller.usage` and `UsageReport`.** `usage`'s
+  docstring shows a program with a `Processor` and the report it prints, and
+  says that `scheduled.controller_usage` is the same report; `UsageReport`'s
+  reads `within_limits` and one processor's row (#894).
 - **`simulate_map` of a program that holds a coupling line.** It refused
   such a program, as it read the drive lines' tones from the export, which
   holds no pulse on a coupling line. It now reads them from the program's
@@ -3558,6 +3571,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kernel that returns its measurements in a NamedTuple, or returns
+  `not m`, returns their outcomes.** A call handed back the trace's values
+  (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
+  an error. A NamedTuple is now made again from the outcomes, in a call and
+  in `result.returned`, and `not m` is `True` where the measurement read 0.
+  A dataclass, a set or another object that holds measurements raises
+  `CompilationError` naming its type (#1104).
+
+- **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
+  are run-time arguments.** They said a kernel is specialized on every
+  parameter not annotated `float`. Parameters annotated `list[float]`,
+  `Qudit` or `Register`, and `*qudits: Qudit`, are function arguments of the
+  module too, compiled once for each length of a list or register, as
+  `Kernel.runtime_parameters` and the compilation guide say (#1120).
+
+- **The perf gate warns only of Callgrind dump summaries the marks do not
+  explain.** Under `--cache-sim=yes` a dump's summary differs from its
+  totals by case in several events, such as `D1mw -3` or `-2` and
+  `Ir -32, Dr +37` for `simulate_setup`, so every run warned of about 20
+  dumps that differed from the most common difference. A dump now warns
+  only when an event differs by more than the 64 the marks' own blocks can
+  add, and the note names the most common difference (#1116).
+
 - **The instruction spacing holds at every length of a wait a run gives.**
   A `Controller` with `instruction_cycles` and `min_idle_cycles` starts two
   operations of a line exactly `instruction_cycles` apart or at least
@@ -3598,6 +3634,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   loop's own rounds merges the lanes they leave, and only such a loop now
   keeps to the stricter test.
 
+- **A deadline or timeout past the cycles 64 bits count is long, not
+  negative.** Nanoseconds were turned into cycles by a cast that does not
+  hold past 2^63, so `deadline_ns=1e30` or `reaction_deadline_ns=1e30` came
+  out as -2^63 cycles and was refused as missed with a positive slack, and
+  `timeout_ns=math.inf` or `result(timeout=10**25)` gave a budget of -2^63
+  cycles, an answer due before its request. Such a deadline is now met, and
+  a call that takes more than 2^60 cycles to send or to answer is refused
+  before it is scheduled. `@pulse.classical` refuses an infinite
+  `timeout_ns` or `deadline_ns`, as it does an infinite latency (#1102).
+
+- **A kept loop after a run-time wait on two controllers skips its rounds
+  under asap and alap.** Lines moving apart by periods of their own were
+  left out only where no wait gave lines timelines of their own, so under
+  asap and alap the loop was walked round by round: 10,000 rounds of a
+  kept loop of kept loops after a wait whose length is an answer took
+  0.45 s under asap and 0.65 s under alap, now 0.0005 s and 0.0017 s.
+  Such loops now skip where a round leaves each timeline's floors,
+  run-time waits and ceilings as they were, each line ending on its own
+  timeline, as do the tails of its branches and the requests on its links
+  (a link yielded through a branch is walked). A round that leaves no
+  group out holds the tests off for twice as many rounds as the one
+  before, and the backward pass walks such a loop rather than write its
+  first rounds out, so a loop with a run-time wait in each round, still
+  walked, costs what it did.
+
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
   few rounds one by one and moves the rest. Two things the rounds it moved
@@ -3620,6 +3681,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     10**9 rounds did not finish). Each pass now notes only its own delays.
     A time past the 64-bit range while rounds are moved refuses the loop
     as too long instead of dropping that time.
+- **An op that reads several values one measurement-conditioned if chose
+  runs once in each arm.** With `n, amp, sigma, beta` set in the arms of
+  `if m:` and read by one `drag`, the drive was copied into 16 nested arms
+  on the same readout, 14 of them under contradictory conditions, and the
+  controller counted all of them against its limits: 12 such values made
+  4,096 drives. `pulse-lower-selects` now gives the copies in each arm that
+  arm's value of every select on the same measurement, so the op runs in
+  two arms, as when it is written in both (#1110).
+
 - **Acquisition windows on a controller of another clock are in its
   cycles.** On a controller whose clock is not the program's,
   `ScheduledKernel.detail()` gave a probe's start and length in the
@@ -3664,6 +3734,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   cycles it waited for the shared timestep ("2 of them waiting for the
   timestep all controllers share"), and counts as feedback latency only
   the cycles the request waited after the readouts end.
+- **A system file reports a section that is not a list, a misspelled key
+  of an entry and a bad drive or readout value once, at its key.**
+  `couplings`, `residual_zz` or a control system's `controllers` that is
+  not a list was a bare `TypeError`; it is now one problem at that key,
+  as `qudits` is. A misspelled key of a coupling or residual ZZ entry is
+  one problem with its spelling fix, and the key it misspells is no
+  longer also reported missing, as for a qudit. A drive's
+  `amplitude_scale_rad_per_ns` and a readout's `depletion_ns` that is not
+  a finite number 0 or more, a readout's `frequency_hz` given as a mapping
+  that is not `{"offset_hz": number}`, and a readout's `confusion` that is
+  not a matrix of numbers are each reported at their key, and every such
+  problem of a file is reported at once. `Controller.supports_timeouts`
+  must be a bool, in Python and in a file (#991, #992, #993).
+
 - **A value an op rejects names its kernel line under a controller's
   longest program too.** With `Controller(max_program_duration=...)`, an
   error such as "square amplitude must be finite" came without the line
@@ -3690,6 +3774,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `ClassicalFunction`, and for one whose `submit()` is overridden the
   error names `ClassicalFunction.submit(...)`. Outside a kernel nothing
   changes.
+
+- **A system file reports an invalid qudit index at `qudits[i].index`.**
+  Boolean, float, string, list, mapping and null indices now raise
+  `QuantumSystemDefinitionError` with the same diagnostic as `quantum_system()`,
+  instead of failing while building or validating the qudit mapping (#955).
 
 - **A kernel that calls definitions on a static qudit and on one bound at
   each call compiles.** With a parameter annotated `Qudit` beside an
@@ -3718,6 +3807,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bus needs. A call in an arm on an outcome at cycle 64, two cycles after
   another update on a bus of 8 cycles, starts at cycle 70, as the same
   drive written out by hand does.
+
+- **A detuned tone's `phase_rad` names the float wait lengths it depends
+  on.** A tone retuned off its native frequency gains phase over time, and
+  a wait whose length is a float parameter or list element changes that
+  time between calls of one `program_id`. The export's `symbols` for
+  `phase_rad` named the tone's frequencies but not the wait, so a backend
+  that binds each call's values by them kept the first call's phase over a
+  Ramsey delay sweep. Such a drive, readout or `frame_update` now also names
+  every float a wait's length is computed from: the schedule can move events
+  before such a wait as well as after it (#1112).
 
 - **`fuse_pulses` no longer leaves a fused drive half scheduled.** Fusing
   drives before the schedule gave the fused drive a length but no start, so
@@ -3749,6 +3848,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   inside one that states its own keeps both: it was refused unless its
   rounds were back to back. Loops of 10^8 rounds still schedule in constant
   time.
+- **A challenge scorer plays sequences of any length within its limits.** A
+  scorer loads no module once the submission's process runs, and the compiler
+  loads some only for some programs: from about 500 operations a trace is
+  watched by a module it loads then. So "Benchmark it yourself" refused a
+  sequence of about 1,000 calibrated pulses, well inside its 6,000, as
+  `INVALID ... LateImportError`. Every scorer now loads all of cudaq_pulse
+  before it starts the submission's process.
+
 - **Phases undone shift by shift come back to exactly 0 in the export.**
   Two constant phase shifts before one drive were folded into it as their
   sum in double. The export counts each phase value rounded once to 2^-128
@@ -3966,6 +4073,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is compared by its bytes, read in place, at any strides. Warm calls cost
   no more than they did: a container without a zero is still compared by
   `==`, one with some by the objects it holds, read natively (#676).
+- **`viz.save_schedule()` refuses an unsupported filename extension before drawing.**
+  It raises `InvalidValueError` with the formats supported by the installed
+  Matplotlib instead of drawing the timeline and then surfacing a bare
+  `ValueError`; paths without an extension keep working (#954).
 - **A `with` statement in a kernel is refused before its expression runs.**
   `with open(...)` and `with Settings():` used to run the expression while
   tracing, so its side effects ran and its own error (such as
@@ -4131,6 +4242,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   error. Only the per-transition rule was written down. `PhysicalQudit`'s
   docstring and the Quantum Systems guide now state both; the simulation is
   unchanged.
+- **The docs name the cudaq-qec wheel to install next to each GPU extra.**
+  The classical calls guide said that pip settles on cudaq-qec 0.6.0 next to
+  `cudaq-pulse[cu12]`, which no longer holds, and the tutorial, example 27,
+  the decoder benchmark and the error raised when `cudaq_qec` does not
+  import said `pip install cudaq-qec`. That meta-package takes the CUDA
+  major pip detects on the machine, which can put both majors' GPU libraries
+  next to the extra, and uv installs it without `cudaq_qec`. They now say
+  `cudaq-qec-cu12`, or `cudaq-qec-cu13` next to `cudaq-pulse[cu13]` (#1118).
 - **A loop that states its period is no longer refused for a line it
   leaves on time.** The check that each line and tone leaves such a loop
   once its last round is done with it (in the schedule pass and in
@@ -4424,6 +4543,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Editor setup preserves multiline mypy plugin lists in INI files.**
   Adding the Pulse plugin could join its name to the next plugin's and
   prevent mypy from loading either one (#1069).
+- **Editor setup reads a TOML list with a `]` in a comment or string.**
+  `doctor --setup-editor` ended a `plugins` or `builtins` list spread over
+  several lines at that `]` and failed with a `TOMLDecodeError` (#1106).
 - **`python -m cudaq_pulse.doctor --system` says "1 qudit".** The summary line
   always wrote "qudits", so a system file with one qudit read "with 1 qudits".
   It now uses the same singular as the process line. The module docstring also
@@ -5483,6 +5605,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   enough of them, and the shot took the timeout arm. Only the read is timed
   now, as over `serve_udp`, where the decoder keeps its state and replays
   nothing.
+- **`emulate()` holds back what waits for a late blocking answer.** A
+  `latency_mode="blocking"` call whose answer came after it was due left the
+  rest of the shot at its static times: later calls' `submit_ns` and the
+  shot's `ends_ns` were early by as much as the answer was late, though the
+  program waits for it. What follows on the lines that wait for the answer
+  now starts that much later, and other lines keep their times (#1108).
 
 - **`round_duration` and `custom()` on a line that has had an operation,
   where the controllers' timesteps or sample rates differ.** A kernel lost

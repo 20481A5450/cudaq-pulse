@@ -3425,8 +3425,12 @@ def compile[**P](
     with the kernel's arguments runs the kernel on the quantum system of the qudit
     handles passed and returns what the kernel returns. Float parameters
     stay symbolic: the module takes them as function arguments, so calls
-    with new values never recompile. Parameters of any other type (qudits,
-    ints) shape the program; each distinct value, on each quantum system, is
+    with new values never recompile.
+    The module also takes parameters annotated ``list[float]``, ``Qudit`` or
+    ``Register``, and ``*qudits: Qudit``, as arguments,
+    and each length of a list or register is compiled once.
+    Every other parameter (an ``int``, an unannotated qudit) shapes the program;
+    each distinct value, on each quantum system, is
     compiled on first use and kept for the life of the compiled object.
 
     Example::
