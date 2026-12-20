@@ -147,6 +147,7 @@ _STATE = (
 
 import cudaq_pulse as pulse  # noqa: E402
 from cudaq_pulse import Controller, ControlSystem  # noqa: E402
+from cudaq_pulse.classical import Link  # noqa: E402
 from cudaq_pulse.kernel import packed_ir_builder  # noqa: E402
 from cudaq_pulse.quantum_systems import PhysicalQudit  # noqa: E402
 
@@ -382,6 +383,32 @@ def _arm_first_fetches() -> Any:
                 drive(get_drive_line(q), square(16, 0.1))
 
     return resets
+
+
+# A link of 2 slots: requests of one round wait on those of the round
+# before, so the rounds of a kept loop of requests are scheduled one by one.
+_TWO_SLOTS = ControlSystem(links={"service": Link(fixed_ns=4, slots=2)})
+
+
+@pulse.classical(max_latency_ns=10, link="service")
+def perf_gate_ask(bits: pulse.Length[pulse.Bits, 1]) -> pulse.Length[pulse.Bits, 1]:
+    return [bits[0]]
+
+
+@pulse.kernel
+def _kept_requests(q):
+    # 500 rounds kept as a loop: a readout, then in one arm 7 requests on
+    # the readouts of an inner loop, in the other one request, each answer
+    # driving or not.
+    d = get_drive_line(q)
+    r = get_readout_line(q)
+    for _ in range(500):
+        if readout(r, square(8, 0.05)):
+            for _ in range(7):
+                if perf_gate_ask.submit([readout(r, square(16, 0.05))]).result()[0]:
+                    drive(d, square(20, 0.1))
+        elif perf_gate_ask.submit([readout(r, square(16, 0.05))]).result()[0]:
+            drive(d, square(8, 0.2))
 
 
 @pulse.classical(max_latency_ns=50)
@@ -992,6 +1019,14 @@ CASES: tuple[Case, ...] = (
         "compile active reset of 64 qudits, each drive line first fetched in its if's arm",
         _compile(_arm_first_fetches(), (Q[0:64],)),
         5,
+        sizes=_op_count,
+    ),
+    Case(
+        "compile_kept_requests",
+        "compile 500 rounds kept as a loop of requests on a link of 2 slots (alap)",
+        _compile(_kept_requests, (Q[0],), schedule="alap", control_system=_TWO_SLOTS),
+        1,
+        1,
         sizes=_op_count,
     ),
     Case("bind_cached", "lower() of a cached call", _bind_cached, 200, sizes=_op_count),
