@@ -2202,6 +2202,7 @@ public:
 
   mlir::LogicalResult forward() {
     resetLanes(0, /*backward=*/false);
+    handedOn = {};
     if (mlir::failed(forwardBlock(region->front())))
       return mlir::failure();
     return mlir::failure(lanesRefused);
@@ -10096,29 +10097,93 @@ private:
   /// operands are) or than the branch it is in may start (`floor`). It is
   /// noted (heldLines) in every round, also where its value is in before
   /// the line is free, so that the backward pass holds it too.
+  ///
+  /// A change whose tone goes on only to the next change of it in the same
+  /// block, with nothing on the held line in between, leaves its hold to
+  /// that change (handedOn): the next one is made no earlier, from the tone
+  /// it makes, and holds the same version of the line, in the same arm.
+  /// A loop written out changes a tone so once a round.
   [[gnu::noinline]] void holdLine(mlir::Operation *change, int64_t time) {
     // A value of none of these (a constant, an argument) is in from the
     // start; outside a branch on a run-time value the floor is 0.
-    if (floor <= 0 &&
-        (change->getNumOperands() < 2 || ready(change->getOperand(1)) <= 0))
-      return;
-    mlir::Value line = heldLineOf(change);
-    if (!line)
-      return;
-    // A loop around the change that does not carry the line holds it after
-    // its last round (holdPastLoop), from the tone it hands on: raising the
-    // line in each round would make no two rounds alike. In an arm, that
-    // tone is ready once the branch may start.
-    if (auto across = heldAcrossLoops.find(change);
-        across != heldAcrossLoops.end()) [[unlikely]] {
-      timeHeldTone(across->second.first, across->second.second);
-      if (floor > time)
-        for (mlir::Value result : change->getResults())
-          readyAt[result] = std::max(ready(result), floor);
+    bool holds = floor > 0 || (change->getNumOperands() >= 2 &&
+                               ready(change->getOperand(1)) > 0);
+    mlir::Value line;
+    bool passed = handedOn.next == change;
+    if (passed) {
+      handedOn.next = nullptr;
+      line = handedOn.line;
+      // A change that holds nothing itself holds the line as the one before
+      // it would have.
+      if (!holds) {
+        noteHeld(handedOn.from, line, handedOn.time);
+        return;
+      }
+    } else {
+      if (!holds)
+        return;
+      line = heldLineOf(change);
+      // A loop around the change that does not carry the line holds it
+      // after its last round (holdPastLoop), from the tone it hands on:
+      // raising the line in each round would make no two rounds alike. In
+      // an arm, that tone is ready once the branch may start.
+      if (auto across =
+              line ? heldAcrossLoops.find(change) : heldAcrossLoops.end();
+          across != heldAcrossLoops.end()) [[unlikely]] {
+        timeHeldTone(across->second.first, across->second.second);
+        if (floor > time)
+          for (mlir::Value result : change->getResults())
+            readyAt[result] = std::max(ready(result), floor);
+        return;
+      }
+    }
+    if (mlir::Operation *next = nextChangeOf(change);
+        next && !usedBetween(line, change, next)) {
+      handedOn = {next, line, change, time};
       return;
     }
+    noteHeld(change, line, time);
+  }
+
+  /// `change` holds `line` from `time` (holdLine), noted for the backward
+  /// pass and for lineBefore as heldLineOf notes it.
+  void noteHeld(mlir::Operation *change, mlir::Value line, int64_t time) {
+    if (!line)
+      return;
+    if (heldLines.try_emplace(change, line).second)
+      linesAt[change] = line;
     int64_t &at = readyAt[line];
     at = std::max({at, time, floor});
+  }
+
+  /// The change that alone takes the tone `change` makes, in its block.
+  static mlir::Operation *nextChangeOf(mlir::Operation *change) {
+    mlir::Value tone = change->getResult(0);
+    if (!tone.hasOneUse())
+      return nullptr;
+    mlir::OpOperand &use = *tone.getUses().begin();
+    mlir::Operation *next = use.getOwner();
+    if (use.getOperandNumber() != 0 || !isToneChange(next) ||
+        next->getBlock() != change->getBlock())
+      return nullptr;
+    return next;
+  }
+
+  /// Whether an op between `from` and `to`, in their block, or in an op
+  /// there, takes `line`.
+  static bool usedBetween(mlir::Value line, mlir::Operation *from,
+                          mlir::Operation *to) {
+    if (!line)
+      return false;
+    mlir::Block *block = from->getBlock();
+    for (mlir::Operation *user : line.getUsers()) {
+      mlir::Operation *at = block->findAncestorOpInBlock(*user);
+      for (mlir::Operation *op = from->getNextNode(); at && op != to;
+           op = op->getNextNode())
+        if (op == at)
+          return true;
+    }
+    return false;
   }
 
   /// Where `change` holds a line: the version, current at it, of the line
@@ -10198,8 +10263,12 @@ private:
     }
     if (!known)
       found = firstPlayer(chain.back());
-    for (mlir::Value value : chain)
-      players[value] = found;
+    // Every 32nd value is enough to stop a later search soon: a loop
+    // written out makes long chains, and the changes along one pass their
+    // holds on without asking (holdLine).
+    for (size_t at = 0; at < chain.size(); at += 32)
+      players[chain[at]] = found;
+    players[chain.back()] = found;
     return found;
   }
 
@@ -13963,6 +14032,15 @@ private:
   /// heldShapeOf's version of the line current at each change it looked
   /// at, whether the change holds it or not (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> linesAt;
+  /// The change holdLine leaves a hold to, met next, with the line it holds
+  /// (null: none).
+  /// The change that passed it on, and when that one's value is in.
+  struct HandedOn {
+    mlir::Operation *next = nullptr;
+    mlir::Value line;
+    mlir::Operation *from = nullptr;
+    int64_t time = 0;
+  } handedOn;
   /// Of those, the ones whose line a loop around them does not carry: the
   /// outermost such loop and its result that hands the tone on.
   llvm::DenseMap<mlir::Operation *, std::pair<mlir::Operation *, unsigned>>
