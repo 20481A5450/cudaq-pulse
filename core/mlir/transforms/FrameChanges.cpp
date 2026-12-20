@@ -288,6 +288,22 @@ Time atOrAfterBoth(const Time &a, const Time &b) {
   return both;
 }
 
+/// A time at or after both `a` and `b` in every iteration of loops of
+/// `trips`: in a loop of known trips where their periods differ, both at
+/// their last iteration there, repeated with no period.
+Time inEveryRound(Time a, Time b,
+                  llvm::ArrayRef<std::optional<int64_t>> trips) {
+  for (size_t l = 0;
+       l < trips.size() && l < a.periods.size() && l < b.periods.size(); ++l)
+    if (a.periods[l] != b.periods[l] && trips[l]) {
+      int64_t last = std::max<int64_t>(*trips[l] - 1, 0);
+      a.base += last * a.periods[l];
+      b.base += last * b.periods[l];
+      a.periods[l] = b.periods[l] = 0;
+    }
+  return atOrAfterBoth(a, b);
+}
+
 bool passesThrough(mlir::scf::ForOp loop, unsigned index);
 
 /// Where the program makes each frame change on the line of its tone: the
@@ -752,7 +768,7 @@ public:
           reached = std::move(known);
           by = readout;
         } else if (!notBeforeIn(*reached, *known, trips)) {
-          reached = atOrAfterBoth(*reached, *known);
+          reached = inEveryRound(*reached, *known, trips);
           by = readout;
           crossed(change);
         }
@@ -773,7 +789,7 @@ public:
         bool tied = notBeforeIn(*time, *reached, trips);
         if (!tied)
           crossed(change);
-        Time both = tied ? *time : atOrAfterBoth(*time, *reached);
+        Time both = tied ? *time : inEveryRound(*time, *reached, trips);
         std::optional<Time> next = nextPulse(change->getResult(0), depth);
         if (!next || notBeforeIn(*next, both, trips)) {
           if (!notBeforeIn(*time, *reached, trips))
@@ -821,7 +837,7 @@ public:
           if (!reached || notBeforeIn(*known, *reached, trips))
             reached = std::move(known);
           else if (!notBeforeIn(*reached, *known, trips)) {
-            reached = atOrAfterBoth(*reached, *known);
+            reached = inEveryRound(*reached, *known, trips);
             crossed(change);
           }
           if (notBeforeIn(*time, *reached, trips)) {
@@ -854,7 +870,7 @@ public:
             if (!notBeforeIn(*time, *reached, trips)) {
               if (!notBeforeIn(*reached, *time, trips)) {
                 crossed(change);
-                reached = atOrAfterBoth(*reached, *time);
+                reached = inEveryRound(*reached, *time, trips);
               }
               time = std::move(reached);
               source = sourceOf(line);
@@ -2887,7 +2903,9 @@ private:
   /// finds no one pattern), bounds a change made once its value is in at
   /// `known`: none where the value is in once the line is free in every
   /// round, in the first from before the loop and in the rest from the
-  /// round before; else where both are, the change's loop crossed.
+  /// round before; where the line is free later than that in every round,
+  /// from the round before; else where both are, the change's loop
+  /// crossed.
   std::optional<Time>
   carriedBound(mlir::Operation *change, const Time &known, mlir::Value line,
                size_t depth, llvm::ArrayRef<std::optional<int64_t>> trips) {
@@ -2908,10 +2926,15 @@ private:
     after->base -= after->periods[level];
     first->periods.resize(depth, 0);
     after->periods.resize(depth, 0);
-    if (notBeforeIn(known, *first, trips) && notBeforeIn(known, *after, trips))
+    bool valueLater = notBeforeIn(known, *after, trips);
+    if (valueLater && notBeforeIn(known, *first, trips))
       return std::nullopt;
+    // The line free later in every round after the first: there, as the
+    // rounds written out make it.
+    if (!valueLater && notBeforeIn(*after, known, trips))
+      return after;
     crossed(change);
-    return atOrAfterBoth(*first, *after);
+    return inEveryRound(*first, *after, trips);
   }
 
   /// valueChosen, in a function where some change may be.
@@ -2921,16 +2944,24 @@ private:
 
   /// A kept loop where `change`, made once its value is in, is no one
   /// start and period: its innermost loop, written out by the schedule
-  /// passes (pulse::loopsAnswersCross) where it repeats a known number of
-  /// times.
+  /// passes (pulse::loopsAnswersCross). Only for a change of frequency,
+  /// which changes the phase the tone gains until its next pulse: a phase
+  /// change plays alike wherever between its value and that pulse it is
+  /// made, and stays where both its value is in and its line is free in
+  /// every round. Only a loop of at most kMostRoundsWrittenOut rounds.
   void crossed(mlir::Operation *change) {
-    if (!crossings)
+    if (!crossings ||
+        !mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
       return;
     if (auto loop = change->getParentOfType<mlir::scf::ForOp>())
-      if (pulse::constantTripCount(loop) &&
+      if (std::optional<int64_t> trips = pulse::constantTripCount(loop);
+          trips && *trips <= kMostRoundsWrittenOut &&
           !llvm::is_contained(*crossings, loop.getOperation()))
         crossings->push_back(loop);
   }
+
+  /// The most rounds of a loop crossed has written out.
+  static constexpr int64_t kMostRoundsWrittenOut = 1024;
 
   /// Where crossed notes its loops; none outside loopsAnswersCross.
   llvm::SmallVectorImpl<mlir::Operation *> *crossings = nullptr;
@@ -4200,10 +4231,13 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
   auto module = function->getParentOfType<mlir::ModuleOp>();
   if (!module || pulse::saysCouplingLines(module))
     return loops;
-  // Only a loop that holds a change made once its value is in can cross.
+  // Only a loop that holds a frequency change made once its value is in is
+  // written out (FramePlacement::crossed).
   if (!function
            .walk([](mlir::Operation *op) {
-             if (isFrameChange(op) && op->getParentOfType<mlir::scf::ForOp>() &&
+             if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
+                     op) &&
+                 op->getParentOfType<mlir::scf::ForOp>() &&
                  FramePlacement::hasChosenValue(op))
                return mlir::WalkResult::interrupt();
              return mlir::WalkResult::advance();

@@ -402,15 +402,28 @@ def test_a_line_held_past_an_inner_loop_is_held_in_every_outer_round(policy, kep
     earlier version of this change, skipping rounds, started the second
     round's wait of the 3x3 nest at 334, before that change at 340). The
     waits and the end are compared: written out, the export joins drives
-    that meet into one event."""
+    that meet into one event. Each phase shift is made once its outcome is
+    usable and while no pulse plays on the line, in both; a phase shift plays
+    alike wherever it is made before the pulse after it, so the kept nest,
+    whose outcomes come in earlier than the line is free in some rounds and
+    later in others, makes each round's shifts once the last is usable."""
     cs = pulse.ControlSystem(controllers=[pulse.Controller(feedback_latency_cycles=100)])
 
-    def waits_changes_and_end(kernel):
+    def waits_and_end(kernel):
         events, changes = _timeline(_lower(kernel, (Q,), cs, policy))
+        usable = sorted(e + 100 for kind, _, _, e in events if kind == "readout")
+        line_ops = [
+            (s, e) for kind, line, s, e in events if line == 0 and kind in ("drive", "wait")
+        ]
+        made = sorted(at for _, at in changes)
+        assert len(made) == len(usable), (made, usable)
+        for at, value in zip(made, usable, strict=True):
+            assert at >= value, (at, value)
+            assert not any(s < at < e for s, e in line_ops), (at, line_ops)
         waits = [(start, end) for kind, _, start, end in events if kind == "wait"]
-        return waits, changes, max(end for *_, end in events)
+        return waits, max(end for *_, end in events)
 
-    assert waits_changes_and_end(kept) == waits_changes_and_end(written_out)
+    assert waits_and_end(kept) == waits_and_end(written_out)
 
 
 def retune_both_then_turn(q, other):
@@ -615,16 +628,26 @@ def _nest_rows(policy):
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_kept_nest_whose_values_come_in_round_by_round_retunes_where_written(policy):
     """In each outer round the line is free at one time and the inner
-    rounds' values come in 40 cycles apart: earlier than the line is free
+    rounds' answers come in 40 cycles apart: earlier than the line is free
     in some rounds and later in others, which no start and period of a kept
-    loop gives. The inner loop is written out, so each change is made where
-    its value is in, or where the line is free if that is later, as the
-    rounds written out make it (an earlier version of this change made the
-    kept nest's changes before the drive of their round, or else all at the
-    drive after the loop)."""
+    loop gives. A frequency change there is written out, so each is made
+    where its answer is in, or where the line is free if that is later, as
+    the rounds written out make it: the phase the tone gains until the drive
+    after depends on it (an earlier version of this change made the kept
+    nest's changes before the drive of their round, or else all at the
+    drive after the loop). Phase shifts, which play alike wherever they are
+    made before the next pulse, stay kept, each made once its outcome is
+    usable and while no pulse plays on the line."""
     rows = _nest_rows(policy)
-    for nest in ("outcome", "answer"):
+    for nest, written in (("outcome", False), ("answer", True)):
         kept, written_out = rows[f"{nest}/kept"], rows[f"{nest}/written_out"]
+        if not written:
+            assert (kept[0], kept[1], kept[4]) == (written_out[0], written_out[1], written_out[4])
+            values, _, line_ops, made, _ = kept
+            for at, value in zip(sorted(made), values, strict=True):
+                assert at >= value, (nest, at, value)
+                assert not any(s < at < e for s, e in line_ops), (nest, at, line_ops)
+            continue
         # The export joins drives that meet when written out: their ends
         # are compared through the changes and waits.
         assert (kept[0], kept[1], kept[3], kept[4]) == (
