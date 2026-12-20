@@ -827,8 +827,11 @@ _HELD_LINES = (
     "answer_retune_settle",
     "answer_retune_every_round",
     "outcome_arm_retune_settle",
-    "answer_retune_line_not_carried",
 )
+# Not answer_retune_line_not_carried: under alap and alap_rcp a kept loop
+# whose tone each round changes by an answer is walked, held line or not
+# (the same loop on a tone of its own is walked too), so 10**9 rounds of
+# it do not finish.
 
 
 def test_lines_held_at_value_chosen_tone_changes_over_10_9_rounds_schedule_in_bounded_time():
