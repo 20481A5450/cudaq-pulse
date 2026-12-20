@@ -399,6 +399,16 @@ def test_lane_cases_schedule_10_9_rounds_in_bounded_time_and_memory(name, policy
 
 
 @pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_in_an_arm_schedules_10_9_rounds_in_bounded_time_and_memory(policy):
+    """tests/skip_walk_cases/kept_requests_in_an_arm at 10**9 rounds: a kept
+    loop of requests in one arm of a branch whose other arm takes lanes too.
+    Under alap_rcp its rounds were walked, as if the branch around the loop
+    merged the lanes of each round, at a cost growing with the rounds."""
+    found = _bounded([["case", "kept_requests_in_an_arm", policy]], cpu_s=20)
+    assert all(line.endswith(": accepted") for line in found), found
+
+
+@pytest.mark.parametrize("policy", POLICIES)
 def test_requests_on_two_grids_schedule_10_9_rounds_in_bounded_time_and_memory(policy):
     """tests/skip_walk_cases/request_on_two_grids at 10**9 rounds: each
     request on a timestep of both controllers, in rounds that move by a

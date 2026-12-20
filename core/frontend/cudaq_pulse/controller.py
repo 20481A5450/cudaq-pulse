@@ -3333,7 +3333,15 @@ def _limit_violations(
         if not _found_natively(lowered, limits, maybe):
             if unresolved is not None and maybe:
                 unresolved.extend(maybe)
-            return []
+            if not (lowered.classical and limits.min_idle_cycles > 1):
+                return []
+            # As in _compile_check: the longer lengths of the waits whose
+            # length a run gives, which the native check does not measure.
+            from ._run_time_spacing import after_native
+
+            spaced = after_native(lowered, limits, clocks)
+            if spaced is not None:
+                return spaced
     if walked is not None:
         lines, events, _, off, problems = walked
         return _violations(lowered, events, limits, lines, clocks, off, problems, True, unresolved)
@@ -3613,6 +3621,12 @@ def _violations(
     unknown_stored = 0
     if peaks is None:
         peaks = {}
+    if lowered.classical and limits.min_idle_cycles > 1:
+        # A wait whose length a run gives can start two operations of a line
+        # further apart than the lowest lengths do.
+        from ._run_time_spacing import unrolled
+
+        found.extend(unrolled(lowered, clocks, lines, by_line, issue, gap))
     for line, items in sorted(by_line.items()):
         for previous, event in _pairs(items):
             distance = event["start_cycles"] - previous["start_cycles"]
@@ -4692,7 +4706,16 @@ def _compile_check(
         if _checks_natively(limits, clocks) and not _found_natively(
             lowered, limits, maybe if lowered.parameters else None
         ):
-            return [], not maybe
+            # The native check measures the spacing with each wait whose
+            # length a run gives at its lowest length; _run_time_spacing
+            # measures the longer lengths too.
+            if not (lowered.classical and limits.min_idle_cycles > 1):
+                return [], not maybe
+            from ._run_time_spacing import after_native
+
+            spaced = after_native(lowered, limits, clocks)
+            if spaced is not None:
+                return spaced, not maybe
     # Held lines are checked call by call, every iteration walked.
     repeats: list[tuple[int, ...]] | None = (
         None if limits is not None and _walks_every(lowered, limits, clocks) else []

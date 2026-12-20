@@ -1556,7 +1556,7 @@ class PackedIRBuilder:
             # the kernel line, for what is said about the wait later.
             from ._break_sites import put_wait
 
-            put_wait(self, line, result, cycles, lowest, highest)
+            put_wait(self, line, result, cycles, lowest, highest, grid)
             return
         else:
             cycles = self._get_numeric_vid(rounded, "i64", specializes=False)
