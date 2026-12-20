@@ -6960,6 +6960,13 @@ private:
   bool mayJumpRuns(mlir::scf::ForOp loop) const {
     return !runsUnjumped || !runsUnjumped->contains(loop);
   }
+  /// Whether a jump over whole runs of `run` rounds from a round with
+  /// `left` rounds after it, the way the pass runs, lands its check on the
+  /// last round, as a jump over single rounds always does (jumpRounds): a
+  /// run that does not fit is jumped over from a later round.
+  static bool runFitsToLast(int64_t run, int64_t left) {
+    return run == 1 || (left - 1) % run == 0;
+  }
 
   /// How many jumps a loop tries each time a pass goes through it, and how
   /// many more it gets back, one after each jump that stopped short of
@@ -11298,7 +11305,7 @@ private:
           } else {
             lastPaces.reset();
           }
-          if (run > 0 && jumpTries > 0) {
+          if (run > 0 && jumpTries > 0 && runFitsToLast(run, count - 1 - k)) {
             if (auto made = jumpRounds(loop, k, count - 1, 1,
                                        lastPaces.last(run), carried, floors)) {
               --jumpTries;
@@ -13848,7 +13855,7 @@ private:
           } else {
             lastPaces.reset();
           }
-          if (run > 0 && jumpTries > 0) {
+          if (run > 0 && jumpTries > 0 && runFitsToLast(run, k)) {
             if (auto made =
                     jumpOverLinks
                         ? jumpWithLinks(loop, k, lastPaces.last(run), carried,
