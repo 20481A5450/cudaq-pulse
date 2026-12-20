@@ -3719,7 +3719,10 @@ def _violations(
             if _returns_on(limits):
                 from ._acquire_offsets import lease_cycles
 
-                late = lease_cycles(limits, clocks, lowered.quantum_system.clock_ghz, lowered)
+                # On several controllers the events come here in each one's own
+                # cycles without *clocks*: the program's plan says whose.
+                plan = clocks if clocks is not None else getattr(lowered, "clocks", None)
+                late = lease_cycles(limits, plan, lowered.quantum_system.clock_ghz, lowered)
             for k, probe in enumerate(getattr(events, "raw", events)):
                 if probe["kind"] != "probe" or probe["qudit"] not in limits.detectors:
                     continue

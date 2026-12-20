@@ -1119,3 +1119,99 @@ def test_a_probe_off_a_slower_controllers_cycles_is_refused_on_several_controlle
         with pytest.raises(ControllerLimitError) as error:
             pulse.load(text, entry="main", qudits=list(qpu.qudits), values={"thr": 0.002})
         assert any("the probe starts at cycle 5" in v for v in error.value.violations)
+
+
+def _rounds_beside(offset: int, rounds: int = 3) -> Any:
+    """*rounds* rounds of 200-cycle probes of qudits 1 and 2 at once: qudit
+    1's window of 30 cycles 10 cycles in, qudit 2's *offset* cycles in."""
+
+    @pulse.kernel
+    def rounds_beside(q0, q1, q2):
+        r1, r2 = get_readout_line(q1), get_readout_line(q2)
+        for _ in range(rounds):
+            first = probe(r1, square(200, 0.05))
+            acquire(first, 10, (square(30, 1.0), square(30, 0.0)), W)
+            second = probe(r2, square(200, 0.05))
+            acquire(second, offset, (square(30, 1.0), square(30, 0.0)), W)
+
+    return rounds_beside
+
+
+def _slow_feed(returns: dict[int, float]) -> Any:
+    """Qudits 1 and 2 on a controller at half the 2 GHz program clock, beside
+    one at the program clock: qudit 1's line states *returns*, both share
+    detector 7 with a recovery of 16 of the slow controller's cycles."""
+    from cudaq_pulse.controller import ReadoutLine
+
+    line = ReadoutLine(1, return_delay_ns=returns[1]) if returns else 1
+    slow = Controller(
+        clock_ghz=1.0,
+        drive_lines=[1, 2],
+        readout_lines=[line, 2],
+        detectors={1: 7, 2: 7},
+        detector_recovery_cycles=16,
+    )
+    return _on_clock(Controller(drive_lines=[0], readout_lines=[0]), slow)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_return_delay_on_a_slower_controller_is_counted_in_its_cycles(policy):
+    """Qudit 1's 15 ns return delay is 15 cycles of its 1 GHz controller:
+    its window, 5 of those cycles into its probe, opens at 20 and holds the
+    detector to 35 and 16 more, 51, so qudit 2's window 90 program cycles
+    (45 of the controller's) into its probe is refused and one 110 in (55)
+    is not. The loop kept, which a summarizing walk checks, and written out
+    agree, and detail() places the window there."""
+
+    def lowered(offset: int, returns: dict[int, float], threshold: int) -> Any:
+        qpu = _slow_feed(returns)
+        compiled = pulse.compile(
+            _rounds_beside(offset),
+            quantum_system=qpu,
+            schedule=policy,
+            unroll_threshold=threshold,
+        )
+        try:
+            return compiled.lower(*qpu.qudits), ()
+        except ControllerLimitError as error:
+            return None, [v for v in error.violations if "detector" in v]
+
+    for threshold in (1, 1_000_000):
+        refused, found = lowered(90, {1: 15.0}, threshold)
+        assert refused is None and found, threshold
+        assert lowered(90, {}, threshold)[1] == ()
+        placed, none = lowered(110, {1: 15.0}, threshold)
+        assert none == ()
+        windows = placed.detail(controller=1).acquisitions
+        late = [w for w in windows if w.probe.qudit == 1]
+        assert late and all(
+            w.window_start_cycles == w.probe.start_cycles + w.offset_cycles + 15 for w in late
+        )
+        assert all(w.offset_cycles == 5 and w.window_cycles == 15 for w in late)
+    kept, written = (lowered(90, {1: 15.0}, t)[1] for t in (1, 1_000_000))
+    assert kept == written
+
+
+def test_a_long_loop_on_a_slower_controller_holds_return_delays_in_its_cycles():
+    """Ten thousand rounds kept: a control system whose controllers count
+    cycles of their own is walked in full, and qudit 1's return delay counts
+    in its 1 GHz controller's cycles in every round, refusing qudit 2's
+    window 45 of them in and not one 55 in."""
+    qpu = _slow_feed({1: 15.0})
+
+    def lowered(offset: int) -> Any:
+        compiled = pulse.compile(
+            _rounds_beside(offset, 10_000), quantum_system=qpu, unroll_threshold=1
+        )
+        try:
+            return compiled.lower(*qpu.qudits), []
+        except ControllerLimitError as error:
+            return None, [v for v in error.violations if "detector" in v]
+
+    refused, found = lowered(90)
+    assert refused is None and len(found) == 10_000
+    assert found[-1] == (
+        "controllers[1]: detector 7: the acquisition window of qudit 2 at 999945 starts "
+        "before the detector is free at 999951 (the acquisition window of qudit 1 at 999920)"
+    )
+    assert lowered(110)[1] == []
