@@ -1718,28 +1718,6 @@ def _choice_kind(value: Any) -> str | None:
     return "number" if isinstance(value, numbers.Real) else None
 
 
-# Whether the number or waveform *value* holds a value made inside a
-# measurement-conditioned if, which does not exist after it. *first* is
-# the first id made inside the if, *scope* the regions open around it.
-def _made_in_if(value: Any, first: int, scope: tuple[int, ...]) -> bool:
-    cls = value.__class__
-    if cls is _Choice:
-        return (
-            value.cond.vid >= first
-            or _made_in_if(value.then, first, scope)
-            or _made_in_if(value.other, first, scope)
-        )
-    if cls is IRValue:
-        return bool(value.vid >= first)
-    if cls is AnswerValue:
-        return bool(scope[: len(value.scope)] != value.scope)
-    if cls is ParameterExpression:
-        from .ir_builder import ARITHMETIC, expression_leaves
-
-        return any(_made_in_if(leaf, first, scope) for leaf in expression_leaves(value, ARITHMETIC))
-    return False
-
-
 class PulseIREmitter:
     """Traces decoded bytecode and emits pulse IR via a builder."""
 
@@ -2621,9 +2599,8 @@ class PulseIREmitter:
             local_vars.clear()
             local_vars.update(saved_locals)
             if len(held) != held_count:
-                # The channels an arm acquired (_restore_channels, inline).
-                for key in list(held)[held_count:]:
-                    del held[key]
+                # The channels the arm acquired (_branch_journal).
+                lines.drop_acquired(held_count, builder, True)
             # Each channel's value after the then arm, and before the if.
             then_held: dict[Any, IRValue] = {}
             for cell in journal:
@@ -2977,7 +2954,7 @@ class PulseIREmitter:
                 out.chan = cell
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
-                _restore_channels(held, held_count, ())
+                lines.drop_acquired(held_count, builder)
         finally:
             value.name = ""
             lines.journal = outer
