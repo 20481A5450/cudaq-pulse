@@ -2488,12 +2488,6 @@ public:
   /// The loops gone through without jumps: a jump in each did not hold, and
   /// no value caught up with another where it failed (jumpSplitAt).
   const llvm::DenseSet<mlir::Operation *> *unjumped = nullptr;
-  /// The loops that jump over single rounds only: a jump over whole runs of
-  /// rounds (RecentPaces) did not hold in each.
-  const llvm::DenseSet<mlir::Operation *> *runsUnjumped = nullptr;
-  /// Whether `jumpSplit` does not split its loop but has it jump over
-  /// single rounds only (runsUnjumped): its jump over whole runs failed.
-  bool runJumpFailed = false;
   /// The loops left by a split after the round a jump started from, where
   /// the round that checked went past its paces of its own (jumpSplitAt):
   /// one that does so again does it in its last round, which is split off.
@@ -14510,6 +14504,16 @@ private:
         },
         [&](int64_t margin) { noteMargin(margin); });
   }
+
+public:
+  // Last, after the members the passes read on every round: placed before
+  // them, these moved each of those to another offset in the object.
+  /// The loops that jump over single rounds only: a jump over whole runs of
+  /// rounds (RecentPaces) did not hold in each.
+  const llvm::DenseSet<mlir::Operation *> *runsUnjumped = nullptr;
+  /// Whether `jumpSplit` does not split its loop but has it jump over
+  /// single rounds only (runsUnjumped): its jump over whole runs failed.
+  bool runJumpFailed = false;
 };
 
 // ── Writing the schedule ─────────────────────────────────────────────────
