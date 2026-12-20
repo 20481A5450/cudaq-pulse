@@ -2488,6 +2488,12 @@ public:
   /// The loops gone through without jumps: a jump in each did not hold, and
   /// no value caught up with another where it failed (jumpSplitAt).
   const llvm::DenseSet<mlir::Operation *> *unjumped = nullptr;
+  /// The loops that jump over single rounds only: a jump over whole runs of
+  /// rounds (RecentPaces) did not hold in each.
+  const llvm::DenseSet<mlir::Operation *> *runsUnjumped = nullptr;
+  /// Whether `jumpSplit` does not split its loop but has it jump over
+  /// single rounds only (runsUnjumped): its jump over whole runs failed.
+  bool runJumpFailed = false;
   /// The loops left by a split after the round a jump started from, where
   /// the round that checked went past its paces of its own (jumpSplitAt):
   /// one that does so again does it in its last round, which is split off.
@@ -6895,34 +6901,39 @@ private:
   /// The most rounds of a run whose paces repeat that a jump moves by whole
   /// (jumpRounds).
   static constexpr int64_t kMostRun = 4;
-  /// The paces of the last rounds in a row that had paces, up to two runs
-  /// of the longest: rounds whose paces repeat every n rounds have the last
-  /// n paces those of the n before them.
+  /// The paces of the last rounds in a row that had paces, up to three
+  /// runs of the longest: rounds whose paces repeat every n rounds have the
+  /// last n paces those of the n before them.
   struct RecentPaces {
+    /// The paces kept: three runs of the longest.
+    static constexpr int64_t kKept = 3 * kMostRun;
     /// Filled as paces are noted, in place: a round's pace is noted
     /// without an allocation, as the one pace kept before was.
-    llvm::SmallVector<RoundPace, 2 * kMostRun> ring;
+    llvm::SmallVector<RoundPace, kKept> ring;
     int64_t size = 0, next = 0;
     void reset() { size = 0; }
     /// The pace `back` rounds before the last noted (0: the last).
     const RoundPace &at(int64_t back) const {
-      return ring[(next - 1 - back + 2 * kMostRun) % (2 * kMostRun)];
+      return ring[(next - 1 - back + kKept) % kKept];
     }
     void note(RoundPace &&pace) {
       if (next == static_cast<int64_t>(ring.size()))
         ring.push_back(std::move(pace));
       else
         ring[next] = std::move(pace);
-      next = (next + 1) % (2 * kMostRun);
-      size = std::min(size + 1, 2 * kMostRun);
+      next = (next + 1) % kKept;
+      size = std::min(size + 1, kKept);
     }
-    /// The fewest rounds n whose paces repeat, the last n noted those of
-    /// the n before them: 0 where none.
-    int64_t run() const {
-      for (int64_t n = 1; 2 * n <= size; ++n) {
+    /// The fewest rounds n, at most `most`, whose paces repeat: one round
+    /// whose pace is the one before's, or n of 2 or more whose last n paces
+    /// are those of each of the two runs of n before them (lanes taking
+    /// turns for a few rounds only, before they settle, repeat once but
+    /// not twice). 0 where none.
+    int64_t run(int64_t most) const {
+      for (int64_t n = 1; n <= most && (n == 1 ? 2 : 3) * n <= size; ++n) {
         bool same = true;
         for (int64_t i = 0; i < n && same; ++i)
-          same = at(i) == at(i + n);
+          same = at(i) == at(i + n) && (n == 1 || at(i) == at(i + 2 * n));
         if (same)
           return n;
       }
@@ -6936,6 +6947,11 @@ private:
       return paces;
     }
   };
+
+  /// Whether `loop` may jump over whole runs of rounds (runsUnjumped).
+  bool mayJumpRuns(mlir::scf::ForOp loop) const {
+    return !runsUnjumped || !runsUnjumped->contains(loop);
+  }
 
   /// How many jumps a loop tries each time a pass goes through it, and how
   /// many more it gets back, one after each jump that stopped short of
@@ -11206,6 +11222,15 @@ private:
             // simulated; a loop left by such a split that does so again
             // took over in its last round, which is split off.
             ++jumpCheckCounts.failed;
+            // A jump over whole runs that failed: the pass is gone through
+            // again with the loop jumping over single rounds only, as one
+            // never moved by runs does (the split jumpSplitAt finds is
+            // from one round's paces).
+            if (jump->run > 1) [[unlikely]] {
+              jumpSplit = Regroup{loop, 0};
+              runJumpFailed = true;
+              break;
+            }
             int64_t at = jumpSplitAt(*jump, previous, carried, 1, own);
             bool again =
                 own && splitAfterJump && splitAfterJump->contains(loop);
@@ -11261,7 +11286,7 @@ private:
           int64_t run = 0;
           if (pace) {
             lastPaces.note(std::move(*pace));
-            run = lastPaces.run();
+            run = lastPaces.run(mayJumpRuns(loop) ? kMostRun : 1);
           } else {
             lastPaces.reset();
           }
@@ -13753,6 +13778,12 @@ private:
             // came, or, where that is not known, gone through again
             // without jumps.
             ++jumpCheckCounts.failed;
+            // A jump over whole runs that failed: as forward.
+            if (jump->run > 1) [[unlikely]] {
+              jumpSplit = Regroup{loop, 0};
+              runJumpFailed = true;
+              break;
+            }
             jumpSplit =
                 Regroup{loop, jumpSplitAt(*jump, previous, carried, -1, own)};
             break;
@@ -13805,7 +13836,7 @@ private:
           int64_t run = 0;
           if (pace) {
             lastPaces.note(std::move(*pace));
-            run = lastPaces.run();
+            run = lastPaces.run(mayJumpRuns(loop) ? kMostRun : 1);
           } else {
             lastPaces.reset();
           }
@@ -16546,6 +16577,9 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   int64_t latency = readoutLatencyOf(resources, controllers);
   // The loops a jump did not hold in where no split helps (jumpSplitAt).
   llvm::DenseSet<mlir::Operation *> unjumped;
+  // The loops a jump over whole runs of rounds did not hold in
+  // (Scheduler::runsUnjumped).
+  llvm::DenseSet<mlir::Operation *> runsUnjumped;
   // The loops left by a split after the round a jump started from
   // (Scheduler::splitAfterJump).
   llvm::DenseSet<mlir::Operation *> splitAfterJump;
@@ -16576,6 +16610,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       regroupedOwned.erase(loop);
       refusedOwned.erase(loop);
       unjumped.erase(loop);
+      runsUnjumped.erase(loop);
       splitAfterJump.erase(loop);
       dropOriginal(loop);
     });
@@ -16611,6 +16646,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       next.mayPeelHead = headPeels < kRegroupRounds;
       next.mayJump = jumpSplits < kJumpSplitRounds;
       next.unjumped = &unjumped;
+      next.runsUnjumped = &runsUnjumped;
       next.splitAfterJump = &splitAfterJump;
       next.regroupedBy = regroupedBy;
       next.uncapped = roundUncapped;
@@ -16642,6 +16678,10 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         if (!scheduler.splitAtLockMade)
           ++jumpCheckCounts.redone;
         mlir::scf::ForOp loop = scheduler.jumpSplit->loop;
+        if (scheduler.runJumpFailed) {
+          runsUnjumped.insert(loop);
+          return true;
+        }
         int64_t at = scheduler.jumpSplit->iterations;
         if (at <= 0 || at >= *pulse::constantTripCount(loop)) {
           unjumped.insert(loop);
