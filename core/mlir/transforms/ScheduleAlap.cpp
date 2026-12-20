@@ -16834,6 +16834,26 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // rounds last peeled.
   llvm::DenseMap<mlir::Operation *, int64_t> frontPeels;
   int64_t latency = readoutLatencyOf(resources, controllers);
+  // Whether a loop of `root` holds a frequency change whose value is chosen
+  // while the program runs (pulse::loopsAnswersCross), found once.
+  std::optional<bool> crosses;
+  auto mayCross = [&](mlir::Operation *root) {
+    if (!crosses)
+      crosses =
+          root->walk([](mlir::Operation *op) {
+                if (!mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
+                        op) ||
+                    !op->getParentOfType<mlir::scf::ForOp>())
+                  return mlir::WalkResult::advance();
+                mlir::Operation *value = op->getOperand(1).getDefiningOp();
+                if (!value || !value->hasTrait<mlir::OpTrait::ConstantLike>() ||
+                    op->getParentOfType<mlir::scf::IfOp>())
+                  return mlir::WalkResult::interrupt();
+                return mlir::WalkResult::advance();
+              })
+              .wasInterrupted();
+    return *crosses;
+  };
   // The loops a jump did not hold in where no split helps (jumpSplitAt).
   llvm::DenseSet<mlir::Operation *> unjumped;
   // The loops left by a split after the round a jump started from
@@ -17183,7 +17203,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     // later than written in some rounds (the value is in later than the
     // tone or line is free in some, earlier in others) is written out.
     if (problems.empty() && (classical || readsOutcomes) &&
-        mlir::isa<mlir::func::FuncOp>(root)) [[unlikely]]
+        mlir::isa<mlir::func::FuncOp>(root) && mayCross(root)) [[unlikely]]
       for (mlir::Operation *loop : pulse::loopsAnswersCross(root, latency))
         if (region.isAncestor(loop->getParentRegion()) &&
             !loop->hasAttr(kStatedPeriodAttr))
