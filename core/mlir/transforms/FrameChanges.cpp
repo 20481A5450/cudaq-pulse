@@ -133,7 +133,7 @@ bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency);
 
 namespace pulse {
 /// See ScheduleAlap.cpp.
-llvm::SmallVector<mlir::Operation *>
+llvm::SmallVector<std::pair<mlir::Operation *, int64_t>>
 loopsAnswersCross(mlir::Operation *function, int64_t latency);
 /// Whether a pulse.call has been verified in this process
 /// (PulseCallOp.cpp), and what stands in for the placed calls of a copy of
@@ -705,7 +705,8 @@ public:
   void metAs(const FramePlacement &other) { ops = other.ops; }
 
   /// Notes in `into` the loops crossed finds as changes are placed.
-  void noteCrossings(llvm::SmallVectorImpl<mlir::Operation *> *into) {
+  void noteCrossings(
+      llvm::SmallVectorImpl<std::pair<mlir::Operation *, int64_t>> *into) {
     crossings = into;
   }
   static bool hasChosenValue(mlir::Operation *change) {
@@ -2926,13 +2927,25 @@ private:
     after->base -= after->periods[level];
     first->periods.resize(depth, 0);
     after->periods.resize(depth, 0);
+    // The first round: where the rounds written out make the change.
+    int64_t firstAt = std::max(known.base, first->base);
     bool valueLater = notBeforeIn(known, *after, trips);
     if (valueLater && notBeforeIn(known, *first, trips))
       return std::nullopt;
+    if (valueLater) {
+      // Only the first round's line is free later than its value: that
+      // round is taken off the loop.
+      crossed(change, loop, /*peel=*/1);
+      return std::nullopt;
+    }
     // The line free later in every round after the first: there, as the
-    // rounds written out make it.
-    if (!valueLater && notBeforeIn(*after, known, trips))
+    // rounds written out make it, the first round taken off the loop where
+    // it is made elsewhere.
+    if (notBeforeIn(*after, known, trips)) {
+      if (after->base != firstAt)
+        crossed(change, loop, /*peel=*/1);
       return after;
+    }
     crossed(change);
     return inEveryRound(*first, *after, trips);
   }
@@ -2949,22 +2962,35 @@ private:
   /// change plays alike wherever between its value and that pulse it is
   /// made, and stays where both its value is in and its line is free in
   /// every round. Only a loop of at most kMostRoundsWrittenOut rounds.
-  void crossed(mlir::Operation *change) {
+  /// With `peel`, `loop` (else the innermost around `change`) has that many
+  /// first rounds taken off instead.
+  void crossed(mlir::Operation *change, mlir::scf::ForOp loop = nullptr,
+               int64_t peel = 0) {
     if (!crossings ||
         !mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
       return;
-    if (auto loop = change->getParentOfType<mlir::scf::ForOp>())
-      if (std::optional<int64_t> trips = pulse::constantTripCount(loop);
-          trips && *trips <= kMostRoundsWrittenOut &&
-          !llvm::is_contained(*crossings, loop.getOperation()))
-        crossings->push_back(loop);
+    if (!loop)
+      loop = change->getParentOfType<mlir::scf::ForOp>();
+    if (!loop)
+      return;
+    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    if (!trips || *trips <= peel || (!peel && *trips > kMostRoundsWrittenOut))
+      return;
+    for (auto &[noted, peeled] : *crossings)
+      if (noted == loop.getOperation()) {
+        // Written out wins over a peel.
+        peeled = std::min(peeled, peel);
+        return;
+      }
+    crossings->emplace_back(loop, peel);
   }
 
   /// The most rounds of a loop crossed has written out.
   static constexpr int64_t kMostRoundsWrittenOut = 1024;
 
   /// Where crossed notes its loops; none outside loopsAnswersCross.
-  llvm::SmallVectorImpl<mlir::Operation *> *crossings = nullptr;
+  llvm::SmallVectorImpl<std::pair<mlir::Operation *, int64_t>> *crossings =
+      nullptr;
 
   static bool valueChosen(mlir::Operation *change) {
     if (change->getNumOperands() >= 2) {
@@ -4222,9 +4248,9 @@ pulse::createPulseFrameChangesPass(int64_t readoutLatency) {
   return std::make_unique<PulseFrameChangesPass>(readoutLatency);
 }
 
-llvm::SmallVector<mlir::Operation *>
+llvm::SmallVector<std::pair<mlir::Operation *, int64_t>>
 pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
-  llvm::SmallVector<mlir::Operation *> loops;
+  llvm::SmallVector<std::pair<mlir::Operation *, int64_t>> loops;
   auto function = mlir::dyn_cast<mlir::func::FuncOp>(op);
   if (!function)
     return loops;

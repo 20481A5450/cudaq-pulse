@@ -108,7 +108,7 @@ void noteResultWaits();
 /// later than its tone or line is free in some rounds and earlier in
 /// others (FrameChanges.cpp). Each is written out, so that every change is
 /// made where its value is in, as written.
-llvm::SmallVector<mlir::Operation *>
+llvm::SmallVector<std::pair<mlir::Operation *, int64_t>>
 loopsAnswersCross(mlir::Operation *function, int64_t latency);
 } // namespace pulse
 
@@ -17199,15 +17199,18 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       });
     if (problems.empty())
       problems = periodMismatch(region, root);
-    // A kept loop whose changes made once their values are in would be made
-    // later than written in some rounds (the value is in later than the
-    // tone or line is free in some, earlier in others) is written out.
+    // A kept loop whose frequency changes made once their values are in
+    // would be made elsewhere than written in some rounds (the value is in
+    // later than the tone or line is free in some, earlier in others) is
+    // written out, or has its first round taken off where only that one
+    // differs.
     if (problems.empty() && (classical || readsOutcomes) &&
         mlir::isa<mlir::func::FuncOp>(root) && mayCross(root)) [[unlikely]]
-      for (mlir::Operation *loop : pulse::loopsAnswersCross(root, latency))
+      for (auto [loop, peel] : pulse::loopsAnswersCross(root, latency))
         if (region.isAncestor(loop->getParentRegion()) &&
             !loop->hasAttr(kStatedPeriodAttr))
-          problems.push_back(NotAffine{mlir::cast<mlir::scf::ForOp>(loop)});
+          problems.push_back(
+              NotAffine{mlir::cast<mlir::scf::ForOp>(loop), peel});
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
       // backward round that would gave way to the forward schedule above

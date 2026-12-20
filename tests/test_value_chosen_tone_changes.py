@@ -599,18 +599,43 @@ def answer_nest_written_out(q):
         answer_nest_round(q)
 
 
+def carried_nest_round(q, other):
+    """Another qudit's line plays, then three inner rounds retune d's tone
+    by an answer each; d, carried by the outer rounds alone, settles and
+    plays after them."""
+    d, r, o = get_drive_line(q), get_readout_line(q), get_drive_line(other)
+    drive(o, square(32, 0.1))
+    for _ in range(3):
+        shift_frequency(d.tone, detuning.submit([readout(r, square(40, 0.05))]).result())
+    wait(d, 50)
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel(unroll_threshold=0)
+def carried_nest_kept(q, other):
+    for _ in range(3):
+        carried_nest_round(q, other)
+
+
+@pulse.kernel(unroll_threshold=1000)
+def carried_nest_written_out(q, other):
+    for _ in range(3):
+        carried_nest_round(q, other)
+
+
 def _nest_rows(policy):
     """For the nests whose inner rounds retune d's tone by an outcome (3x3)
     or by an answer: the values' times (outcome usable or answer in), the
     waits, the line-0 drives and waits, the tone changes and the end, kept
     and written out, under `policy`."""
     rows = {}
-    for nest, kept, written_out in (
-        ("outcome", nest_3x3_kept, nest_3x3_written_out),
-        ("answer", answer_nest_kept, answer_nest_written_out),
+    for nest, kept, written_out, arguments in (
+        ("outcome", nest_3x3_kept, nest_3x3_written_out, (Q,)),
+        ("answer", answer_nest_kept, answer_nest_written_out, (Q,)),
+        ("carried", carried_nest_kept, carried_nest_written_out, (Q, OTHER)),
     ):
         for name, kernel in (("kept", kept), ("written_out", written_out)):
-            events, changes = _timeline(_lower(kernel, (Q,), _feedback_system(), policy))
+            events, changes = _timeline(_lower(kernel, arguments, _feedback_system(), policy))
             if nest == "outcome":
                 values = sorted(e + 100 for kind, line, _, e in events if kind == "readout")
             else:
@@ -639,7 +664,7 @@ def test_a_kept_nest_whose_values_come_in_round_by_round_retunes_where_written(p
     made before the next pulse, stay kept, each made once its outcome is
     usable and while no pulse plays on the line."""
     rows = _nest_rows(policy)
-    for nest, written in (("outcome", False), ("answer", True)):
+    for nest, written in (("outcome", False), ("answer", True), ("carried", True)):
         kept, written_out = rows[f"{nest}/kept"], rows[f"{nest}/written_out"]
         if not written:
             assert (kept[0], kept[1], kept[4]) == (written_out[0], written_out[1], written_out[4])
