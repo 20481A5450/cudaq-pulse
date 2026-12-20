@@ -685,6 +685,8 @@ public:
       return placeFollowed(change, line, opener, depth);
 #endif
     mlir::Operation *source = nullptr;
+    // Placed once an answer or an outcome is in, in each iteration.
+    bool afterValue = false;
     std::optional<Time> time = freeAt(change->getOperand(0));
     if (time) {
       source = sourceOf(change->getOperand(0));
@@ -713,7 +715,8 @@ public:
           return later(a, b);
         return !b || (notBeforeIn(a, *b, trips) && !notBeforeIn(*b, a, trips));
       };
-      if (chosen && isLater(*known, reached)) {
+      // Where the line is free as the value is in, the value places it.
+      if (chosen && (!reached || notBeforeIn(*known, *reached, trips))) {
         reached = std::move(known);
         by = readout;
       }
@@ -725,6 +728,7 @@ public:
                              : notBefore(*next, *reached))) {
           time = std::move(reached);
           source = by;
+          afterValue = chosen;
         }
       }
       // On lines of different delays the tone can be free only after the
@@ -772,20 +776,23 @@ public:
       else
         time = Time{};
     }
-    finish(change, std::move(*time), source, opener, depth);
+    finish(change, std::move(*time), source, opener, depth, afterValue);
   }
 
 private:
   /// Sets the time of `change`, placed at `placed` from `source`, in each
   /// iteration of the `depth` loops around it.
   void finish(mlir::Operation *change, Time placed, mlir::Operation *source,
-              mlir::Operation *opener, size_t depth) {
+              mlir::Operation *opener, size_t depth, bool afterValue = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
     if (depth) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
-        if (time->periods[l] != 0 || (source && loops[l]->isAncestor(source)))
+        // Not one placed after its value: the start of an iteration can be
+        // before the value is in.
+        if (afterValue || time->periods[l] != 0 ||
+            (source && loops[l]->isAncestor(source)))
           continue;
         if (std::optional<Time> first = firstIteration(loops[l])) {
           // At the start of each iteration: when the tone is free can be
