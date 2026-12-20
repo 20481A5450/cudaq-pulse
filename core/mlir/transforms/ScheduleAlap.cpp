@@ -17218,12 +17218,23 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
             loop->hasAttr(kStatedPeriodAttr))
           continue;
         if (front < 0) [[unlikely]] {
-          mlir::InFlightDiagnostic error = loop->emitError(
-              "a frequency change in this loop, made once its value is in, "
-              "comes later than its line is free in some rounds and earlier "
-              "in others, and no block of at most 1024 rounds repeats: "
-              "shorten the loop or restructure it");
-          error.attachNote(change->getLoc()) << "the frequency change";
+          // Kernels' loops carry no place: the change and its loops are
+          // named by their rounds.
+          mlir::InFlightDiagnostic error = loop->emitError();
+          error << "the " << change->getName().stripDialect();
+          llvm::SmallVector<mlir::scf::ForOp, 2> around =
+              pulse::enclosingLoops(change);
+          for (mlir::scf::ForOp each : llvm::reverse(around)) {
+            if (std::optional<int64_t> rounds = pulse::constantTripCount(each))
+              error << " in a loop of " << *rounds << " rounds";
+            else
+              error << " in a loop whose rounds are known only as it runs";
+          }
+          error << ", made once its value is in, comes later than the line "
+                   "that plays its tone is free in some rounds and earlier "
+                   "in others, and no block of at most 1024 rounds repeats "
+                   "so that it is made there in every one: shorten the loop "
+                   "or restructure it";
           return mlir::failure();
         }
         problems.push_back(

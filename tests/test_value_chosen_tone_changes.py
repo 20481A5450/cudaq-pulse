@@ -572,7 +572,10 @@ def test_kept_rounds_retune_alike_skipped_and_walked():
         cwd=Path(__file__).parent.parent,
     )
     walked = json.loads(run.stdout)
-    skipped = {policy: (_rounds_rows(policy), _nest_rows(policy)) for policy in POLICIES}
+    skipped = {
+        policy: (_rounds_rows(policy), _nest_rows(policy), _long_rows(policy))
+        for policy in POLICIES
+    }
     assert json.loads(json.dumps(skipped)) == walked
 
 
@@ -689,6 +692,156 @@ def test_a_kept_nest_whose_values_come_in_round_by_round_retunes_where_written(p
             assert not any(s < at < e for s, e in line_ops), (nest, at, line_ops)
 
 
+# Loops longer than the 1024 rounds a crossing loop is written out to. Each
+# round the drive line plays 2000 cycles and then waits for another line's
+# 5000-cycle drive, while the readout line reads and waits 5001 (or 4999)
+# cycles: the answer, one cycle later (or earlier) each round, comes in
+# before the drive line is free in some rounds and after it in others, and
+# always before the drive line's next drive.
+@pulse.classical(max_latency_ns=250)
+def slipping_detuning(bits: pulse.Bits) -> float:
+    return 1.0e5 * bits[0]
+
+
+def slipping_round(q, other, read_cycles):
+    d, r, o = get_drive_line(q), get_readout_line(q), get_drive_line(other)
+    drive(d, square(2000, 0.01))
+    m = readout(r, square(100, 0.05))
+    wait(r, read_cycles - 100)
+    shift_frequency(d.tone, slipping_detuning.submit([m]).result())
+    drive(o, square(5000, 0.01))
+    sync(d, o)
+
+
+def slipping(rounds, around=1, unroll_threshold=0):
+    """*around* loops of *rounds* slipping rounds whose answers come in one
+    cycle later each round: in the first 1399 rounds before the line is
+    free, after it from then on."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(q, other):
+        for _ in range(around):
+            for _ in range(rounds):
+                slipping_round(q, other, 5001)
+
+    return kernel
+
+
+def zigzag(rounds, around, unroll_threshold=0):
+    """*around* loops of *rounds* rounds whose answers come in one cycle
+    earlier each round, and each loop's 1101 cycles later than the last
+    one's: they cross the line's free time at another round of each loop."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(q, other):
+        r = get_readout_line(q)
+        wait(r, 1950)
+        for _ in range(around):
+            for _ in range(rounds):
+                slipping_round(q, other, 4999)
+            wait(r, 1101)
+
+    return kernel
+
+
+LONG = {
+    # One loop of 4000: split where the answers cross (1399 rounds, then
+    # 2601), each part kept.
+    "split": (lambda u: slipping(4000, unroll_threshold=u), 1399),
+    # 1100 rounds of a block of 2: the block written out, the loop of
+    # blocks taken apart where the answers cross.
+    "blocks": (lambda u: slipping(2, 1100, unroll_threshold=u), 1399),
+    # 3 rounds of 1100 whose answers cross at another round of each: the 3
+    # written out, each 1100 split where its answers cross.
+    "zigzag": (lambda u: zigzag(1100, 3, unroll_threshold=u), 552),
+}
+
+
+def _long_rows(policy):
+    """For each of LONG, kept and written out under `policy`: the answers,
+    the waits, the retunes (all of the drive line's tone) and the end."""
+    rows = {}
+    for name, (kernel, _) in LONG.items():
+        for form, threshold in (("kept", 0), ("written_out", 10**7)):
+            scheduled = pulse.compile(kernel(threshold), quantum_system=QS, schedule=policy).lower(
+                Q, OTHER
+            )
+            events, changes = _timeline(scheduled)
+            rows[f"{name}/{form}"] = (
+                [s for kind, _, s, _ in events if kind == "answer"],
+                [(s, e) for kind, _, s, e in events if kind == "wait"],
+                [at for _, at in changes],
+                max(e for *_, e in events),
+            )
+    return rows
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_long_loop_whose_retunes_cross_keeps_blocks_that_retune_where_written(policy):
+    """Over 1024 rounds a crossing loop is not written out: it is kept as a
+    loop of blocks in which each retune is at one start and period, split
+    where the answers cross the line's free time, a short loop inside
+    written out. Kept, each retune is made where the loop written out makes
+    it (an earlier version of this change kept such a loop over 1024 rounds
+    as it was, every retune at the round's last answer: cycle 19999600 for
+    the first, where it is made at 2000)."""
+    rows = _long_rows(policy)
+    for name, (_, crossed) in LONG.items():
+        kept, written_out = rows[f"{name}/kept"], rows[f"{name}/written_out"]
+        assert kept == written_out, name
+        answers, _, made, _ = written_out
+        assert len(made) == len(answers)
+        at_answer = [at == answer for at, answer in zip(made, answers, strict=True)]
+        if policy in ("asap", "rcp"):
+            # Where the answers first cross the line's free time.
+            assert at_answer.index(not at_answer[0]) == crossed, name
+
+
+def test_a_long_loop_whose_retunes_cross_in_two_long_loops_is_refused():
+    """1100 loops of 1100 rounds whose answers cross the line's free time at
+    another round of each: no block of at most 1024 rounds repeats with
+    every retune at one start and period, so the kernel is refused rather
+    than compiled with a retune made elsewhere than written."""
+    with pytest.raises(RuntimeError, match="no block of at most 1024 rounds repeats") as refused:
+        pulse.compile(zigzag(1100, 1100), quantum_system=QS, schedule="asap").lower(Q, OTHER)
+    assert "the shift_frequency in a loop of 1100 rounds in a loop of 1100 rounds" in str(
+        refused.value
+    )
+
+
+_LONG_CHILD = """
+import json, sys
+import cudaq_pulse as pulse
+from tests.test_value_chosen_tone_changes import OTHER, Q, QS, slipping
+out = {{}}
+for name, kernel in (("split", slipping({many})), ("blocks", slipping(2, {many} // 2))):
+    for policy in {policies!r}:
+        lowered = pulse.compile(kernel, quantum_system=QS, schedule=policy).lower(Q, OTHER)
+        out[f"{{name}}/{{policy}}"] = str(lowered.duration.exact_ns)
+print(json.dumps(out))
+"""
+
+
+def test_long_loops_whose_retunes_cross_lower_in_bounded_memory():
+    """10**6 slipping rounds, as one loop and as 5 * 10**5 blocks of 2,
+    lower within the bounds the 10**6-round answer loops keep (150 MB)."""
+    from tests import _child
+
+    code = _child.limits(60, 150) + _LONG_CHILD.format(many=10**6, policies=POLICIES)
+    root = Path(__file__).parent.parent
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=root,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p)),
+        timeout=240,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    durations = json.loads(run.stdout.splitlines()[-1])
+    assert len(durations) == 2 * len(POLICIES)
+
+
 @pulse.kernel
 def retuned_then_line_fetched(q, other):
     d, r = get_drive_line(q), get_readout_line(q)
@@ -728,4 +881,11 @@ def test_a_line_fetched_after_the_retune_is_held_from_its_fetch(policy, kernel):
 
 if __name__ == "__main__":
     policies = json.loads(sys.argv[1])
-    print(json.dumps({policy: (_rounds_rows(policy), _nest_rows(policy)) for policy in policies}))
+    print(
+        json.dumps(
+            {
+                policy: (_rounds_rows(policy), _nest_rows(policy), _long_rows(policy))
+                for policy in policies
+            }
+        )
+    )
