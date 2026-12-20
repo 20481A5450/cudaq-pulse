@@ -2081,6 +2081,11 @@ public:
 
   int64_t pushed = 0;
 
+  /// On timelines of their own, the checks by groups (noteRecent) wait as
+  /// GroupPause has the round's: the decisions gone through, the first one
+  /// that checks again, and how many the next miss skips.
+  int64_t groupDecisions = 0, groupResume = 0, groupHold = 1;
+
   /// How many states before the last one it keeps.
   static constexpr int64_t kKept = 2 * kMostRegrouped;
 
@@ -5576,11 +5581,12 @@ private:
   /// A loop's group tests held off on timelines of their own, which a
   /// loop walked before them never paid for: a round that moves a
   /// timeline's floor or ceiling leaves no groups out, nor, without lanes,
-  /// one whose groups were compared with the round before and not left
-  /// out. Each such round holds the tests (and the regroup's by groups,
-  /// noteRecent) off for twice as many rounds as the one before, so a loop
-  /// whose rounds settle tries again within twice the rounds they took,
-  /// and one that never does tests in a logarithmic number of rounds.
+  /// one whose groups were compared with the round before, or fit no
+  /// shifts, and were not left out. Each such round holds the tests (and the
+  /// regroup's by groups, noteRecent) off for twice as many rounds as the one
+  /// before, so a loop whose rounds settle tries again within twice the rounds
+  /// they took, and one that never does tests in a logarithmic number of
+  /// rounds.
   struct GroupPause {
     /// Rounds gone through, the way the pass runs, and the first one
     /// tested again.
@@ -7437,6 +7443,18 @@ private:
       return;
     const LoopGroups *groups = nullptr;
     bool grouped = false;
+    // On timelines of their own, a loop walked before groups applied there
+    // never paid for checking them: after a decision that checked them and
+    // found nothing, the next ones skip them, twice as many each time.
+    if (isolated() && recent.groupDecisions++ < recent.groupResume)
+      byGroups = false;
+    auto missed = llvm::make_scope_exit([&] {
+      if (groups && !regroup && isolated()) {
+        recent.groupResume = recent.groupDecisions + recent.groupHold;
+        recent.groupHold =
+            std::min<int64_t>(recent.groupHold * 2, int64_t{1} << 40);
+      }
+    });
     int64_t most = mostRegrouped(loop);
     for (int64_t n = 2; n <= most && 2 * n < recent.pushed; ++n) {
       if (left < 2 * n)
@@ -10861,7 +10879,9 @@ private:
         lastGroupMargins.reset();
       }
       bool groupsRepeated = nowGroups && lastGroups == nowGroups;
-      bool groupsCompared = nowGroups && lastGroups;
+      // Groups compared with the round before, or that fit no shifts.
+      bool groupsTested =
+          nowGroups ? lastGroups.has_value() : testGroups && groups;
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
@@ -10877,8 +10897,8 @@ private:
       }
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
-      // Groups compared and not left out (GroupPause), lanes aside.
-      if (groupsCompared && !mixed && groupSkip == 0 && isolated() &&
+      // Groups tested and not left out (GroupPause), lanes aside.
+      if (groupsTested && !mixed && groupSkip == 0 && isolated() &&
           !resources.enabled) [[unlikely]]
         groupPause.hold();
       if (mixed) [[unlikely]] {
@@ -11497,7 +11517,9 @@ private:
         lastGroupMargins.reset();
       }
       bool groupsRepeated = nowGroups && lastGroups == nowGroups;
-      bool groupsCompared = nowGroups && lastGroups;
+      // Groups compared with the round before, or that fit no shifts.
+      bool groupsTested =
+          nowGroups ? lastGroups.has_value() : testGroups && groups;
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
@@ -11543,8 +11565,8 @@ private:
             }))
           steady = false;
       }
-      // Groups compared and not left out (GroupPause), lanes aside.
-      if (groupsCompared && !mixed && groupSkip == 0 && isolated() &&
+      // Groups tested and not left out (GroupPause), lanes aside.
+      if (groupsTested && !mixed && groupSkip == 0 && isolated() &&
           !resources.enabled) [[unlikely]]
         groupPause.hold();
       if (mixed) [[unlikely]] {
@@ -13322,7 +13344,10 @@ private:
                            0)
                      : 0;
         });
-        if (head > 0 && mayPeelHead && !stated) {
+        // On timelines of their own, the rounds are walked instead, as they
+        // were before groups applied there: the head of such a loop, after a
+        // run-time wait, can be every round but the last few, written out.
+        if (head > 0 && mayPeelHead && !stated && !isolated()) {
           headPeel = Regroup{loop, head};
           break;
         }
@@ -13340,14 +13365,16 @@ private:
         lastGroupMargins.reset();
       }
       bool groupsRepeated = nowGroups && lastGroups == nowGroups;
-      bool groupsCompared = nowGroups && lastGroups;
+      // Groups compared with the round before, or that fit no shifts.
+      bool groupsTested =
+          nowGroups ? lastGroups.has_value() : testGroups && groups;
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
-      // Groups compared and not left out (GroupPause), lanes aside.
-      if (groupsCompared && !mixed && groupSkip == 0 && isolated() &&
+      // Groups tested and not left out (GroupPause), lanes aside.
+      if (groupsTested && !mixed && groupSkip == 0 && isolated() &&
           !resources.enabled) [[unlikely]]
         groupPause.hold();
       if (mixed && stated) [[unlikely]]

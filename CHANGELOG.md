@@ -3495,9 +3495,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   leaves each timeline's floors, run-time waits and ceilings as they were,
   each line ending on its own timeline, as do the tails of its branches and
   the requests on its links; under asap and alap, which walked them before
-  too, as well. A round that moves a timeline holds the tests off for twice
-  as many rounds as the one before, so a loop with a run-time wait in each
-  round, still walked, costs what it did.
+  too, as well. A round that leaves no group out holds the tests off for
+  twice as many rounds as the one before, and the backward pass walks such
+  a loop rather than write its first rounds out, so a loop with a run-time
+  wait in each round, still walked, costs what it did.
 
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
