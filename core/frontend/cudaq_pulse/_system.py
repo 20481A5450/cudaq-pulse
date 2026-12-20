@@ -1234,7 +1234,8 @@ class Controller:
     line start exactly ``instruction_cycles`` apart, or at least
     ``instruction_cycles + min_idle_cycles`` apart, because the controller
     issues one instruction per ``instruction_cycles`` and idles no less than
-    ``min_idle_cycles``.
+    ``min_idle_cycles``; across a wait whose length a run gives, at every
+    length within its bounds.
     ``min_pulse_cycles``: the shortest drive or readout its lines play (0:
     no limit), as some instruments require a minimum pulse length; a
     shorter one is a violation naming its line. Exports list it among the
