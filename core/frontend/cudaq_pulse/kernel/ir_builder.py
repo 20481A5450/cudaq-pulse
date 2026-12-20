@@ -847,12 +847,14 @@ OP_TABLE: dict[str, tuple[int, tuple[str, ...], tuple[str, ...] | None]] = {
 
 # Every op a kernel calls by name: those the tracer emits from their row
 # above, get_coupling_line (one or more qudits), which kernel/_coupling.py
-# traces, and acquire (a probe, an offset, weights and levels), which
-# kernel/_acquire.py traces: the tracer builds nothing for them.
+# traces, acquire (a probe, an offset, weights and levels), which
+# kernel/_acquire.py traces, and call (a definition by name), which
+# kernel/_definition_calls.py traces: the tracer builds nothing for them.
 KERNEL_OPS: dict[str, tuple[int, tuple[str, ...], tuple[str, ...] | None]] = {
     **OP_TABLE,
     "get_coupling_line": (-1, (), ("coupling_line",)),
     "acquire": (-1, (), ("measurement",)),
+    "call": (-1, (), None),
 }
 
 
@@ -872,6 +874,8 @@ class PythonIRBuilder:
     # PackedIRBuilder counts the readouts made; here a loop is always
     # looked at as one entered after a readout.
     _n_readouts = 1
+    # No line is fetched before an if here (PackedIRBuilder, kernel/_arm_lines.py).
+    _arm_lines: Any = None
     # The samples every line plays per program cycle; see PackedIRBuilder.
     sample_rate: tuple[int, int] | None = None
     # Each line's sample rate, when they differ; see PackedIRBuilder.
