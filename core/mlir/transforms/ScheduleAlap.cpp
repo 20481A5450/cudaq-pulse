@@ -12894,6 +12894,13 @@ private:
         mayJump && !walkAll && !Gridded && !(classical && facts.runTime) &&
         !stated && count >= kFewestJumped &&
         (!unjumped || !unjumped->contains(loop)) && !facts.blocks;
+    if (nksDbg())
+      fprintf(stderr,
+              "BWL count=%lld may=%d mayJump=%d walk=%d runTime=%d "
+              "unjumped=%d blocks=%d\n",
+              (long long)count, mayJumpHere, mayJump, walkAll,
+              classical && facts.runTime,
+              unjumped && unjumped->contains(loop), facts.blocks);
     bool jumpOverLinks = mayJumpHere && !links.empty();
     // With run-time waits, what the iteration being simulated places after
     // them is noted from `afterMark` in `placedAfter`, for the iterations
@@ -13406,12 +13413,17 @@ private:
           bool own = false;
           bool kept = offsetsKept && tracks.empty() &&
                       heldCeilings == heldCeilingsBefore;
-          if (!kept ||
-              !jumpHeld(*jump, loop, previous, carried, ceilings,
-                        ceilingsBefore, -1, jumpLanes ? &*jumpLanes : nullptr,
-                        jumpLinks,
-                        jumpOverLinks ? linkTimes(links)
-                                      : llvm::SmallVector<int64_t>())) {
+          bool dbgHeld =
+              kept &&
+              jumpHeld(*jump, loop, previous, carried, ceilings,
+                       ceilingsBefore, -1, jumpLanes ? &*jumpLanes : nullptr,
+                       jumpLinks,
+                       jumpOverLinks ? linkTimes(links)
+                                     : llvm::SmallVector<int64_t>());
+          if (nksDbg())
+            fprintf(stderr, "BWJ check k=%lld kept=%d held=%d\n",
+                    (long long)k, kept, dbgHeld);
+          if (!dbgHeld) {
             // Backward, no round goes past its paces of its own: what is
             // before the loop is placed after its first round. A round off
             // them was caught up with in the rounds jumped over, also by a
@@ -13463,17 +13475,30 @@ private:
               heldCeilings == heldCeilingsBefore)
             pace =
                 paceOf(previous, carried, kinds, ceilings, ceilingsBefore, -1);
+          bool dbgPace = pace.has_value();
           if (pace && (resources.enabled || jumpOverLinks)) [[unlikely]]
             if (!addLanesAndLinks(
                     *pace, jumpLanes ? &*jumpLanes : nullptr, lastMargins,
                     margins, jumpOverLinks ? &links : nullptr, jumpLinks, -1))
               pace.reset();
+          if (nksDbg())
+            fprintf(stderr,
+                    "BWJ k=%lld paced=%d added=%d last=%d same=%d tries=%lld "
+                    "links=%d lastm=%d margins=%zu\n",
+                    (long long)k, dbgPace, pace.has_value(),
+                    lastPace.has_value(),
+                    pace && lastPace && *pace == *lastPace,
+                    (long long)jumpTries, jumpOverLinks,
+                    lastMargins.has_value(), margins.size());
           if (pace && lastPace && *pace == *lastPace && jumpTries > 0) {
             if (auto made = jumpOverLinks
                                 ? jumpWithLinks(loop, k, *pace, carried,
                                                 ceilings, links)
                                 : jumpRounds(loop, k, 0, -1, *pace, carried,
                                              ceilings)) {
+              if (nksDbg())
+                fprintf(stderr, "BWJ made k=%lld check=%lld\n", (long long)k,
+                        (long long)made->check);
               --jumpTries;
               jump = std::move(made);
               jumped = true;
