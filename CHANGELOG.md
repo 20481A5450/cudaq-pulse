@@ -3799,6 +3799,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   inside one that states its own keeps both: it was refused unless its
   rounds were back to back. Loops of 10^8 rounds still schedule in constant
   time.
+- **A challenge scorer plays sequences of any length within its limits.** A
+  scorer loads no module once the submission's process runs, and the compiler
+  loads some only for some programs: from about 500 operations a trace is
+  watched by a module it loads then. So "Benchmark it yourself" refused a
+  sequence of about 1,000 calibrated pulses, well inside its 6,000, as
+  `INVALID ... LateImportError`. Every scorer now loads all of cudaq_pulse
+  before it starts the submission's process.
+
 - **Phases undone shift by shift come back to exactly 0 in the export.**
   Two constant phase shifts before one drive were folded into it as their
   sum in double. The export counts each phase value rounded once to 2^-128
