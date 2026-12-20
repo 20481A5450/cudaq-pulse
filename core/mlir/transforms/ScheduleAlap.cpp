@@ -5573,19 +5573,21 @@ private:
   /// stay (groupLanesMoved), as they do for one shift (lanesMoved).
   bool groupsApply() const { return !lanesBound && !holding(); }
 
-  /// A loop's group tests held off on timelines of their own: a round
-  /// that moves a timeline's floor or ceiling leaves no groups out, and
-  /// testing them costs every round. Each such round holds the tests off
-  /// for twice as many rounds as the one before, so a loop whose timelines
-  /// settle tries again within twice the rounds they took, and one whose
-  /// timelines move every round tests in a logarithmic number of rounds.
+  /// A loop's group tests held off on timelines of their own, which a
+  /// loop walked before them never paid for: a round that moves a
+  /// timeline's floor or ceiling leaves no groups out, nor, without lanes,
+  /// one whose groups were compared with the round before and not left
+  /// out. Each such round holds the tests (and the regroup's by groups,
+  /// noteRecent) off for twice as many rounds as the one before, so a loop
+  /// whose rounds settle tries again within twice the rounds they took,
+  /// and one that never does tests in a logarithmic number of rounds.
   struct GroupPause {
     /// Rounds gone through, the way the pass runs, and the first one
     /// tested again.
     int64_t round = 0, resume = 0, length = 1;
     /// Whether the round now begun may test groups; counts it.
     bool test() { return round++ >= resume; }
-    /// The round just gone through moved a timeline's floor or ceiling.
+    /// The round just gone through left no groups out.
     void hold() {
       resume = round + length;
       length = std::min<int64_t>(length * 2, int64_t{1} << 40);
@@ -7423,7 +7425,7 @@ private:
   void noteRecent(RecentStates &recent, mlir::scf::ForOp loop,
                   llvm::ArrayRef<int64_t> state, llvm::ArrayRef<Carried> kinds,
                   int64_t left, int64_t sign, RecentLanes *lanes,
-                  bool decide = true) {
+                  bool decide = true, bool byGroups = true) {
     if (testWalk()) [[unlikely]]
       return;
     recent.push(state);
@@ -7452,7 +7454,7 @@ private:
       // Or each group by a shift of its own.
       if (!grouped) {
         grouped = true;
-        groups = groupsApply() ? groupsOf(loop, sign < 0) : nullptr;
+        groups = groupsApply() && byGroups ? groupsOf(loop, sign < 0) : nullptr;
       }
       if (!groups)
         continue;
@@ -10859,6 +10861,7 @@ private:
         lastGroupMargins.reset();
       }
       bool groupsRepeated = nowGroups && lastGroups == nowGroups;
+      bool groupsCompared = nowGroups && lastGroups;
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
@@ -10874,6 +10877,10 @@ private:
       }
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
+      // Groups compared and not left out (GroupPause), lanes aside.
+      if (groupsCompared && !mixed && groupSkip == 0 && isolated() &&
+          !resources.enabled) [[unlikely]]
+        groupPause.hold();
       if (mixed) [[unlikely]] {
         auto distances = groupDistances(*lastGroups, count - 1 - k);
         if (!distances)
@@ -11092,7 +11099,7 @@ private:
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1,
                    recentLanes ? &*recentLanes : nullptr,
-                   !repeated && !groupsRepeated);
+                   !repeated && !groupsRepeated, tryGroups);
         if (regroup)
           break;
       }
@@ -11490,6 +11497,7 @@ private:
         lastGroupMargins.reset();
       }
       bool groupsRepeated = nowGroups && lastGroups == nowGroups;
+      bool groupsCompared = nowGroups && lastGroups;
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
@@ -11535,6 +11543,10 @@ private:
             }))
           steady = false;
       }
+      // Groups compared and not left out (GroupPause), lanes aside.
+      if (groupsCompared && !mixed && groupSkip == 0 && isolated() &&
+          !resources.enabled) [[unlikely]]
+        groupPause.hold();
       if (mixed) [[unlikely]] {
         if constexpr (Stated)
           for (const std::optional<int64_t> &group : *lastGroups)
@@ -11658,7 +11670,7 @@ private:
       // checks above.
       if (k >= 2 && mayRegroup && !Stated) {
         noteRecent(recent, loop, carried, kinds, count - 1 - k, 1, nullptr,
-                   !repeated && !groupsRepeated);
+                   !repeated && !groupsRepeated, tryGroups);
         if (regroup)
           break;
       }
@@ -11891,9 +11903,11 @@ private:
                   const std::map<LinkKey, int64_t> &orders,
                   const std::map<LinkKey, int64_t> &before,
                   llvm::SmallVectorImpl<std::pair<LinkKey, int64_t>> &moved) {
-    for (const auto &[key, time] : orders) {
+    // Not a structured binding: clang 14 does not capture one in a lambda.
+    for (const auto &order : orders) {
+      const LinkKey &key = order.first;
       auto was = before.find(key);
-      if (was != before.end() && was->second == time)
+      if (was != before.end() && was->second == order.second)
         continue;
       llvm::SmallVector<mlir::Operation *, 2> ops;
       loop.getBody()->walk([&](classical::SubmitOp submit) {
@@ -13326,11 +13340,16 @@ private:
         lastGroupMargins.reset();
       }
       bool groupsRepeated = nowGroups && lastGroups == nowGroups;
+      bool groupsCompared = nowGroups && lastGroups;
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
       if (!outcomes.empty())
         offsets = std::move(nextOffsets);
+      // Groups compared and not left out (GroupPause), lanes aside.
+      if (groupsCompared && !mixed && groupSkip == 0 && isolated() &&
+          !resources.enabled) [[unlikely]]
+        groupPause.hold();
       if (mixed && stated) [[unlikely]]
         for (const std::optional<int64_t> &group : *lastGroups)
           if (group)
@@ -13577,7 +13596,7 @@ private:
           recentLanes.emplace().trips = count;
         noteRecent(recent, loop, carried, kinds, k, -1,
                    recentLanes ? &*recentLanes : nullptr,
-                   !repeated && !groupsRepeated);
+                   !repeated && !groupsRepeated, tryGroups);
         if (regroup)
           break;
       }
