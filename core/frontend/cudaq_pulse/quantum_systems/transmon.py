@@ -196,14 +196,19 @@ def _calibrated_pulses(given: Any, beta: Any, pulse: Any, made: dict[Any, Any]) 
         if beta is not None:
             for gate, found in given.items():
                 if found.__class__ is DragPulse and gate in _DRIVE_GATES:
-                    duration, sigma, amplitude, _, phase = found._values
-                    found = DragPulse(
-                        duration_ns=duration,
-                        sigma_ns=sigma,
-                        amplitude=amplitude,
-                        beta_ns=beta * 1e9,
-                        phase_rad=phase,
-                    )
+                    try:
+                        duration, sigma, amplitude, _, phase = found._values
+                    except ValueError:
+                        # Given by its rotation (area_rad).
+                        found = found.replace(beta_ns=beta * 1e9)
+                    else:
+                        found = DragPulse(
+                            duration_ns=duration,
+                            sigma_ns=sigma,
+                            amplitude=amplitude,
+                            beta_ns=beta * 1e9,
+                            phase_rad=phase,
+                        )
                     values[gate] = made.setdefault(found._values, found)
         if pulse is not None:
             duration, sigma, amplitude, beta_12 = pulse
@@ -295,6 +300,11 @@ def _described_lattice(qudit_count: int, *, topology: str = "linear") -> _Descri
         raise InvalidTypeError(f"qudit_count must be an int, got {qudit_count!r}")
     if qudit_count < 1:
         raise InvalidValueError(f"qudit_count must be >= 1, got {qudit_count}")
+    if topology == "ring" and qudit_count < 3:
+        raise InvalidValueError(
+            f"a ring needs 3 or more qudits, got {qudit_count}; "
+            f"use transmon_lattice:{qudit_count} for a chain"
+        )
     base_frequency_hz = 5.0e9
     frequency_range_hz = 100e6
 

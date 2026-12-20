@@ -21,14 +21,20 @@ from typing import TYPE_CHECKING, Any, overload
 from ._errors import UnsupportedError, _hide
 from .controller import (
     _PLAYED,
+    _UNKNOWN_WINDOW,
     WaveformMemoryScope,
     _checks_pulse_lengths,
+    _early_windows,
     _exclusive,
+    _holder,
+    _lease,
     _native_clock,
     _peak_amplitude,
     _pulse_length,
+    _returns_on,
     _sample_rates,
     _samples_per_own_cycle,
+    _windows_known,
     shape_key,
 )
 
@@ -712,6 +718,19 @@ _Item = tuple[Any, int, tuple[Any, ...], int, int, tuple[int, ...]]
 _EARLIER, _BEFORE = -(1 << 60), -(1 << 40)
 
 
+class _Walk(_Pairs):
+    """``_Pairs`` that notes the two events it pairs next (``at``),
+    which ``_run_time_spacing.rolled``'s spacing reads."""
+
+    at: tuple[Any, Any] = ((), ())
+
+    def apart(self, a: _At, b: _At) -> bool:
+        if super().apart(a, b):
+            return True
+        self.at = (a, b)
+        return False
+
+
 class _Group:
     """Loops of one period that run beside each other, in step: copy c of
     the group is copy ``base`` + c of each of ``members``, which are (loop,
@@ -1255,7 +1274,7 @@ class Shared:
     """What ``parts`` of the controllers of one control system share, made
     once for all of them: the tree of the system's events with the loops
     each lies in; by controller, the pulses it plays (``owner`` gives the
-    controller of an event that is played, else ``None``); and the waits
+    controller of an event that is played or a probe, else ``None``); and the waits
     with a timeout, the same for every controller that cannot stop
     waiting."""
 
@@ -1270,7 +1289,11 @@ class Shared:
     ) -> None:
         self.tree, self.chains = _tree(events, repeats, periods)
         self.owner = owner
-        self.timed: dict[int, list[Any]] = _split(self.tree, owner)
+        # A probe is its controller's (``owner``) for the detectors its
+        # windows hold; the checks of drives and readouts leave it out.
+        self.timed: dict[int, list[Any]] = _split(
+            self.tree, lambda i: None if events[i]["kind"] == "probe" else owner(i)
+        )
         self._timeouts: list[Any] | None = None
 
     def timeouts(self, lowered: ScheduledKernel, events: Sequence[Mapping[str, Any]]) -> list[Any]:
@@ -1368,6 +1391,14 @@ def parts(
             f"; the controller needs exactly {issue} or at least {gap}",
         )
 
+    if lowered.classical and limits.min_idle_cycles > 1:
+        # A wait whose length a run gives can start two operations of a
+        # line further apart than the lowest lengths do.
+        from ._run_time_spacing import rolled
+
+        found.extend(
+            rolled(lowered, events, chains, timed, on_lines, lines, own, budget, issue, gap)
+        )
     for line in on_lines:
         items = _keep(timed, lambda i: events[i]["line"] == line)  # noqa: B023
         found.extend(
@@ -1434,6 +1465,10 @@ def parts(
             )
         elif unresolved is not None and used + unknown_stored > limits.waveform_memory_samples:
             unresolved.append("waveform memory")
+    if lowered._module.holds_probes():
+        # A later copy of a probe starts later: its first copy's windows
+        # are the earliest.
+        found.extend(_early_windows(events, unresolved, mine))
     if limits.detectors:
         detectors = limits.detectors
         hold = limits.detector_recovery_cycles
@@ -1453,22 +1488,79 @@ def parts(
             free = previous["end_cycles"] + at + hold
             start = previous["start_cycles"] + at
             return _Text(
-                f"detector {detectors[event['qudit']]}: the readout of qudit {event['qudit']} at ",
+                f"detector {detectors[event['qudit']]}: {_holder(event)} of qudit "
+                f"{event['qudit']} at ",
                 (event["start_cycles"] + de, key),
                 " starts before the detector is free at ",
                 (free, key) if there else free,
-                f" (the readout of qudit {previous['qudit']} at ",
+                f" ({_holder(previous)} of qudit {previous['qudit']} at ",
                 (start, key) if there else start,
                 ")",
             )
 
+        held_by: Sequence[Mapping[str, Any]] = events
         readouts = _keep(
             timed, lambda i: events[i]["kind"] == "readout" and events[i]["qudit"] in detectors
         )
+        if lowered._module.holds_probes():
+            # The windows of a probe hold the detector, not the probe: each
+            # probe with windows has their cycles in its place; one whose
+            # windows are not known waits for the call's values, or is
+            # refused.
+            late = None
+            if _returns_on(limits):
+                from ._acquire_offsets import lease_cycles
+
+                ghz = lowered.quantum_system.clock_ghz if own is None else own.clock_ghz
+                late = lease_cycles(limits, None, ghz, lowered)
+            if late:
+                held_by = [
+                    (_lease(e, late.get(e["qudit"], 0)) or e) if e["kind"] == "probe" else e
+                    for e in events
+                ]
+            else:
+                held_by = [(_lease(e) or e) if e["kind"] == "probe" else e for e in events]
+
+            def placed_at_run_time(i: int) -> _Text | None:
+                e = events[i]
+                if (
+                    e["kind"] != "probe"
+                    or held_by[i] is not e
+                    or e["qudit"] not in detectors
+                    or not e.get("acquisitions")
+                    or e["end_cycles"] is None
+                    or _windows_known(e)
+                    or (mine is not None and not mine(i))
+                ):
+                    return None
+                return _Text(
+                    f"detector {detectors[e['qudit']]}: the acquisition window of qudit "
+                    f"{e['qudit']} anchored at ",
+                    (e["start_cycles"], i),
+                    _UNKNOWN_WINDOW,
+                )
+
+            if unresolved is not None:
+                if any(placed_at_run_time(i) for i in range(len(events))):
+                    unresolved.append("detectors")
+            else:
+                found.extend(_each_event(tree, placed_at_run_time))
+            read = set(_events_of(readouts))
+            readouts = _keep(
+                tree,
+                lambda i: (
+                    i in read
+                    or (
+                        held_by[i] is not events[i]
+                        and events[i]["qudit"] in detectors
+                        and (mine is None or mine(i))
+                    )
+                ),
+            )
         for detector in sorted({detectors[events[i]["qudit"]] for i in _events_of(readouts)}):
             items = _keep(readouts, lambda i: detectors[events[i]["qudit"]] == detector)  # noqa: B023
             joint = {events[i]["line"] for i in _events_of(items)}
-            sweep = _Held(events, acquired, budget, joint, hold)
+            sweep = _Held(held_by, acquired, budget, joint, hold)
             found.extend(sweep.held(sweep.items(items, 0, (), ()), [])[0])
     if limits.feedback_latency_cycles:
         found.extend(

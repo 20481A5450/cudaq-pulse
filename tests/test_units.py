@@ -702,7 +702,7 @@ def test_simulate_takes_its_end_and_step_as_times():
 @pytest.mark.parametrize(
     ("time", "message"),
     [
-        ({"t_end": -1 * ns}, "must not precede"),
+        ({"t_end": -1 * ns}, "t_end must be a time of 0 or more, got -1 ns"),
         ({"dt_ns": 0 * ns}, "dt_ns must be positive"),
         ({"dt_ns": float("nan")}, "dt_ns must be positive, got nan"),
         ({"dt_ns": float("inf")}, "dt_ns must be finite, got inf"),
