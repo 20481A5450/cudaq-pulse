@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Compose control hardware from parts, and compile against what it derives.
 
-A four-core AWG in the style of an HDAWG is declared once as a component
+A four-core AWG is declared once as a component
 (each core a sequencer, two DACs, a bank of tones and a waveform memory),
 beside a readout unit and a bespoke tile whose two outputs share one tone
 bank and one memory. Drive lines run from outputs to the quantum elements;
