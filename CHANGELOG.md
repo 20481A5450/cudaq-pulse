@@ -2270,6 +2270,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **Kept loops walked round by round schedule faster.** A loop whose
+  rounds cannot be left out, such as rounds of requests on a link of few
+  slots, is scheduled with 2 to 4% fewer instructions than before: each
+  placed operation's hold and run-time wait are read by names looked up
+  once, and a round's list of link moves is kept from round to round
+  instead of made anew. Schedules are unchanged.
 - **A line first fetched in an arm of an if and fetched again after the
   if is fetched before the if.** `get_drive_line`, `get_readout_line`,
   `get_coupling_line`, `get_move_line`, a named line, or a `call` that
