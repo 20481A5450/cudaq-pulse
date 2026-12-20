@@ -1547,6 +1547,8 @@ class PackedIRBuilder:
                 cycles = self._get_numeric_vid(rounded, "i64", specializes=not at_call)
             finally:
                 self._answer_integers = False
+            if grid is not None and grid > 1:
+                cycles = self._whole_timesteps(cycles, grid)
             if at_call:
                 text = f"{arithmetic_text(duration)} (its answers at 0)"
                 self.variable_waits.append((floats, None, highest, text))
@@ -1571,6 +1573,24 @@ class PackedIRBuilder:
         self._w(lowest)
         self._w(highest)
         self._w(int(answer))
+
+    # *cycles* rounded up to a whole number of timesteps of *grid* cycles:
+    # together the lines move in whole timesteps, so an answer between two
+    # of them waits until the next one (the controller is given the length
+    # so rounded), and the spacing check counts on it. Emitted on the length's value, so that
+    # what the length is computed from is not specialized for it.
+    def _whole_timesteps(self, cycles: int, grid: int) -> int:
+        i64 = _NUMERIC_TYPE["i64"]
+
+        def binary(op: str, lhs: int, rhs: int) -> int:
+            result = self._next_id
+            self._next_id += 1
+            self._put((_header(_NUM_BINARY, 5), result, i64, _BINARY_OP[op], lhs, rhs))
+            return result
+
+        step = self._get_numeric_vid(grid, "i64")
+        later = binary("add", cycles, self._get_numeric_vid(grid - 1, "i64"))
+        return binary("mul", binary("floordiv", later, step), step)
 
     def _emit_numeric_cast(self, operand: int, source_dtype: str, target_dtype: str) -> int:
         if source_dtype == target_dtype:

@@ -3495,8 +3495,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   The lengths move the lines in whole timesteps of the program, so a line
   of a controller with a slower clock, or with `cycles_per_timestep`, moves
   by a timestep's worth of its own cycles, and only the lengths that land
-  on a distance it cannot issue are refused. A loop kept rolled is checked
-  as its rounds written out, at the same cost for 10**9 rounds as for two.
+  on a distance it cannot issue are refused. An answer between two
+  timesteps now waits until the next one, in the program a controller runs
+  and in emulation alike: with lines that move in timesteps of 2 cycles, an
+  answer of 17 waits 18 (it waited 17, off the slower controller's grid).
+  A loop kept rolled is checked as its rounds written out, at the same
+  cost for 10**9 rounds as for two.
   Programs without classical calls, and controllers with `min_idle_cycles`
   of 0 or 1 (which issue every longer distance), are checked as before.
 - **A subclass of `ClassicalFunction` sends a request from a kernel.** In a

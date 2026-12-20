@@ -417,3 +417,33 @@ def test_a_kept_loop_of_any_rounds_is_refused_at_once(rounds, schedule):
     assert text.count("lasts 17 to 23 cycles") == 10
     # Under asap and rcp the first drive starts before the answer is due.
     assert text.endswith(f"... and {rounds - (11 if schedule.startswith('alap') else 12)} more")
+
+
+@pytest.mark.parametrize(("answer", "waited"), [(16, 16), (17, 18), (18, 18), (19, 20)])
+def test_an_answer_between_two_timesteps_waits_until_the_next(answer, waited):
+    """With a controller at half the program clock the lines move in
+    timesteps of 2 cycles: the run rounds a waited answer up to one, so an
+    emulated shot ends on the grid the spacing check counts on."""
+    from cudaq_pulse.classical import emulation
+
+    @pulse.classical(max_latency_ns=50, link="service")
+    def given(outcome: pulse.Bits) -> int:
+        return answer
+
+    @pulse.kernel
+    def two(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        outcome = readout(r, square(48, 0.05))
+        cycles = given.submit([outcome]).result()
+        sync(d, r)
+        drive(d, square(8, 0.1))
+        wait(d, cycles, bounds=(16, 40))
+        drive(d, square(8, 0.1))
+
+    qpu = _clocked(1.0, 1.0, 0.5, instruction_cycles=24, min_idle_cycles=2)
+    lowered = pulse.compile(two, quantum_system=qpu, schedule="alap").lower(qpu.qudits[0])
+    run = emulation.emulate(
+        lowered, shots_count=1, seed=1, transport=emulation.Transport(fixed_ns=1, jitter_ns=0)
+    )
+    # The second drive ends 8 cycles after the wait, which starts at 102.
+    assert list(run.ends_ns) == [102.0 + waited + 8]

@@ -612,7 +612,10 @@ constant length lasts the whole timesteps that cover it: ``wait(line, 5)``
 on a line of 2-cycle timesteps lasts 6. A wait whose length comes from a
 ``float`` argument is not specialized on it: each call checks that its
 length is a whole number of timesteps, and refuses one that is not with
-the nearest lengths. A drive or readout length that is not a whole number
+the nearest lengths. A wait whose length comes from an answer at run time
+is rounded up to a whole timestep by the runtime, in emulation as on the
+controller: on a line of 2-cycle timesteps an answer of 17 waits 18. A
+drive or readout length that is not a whole number
 of timesteps fails to compile with ``ControllerLimitError``, which names
 the line and the fix:
 ``line d3 moves in timesteps of 4 cycles; 22 cycles isn't a whole number of
