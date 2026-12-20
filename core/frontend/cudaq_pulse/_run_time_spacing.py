@@ -280,7 +280,7 @@ def rolled(
     """``unrolled`` of the events of a summarizing walk (``_loops.parts``),
     whose loops stay rolled: a copy of a loop opens as many segments as the
     copy before it."""
-    from ._loops import _At, _keep, _Pairs, _Text
+    from ._loops import _At, _keep, _Text, _Walk
 
     found: list[Any] = []
     found_moves: list[Moves] = []
@@ -297,17 +297,7 @@ def rolled(
                 )
         return number
 
-    class Walk(_Pairs):
-        # Notes the two events it pairs next, which spacing reads.
-        at: tuple[Any, Any] = ((), ())
-
-        def apart(self, a: _At, b: _At) -> bool:
-            if super().apart(a, b):
-                return True
-            self.at = (a, b)
-            return False
-
-    walker: list[Walk] = []
+    walker: list[_Walk] = []
 
     def spacing(
         previous: Mapping[str, Any], dp: int, event: Mapping[str, Any], de: int
@@ -341,6 +331,6 @@ def rolled(
 
     for line in on_lines:
         items = _keep(timed, lambda i: events[i]["line"] == line)  # noqa: B023
-        walker[:] = [Walk(events, spacing, budget, (line,))]
+        walker[:] = [_Walk(events, spacing, budget, (line,))]
         found.extend(walker[0].walk([(n, 0, ()) for n in items], [])[0])
     return found

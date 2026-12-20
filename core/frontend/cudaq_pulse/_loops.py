@@ -717,6 +717,19 @@ _Item = tuple[Any, int, tuple[Any, ...], int, int, tuple[int, ...]]
 _EARLIER, _BEFORE = -(1 << 60), -(1 << 40)
 
 
+class _Walk(_Pairs):
+    """``_Pairs`` that notes the two events it pairs next (``at``),
+    which ``_run_time_spacing.rolled``'s spacing reads."""
+
+    at: tuple[Any, Any] = ((), ())
+
+    def apart(self, a: _At, b: _At) -> bool:
+        if super().apart(a, b):
+            return True
+        self.at = (a, b)
+        return False
+
+
 class _Group:
     """Loops of one period that run beside each other, in step: copy c of
     the group is copy ``base`` + c of each of ``members``, which are (loop,
