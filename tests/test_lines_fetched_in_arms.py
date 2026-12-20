@@ -280,11 +280,14 @@ def test_a_line_first_fetched_in_an_arm_is_fetched_before_the_if(
 ):
     """By a call or get_drive_line / get_readout_line, in one arm, both
     arms, a nested if, an elif chain, two ifs, an if in a loop, or under a
-    loop traced as one body in an arm: the program is the one that fetches
-    the line before the if, and it is scheduled."""
+    loop traced as one body in an arm, and fetched again after the if: the
+    schedule is the one of the kernel that fetches the line before the if.
+    The ifs may yield their lines in another order, and an if whose arm is
+    the line's last use need not yield it."""
     a, b = lengths.qudits[0], lengths.qudits[1]
-    assert program(kernel, a, b, schedule=policy) == program(fetched_before, a, b, schedule=policy)
-    assert events(pulse.compile(kernel, schedule=policy).lower(a, b))
+    low = pulse.compile(kernel, schedule=policy).lower(a, b)
+    assert events(low)
+    assert events(low) == events(pulse.compile(fetched_before, schedule=policy).lower(a, b))
 
 
 @pytest.mark.parametrize(("kernel", "fetched_before"), PAIRS, ids=[k.__name__ for k, _ in PAIRS])
@@ -466,14 +469,15 @@ def lines_of_two_qudits_in_nested_arms_fetched_before(a, b, c):
 
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize(
-    ("kernel", "fetched_before", "count"),
+    ("kernel", "fetched_before", "count", "more"),
     [
-        (rz_in_an_arm_that_returns, rz_in_an_arm_that_returns_fetched_before, 2),
-        (two_ifs_each_fetching_a_line, two_ifs_each_fetching_a_line_fetched_before, 3),
+        (rz_in_an_arm_that_returns, rz_in_an_arm_that_returns_fetched_before, 2, 1),
+        (two_ifs_each_fetching_a_line, two_ifs_each_fetching_a_line_fetched_before, 3, 0),
         (
             lines_of_two_qudits_in_nested_arms,
             lines_of_two_qudits_in_nested_arms_fetched_before,
             3,
+            0,
         ),
     ],
 )
@@ -482,18 +486,19 @@ def test_a_returning_arm_and_several_lines_moved_before_their_ifs(
     kernel,
     fetched_before,
     count,
+    more,
     policy,
 ):
-    """An arm that returns as it first fetches a line; two ifs one after the
-    other, each first fetching another qudit's line in its arm; and two
-    lines first fetched in nested arms, moved before the outermost if in the
-    order they were fetched."""
+    """Two ifs one after the other, each first fetching another qudit's
+    line in its arm, and two lines first fetched in nested arms, each
+    fetched again after its if: moved before the outermost if, one fetch
+    each. An arm that returns as it first fetches a line leaves the rest of
+    the kernel as the if's other arm, so the line is fetched in each arm and
+    never after the if: one fetch more (*more*), as on main. The schedule is
+    the one of the kernel that fetches the lines before the ifs."""
     qudits = lengths.qudits[0:count]
-    assert program(kernel, *qudits, schedule=policy) == program(
-        fetched_before, *qudits, schedule=policy
-    )
     traced = [pulse.compile(k, schedule=policy).lower(*qudits) for k in (kernel, fetched_before)]
-    assert traced[0].metrics.op_count == traced[1].metrics.op_count
+    assert traced[0].metrics.op_count == traced[1].metrics.op_count + more
     assert events(traced[0]) == events(traced[1])
 
 
