@@ -10133,7 +10133,7 @@ private:
   heldShapeOf(mlir::Operation *change,
               llvm::function_ref<mlir::Value(mlir::Operation *)> known) {
     HeldShape shape;
-    mlir::Operation *player = firstPlayer(change->getResult(0));
+    mlir::Operation *player = playerOf(change->getResult(0));
     mlir::Operation *allocation =
         player ? trace(player->getOperand(0)) : nullptr;
     if (!allocation ||
@@ -10168,6 +10168,34 @@ private:
     }
     shape.line = line;
     return shape;
+  }
+
+  /// firstPlayer(`tone`), found once along a chain of changes that each
+  /// pass the tone on to the next alone: a loop written out, or a long
+  /// program, changes it many times before a pulse plays it.
+  mlir::Operation *playerOf(mlir::Value tone) {
+    llvm::SmallVector<mlir::Value, 8> chain;
+    mlir::Operation *found = nullptr;
+    bool known = false;
+    for (;;) {
+      if (auto at = players.find(tone); at != players.end()) {
+        found = at->second;
+        known = true;
+        break;
+      }
+      chain.push_back(tone);
+      if (!tone.hasOneUse())
+        break;
+      mlir::OpOperand &use = *tone.getUses().begin();
+      if (!isToneChange(use.getOwner()) || use.getOperandNumber() != 0)
+        break;
+      tone = use.getOwner()->getResult(0);
+    }
+    if (!known)
+      found = firstPlayer(chain.back());
+    for (mlir::Value value : chain)
+      players[value] = found;
+    return found;
   }
 
   /// heldShapeOf(`change`), found once: the line it holds, noted for the
@@ -13901,6 +13929,8 @@ private:
   /// The tone changes met forward that hold their line (holdLine), each
   /// with the version of the line current at it (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> heldLines;
+  /// playerOf's drive, readout or probe for each tone it went through.
+  llvm::DenseMap<mlir::Value, mlir::Operation *> players;
   /// Of those, the ones whose line a loop around them does not carry: the
   /// outermost such loop and its result that hands the tone on.
   llvm::DenseMap<mlir::Operation *, std::pair<mlir::Operation *, unsigned>>
