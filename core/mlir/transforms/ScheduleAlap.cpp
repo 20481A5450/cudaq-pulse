@@ -10073,6 +10073,8 @@ private:
       forwardOutcome(op);
     if (classical) {
       int64_t time = operandsReady(op);
+      if (heldAhead) [[unlikely]]
+        time = std::max(time, heldAheadAt(op));
       for (mlir::Value result : op->getResults())
         readyAt[result] = time;
       if (isToneChange(op)) [[unlikely]]
@@ -10083,12 +10085,24 @@ private:
     for (mlir::Value operand : op->getOperands())
       if (isTimedType(operand.getType()))
         time = std::max(time, ready(operand));
+    if (heldAhead) [[unlikely]]
+      time = std::max(time, heldAheadAt(op));
     for (mlir::Value result : op->getResults())
       if (isTimedType(result.getType()))
         readyAt[result] = time;
-    if (isToneChange(op)) [[unlikely]]
+    // Only an answer or an outcome holds a line (holdLine): a program that
+    // reads neither pays nothing for it.
+    if ((classical || readsOutcomes) && isToneChange(op)) [[unlikely]]
       holdLine(op, time);
     return mlir::success();
+  }
+
+  /// Forward, at the acquisition `op` of a line a tone change before it
+  /// holds (heldShapeOf): its line starts no earlier than held there.
+  int64_t heldAheadAt(mlir::Operation *op) {
+    if (!mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(op))
+      return 0;
+    return ready(op->getResult(0));
   }
 
   /// Forward: a tone change made once an answer or an outcome is in holds
@@ -10106,16 +10120,22 @@ private:
   [[gnu::noinline]] void holdLine(mlir::Operation *change, int64_t time) {
     // A value of none of these (a constant, an argument) is in from the
     // start; outside a branch on a run-time value the floor is 0.
-    bool holds = floor > 0 || (change->getNumOperands() >= 2 &&
-                               ready(change->getOperand(1)) > 0);
+    // A constant is in from the start too, without a lookup.
+    bool holds = floor > 0;
+    if (!holds && change->getNumOperands() >= 2) {
+      mlir::Value value = change->getOperand(1);
+      mlir::Operation *def = value.getDefiningOp();
+      holds = (!def || !def->hasTrait<mlir::OpTrait::ConstantLike>()) &&
+              ready(value) > 0;
+    }
     mlir::Value line, version;
     auto pending = llvm::find_if(
         handedOn, [&](const HandedOn &h) { return h.next == change; });
     bool passed = pending != handedOn.end();
     if (passed) {
       HandedOn from = *pending;
-      *pending = handedOn.back();
-      handedOn.pop_back();
+      // In the order they were handed on, the oldest first.
+      handedOn.erase(pending);
       line = from.line;
       version = from.version;
       // A change that holds nothing itself holds the line as the one before
@@ -10183,6 +10203,21 @@ private:
     at = std::max({at, time, armFloor});
   }
 
+  /// Whether `allocation` is in the region and after `change` in program
+  /// order: after the op around the change in some block around both.
+  bool acquiredAfter(mlir::Operation *change, mlir::Operation *allocation) {
+    if (!allocation->getParentRegion() ||
+        !region->isAncestor(allocation->getParentRegion()))
+      return false;
+    for (mlir::Operation *at = change;
+         at && region->isAncestor(at->getParentRegion());
+         at = at->getParentOp())
+      if (mlir::Operation *there =
+              at->getBlock()->findAncestorOpInBlock(*allocation))
+        return there != at && at->isBeforeInBlock(there);
+    return false;
+  }
+
   /// The change that alone takes the tone `change` makes, in its block.
   static mlir::Operation *nextChangeOf(mlir::Operation *change) {
     mlir::Value tone = change->getResult(0);
@@ -10236,6 +10271,12 @@ private:
       return shape;
     mlir::Value line =
         lineBefore(change, allocation, region->getParentOp(), trace, known);
+    // A line acquired only after the change (later in its block, or in an
+    // arm after it) is held from its acquisition on (heldAheadAt).
+    if (!line && acquiredAfter(change, allocation)) {
+      line = allocation->getResult(0);
+      heldAhead = true;
+    }
     linesAt[change] = line;
     if (!line || (player->getOperand(0) == line &&
                   player->getBlock() == change->getBlock()))
@@ -14071,6 +14112,8 @@ private:
     int64_t floor = 0;
   };
   llvm::SmallVector<HandedOn, 4> handedOn;
+  /// Whether a change holds a line acquired after it (heldAheadAt).
+  bool heldAhead = false;
   /// Of the changes in heldLines, the ones whose line a loop around them
   /// does not carry: the outermost such loop and its result that hands the
   /// tone on.

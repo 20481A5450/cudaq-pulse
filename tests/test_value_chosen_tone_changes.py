@@ -16,7 +16,12 @@ written out places it, under every policy.
 
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import sys
 import warnings
+from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
@@ -400,12 +405,12 @@ def test_a_line_held_past_an_inner_loop_is_held_in_every_outer_round(policy, kep
     that meet into one event."""
     cs = pulse.ControlSystem(controllers=[pulse.Controller(feedback_latency_cycles=100)])
 
-    def waits_and_end(kernel):
-        events, _ = _timeline(_lower(kernel, (Q,), cs, policy))
+    def waits_changes_and_end(kernel):
+        events, changes = _timeline(_lower(kernel, (Q,), cs, policy))
         waits = [(start, end) for kind, _, start, end in events if kind == "wait"]
-        return waits, max(end for *_, end in events)
+        return waits, changes, max(end for *_, end in events)
 
-    assert waits_and_end(kept) == waits_and_end(written_out)
+    assert waits_changes_and_end(kept) == waits_changes_and_end(written_out)
 
 
 def retune_both_then_turn(q, other):
@@ -479,3 +484,121 @@ def test_a_retune_before_the_playing_line_is_fetched_leaves_the_hold_to_the_next
     at 248)."""
     cs = pulse.ControlSystem(links={"estimator": Link(fixed_ns=4)})
     _settles_after(_lower(retuned_before_the_line_is_fetched, (Q, OTHER), cs, policy), _answer_in)
+
+
+def retune_in_rounds_then_settle(q):
+    """Four rounds retune d's tone by an answer; d is not carried by the
+    loop, and settles after it."""
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(32, 0.1))
+    for _ in range(4):
+        shift_frequency(d.tone, detuning.submit([readout(r, square(40, 0.05))]).result())
+    wait(d, 50)
+    drive(d, square(32, 0.1))
+
+
+@pulse.kernel(unroll_threshold=0)
+def rounds_then_settle_kept(q):
+    retune_in_rounds_then_settle(q)
+
+
+@pulse.kernel(unroll_threshold=100)
+def rounds_then_settle_written_out(q):
+    retune_in_rounds_then_settle(q)
+
+
+def _feedback_system():
+    return pulse.ControlSystem(
+        controllers=[pulse.Controller(feedback_latency_cycles=100)],
+        links={"estimator": Link(fixed_ns=4)},
+    )
+
+
+def _rounds_rows(policy):
+    """Answers, waits, drives and tone changes of the kept and written-out
+    rounds under `policy`."""
+    rows = {}
+    for name, kernel in (
+        ("kept", rounds_then_settle_kept),
+        ("written_out", rounds_then_settle_written_out),
+    ):
+        events, changes = _timeline(_lower(kernel, (Q,), _feedback_system(), policy))
+        rows[name] = (
+            [start for kind, _, start, _ in events if kind == "answer"],
+            [(start, end) for kind, _, start, end in events if kind == "wait"],
+            [start for kind, _, start, _ in events if kind == "drive"],
+            [at for _, at in changes],
+        )
+    return rows
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_kept_rounds_retune_where_the_rounds_written_out_do_and_after_each_answer(policy):
+    """Under alap all four answers are in at 468, and the rounds written out
+    retune there; an earlier version of this change made the kept loop's
+    retunes at 0, 40, 80 and 120, where the tone was free, before the
+    answers (and under alap_rcp skipping rounds placed them otherwise than
+    walking them)."""
+    rows = _rounds_rows(policy)
+    answers, waits, _, changes = rows["kept"]
+    assert rows["kept"] == rows["written_out"]
+    assert len(changes) == len(answers) == 4
+    assert all(at >= answer for at, answer in zip(changes, answers, strict=True)), rows
+    assert all(start >= max(answers) for start, _ in waits), rows
+
+
+def test_kept_rounds_retune_alike_skipped_and_walked():
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__, json.dumps(POLICIES)],
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_WALK_LOOPS="1"),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=Path(__file__).parent.parent,
+    )
+    walked = json.loads(run.stdout)
+    skipped = {policy: _rounds_rows(policy) for policy in POLICIES}
+    assert json.loads(json.dumps(skipped)) == walked
+
+
+@pulse.kernel
+def retuned_then_line_fetched(q, other):
+    d, r = get_drive_line(q), get_readout_line(q)
+    shift_frequency(d.tone, detuning.submit([readout(r, square(40, 0.05))]).result())
+    o = get_drive_line(other)
+    wait(o, SETTLE)
+    drive(o, square(32, 0.1), tone=d.tone)
+
+
+@pulse.kernel
+def retuned_then_line_fetched_in_an_arm(q, other):
+    d, r = get_drive_line(q), get_readout_line(q)
+    shift_frequency(d.tone, detuning.submit([readout(r, square(40, 0.05))]).result())
+    if readout(r, square(40, 0.05)):
+        o = get_drive_line(other)
+        wait(o, SETTLE)
+        drive(o, square(32, 0.1), tone=d.tone)
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    "kernel",
+    [retuned_then_line_fetched, retuned_then_line_fetched_in_an_arm],
+    ids=["after", "in_an_arm"],
+)
+def test_a_line_fetched_after_the_retune_is_held_from_its_fetch(policy, kernel):
+    """The line that plays d's tone is fetched only after the retune, with
+    no change after it: its wait settles from the answer on (an earlier
+    version of this change started it at 0 or 148, before the answer at
+    348)."""
+    events, changes = _timeline(_lower(kernel, (Q, OTHER), _feedback_system(), policy))
+    answer = _answer_in(events)
+    [(start, end)] = [(s, e) for kind, _, s, e in events if kind == "wait"]
+    assert start >= answer, events
+    assert changes and all(answer <= at <= start for _, at in changes), (changes, events)
+
+
+if __name__ == "__main__":
+    print(json.dumps({policy: _rounds_rows(policy) for policy in json.loads(sys.argv[1])}))

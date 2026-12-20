@@ -258,6 +258,23 @@ bool notBefore(const Time &a, const Time &b) {
   return true;
 }
 
+/// notBefore over the iterations each loop makes, `trips` (outermost
+/// first, as the periods; none where not constant): `a` may lose to `b`
+/// by its smaller period in a loop as many times as that loop runs past
+/// its first iteration.
+bool notBeforeIn(const Time &a, const Time &b,
+                 llvm::ArrayRef<std::optional<int64_t>> trips) {
+  __int128 least = static_cast<__int128>(a.base) - b.base;
+  for (auto [x, y, n] : llvm::zip_equal(a.periods, b.periods, trips)) {
+    if (x >= y)
+      continue;
+    if (!n)
+      return false;
+    least += static_cast<__int128>(x - y) * std::max<int64_t>(*n - 1, 0);
+  }
+  return least >= 0;
+}
+
 bool passesThrough(mlir::scf::ForOp loop, unsigned index);
 
 /// Where the program makes each frame change on the line of its tone: the
@@ -679,16 +696,33 @@ public:
         by = sourceOf(line);
       }
       mlir::Operation *readout = nullptr;
-      if (std::optional<Time> known = measured(change, line, depth, readout);
-          known && later(*known, reached)) {
+      // A change made once an answer or an outcome is in is compared over
+      // the iterations its loops make: in the rounds written out it is made
+      // at the later of the two in each, which a pattern of a smaller
+      // period can be in all of them.
+      llvm::SmallVector<std::optional<int64_t>, 2> trips;
+      std::optional<Time> known;
+      if (valueChosen(change))
+        known = measured(change, line, depth, readout);
+      bool chosen = known.has_value();
+      if (chosen)
+        for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
+          trips.push_back(pulse::constantTripCount(loop));
+      auto isLater = [&](const Time &a, const std::optional<Time> &b) {
+        if (!chosen)
+          return later(a, b);
+        return !b || (notBeforeIn(a, *b, trips) && !notBeforeIn(*b, a, trips));
+      };
+      if (chosen && isLater(*known, reached)) {
         reached = std::move(known);
         by = readout;
       }
       // Later than its tone is free, and no later than the drive or readout
       // that plays with it (on another line, it can be earlier).
-      if (reached && later(*reached, time)) {
+      if (reached && isLater(*reached, time)) {
         std::optional<Time> next = nextPulse(change->getResult(0), depth);
-        if (!next || notBefore(*next, *reached)) {
+        if (!next || (chosen ? notBeforeIn(*next, *reached, trips)
+                             : notBefore(*next, *reached))) {
           time = std::move(reached);
           source = by;
         }
@@ -714,7 +748,7 @@ public:
       // as the rounds written out make it. A tone played on another line
       // can still be playing there, so the change stays at the next pulse.
       mlir::Operation *readout = nullptr;
-      if (line && playsOnlyOn(change, line))
+      if (line && valueChosen(change) && playsOnlyOn(change, line))
         if (std::optional<Time> known = measured(change, line, depth, readout))
           if (std::optional<Time> reached = freeAt(line)) {
             reached->periods.resize(depth, 0);
@@ -2723,6 +2757,22 @@ private:
   /// in any, both with periods for the same loops.
   static bool later(const Time &a, const std::optional<Time> &b) {
     return !b || (notBefore(a, *b) && !notBefore(*b, a));
+  }
+
+  /// Whether the value of `change` may be chosen while the program runs:
+  /// it is not a constant, or the change is in an arm of a branch. Only
+  /// then can it wait for an answer or an outcome (measured).
+  static bool valueChosen(mlir::Operation *change) {
+    if (change->getNumOperands() >= 2) {
+      mlir::Operation *def = change->getOperand(1).getDefiningOp();
+      if (!def || !def->hasTrait<mlir::OpTrait::ConstantLike>())
+        return true;
+    }
+    for (mlir::Operation *op = change->getParentOp();
+         op && !mlir::isa<mlir::func::FuncOp>(op); op = op->getParentOp())
+      if (mlir::isa<mlir::scf::IfOp>(op))
+        return true;
+    return false;
   }
 
   /// Whether `line` is a version of the line the tone `change` changes was
