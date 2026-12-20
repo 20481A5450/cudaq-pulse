@@ -2200,14 +2200,20 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **A line first fetched in an arm of an if and fetched again after the
   if is fetched before the if.** `get_drive_line`, `get_readout_line`,
   `get_coupling_line`, `get_move_line`, a named line, or a `call` that
-  takes the line, first reached inside an arm (a nested if, an `elif`
-  chain, both arms, or an if in a loop included) and reached again after
-  the if, was refused, saying to fetch the line before the if. The kernel
-  compiles now, to the program of the kernel that fetches the line before
-  the if: the arm's fetch is moved before the outermost if as the kernel
-  is traced, and the kernel's own Python in the arm runs once. A kernel
-  that uses a line only inside its arms compiles as before, to the same
-  MLIR, with the fetch in each arm.
+  takes the line, first reached inside an arm and reached again after the
+  if, was refused, saying to fetch the line before the if. That covers an
+  arm of a nested if or of an `elif` chain, an if in a loop, a line first
+  reached in an if inside one arm and again in the other arm, and a line
+  reached again inside a loop after the if. The kernel compiles now, to
+  the program of the kernel that fetches the line before the if: the arm's
+  fetch is moved before the outermost if as the kernel is traced, and the
+  kernel's own Python in the arm runs once. A loop kept as one loop around
+  such an if fetches the line before the loop, a coupling line too, so its
+  size does not grow with its rounds. A kernel that uses a line only
+  inside its arms compiles as before, to the same MLIR, with the fetch in
+  each arm. Still refused: a line of a qudit made inside the if, and a
+  line whose first fetch in the arm stays inside a loop or a schedule block
+  there (a coupling line first fetched in the loop's own body).
 - **Under `rcp` and `alap_rcp`, an op takes the lane that fits it best.** A
   drive or readout takes, of the lanes of its kind free when it is ready, the
   one freed last (`alap_rcp`'s backward pass: the one freed first from its

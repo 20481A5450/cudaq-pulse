@@ -433,6 +433,10 @@ class JournalLines(_Lines):
                 drops = kept.get(None)
                 if drops is None:
                     drops = kept[None] = ([], {})
+                    # A rollback takes back the drops after its cursor.
+                    from ._arm_lines import _hook
+
+                    _hook(builder, False)
                 log, newest = drops
                 log.append((builder._cur, key, held[key], then, newest.get(key)))
                 newest[key] = len(log) - 1

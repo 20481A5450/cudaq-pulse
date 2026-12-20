@@ -222,6 +222,12 @@ def _as_it_is(
             del builder.rollback
         else:
             builder.rollback = rollback_before
+        if "_arm_rollback" in builder.__dict__:
+            # The rollback that takes back what kernel/_arm_lines.py kept,
+            # put over this one in the body, is put over the one before.
+            from ._arm_lines import _hook
+
+            _hook(builder, False)
         local_vars.pop(_UNDONE, None)
     if rolled:
         raise AssertionError("a loop traced to be undone was kept")

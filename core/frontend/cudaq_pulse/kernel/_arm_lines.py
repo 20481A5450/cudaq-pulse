@@ -31,10 +31,15 @@ A qudit made inside the if (after the value it tests; a kernel makes its
 qudits as its trace begins, so none is) has no line before it: a later
 first fetch of its line outside that if is refused, saying to fetch the
 line before the if; so is one this module cannot move (an arm's fetch
-inside a loop or a block in the if, a fetch again inside a loop opened
-since the if, or a line of another kind). A kept loop fetches its body's
-lines once, before it (``_emitter._roll``), so a fetch inside the loop the
-arm's fetch was made in is left to the loop.
+inside a loop or a block in the if, or a line of another kind). A kept
+loop fetches its body's lines once, before it (``_emitter._roll``), a
+coupling line first fetched in an arm or again after one too
+(``_coupling``): a fetch inside the loop the arm's fetch was made in is
+left to the loop, and a fetch again inside a loop opened since the if is
+the body's own until the loop fetches the line before it, where it takes
+the if's results. A fetch in the other arm of an if, of a line first
+fetched in an if inside the first arm, takes the first one's values, as
+one in the other arm of the same if does.
 
 The tracer calls this only on a first fetch from the first if of the trace
 on, when the builder makes ``_arm_lines`` a dict: a kernel without ifs runs
@@ -83,16 +88,22 @@ def _open(regions: list[dict[str, Any]], mark: object) -> bool:
 
 
 def first_fetch(
-    emitter: Any, key: tuple[Any, str], fetch: str, qudits: list[Any] | None = None
+    emitter: Any,
+    key: tuple[Any, str],
+    fetch: str,
+    qudits: list[Any] | None = None,
+    listed: bool = False,
 ) -> None:
     """Records the first fetch *fetch* of the line *key* (not held) in an
     arm, or has it take the line an earlier arm fetched (or refuses it), as
     the module docstring says. *qudits*: a coupling line's, which the log
-    of acquisitions does not list; any other fetch is the log's last
-    entry."""
+    of acquisitions lists where *listed* (``_coupling``); any other fetch
+    is the log's last entry."""
     b = emitter.b
     regions: list[dict[str, Any]] = getattr(b, "_regions", None) or []
-    log: list[Any] | None = None if fetch == "get_coupling_line" else emitter._lines.log
+    log: list[Any] | None = (
+        None if fetch == "get_coupling_line" and not listed else emitter._lines.log
+    )
     kept: Any = getattr(b, "_arm_lines", None)
     starts: tuple[int, ...] = ()
     shared = 0
@@ -117,8 +128,14 @@ def first_fetch(
                     starts = earlier
                     shared = arm[0] - 2
                 elif loop is None or not _open(regions, loop):
-                    _again(emitter, key, fetch, qudits, seen, regions, log)
-                    return
+                    outer = _other_arm(path, regions)
+                    if outer is None:
+                        _again(emitter, key, fetch, qudits, seen, regions, log)
+                        return
+                    # The other arm of an if open here, in whose arm the
+                    # line was fetched in an if: as above.
+                    starts = earlier
+                    shared = outer[0] - 2
                 break
     for region in reversed(regions):
         if "if" in region:
@@ -143,6 +160,20 @@ def first_fetch(
                 couplings = b._arm_couplings = set()
             couplings.add(key)
             _hook(b)
+
+
+def _other_arm(path: tuple[Any, ...], regions: list[dict[str, Any]]) -> list[int] | None:
+    """The mark of the if open in *regions* in whose other arm the line
+    of *path* was fetched, in ifs only; None if there is none."""
+    depth = 0
+    for (mark, other), region in zip(path, regions, strict=False):
+        if region.get("mark") is not mark or ("else" in region) != other:
+            break
+        depth += 1
+    if depth == len(path) or any(mark.__class__ is not list for mark, _ in path[depth:]):
+        return None
+    outer: list[int] = path[depth][0]
+    return outer if _open(regions, outer) else None
 
 
 def _refused(b: Any, fetch: str) -> CompilationError:
@@ -188,9 +219,12 @@ def _again(
         depth += 1
     if depth == len(path) or path[depth][0].__class__ is not list or _open(regions, path[depth][0]):
         raise _refused(b, fetch)
-    # A loop opened since would take the if's results in each of its rounds.
     if any("if" not in region for region in regions[depth:]):
-        raise _refused(b, fetch)
+        # A loop opened since: its body is traced to be undone, and the
+        # loop is kept with the line fetched before it, which then takes
+        # the if's results, or written out round by round
+        # (``_emitter._roll``). Until then this fetch is the body's own.
+        return
     outermost = path[depth][0]
     # A kernel's qudits are made as its trace begins, before any value an if
     # tests (bytecode_bridge._trace): one made after it is made in the if.
@@ -240,8 +274,10 @@ def _after(emitter: Any, key: tuple[Any, str], action: tuple[Any, ...]) -> None:
         return
     adding = _ADDING.get(cls)
     if adding is None:
-        adding = _ADDING[cls] = type(cls.__name__, (cls,), {"__slots__": (), "add": _added})
+        adding = type(cls.__name__, (cls,), {"__slots__": (), "add": _added})
+        # Known as the base's before another thread can find it.
         _BASE[adding] = cls
+        _ADDING[cls] = adding
     lines.__class__ = adding
 
 
@@ -328,7 +364,7 @@ class _If:
     record and its end record are, where it ends, and the ifs, loops and
     blocks in each arm."""
 
-    __slots__ = ("begin", "other", "end", "stop", "kids", "opaque")
+    __slots__ = ("begin", "other", "end", "stop", "kids", "opaque", "spans")
 
     def __init__(self, begin: int) -> None:
         self.begin = begin
@@ -337,6 +373,7 @@ class _If:
         self.stop = -1
         self.kids: list[tuple[int, _If]] = []
         self.opaque: list[tuple[int, int]] = []
+        self.spans: list[tuple[int, int]] = []
 
 
 def _scan(buf: Any, begin: int, limit: int) -> _If | None:
@@ -450,22 +487,9 @@ class _Yields:
                     else:
                         self.yielded(kid, end, before)
             arms.append(before if end is None else end)
-        words = self.state.get(node.end)
-        record = self.buf[node.end : node.stop] if words is None else words[2]
-        payload = list(record[2:] if record[0] >> 8 & 0xFF == 0xFF else record[1:])
-        n = payload[0]
-        new = [
-            n + width,
-            *payload[1 : 1 + n],
-            *arms[0],
-            *payload[1 + n : 1 + 2 * n],
-            *arms[1],
-            *payload[1 + 2 * n : 1 + 3 * n],
-            *results,
-        ]
-        header = _IF_END | (min(len(new), 0xFF) << 8)
-        rewritten = [header, len(new), *new] if len(new) >= 0xFF else [header, *new]
-        self.edits.append((node.end, "replace", node.stop, array("q", rewritten)))
+        # The if's end record yields the line too: what it yields is added
+        # to those of the other lines (``_ended``).
+        self.edits.append((node.end, "yields", node.stop, (arms[0], arms[1], results)))
 
 
 def _materialized(
@@ -484,9 +508,19 @@ def _materialized(
     the line, and the fetch at *start* is left out (the module
     docstring)."""
     buf = b._buf
-    tree = _scan(buf, to, start)
-    if tree is None or tree.stop > start:
-        raise _refused(b, fetch)
+    # Scanned once per if: each line fetched again after it takes its
+    # results.
+    scans = b.__dict__.get("_arm_scans")
+    if scans is None:
+        scans = b._arm_scans = {}
+    tree = scans.get(to)
+    if tree is None:
+        tree = _scan(buf, to, start)
+        if tree is None or tree.stop > start:
+            raise _refused(b, fetch)
+        tree.spans = _opaque(tree)
+        scans[to] = tree
+        b._arm_scanned = max(b.__dict__.get("_arm_scanned", 0), tree.stop)
     state = _state(b)
     starts = sorted(s for s in seen[3] if tree.begin < s < tree.stop)
     if not starts:
@@ -513,7 +547,7 @@ def _materialized(
     if values is None or len(values) != len(ours):
         raise _refused(b, fetch)
     for s in starts:
-        if any(a <= s < z for a, z in _opaque(tree)):
+        if any(a <= s < z for a, z in tree.spans):
             raise _refused(b, fetch)
     # The channels the ifs dropped, newest first, back to where this if
     # begins.
@@ -558,7 +592,38 @@ def _spliced(b: Any, start: int, edits: list[tuple[int, str, int, Any]]) -> None
     state = b._splice_state
     for at, kind, stop, extra in edits:
         splices.append((start, at, kind, stop, extra))
-        state[at] = (kind, stop, extra)
+        _put(state, at, kind, stop, extra)
+
+
+def _put(state: dict[int, tuple[str, int, Any]], at: int, kind: str, stop: int, extra: Any) -> None:
+    if kind == "yields":
+        # An if's end record: the yields of each line, in order.
+        had = state.get(at)
+        if had is not None:
+            had[2].append(extra)
+            return
+        extra = [extra]
+    state[at] = (kind, stop, extra)
+
+
+def _ended(buf: Any, at: int, stop: int, yields: list[Any]) -> array[int]:
+    """The end record of an if at *at* in *buf* with *yields* (each line's
+    values from the then arm, from the else arm, and the if's results)
+    added: [n, then(n), else(n), results(n)] as ``packed_ir_builder``
+    writes it."""
+    record = buf[at:stop]
+    payload = list(record[2:] if record[0] >> 8 & 0xFF == 0xFF else record[1:])
+    n = payload[0]
+    then = payload[1 : 1 + n]
+    other = payload[1 + n : 1 + 2 * n]
+    results = payload[1 + 2 * n : 1 + 3 * n]
+    for arm0, arm1, out in yields:
+        then += arm0
+        other += arm1
+        results += out
+    new = [len(then), *then, *other, *results]
+    header = _IF_END | (min(len(new), 0xFF) << 8)
+    return array("q", [header, len(new), *new] if len(new) >= 0xFF else [header, *new])
 
 
 _STRUCTURE = frozenset(
@@ -578,7 +643,8 @@ def _state(b: Any) -> dict[int, tuple[str, int, Any]]:
     ("move", its end, where it goes), ("delete", its end, (where the fetch
     whose values the line has before the if whose results it takes begins,
     where that if begins, where the fetch the line's values come from
-    begins)) or ("replace", its end, the words that stand for it). Kept by
+    begins)) or ("yields", its end, what an if's end record yields besides
+    its own, line by line). Kept by
     ``_spliced`` and the rollback (``_hook``)."""
     state: dict[int, tuple[str, int, Any]] = b.__dict__.get("_splice_state") or {}
     return state
@@ -597,13 +663,21 @@ def _undone(b: Any, cursor: int) -> None:
         state = b._splice_state
         state.clear()
         for _, at, kind, stop, extra in splices:
-            state[at] = (kind, stop, extra)
+            _put(state, at, kind, stop, extra)
+    if own.get("_arm_scanned", 0) > cursor:
+        # The ifs whose records the trace writes again.
+        scans = b._arm_scans
+        for to in [to for to, tree in scans.items() if tree.stop > cursor]:
+            del scans[to]
+        b._arm_scanned = max((tree.stop for tree in scans.values()), default=0)
     kept = b._arm_lines
     if not kept:
         return
     dropped = kept.get(None)
     if dropped is not None:
         log, heads = dropped
+        # A drop at the cursor is the end of an if before it: the trace from
+        # the cursor on begins no if there.
         while log and log[-1][0] > cursor:
             _, key, _, _, earlier = log.pop()
             if earlier is None:
@@ -620,10 +694,11 @@ def _undone(b: Any, cursor: int) -> None:
             kept[key] = entry
 
 
-def _hook(b: Any) -> None:
-    """Puts *b*'s rollback and buffer through the edits. A rollback put over
-    another names it (``wraps``): where none of those *b*'s rollback goes
-    through is one of these, as after a tracer put its own rollback back
+def _hook(b: Any, buffer: bool = True) -> None:
+    """Puts *b*'s rollback through ``_undone`` and, with *buffer*, its
+    buffer through the edits. A rollback put over another names it
+    (``wraps``): where none of those *b*'s rollback goes through is one of
+    these, as after a tracer put its own rollback back
     (``_loop_bits._as_it_is``), one is put over them all."""
     own = b.__dict__
     held = weakref.ref(b)
@@ -644,8 +719,8 @@ def _hook(b: Any) -> None:
 
         rolled_back.drops_moved = True  # type: ignore[attr-defined]
         rolled_back.wraps = before  # type: ignore[attr-defined]
-        b.rollback = rolled_back
-    if "_splice_buffer" not in own:
+        b.rollback = b._arm_rollback = rolled_back
+    if buffer and "_splice_buffer" not in own:
         written = own.get("get_buffer")
 
         def get_buffer() -> array[int]:
@@ -673,8 +748,9 @@ def _runs(b: Any, end: int) -> list[tuple[int, int, Any]]:
         skips[at] = stop
         if kind == "move":
             inserts.setdefault(extra, []).append((at, stop - at, None))
-        elif kind == "replace":
-            inserts.setdefault(at, []).append((at, len(extra), extra))
+        elif kind == "yields":
+            words = _ended(b._buf, at, stop, extra)
+            inserts.setdefault(at, []).append((at, len(words), words))
     for placed in inserts.values():
         placed.sort(key=lambda run: (run[2] is not None, run[0]))
     cuts = sorted({0, end, *inserts, *skips, *skips.values()})

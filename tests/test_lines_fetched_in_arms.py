@@ -1144,12 +1144,9 @@ def a_coupling_line_fetched_before_a_kept_loop_in_an_arm(a, b):
 def test_a_coupling_line_first_fetched_in_an_arm_in_a_kept_loop_and_again_after_it(
     kernel, fetched_before, policy
 ):
-    """A coupling line is not in the tracer's log of acquisitions: the loop's
-    body traced as it is and undone takes its fetch back through the
-    rollback, and the fetch after the loop is not refused. A loop whose body
-    first fetches a coupling line is written out round by round, as on
-    main; the schedule is the one of the kernel that fetches the line
-    before."""
+    """The loop's body traced as it is and undone takes the coupling line's
+    fetch back, and the fetch after the loop is not refused; the schedule
+    is the one of the kernel that fetches the line before."""
     low, before = (
         pulse.compile(k, schedule=policy).lower(*CS.qudits) for k in (kernel, fetched_before)
     )
@@ -1252,3 +1249,252 @@ def test_kernels_whose_fetches_move_compile_in_several_threads_at_once():
         sys.setswitchinterval(interval)
     assert errors == []
     assert modules and set(modules) == {reference}
+
+
+# A coupling line first fetched in an arm in a kept loop (each shape, and
+# the same kernel with the line fetched before the loop).
+@pulse.kernel
+def coupling_again_after_the_loop(a, b, n):
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_again_after_the_loop_before(a, b, n):
+    get_coupling_line(a, b)
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_again_in_the_body(a, b, n):
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+        drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_again_in_the_body_before(a, b, n):
+    get_coupling_line(a, b)
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+        drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_and_drive_in_the_arm(a, b, n):
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+            drive(get_drive_line(b), square(16, 0.1))
+        drive(get_drive_line(b), square(8, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_and_drive_in_the_arm_before(a, b, n):
+    get_coupling_line(a, b)
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+            drive(get_drive_line(b), square(16, 0.1))
+        drive(get_drive_line(b), square(8, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_in_the_arm_only(a, b, n):
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+
+
+@pulse.kernel
+def coupling_in_the_arm_only_before(a, b, n):
+    get_coupling_line(a, b)
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+
+
+@pulse.kernel
+def coupling_in_a_nested_arm(a, b, n):
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            k = readout(get_readout_line(a), square(64, 0.1))
+            if k:
+                drive(get_coupling_line(a, b), square(16, 0.1))
+            drive(get_coupling_line(a, b), square(8, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def coupling_in_a_nested_arm_before(a, b, n):
+    get_coupling_line(a, b)
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            k = readout(get_readout_line(a), square(64, 0.1))
+            if k:
+                drive(get_coupling_line(a, b), square(16, 0.1))
+            drive(get_coupling_line(a, b), square(8, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("kernel", "fetched_before"),
+    [
+        (coupling_again_after_the_loop, coupling_again_after_the_loop_before),
+        (coupling_again_in_the_body, coupling_again_in_the_body_before),
+        (coupling_and_drive_in_the_arm, coupling_and_drive_in_the_arm_before),
+        (coupling_in_the_arm_only, coupling_in_the_arm_only_before),
+        (coupling_in_a_nested_arm, coupling_in_a_nested_arm_before),
+    ],
+)
+def test_a_kept_loop_around_a_coupling_line_first_fetched_in_an_arm_stays_kept(
+    kernel, fetched_before, policy
+):
+    """The loop is kept and fetches the line once, before it, as it does a
+    drive line: its ops do not grow with its rounds, and its schedule is
+    the one of the kernel that fetches the line before the loop."""
+    a, b = CS.qudits
+    lows = [pulse.compile(kernel, schedule=policy).lower(a, b, n) for n in (3, 40)]
+    assert lows[0].metrics.op_count == lows[1].metrics.op_count
+    for n, low in zip((3, 40), lows, strict=True):
+        assert events(low) == events(pulse.compile(fetched_before, schedule=policy).lower(a, b, n))
+
+
+@pulse.kernel
+def a_line_fetched_in_a_nested_if_then_in_the_other_arm(a, b):
+    m0 = readout(get_readout_line(a), square(64, 0.1))
+    if m0:
+        m1 = readout(get_readout_line(a), square(64, 0.1))
+        if m1:
+            drive(get_drive_line(b), square(8, 0.1))
+    else:
+        drive(get_drive_line(b), square(16, 0.1))
+    drive(get_drive_line(b), square(24, 0.1))
+
+
+@pulse.kernel
+def a_line_fetched_before_a_nested_if_and_the_other_arm(a, b):
+    m0 = readout(get_readout_line(a), square(64, 0.1))
+    get_drive_line(b)
+    if m0:
+        m1 = readout(get_readout_line(a), square(64, 0.1))
+        if m1:
+            drive(get_drive_line(b), square(8, 0.1))
+    else:
+        drive(get_drive_line(b), square(16, 0.1))
+    drive(get_drive_line(b), square(24, 0.1))
+
+
+@pulse.kernel
+def a_line_fetched_in_an_arm_then_in_a_loop(a, b, n):
+    m0 = readout(get_readout_line(a), square(64, 0.1))
+    if m0:
+        drive(get_drive_line(b), square(16, 0.1))
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_drive_line(b), square(8, 0.1))
+        drive(get_drive_line(b), square(8, 0.1))
+
+
+@pulse.kernel
+def a_line_fetched_before_an_arm_and_a_loop(a, b, n):
+    m0 = readout(get_readout_line(a), square(64, 0.1))
+    get_drive_line(b)
+    if m0:
+        drive(get_drive_line(b), square(16, 0.1))
+    for _ in range(n):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_drive_line(b), square(8, 0.1))
+        drive(get_drive_line(b), square(8, 0.1))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_line_fetched_in_an_if_in_one_arm_then_in_the_other_arm(policy):
+    """The fetch in the other arm of the outer if takes the values of the
+    first, as a fetch in the other arm of the same if does; fetched again
+    after the outer if, the line is fetched before it."""
+    low, before = (
+        pulse.compile(k, schedule=policy).lower(Q[0], Q[1])
+        for k in (
+            a_line_fetched_in_a_nested_if_then_in_the_other_arm,
+            a_line_fetched_before_a_nested_if_and_the_other_arm,
+        )
+    )
+    assert events(low) == events(before)
+    assert low.metrics.op_count == before.metrics.op_count
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_line_fetched_in_an_arm_then_in_a_loop_after_the_if(policy):
+    """The loop's body, traced to be undone, fetches the line as its own;
+    the loop is kept and fetches it before it, which takes the if's
+    results: its ops do not grow with its rounds."""
+    lows = [
+        pulse.compile(a_line_fetched_in_an_arm_then_in_a_loop, schedule=policy).lower(Q[0], Q[1], n)
+        for n in (3, 40)
+    ]
+    assert lows[0].metrics.op_count == lows[1].metrics.op_count
+    before = pulse.compile(a_line_fetched_before_an_arm_and_a_loop, schedule=policy)
+    for n, low in zip((3, 40), lows, strict=True):
+        assert events(low) == events(before.lower(Q[0], Q[1], n))
+        assert low.metrics.op_count == before.lower(Q[0], Q[1], n).metrics.op_count
+
+
+def _many_lines_in_one_if(count):
+    # The drive lines of *count* qudits first fetched in one if's arm, then
+    # each fetched again after it.
+    @pulse.kernel
+    def kernel(a, qs):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            for q in qs:
+                drive(get_drive_line(q), square(16, 0.1))
+        for q in qs:
+            drive(get_drive_line(q), square(8, 0.1))
+
+    return kernel
+
+
+def test_lines_fetched_again_after_one_if_are_moved_in_time_linear_in_their_count(monkeypatch):
+    """The if is scanned once, and each line's yields are added to its end
+    record, not written again with every line's: the records read grow as
+    the lines do."""
+    arm_lines = importlib.import_module("cudaq_pulse.kernel._arm_lines")
+    length = arm_lines._length
+    read = [0]
+
+    def counted(buf, at):
+        read[0] += 1
+        return length(buf, at)
+
+    monkeypatch.setattr(arm_lines, "_length", counted)
+    reads = []
+    for count in (40, 160):
+        qs = ladder_target(count + 1).qudits
+        read[0] = 0
+        pulse.compile(_many_lines_in_one_if(count)).lower(qs[0], qs[1 : count + 1])
+        reads.append(read[0])
+    # Four times the lines: four times the reads, not sixteen.
+    assert reads[1] < 6 * reads[0]
