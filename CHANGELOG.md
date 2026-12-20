@@ -3506,8 +3506,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     slot delayed a request.
   - A loop walked round by round past 2**61 cycles wrapped its times
     (pulse-verify then refused a request starting at a negative cycle, or
-    the pass did not end). It is refused as too long, as a loop whose
-    rounds are left out is.
+    the pass did not end), and one whose rounds would jump past them was
+    walked instead (10**18 rounds of a loop of requests passed 5 GB in
+    seconds). Both are refused as too long, as a loop whose rounds are left
+    out is.
 - **A value an op rejects names its kernel line under a controller's
   longest program too.** With `Controller(max_program_duration=...)`, an
   error such as "square amplitude must be finite" came without the line

@@ -7175,25 +7175,32 @@ private:
         return false;
       return out < kNever && out > -kNever;
     };
+    // The rounds jumped over move by their paces as walked: a time they
+    // move past kNever is one the walk reaches too (jumpPastNever). A bound
+    // (±kNever) is no such time: the jump is then only not made.
+    auto pastNever = [this](int64_t time) -> std::optional<Jump> {
+      jumpPastNever = time < kNever && time > -kNever;
+      return std::nullopt;
+    };
     llvm::SmallVector<int64_t> movedCarried(carried.size());
     llvm::SmallVector<int64_t> movedBounds(bounds.size());
     for (auto [time, move, out] : llvm::zip(carried, pace.moves, movedCarried))
       if (!movedOn(time, move, out))
-        return std::nullopt;
+        return pastNever(time);
     for (auto [bound, move, out] :
          llvm::zip(bounds, pace.boundMoves, movedBounds))
       if (!movedOn(bound, move, out))
-        return std::nullopt;
+        return pastNever(bound);
     llvm::SmallVector<int64_t> movedLanes(lanes.size());
     for (auto [lane, move, out] :
          llvm::zip(lanes, pace.more().laneMoves, movedLanes))
       if (!movedOn(lane, move, out))
-        return std::nullopt;
+        return pastNever(lane);
     llvm::SmallVector<int64_t> movedLinks(links.size());
     for (auto [time, move, out] :
          llvm::zip(links, pace.more().linkMoves, movedLinks))
       if (!movedOn(time, move, out))
-        return std::nullopt;
+        return pastNever(time);
     // The round jumped to keeps its samples, those of round k moved.
     llvm::SmallVector<std::pair<mlir::Operation *, Sample>> movedSamples;
     for (auto &[op, period] : *periods) {
@@ -7201,8 +7208,8 @@ private:
       auto now = roundRun(list, list.size(), depth, k);
       for (size_t j = now.first; j < now.second; ++j) {
         Sample moved = list[j];
-        if (!movedOn(moved.start, period, moved.start))
-          return std::nullopt;
+        if (!movedOn(list[j].start, period, moved.start))
+          return pastNever(list[j].start);
         movedSamples.push_back({op, std::move(moved)});
       }
     }
@@ -10980,6 +10987,8 @@ private:
               k = jump->check - 1;
               continue;
             }
+            if (std::exchange(jumpPastNever, false)) [[unlikely]]
+              return tooLong(loop);
             // A loop whose jumps keep failing to be made stops trying.
             if (++failedJumps >= kMostFailedJumps)
               jumpTries = 0;
@@ -13353,6 +13362,8 @@ private:
               k = jump->check + 1;
               continue;
             }
+            if (std::exchange(jumpPastNever, false)) [[unlikely]]
+              return tooLong(loop);
             // A loop whose jumps keep failing to be made stops trying.
             if (++failedJumps >= kMostFailedJumps)
               jumpTries = 0;
@@ -13737,6 +13748,9 @@ private:
   /// note the slots they take (LinkSlots::taken).
   int64_t slotRounds = 0;
   int64_t laneReset = 0;
+  /// jumpRounds found the rounds it would jump over moving a time past
+  /// kNever: the loop is refused (tooLong), not walked.
+  bool jumpPastNever = false;
   /// A link's slots delayed a request in this pass: the loops' groups and
   /// lane histories are not compared. A loop's rounds that move as the one
   /// before, its slots too (slotsMoved), are left out all the same.
