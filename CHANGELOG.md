@@ -3491,6 +3491,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   answer is due from there. A kept loop moves its requests by whole steps
   of it, so its requests start as in its rounds written out. Programs whose
   controllers all start operations on every program cycle are unchanged.
+  A loop that states its period (`pulse.round_period`) and holds a request
+  now needs a period of whole steps of that common timestep too, and is
+  refused otherwise, naming it ("the grid of the lines and requests its
+  body uses (6 cycles, a request starting on a timestep of every
+  controller)"); such a loop compiled before. Controllers whose timesteps
+  meet only past 2**40 program cycles are refused with a `ValueError`;
+  before, their common multiple overflowed and a request could start off
+  every timestep. A `reaction_deadline_ns` a request misses names the
+  cycles it waited for the shared timestep ("2 of them waiting for the
+  timestep all controllers share"), and counts as feedback latency only
+  the cycles the request waited after the readouts end.
 - **A subclass of `ClassicalFunction` sends a request from a kernel.** In a
   kernel, `submit()` on an instance of a subclass ran its host
   implementation while the kernel was traced, on the traced values, and the
