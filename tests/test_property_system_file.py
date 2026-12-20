@@ -374,28 +374,14 @@ def _named(data: Mapping[str, Any], index: Any, *, wiring: bool) -> bool:
     return index in named
 
 
-def _index_not_whole(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    """A qudit given an index that is no whole number. A true is 1 and a false
-    0: where a qudit listed before it has that index and no coupling or
-    residual ZZ entry names it, the reader refuses it as a duplicate, at its
-    path."""
-    if not _qudit_index(mistake) or mistake.what != "given" or type(mistake.value) is int:
-        return False
-    if type(mistake.value) is bool:
-        position = int(re.findall(r"\d+", mistake.at)[0])
-        earlier = [qudit["index"] for qudit in data["qudits"][:position]]
-        index = _at(data, mistake.at)["index"]
-        return mistake.value not in earlier or _named(data, index, wiring=False)
-    return True
-
-
 def _index_left_out(mistake: Mistake, data: Mapping[str, Any]) -> bool:
-    """A qudit whose index is deleted, misspelled or negative, while another
-    entry names it: a coupling or residual ZZ entry, or for an index that is
-    gone, also the layout or a controller's line."""
-    if not _qudit_index(mistake) or (mistake.what == "given" and type(mistake.value) is not int):
+    """A qudit whose index is deleted, misspelled, negative or not an int,
+    while another entry names it: a coupling or residual ZZ entry, or for an
+    index that is gone or not an int, also the layout or a controller's line."""
+    if not _qudit_index(mistake):
         return False
-    return _named(data, _at(data, mistake.at)["index"], wiring=mistake.what != "given")
+    gone = mistake.what != "given" or type(mistake.value) is not int
+    return _named(data, _at(data, mistake.at)["index"], wiring=gone)
 
 
 def _wiring_unchecked(mistakes: tuple[Mistake, ...], data: Mapping[str, Any]) -> bool:
@@ -438,11 +424,6 @@ def _alone(matches: Callable[[Mistake, Mapping[str, Any]], bool]) -> Any:
 
 # In order: mistakes are in the first family that matches them.
 _KNOWN = (
-    _Known(
-        "#955",
-        "a qudit index that is not an int crashes the reader or is reported at name",
-        _alone(_index_not_whole),
-    ),
     _Known(
         "#990",
         "a qudit read without its index is reported again at each entry that names it",
@@ -604,8 +585,6 @@ _SMALL = pulse.quantum_system(
 )
 # One case of each known failure in _SMALL, by a name for its test.
 _EXAMPLES = {
-    "index-a-list": (Mistake("given", "qudits[0]", "index", [1], ("qudits[0].index",)),),
-    "index-a-string": (Mistake("given", "qudits[0]", "index", "x", ("qudits[0].index",)),),
     "index-deleted": (
         Mistake("deleted", "qudits[0]", "index", None, ("qudits[0].index", "qudits[0]")),
     ),

@@ -3764,6 +3764,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   error names `ClassicalFunction.submit(...)`. Outside a kernel nothing
   changes.
 
+- **A system file reports an invalid qudit index at `qudits[i].index`.**
+  Boolean, float, string, list, mapping and null indices now raise
+  `QuantumSystemDefinitionError` with the same diagnostic as `quantum_system()`,
+  instead of failing while building or validating the qudit mapping (#955).
+
 - **A kernel that calls definitions on a static qudit and on one bound at
   each call compiles.** With a parameter annotated `Qudit` beside an
   unannotated one, such a kernel raised `InvalidTypeError` ("argument 'c'
