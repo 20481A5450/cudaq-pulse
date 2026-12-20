@@ -3333,7 +3333,15 @@ def _limit_violations(
         if not _found_natively(lowered, limits, maybe):
             if unresolved is not None and maybe:
                 unresolved.extend(maybe)
-            return []
+            if not (lowered.classical and limits.min_idle_cycles > 1):
+                return []
+            # As in _compile_check: the longer lengths of the waits whose
+            # length a run gives, which the native check does not measure.
+            from ._run_time_spacing import after_native
+
+            spaced = after_native(lowered, limits, clocks)
+            if spaced is not None:
+                return spaced
     if walked is not None:
         lines, events, _, off, problems = walked
         return _violations(lowered, events, limits, lines, clocks, off, problems, True, unresolved)
@@ -4699,14 +4707,15 @@ def _compile_check(
             lowered, limits, maybe if lowered.parameters else None
         ):
             # The native check measures the spacing with each wait whose
-            # length a run gives at its lowest length; the walk below
-            # measures the longer lengths too (_run_time_spacing).
+            # length a run gives at its lowest length; _run_time_spacing
+            # measures the longer lengths too.
             if not (lowered.classical and limits.min_idle_cycles > 1):
                 return [], not maybe
-            from ._run_time_spacing import possible
+            from ._run_time_spacing import after_native
 
-            if not possible(lowered, limits.min_idle_cycles):
-                return [], not maybe
+            spaced = after_native(lowered, limits, clocks)
+            if spaced is not None:
+                return spaced, not maybe
     # Held lines are checked call by call, every iteration walked.
     repeats: list[tuple[int, ...]] | None = (
         None if limits is not None and _walks_every(lowered, limits, clocks) else []

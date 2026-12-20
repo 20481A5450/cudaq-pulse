@@ -3492,7 +3492,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   cycles after it when the wait of run-time length on line 0 between them
   lasts 17 to 23 cycles; the controller needs exactly 24 or at least 32`);
   bounds whose every length fits, such as `(24, 64)` or `(16, 16)`, compile.
-  The lengths move the lines in whole timesteps of the program, so a line
+  A call whose float argument sets a wait's length is refused alike. Waits
+  that take their length from one answer are checked as if each could take
+  any length in its bounds on its own. The lengths move the lines in whole timesteps of the program, so a line
   of a controller with a slower clock, or with `cycles_per_timestep`, moves
   by a timestep's worth of its own cycles, and only the lengths that land
   on a distance it cannot issue are refused. An answer between two
@@ -3501,8 +3503,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   answer of 17 waits 18 (it waited 17, off the slower controller's grid).
   A loop kept rolled is checked as its rounds written out, at the same
   cost for 10**9 rounds as for two.
-  Programs without classical calls, and controllers with `min_idle_cycles`
-  of 0 or 1 (which issue every longer distance), are checked as before.
+  Programs without classical calls, controllers with `min_idle_cycles`
+  of 0 or 1 (which issue every longer distance), and programs whose every
+  such wait moves only its own line and lasts at least `instruction_cycles`
+  are checked as before.
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
   few rounds one by one and moves the rest. Two things the rounds it moved

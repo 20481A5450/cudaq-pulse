@@ -19,7 +19,6 @@ some longer distance could break, so other programs pay nothing for it."""
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from fractions import Fraction
 from typing import TYPE_CHECKING, Any
 
 from ._errors import _hide
@@ -28,6 +27,8 @@ from ._errors import _hide
 __tracebackhide__ = _hide
 
 if TYPE_CHECKING:
+    from fractions import Fraction
+
     from .compiler import ScheduledKernel
 
 
@@ -130,17 +131,29 @@ def moves(lowered: ScheduledKernel) -> Moves:
     return Moves(found[0], found[1], step(lowered))
 
 
-def possible(lowered: ScheduledKernel, idle: int) -> bool:
-    """Whether a wait of *lowered* whose length a run gives can last longer
-    than its lowest length, on a controller that idles at least *idle*
-    cycles (one timestep moves an operation at least a cycle, so a
-    controller that idles at most one never refuses a longer distance)."""
-    if idle < 2 or not lowered.classical:
+def possible(lowered: ScheduledKernel, limits: Any, clocks: Any) -> bool:
+    """Whether a wait of *lowered* whose length a run gives can move two
+    operations of a line exactly ``instruction_cycles`` apart, the only
+    distance a longer one can break, on *limits*: a controller that idles at
+    least two cycles (one timestep moves an operation at least a cycle, so
+    one that idles at most one never refuses a longer distance). A wait
+    that moves only its own line, on the program clock, cannot when its
+    lowest length is ``instruction_cycles`` or more: the two operations it
+    separates start further apart than it lasts."""
+    if limits.min_idle_cycles < 2 or not lowered.classical:
         return False
     module = lowered._concrete()
     with lowered._lock:
         points = module.timing_breaks()[1]
-    return any(point[5] < 0 or point[5] > point[4] for point in points)
+    plan = (lowered._generic or lowered).clocks
+    own = clocks is None and plan is None
+    issue = limits.instruction_cycles
+    for kind, _, line, _, lowest, highest, _, _, _, _, moved in points:
+        if 0 <= highest <= lowest or not moved:
+            continue
+        if not own or kind != "wait" or lowest < issue or list(moved) != [line]:
+            return True
+    return False
 
 
 def step(lowered: ScheduledKernel) -> int:
@@ -158,6 +171,8 @@ def unit(lowered: ScheduledKernel, clocks: Any, line: Mapping[str, Any]) -> Frac
     if clocks is None:
         clocks = plan
     if clocks is None:
+        from fractions import Fraction
+
         return Fraction(step)
     ratio: Fraction = clocks.controller_of(line["role"], line["qudit"]).ratio
     return step * ratio
@@ -206,14 +221,42 @@ def text(
         else:
             wait = f"the wait for an answer on link {line} between them"
         a, b = lowest + step, lowest + steps * step
-        lasts = f"{a}" if a == b else f"{a} to {b}"
-        return f"{starts} cycles after it when {wait} lasts {lasts} cycles{grid}"
+        lasts = f"{a} cycle" if a == b == 1 else f"{a} cycles" if a == b else f"{a} to {b} cycles"
+        return f"{starts} cycles after it when {wait} lasts {lasts}{grid}"
     a, b = step, steps * step
-    lasts = f"{a}" if a == b else f"{a} to {b}"
+    lasts = f"{a} cycle" if a == b == 1 else f"{a} cycles" if a == b else f"{a} to {b} cycles"
     return (
         f"{starts} cycles after it when the waits of run-time length between them last "
-        f"{lasts} cycles longer than their lowest lengths in all{grid}"
+        f"{lasts} longer than their lowest lengths in all{grid}"
     )
+
+
+def after_native(lowered: ScheduledKernel, limits: Any, clocks: Any) -> list[str] | None:
+    """The spacing violations of *lowered* on *limits* across the waits
+    whose length a run gives, for a check whose native check found none:
+    the only limit left to measure. ``None`` where a loop stays rolled, which
+    the caller's summarizing walk checks instead."""
+    from .controller import _PLAYED, _native_clock, _walk, _walks_every
+
+    if not possible(lowered, limits, clocks):
+        return []
+    repeats: list[tuple[int, ...]] = []
+    periods: list[tuple[int, int, int]] = []
+    lines, events, _, _, problems = _walk(
+        lowered,
+        values=False,
+        own=_native_clock(clocks),
+        waveforms=False,
+        summary=None if _walks_every(lowered, limits, clocks) else (repeats, periods),
+    )
+    if repeats or problems:
+        return None
+    issue = limits.instruction_cycles
+    by_line: dict[int, list[Mapping[str, Any]]] = {}
+    for event in events:
+        if event["kind"] in _PLAYED and event["end_cycles"] is not None:
+            by_line.setdefault(event["line"], []).append(event)
+    return unrolled(lowered, clocks, lines, by_line, issue, issue + limits.min_idle_cycles)
 
 
 def unrolled(
@@ -234,11 +277,11 @@ def unrolled(
     for line, items in sorted(by_line.items()):
         line_unit: Fraction | None = None
         for previous, event in _pairs(items):
-            if previous["segment"] == event["segment"]:
-                continue
+            # Only a pair exactly issue apart can break: one further apart
+            # than gap stays so, and a nearer one is refused already.
             distance = event["start_cycles"] - previous["start_cycles"]
-            if distance != issue and distance < gap:
-                continue  # refused at its lowest lengths
+            if distance != issue or previous["segment"] == event["segment"]:
+                continue
             if line_unit is None:
                 line_unit = unit(lowered, clocks, lines[line])
             if distance + line_unit >= gap:
@@ -303,8 +346,8 @@ def rolled(
         previous: Mapping[str, Any], dp: int, event: Mapping[str, Any], de: int
     ) -> _Text | None:
         distance = event["start_cycles"] + de - previous["start_cycles"] - dp
-        if distance != issue and distance < gap:
-            return None  # refused at its lowest lengths
+        if distance != issue:
+            return None  # only a pair exactly issue apart can break
         if own is not None:
             line_unit = step(lowered) * own.ratio
         else:

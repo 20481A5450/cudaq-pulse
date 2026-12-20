@@ -293,6 +293,63 @@ def test_a_program_without_waits_of_run_time_length_never_reaches_the_rule(monke
         assert list(check(_lower(_spaced((16, 64)), _system(instruction_cycles=24)))) == []
 
 
+def test_a_call_whose_float_value_sets_a_length_is_refused_alike():
+    """A float wait length is checked call by call, after the native check
+    of the call's values: that check measures the longer lengths too, and
+    refuses the call as compiling refuses the length written in."""
+
+    @pulse.kernel
+    def waits(q, tau: float):
+        d, r = get_drive_line(q), get_readout_line(q)
+        outcome = readout(r, square(40, 0.05))
+        length = gap.submit([outcome]).result()
+        sync(d, r)
+        wait(d, tau)
+        drive(d, square(8, 0.1))
+        wait(d, length, bounds=(16, 64))
+        drive(d, square(8, 0.1))
+
+    @pulse.kernel
+    def fixed(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        outcome = readout(r, square(40, 0.05))
+        length = gap.submit([outcome]).result()
+        sync(d, r)
+        wait(d, 16)
+        drive(d, square(8, 0.1))
+        wait(d, length, bounds=(16, 64))
+        drive(d, square(8, 0.1))
+
+    qpu = _system(**SPACED)
+    refused = (
+        "line 0: drive at 164 starts 24 cycles after the drive at 140 with the waits of "
+        "run-time length at their lowest lengths, and 25 to 31 cycles after it when the wait of "
+        "run-time length on line 0 between them lasts 17 to 23 cycles; the controller needs "
+        "exactly 24 or at least 32"
+    )
+    assert _refused(fixed, qpu, "alap").endswith(refused)
+    compiled = pulse.compile(waits, quantum_system=qpu, schedule="alap")
+    with pytest.raises(ControllerLimitError) as caught:
+        compiled.lower(qpu.qudits[0], 16.0)
+    assert " ".join(str(caught.value).split()).endswith(refused)
+
+
+@pytest.mark.parametrize("schedule", SCHEDULES)
+def test_a_wait_that_moves_its_own_line_from_issue_on_needs_no_walk(monkeypatch, schedule):
+    """Two operations a wait of its own line separates start further apart
+    than its lowest length: from instruction_cycles on, no longer length
+    breaks the spacing, so the check walks nothing more."""
+    import cudaq_pulse._run_time_spacing as rule
+
+    def reached(*args, **kwargs):
+        raise AssertionError("reached")
+
+    monkeypatch.setattr(rule, "unrolled", reached)
+    monkeypatch.setattr(rule, "rolled", reached)
+    lowered = _lower(_spaced((24, 64)), _system(**SPACED), schedule)
+    assert list(check(lowered)) == []
+
+
 # Own clocks and timesteps. Qudits 0 and 1 on a controller with `limits`
 # at `own` GHz, 2 and 3 on one at `other` GHz (none when it is the
 # program clock and `own` is too); the program clock is `program` GHz.

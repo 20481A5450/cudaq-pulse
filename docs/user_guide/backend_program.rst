@@ -478,9 +478,11 @@ complement and floats IEEE 754 binary64, rounded to nearest, ties to even.
 ``controller_cycles``
     A length of ``a`` program cycles in the controller's cycles, ``a *
     num / den``, with ``num``, ``den`` and ``timestep`` beside ``of`` (see
-    :ref:`Clocks <control-systems-clocks>`); the runtime rounds an answer
-    up to a whole timestep before it (``mul(floordiv(add(a, timestep - 1),
-    timestep), timestep)``), so ``a`` is a whole number of timesteps.
+    :ref:`Clocks <control-systems-clocks>`); the controller fails the run
+    when ``a`` is not a whole number of timesteps. A length from an answer
+    always is: the frontend writes its rounding up to a whole timestep of
+    the program, ``T`` cycles (a multiple of every line's timestep), into
+    ``a`` as ``mul(floor_div(add(n, T - 1), T), T)``.
 
 A frontend computes an integer answer used as a time in floats, so
 ``wait(d, n + 4)`` is ``to_int(add(add(to_float(n), 4), 0.5))``. Whether
