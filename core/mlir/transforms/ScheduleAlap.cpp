@@ -9872,6 +9872,16 @@ private:
     mlir::Value line = heldLineOf(change);
     if (!line)
       return;
+    // A loop around the change that does not carry the line holds it after
+    // its last round (holdPastLoop), from the tone it hands on: raising the
+    // line in each round would make no two rounds alike. In an arm, that
+    // tone is ready once the branch may start.
+    if (heldAcrossLoops.contains(change)) [[unlikely]] {
+      if (floor > time)
+        for (mlir::Value result : change->getResults())
+          readyAt[result] = std::max(ready(result), floor);
+      return;
+    }
     int64_t &at = readyAt[line];
     at = std::max({at, time, floor});
   }
@@ -9940,14 +9950,16 @@ private:
 
   /// Backward: the latest a tone change that holds its line (heldLines)
   /// may be made, its value in: where what follows it on the line starts.
-  /// In an arm, the branch's condition is in by then too.
-  [[gnu::noinline]] int64_t heldLate(mlir::Operation *change) {
+  /// In an arm, the branch's condition is in by then too. `needed` is when
+  /// the tone it makes is needed.
+  [[gnu::noinline]] int64_t heldLate(mlir::Operation *change, int64_t needed) {
     mlir::Value line = heldLines.lookup(change);
-    // A line a loop around the change does not carry bounds the tone the
-    // loop hands on instead (boundPastLoop): its last round's change.
-    if (!line || heldAcrossLoops.contains(change))
+    if (!line)
       return kNever;
-    int64_t at = late(line);
+    // A line a loop around the change does not carry bounds the tone the
+    // loop hands on instead (boundPastLoop), and through it each round's
+    // change: the tone's need is the change's.
+    int64_t at = heldAcrossLoops.contains(change) ? needed : late(line);
     if (armsAround > 0 && at != kNever)
       noteArmStart(several() ? controllerOfLine(line) : kAnyOwner, at);
     return at;
@@ -12475,7 +12487,7 @@ private:
       if (classical || isTimedType(result.getType()))
         time = std::min(time, late(result));
     if (!heldLines.empty() && isToneChange(op)) [[unlikely]]
-      time = std::min(time, heldLate(op));
+      time = std::min(time, heldLate(op, time));
     if (time != kNever)
       for (mlir::Value operand : op->getOperands())
         if (classical || isTimedType(operand.getType()))
