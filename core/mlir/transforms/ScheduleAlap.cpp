@@ -773,17 +773,6 @@ lineBefore(mlir::Operation *change, mlir::Operation *allocation,
   return {};
 }
 
-/// The op `tone` is a version of: the acquisition of its line, or the
-/// pulse.tone that makes a tone of its own; null for none.
-static mlir::Operation *toneRoot(mlir::Value tone) {
-  mlir::Operation *root = nullptr;
-  while (tone) {
-    root = tone.getDefiningOp();
-    tone = pulse::linearPredecessor(tone);
-  }
-  return root;
-}
-
 /// The first drive, readout or probe that plays `tone`, or a tone changed
 /// from it, going on through the arms of branches and the rounds of loops;
 /// null if none is met in the first few hundred values.
@@ -10156,6 +10145,7 @@ private:
       return shape;
     mlir::Value line =
         lineBefore(change, allocation, region->getParentOp(), trace, known);
+    linesAt[change] = line;
     if (!line || (player->getOperand(0) == line &&
                   player->getBlock() == change->getBlock()))
       return shape;
@@ -10168,11 +10158,11 @@ private:
     if (outermost) {
       // The loop hands the changed tone on as one of its results.
       auto loop = mlir::cast<mlir::scf::ForOp>(outermost);
-      mlir::Operation *root = toneRoot(change->getOperand(0));
+      mlir::Operation *root = rootOf(change->getOperand(0));
       std::optional<unsigned> index;
       for (auto [at, result] : llvm::enumerate(loop.getResults()))
         if (root && mlir::isa<pulse::ToneType>(result.getType()) &&
-            toneRoot(result) == root) {
+            rootOf(result) == root) {
           index = static_cast<unsigned>(at);
           break;
         }
@@ -10213,13 +10203,35 @@ private:
     return found;
   }
 
+  /// The op `tone` is a version of: the acquisition of its line, or the
+  /// pulse.tone that makes a tone of its own; null for none. Found once
+  /// along the versions it goes back through: a loop written out changes a
+  /// tone once a round.
+  mlir::Operation *rootOf(mlir::Value tone) {
+    llvm::SmallVector<mlir::Value, 8> chain;
+    mlir::Operation *root = nullptr;
+    for (mlir::Value at = tone; at; at = pulse::linearPredecessor(at)) {
+      if (auto known = roots.find(at); known != roots.end()) {
+        root = known->second;
+        break;
+      }
+      chain.push_back(at);
+      root = at.getDefiningOp();
+    }
+    for (mlir::Value value : chain)
+      roots[value] = root;
+    return root;
+  }
+
   /// heldShapeOf(`change`), found once: the line it holds, noted for the
-  /// backward pass (heldLines) and, past a loop, for holdPastLoop.
+  /// backward pass (heldLines) and, past a loop, for holdPastLoop. The
+  /// version current at each change met, held or not (linesAt), ends the
+  /// search back for the next one's.
   mlir::Value heldLineOf(mlir::Operation *change) {
     if (auto found = heldLines.find(change); found != heldLines.end())
       return found->second;
     HeldShape shape = heldShapeOf(
-        change, [&](mlir::Operation *op) { return heldLines.lookup(op); });
+        change, [&](mlir::Operation *op) { return linesAt.lookup(op); });
     if (shape.outermost) {
       heldAcrossLoops[change] = {shape.outermost, shape.result};
       auto &held = heldPastLoops[shape.outermost];
@@ -13946,6 +13958,11 @@ private:
   llvm::DenseMap<mlir::Operation *, mlir::Value> heldLines;
   /// playerOf's drive, readout or probe for each tone it went through.
   llvm::DenseMap<mlir::Value, mlir::Operation *> players;
+  /// rootOf's op for each tone version it went through.
+  llvm::DenseMap<mlir::Value, mlir::Operation *> roots;
+  /// heldShapeOf's version of the line current at each change it looked
+  /// at, whether the change holds it or not (null: none found).
+  llvm::DenseMap<mlir::Operation *, mlir::Value> linesAt;
   /// Of those, the ones whose line a loop around them does not carry: the
   /// outermost such loop and its result that hands the tone on.
   llvm::DenseMap<mlir::Operation *, std::pair<mlir::Operation *, unsigned>>
