@@ -158,10 +158,14 @@ def get_coupling_line(emitter: PulseIREmitter, call_args: list[Any]) -> tuple[An
         from ._arm_lines import first_fetch
 
         # Listed among the acquisitions a kept loop fetches before it where
-        # fetched in an arm or again after one; elsewhere a loop whose body
-        # first fetches a coupling line is written out.
+        # fetched in an arm, or again after an arm that has closed; a fetch
+        # in the other arm of an open if is that arm's own, and elsewhere a
+        # loop whose body first fetches a coupling line is written out.
         regions = b._regions
-        logged = key in kept or (bool(regions) and "if" in regions[-1])
+        logged = bool(regions) and "if" in regions[-1]
+        if not logged and key in kept:
+            arm = next((m for m, _ in reversed(kept[key][0]) if m.__class__ is list), None)
+            logged = arm is not None and not any(r["mark"] is arm for r in regions)
         if logged:
             log: list[Any] = lines.log
             log.append((_FETCH, _Acquired(qudits)))

@@ -1498,3 +1498,93 @@ def test_lines_fetched_again_after_one_if_are_moved_in_time_linear_in_their_coun
         reads.append(read[0])
     # Four times the lines: four times the reads, not sixteen.
     assert reads[1] < 6 * reads[0]
+
+
+@pulse.kernel
+def a_tone_changed_in_an_arm_then_a_wait(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        shift_phase(get_drive_line(b).tone, 0.5)
+    wait(get_drive_line(b), 8)
+
+
+@pulse.kernel
+def a_tone_changed_in_an_arm_then_a_wait_fetched_before(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    get_drive_line(b)
+    if m:
+        shift_phase(get_drive_line(b).tone, 0.5)
+    wait(get_drive_line(b), 8)
+
+
+@pulse.kernel
+def tones_changed_in_nested_and_else_arms_then_a_sync(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        n = readout(get_readout_line(a), square(64, 0.1))
+        if n:
+            shift_phase(get_drive_line(b).tone, 0.5)
+    else:
+        shift_frequency(get_drive_line(b).tone, 1e6)
+    sync(get_drive_line(b), get_drive_line(a))
+    drive(get_drive_line(b), square(8, 0.1))
+
+
+@pulse.kernel
+def tones_changed_in_nested_and_else_arms_then_a_sync_fetched_before(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    get_drive_line(b)
+    if m:
+        n = readout(get_readout_line(a), square(64, 0.1))
+        if n:
+            shift_phase(get_drive_line(b).tone, 0.5)
+    else:
+        shift_frequency(get_drive_line(b).tone, 1e6)
+    sync(get_drive_line(b), get_drive_line(a))
+    drive(get_drive_line(b), square(8, 0.1))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("kernel", "fetched_before"),
+    [
+        (a_tone_changed_in_an_arm_then_a_wait, a_tone_changed_in_an_arm_then_a_wait_fetched_before),
+        (
+            tones_changed_in_nested_and_else_arms_then_a_sync,
+            tones_changed_in_nested_and_else_arms_then_a_sync_fetched_before,
+        ),
+    ],
+)
+def test_an_arm_that_changes_only_a_tone_yields_only_the_tone(kernel, fetched_before, policy):
+    """The line goes through the if as it was: the if yields the tone the
+    arm changed, and what uses the line alone after the if does not wait
+    for the if's answer."""
+    low, before = (
+        pulse.compile(k, schedule=policy).lower(Q[0], Q[1]) for k in (kernel, fetched_before)
+    )
+    assert _module(low) == _module(before)
+    assert events(low) == events(before)
+
+
+@pulse.kernel
+def a_coupling_line_in_one_arm_and_a_loop_in_the_other(a, b, n):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        drive(get_coupling_line(a, b), square(16, 0.1))
+    else:
+        for _ in range(n):
+            drive(get_coupling_line(a, b), square(8, 0.1))
+            drive(get_drive_line(b), square(8, 0.1))
+
+
+def test_a_coupling_line_first_fetched_in_a_loop_in_the_other_arm_writes_the_loop_out():
+    """Each arm's fetch is its own, and the loop whose body first fetches
+    the coupling line is written out round by round, as on main."""
+    a, b = CS.qudits
+    counts = [
+        pulse.compile(a_coupling_line_in_one_arm_and_a_loop_in_the_other)
+        .lower(a, b, n)
+        .metrics.op_count
+        for n in (3, 6)
+    ]
+    assert counts == [23, 35]

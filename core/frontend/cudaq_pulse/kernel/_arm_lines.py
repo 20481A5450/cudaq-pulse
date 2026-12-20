@@ -112,8 +112,11 @@ def first_fetch(
         seen = kept.get(key)
         while seen is not None:
             path, place, logged, earlier = seen[:4]
+            # (In the log of every acquisition: a coupling line's first fetch
+            # may be listed there where a later one is not, ``_coupling``.)
+            acquired = emitter._lines.log
             undone = logged is not None and (
-                log is None or place >= len(log) or log[place] is not logged
+                place >= len(acquired) or acquired[place] is not logged
             )
             if undone:
                 # A fetch traced and undone (a loop's body traced as it is)
@@ -454,9 +457,11 @@ class _Yields:
             at += _length(buf, at)
         return at
 
-    def yielded(self, node: _If, results: list[int], before: list[int]) -> None:
-        # *before*: the line's values as *node* begins, which an arm that
-        # does not fetch it yields.
+    def yielded(self, node: _If, before: list[int], results: list[int] | None = None) -> list[int]:
+        """The line's values as *node* ends: *before*, its values as *node*
+        begins, where no arm changed them (an arm that changes the line's
+        tone alone leaves the line's own value), else the if's results,
+        *results* or new ones, which its end record yields."""
         b = self.b
         width = self.width
         starts = self.starts
@@ -476,20 +481,34 @@ class _Yields:
                     None,
                 )
                 if kid is not None:
-                    end = list(range(b._next_id, b._next_id + width))
-                    b._next_id += width
                     # A fetch left out, first in the kid, has the line's
                     # values where it is: those as the kid begins.
                     inner = min(s for s in starts if kid.begin < s < kid.stop)
                     left = self.state.get(inner)
                     if left is not None and left[0] == "delete":
-                        self.yielded(kid, end, _named(b, inner) or before)
+                        end = self.yielded(kid, _named(b, inner) or before)
                     else:
-                        self.yielded(kid, end, before)
+                        end = self.yielded(kid, before)
             arms.append(before if end is None else end)
-        # The if's end record yields the line too: what it yields is added
-        # to those of the other lines (``_ended``).
-        self.edits.append((node.end, "yields", node.stop, (arms[0], arms[1], results)))
+        then, other = arms
+        changed = [i for i in range(width) if then[i] != before[i] or other[i] != before[i]]
+        out = list(before)
+        if changed:
+            for i in changed:
+                if results is None:
+                    out[i] = b._next_id
+                    b._next_id += 1
+                else:
+                    out[i] = results[i]
+            # The if's end record yields them too: added to those of the
+            # other lines (``_ended``).
+            yields = (
+                [then[i] for i in changed],
+                [other[i] for i in changed],
+                [out[i] for i in changed],
+            )
+            self.edits.append((node.end, "yields", node.stop, yields))
+        return out
 
 
 def _materialized(
@@ -562,8 +581,19 @@ def _materialized(
                 break
             drops.append((where, held, then))
     patch = _Yields(b, state, start, starts, len(values), drops)
-    patch.yielded(tree, ours, values)
+    taken = patch.yielded(tree, values, ours)
     edits = patch.edits
+    if taken != ours:
+        # A value no arm changed is the one the line had before the if: the
+        # fetch written here, left out, names it, as do its channel's uses.
+        own = {old: new for old, new in zip(ours, taken, strict=True) if old != new}
+        for place, old in enumerate(ours):
+            if old in own:
+                buf[start + 2 + place] = own[old]
+        for cell in channel.cells:
+            new = own.get(cell.value.vid)
+            if new is not None:
+                cell.value.vid = new
     if moved:
         edits.append((root, "move", root + _length(buf, root), to))
     left_out = (source, to, root)
@@ -676,8 +706,9 @@ def _undone(b: Any, cursor: int) -> None:
     dropped = kept.get(None)
     if dropped is not None:
         log, heads = dropped
-        # A drop at the cursor is the end of an if before it: the trace from
-        # the cursor on begins no if there.
+        # A then arm's drop is logged where its if's else record begins, an
+        # if's own drop after its end record: one at the cursor is of an if
+        # before it, since the trace from the cursor on begins no if there.
         while log and log[-1][0] > cursor:
             _, key, _, _, earlier = log.pop()
             if earlier is None:
