@@ -10108,7 +10108,7 @@ private:
     // start; outside a branch on a run-time value the floor is 0.
     bool holds = floor > 0 || (change->getNumOperands() >= 2 &&
                                ready(change->getOperand(1)) > 0);
-    mlir::Value line;
+    mlir::Value line, version;
     auto pending = llvm::find_if(
         handedOn, [&](const HandedOn &h) { return h.next == change; });
     bool passed = pending != handedOn.end();
@@ -10117,6 +10117,7 @@ private:
       *pending = handedOn.back();
       handedOn.pop_back();
       line = from.line;
+      version = from.version;
       // A change that holds nothing itself holds the line as the one before
       // it would have.
       if (!holds) {
@@ -10127,6 +10128,7 @@ private:
       if (!holds)
         return;
       line = heldLineOf(change);
+      version = line ? line : linesAt.lookup(change);
       // A loop around the change that does not carry the line holds it
       // after its last round (holdPastLoop), from the tone it hands on:
       // raising the line in each round would make no two rounds alike. In
@@ -10141,11 +10143,12 @@ private:
         return;
       }
     }
-    // No line held is handed on only where no line plays the tone at all:
-    // elsewhere the line may be acquired before the next change.
-    bool handable = line || passed || heldNowhere.contains(change);
+    // No line held is handed on where the line that plays the tone is
+    // current here (it plays the tone next, as written), or where no line
+    // plays it at all; not where that line is yet to be acquired.
+    bool handable = version || passed || heldNowhere.contains(change);
     if (mlir::Operation *next = handable ? nextChangeOf(change) : nullptr;
-        next && !changedBetween(line, change, next)) {
+        next && !changedBetween(version, change, next)) {
       // Each pending hand-on waits for its own next change; the oldest is
       // settled where too many wait at once.
       if (handedOn.size() == 4) {
@@ -10153,7 +10156,7 @@ private:
         noteHeld(oldest.from, oldest.line, oldest.time, oldest.floor);
         handedOn.erase(handedOn.begin());
       }
-      handedOn.push_back({next, line, change, time, floor});
+      handedOn.push_back({next, line, version, change, time, floor});
       return;
     }
     noteHeld(change, line, time, floor);
@@ -14055,11 +14058,13 @@ private:
   /// at, whether the change holds it or not (null: none found).
   llvm::DenseMap<mlir::Operation *, mlir::Value> linesAt;
   /// The changes holdLine leaves a hold to, each met next, with the line it
-  /// holds (null: none), the change that handed it on, when that one's
+  /// holds (null: none), the version of the line that plays the tone current
+  /// there (null: none), the change that handed it on, when that one's
   /// value is in, and when its arm may start.
   struct HandedOn {
     mlir::Operation *next = nullptr;
     mlir::Value line;
+    mlir::Value version;
     mlir::Operation *from = nullptr;
     int64_t time = 0;
     int64_t floor = 0;
