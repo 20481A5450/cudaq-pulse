@@ -11940,8 +11940,9 @@ private:
     for (const auto &[key, shift] : shifts) {
       int64_t distance;
       int64_t &time = orders[key];
-      if (__builtin_mul_overflow(shift, copies, &distance) ||
-          __builtin_add_overflow(time, distance, &time))
+      if (__builtin_mul_overflow(shift, copies, &distance))
+        return false;
+      if (__builtin_add_overflow(time, distance, &time))
         return false;
     }
     return true;

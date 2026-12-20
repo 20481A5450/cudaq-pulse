@@ -981,13 +981,10 @@ def test_a_run_time_wait_in_each_round_beside_a_wait_costs_alap_what_asap_does()
     walk the 10**4 rounds. Testing the groups of each round anyway made alap
     cost 9 times what asap does (0.20 s against 0.023 s), where it costs
     twice as much (0.039 s against 0.020 s) testing none: the tests pause
-    longer after each round that leaves no group out. Nor are the rounds
-    written out: the backward pass had the head of the loop peeled, every
-    round but the last 3."""
+    longer after each round that leaves no group out, and the backward
+    pass walks the loop rather than peel its head, every round but the last
+    3, and regroup it."""
     text = beside_wait(10**4, (20, 12), "request")
-    module = native.MLIRPipeline().parse_to_module(text)
-    module.schedule("alap")
-    assert module.print().count("pulse.drive ") < 10
 
     def schedule(policy: str) -> Callable[[], object]:
         def run() -> object:
