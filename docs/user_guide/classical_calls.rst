@@ -535,10 +535,17 @@ syndromes)``, ``(decoder_id, return_size, reset)``, ``(decoder_id, first,
 return_size, reset)`` or ``(decoder_id,)``.
 
 CUDA-Q QEC installs on Linux (x86_64 and aarch64) with Python 3.11 to 3.13;
-``nv-qldpc-decoder`` also needs an NVIDIA GPU. Installed next to
-``cudaq-pulse[cu12]``, pip settles on cudaq-qec 0.6.0, the release whose
+``nv-qldpc-decoder`` also needs an NVIDIA GPU. Install the cudaq-qec wheel
+of the GPU extra's CUDA major, ``cudaq-qec-cu12`` next to
+``cudaq-pulse[cu12]`` and ``cudaq-qec-cu13`` next to ``cudaq-pulse[cu13]``:
+pip then takes the latest cudaq-qec whose
 CUDA-Q brings the cuDensityMat the GPU extra pins; next to plain
 ``cudaq-pulse`` it takes the latest.
+The ``cudaq-qec`` package alone is a meta-package that does not follow the
+extra. With pip it pulls the wheel of the CUDA major it detects on the
+machine, so next to ``[cu12]`` on a CUDA 13 driver it adds the CUDA 13
+cuDensityMat, and GPU simulation refuses to run with both; with uv it
+installs alone, without ``cudaq_qec``.
 
 Emulation
 ---------
@@ -557,6 +564,8 @@ by the time the compiled program allows: the link's feedback time before it
 is due (``classical_report()``'s ``due_cycles``). A late answer takes the
 timeout arm, as does a decoder's ``NOT_READY`` (status 4, corrections not
 decoded yet); a call without a timeout that gets ``NOT_READY`` is an error.
+A late answer to a blocking call holds back the lines that wait for it:
+what follows on them starts as much later as the answer came.
 ``late_fraction`` is the fraction of the answers the program waits on that
 came late; calls it only sends, such as enqueues of syndromes, do not count.
 ``transport`` is one ``Transport`` for every link, or one per link by name

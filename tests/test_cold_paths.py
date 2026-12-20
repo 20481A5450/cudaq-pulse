@@ -809,7 +809,13 @@ _FIRST_COMPILE = {
     # (kernel/_classical.py, loaded there); a subclass's direct call is
     # refused in the branch for objects called; a custom() envelope's value
     # that is not a float is read in kernel/_emit_errors.py, loaded there.
-    "cudaq_pulse.kernel._emitter": 31_264,
+    # Less 153 nodes (31,264 -> 31,111): _made_in_if, which only
+    # kernel/_conditions.py and kernel/_kept.py call, is in _conditions.
+    # Less 9 nodes (31,111 -> 31,102): an if drops the channels its arms
+    # acquired through the tracer's channels (_branch_journal.JournalLines.
+    # drop_acquired), which keeps those of lines first fetched in arms for a
+    # fetch after the if (kernel/_arm_lines.py).
+    "cudaq_pulse.kernel._emitter": 31_102,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
@@ -850,7 +856,10 @@ _FIRST_COMPILE = {
     # an if makes a dict, which tells the tracer to hand a line's first
     # fetch to kernel/_arm_lines.py from the first if on.
     # And 8 nodes (12,022 -> 12,030): the "mark" each if and loop region
-    # gets as it opens, an object a checkpoint's copy of the region keeps.
+    # gets as it opens, an object a checkpoint's copy of the region keeps;
+    # an if's is a list of where its record ends, for a line's fetch moved
+    # before it (kernel/_arm_lines.py), and a loop's an empty dict, within
+    # the same ceiling.
     "cudaq_pulse.kernel.packed_ir_builder": 12_030,
 }
 # The standard library's modules packed_ir_builder imports with it.
