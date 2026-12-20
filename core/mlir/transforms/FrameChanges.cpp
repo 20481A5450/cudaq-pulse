@@ -736,6 +736,9 @@ public:
       if (chosen)
         for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
           trips.push_back(pulse::constantTripCount(loop));
+      if (chosen && line && !reached)
+        if ((reached = carriedBound(change, *known, line, depth, trips)))
+          by = sourceOf(line);
       auto isLater = [&](const Time &a, const std::optional<Time> &b) {
         if (!chosen)
           return later(a, b);
@@ -813,6 +816,8 @@ public:
           llvm::SmallVector<std::optional<int64_t>, 2> trips;
           for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
             trips.push_back(pulse::constantTripCount(loop));
+          if (!reached)
+            reached = carriedBound(change, *known, line, depth, trips);
           if (!reached || notBeforeIn(*known, *reached, trips))
             reached = std::move(known);
           else if (!notBeforeIn(*reached, *known, trips)) {
@@ -837,11 +842,15 @@ public:
         // plays its tone is free, as the rounds written out make it.
         if (line && chosenHere(change) && playsOnlyOn(change, line)) {
           afterValue = true;
-          if (std::optional<Time> reached = freeAt(line)) {
+          llvm::SmallVector<std::optional<int64_t>, 2> trips;
+          for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
+            trips.push_back(pulse::constantTripCount(loop));
+          std::optional<Time> reached = freeAt(line);
+          if (reached)
             reached->periods.resize(depth, 0);
-            llvm::SmallVector<std::optional<int64_t>, 2> trips;
-            for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
-              trips.push_back(pulse::constantTripCount(loop));
+          else
+            reached = carriedBound(change, *time, line, depth, trips);
+          if (reached) {
             if (!notBeforeIn(*time, *reached, trips)) {
               if (!notBeforeIn(*reached, *time, trips)) {
                 crossed(change);
@@ -2872,6 +2881,37 @@ private:
                       .wasInterrupted();
     }
     return *anyChosen;
+  }
+
+  /// Where `line`, which a loop carries from round to round (so freeAt
+  /// finds no one pattern), bounds a change made once its value is in at
+  /// `known`: none where the value is in once the line is free in every
+  /// round, in the first from before the loop and in the rest from the
+  /// round before; else where both are, the change's loop crossed.
+  std::optional<Time>
+  carriedBound(mlir::Operation *change, const Time &known, mlir::Value line,
+               size_t depth, llvm::ArrayRef<std::optional<int64_t>> trips) {
+    auto argument = mlir::dyn_cast<mlir::BlockArgument>(line);
+    if (!argument || argument.getArgNumber() == 0)
+      return std::nullopt;
+    auto loop = mlir::dyn_cast_or_null<mlir::scf::ForOp>(
+        argument.getOwner()->getParentOp());
+    if (!loop)
+      return std::nullopt;
+    unsigned index = argument.getArgNumber() - 1;
+    std::optional<Time> first = freeAt(loop.getInitArgs()[index]);
+    std::optional<Time> after =
+        freeAt(loop.getBody()->getTerminator()->getOperand(index));
+    size_t level = pulse::enclosingLoops(loop).size();
+    if (!first || !after || after->periods.size() <= level)
+      return std::nullopt;
+    after->base -= after->periods[level];
+    first->periods.resize(depth, 0);
+    after->periods.resize(depth, 0);
+    if (notBeforeIn(known, *first, trips) && notBeforeIn(known, *after, trips))
+      return std::nullopt;
+    crossed(change);
+    return atOrAfterBoth(*first, *after);
   }
 
   /// valueChosen, in a function where some change may be.
