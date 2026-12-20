@@ -1965,6 +1965,14 @@ def _rejected_literal(
     # writes the program that far before.
     program = traced.get_buffer()
     skip = 2 if program and program[0] == _header(_MAX_CYCLES, 1) else 0
+    # A trace that moved a line's fetch before an if (kernel/_arm_lines.py)
+    # wrote the record elsewhere: the finder looks where it wrote it, and
+    # the two traces are compared as they wrote.
+    moved = "_splices" in vars(traced)
+    if moved:
+        from .kernel._arm_lines import traced_word
+
+        word = traced_word(traced, word)
     finder = traced.finder(word - skip)
     try:
         if not finder.locate(fn, trace_args):
@@ -1975,9 +1983,14 @@ def _rejected_literal(
         # the trace), the two are one trace if they wrote the same.
         if finder.frames is None:
             return located
-    written = finder.get_buffer()
-    if traced.get_buffer()[skip : skip + len(written)] != written:
-        return located
+    if moved:
+        written = finder._buf[: finder._cur]
+        if traced._buf[skip : skip + len(written)] != written:
+            return located
+    else:
+        written = finder.get_buffer()
+        if traced.get_buffer()[skip : skip + len(written)] != written:
+            return located
     if arms:
         located = _different_lines(message, finder.labels)
     elif finder.written is not None:
