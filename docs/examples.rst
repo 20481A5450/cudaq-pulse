@@ -136,6 +136,12 @@ it. Run first: ``controller_backend/sequencer_backend.py``.
 
       Source: :example:`23_define_a_qpu.py <23_define_a_qpu.py>`
 
+   .. grid-item-card:: ``35_compose_control_hardware.py``
+
+      Control hardware composed from parts with ``pulse.electronics``: a four-core AWG declared once as a component, a readout unit, and a tile whose two outputs share one tone bank and one memory; drive lines, readout probe and return lines, wires and a measured latency; the control system they derive, where each number comes from, and an active reset across instruments compiled against it; the guide :doc:`user_guide/hardware_composition` explains each part
+
+      Source: :example:`35_compose_control_hardware.py <35_compose_control_hardware.py>`
+
    .. grid-item-card:: ``30_control_systems_compared.py``
 
       One QPU under five control systems, each defined in the file: the length of an active reset and of one surface-code round, the reset's ground-state population and a data qubit's idle error, side by side; the tutorial :doc:`targets/transmons/tutorials/control_systems` builds it step by step
@@ -245,6 +251,12 @@ For people who tune up and characterize qubits. Run first:
       Every next program of an adaptive experiment compiled ahead in worker processes and looked up by the check's outcome, against compiling on demand
 
       Source: :example:`25_precompiled_branches.py <25_precompiled_branches.py>`
+
+   .. grid-item-card:: ``transmon/transmon_surface17_flux_cz_call.py``
+
+      A flux CZ kept as Pulse MLIR in the calibrations of ``transmon_surface17``, run from a kernel with ``call``: the same schedule and state as the shot that calls it by hand, a kernel argument and a number the call names rebound by name, and a length rebound
+
+      Source: :example:`transmon/transmon_surface17_flux_cz_call.py <transmon/transmon_surface17_flux_cz_call.py>`
 
    .. grid-item-card:: ``26_drift_following.py``
 
