@@ -6926,7 +6926,9 @@ private:
       return ring[(next - 1 - back + 2 * kMostRun) % (2 * kMostRun)];
     }
     /// Note a round's pace, counting the repeats of runs of up to `most`
-    /// rounds.
+    /// rounds (those of longer runs start again from 0). The last `n` + 1
+    /// paces, each that of the round before, are all one: a run of `n`
+    /// rounds then repeats without comparing them again.
     void note(RoundPace &&pace, int64_t most) {
       if (next == static_cast<int64_t>(ring.size()))
         ring.push_back(std::move(pace));
@@ -6934,9 +6936,16 @@ private:
         ring[next] = std::move(pace);
       next = (next + 1) % (2 * kMostRun);
       size = std::min(size + 1, 2 * kMostRun);
-      for (int64_t n = 1; n <= most; ++n) {
+      int64_t &ones = repeated[0];
+      ones = 1 < size && at(0) == at(1) ? ones + 1 : 0;
+      for (int64_t n = 2; n <= kMostRun; ++n) {
         int64_t &count = repeated[static_cast<size_t>(n - 1)];
-        count = n < size && at(0) == at(n) ? count + 1 : 0;
+        if (n > most)
+          count = 0;
+        else if (ones >= n)
+          ++count;
+        else
+          count = n < size && at(0) == at(n) ? count + 1 : 0;
       }
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
@@ -11317,7 +11326,7 @@ private:
               pace.reset();
           int64_t run = 0;
           if (pace) {
-            int64_t most = mostRun(loop, count);
+            int64_t most = jumpTries > 0 ? mostRun(loop, count) : 1;
             lastPaces.note(std::move(*pace), most);
             run = lastPaces.run(most);
           } else {
@@ -13868,7 +13877,7 @@ private:
               pace.reset();
           int64_t run = 0;
           if (pace) {
-            int64_t most = mostRun(loop, count);
+            int64_t most = jumpTries > 0 ? mostRun(loop, count) : 1;
             lastPaces.note(std::move(*pace), most);
             run = lastPaces.run(most);
           } else {
