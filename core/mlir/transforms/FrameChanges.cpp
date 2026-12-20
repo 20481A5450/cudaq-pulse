@@ -694,29 +694,6 @@ public:
     if (pulse::kCoupled && pumped && followedChange(change))
       return placeFollowed(change, line, opener, depth);
 #endif
-    // A change made once its value is in holds the line that plays its
-    // tone until then (the schedule passes' holdLine): it is made where
-    // that line's next op starts, as that op is placed alike kept, written
-    // out, skipped and walked, and where the value can be in later than
-    // the line is free in some rounds and earlier in others.
-    if (line && valueChosen(change))
-      if (std::optional<std::pair<Time, mlir::Operation *>> held =
-              lineNextAt(line, depth);
-          held && playsOnlyOn(change, line)) {
-        mlir::Operation *readout = nullptr;
-        if (std::optional<Time> known =
-                measured(change, line, depth, readout)) {
-          llvm::SmallVector<std::optional<int64_t>, 2> trips;
-          for (mlir::scf::ForOp loop : pulse::enclosingLoops(change))
-            trips.push_back(pulse::constantTripCount(loop));
-          std::optional<Time> next =
-              nextPulse(change->getResult(0), depth, /*intoLoops=*/false);
-          if (notBeforeIn(held->first, *known, trips) &&
-              (!next || notBeforeIn(*next, held->first, trips)))
-            return finish(change, std::move(held->first), held->second,
-                          opener, depth, /*afterValue=*/true);
-        }
-      }
     mlir::Operation *source = nullptr;
     // Placed once an answer or an outcome is in, in each iteration.
     bool afterValue = false;
@@ -3247,21 +3224,6 @@ private:
     });
     it->second = first;
     return first;
-  }
-
-  /// The start of the drive, readout or wait that next uses `line`, in
-  /// iteration 0 of the loops inside `depth`, and that op; none where the
-  /// line is next given to a loop, a branch or the next round.
-  std::optional<std::pair<Time, mlir::Operation *>>
-  lineNextAt(mlir::Value line, size_t depth) const {
-    for (mlir::Operation *user : line.getUsers())
-      if ((isPulse(user) || mlir::isa<pulse::WaitOp>(user)) &&
-          user->getOperand(0) == line && pulse::hasStart(user)) {
-        Time time = timeOf(user, 0);
-        time.periods.resize(depth, 0);
-        return std::make_pair(std::move(time), user);
-      }
-    return std::nullopt;
   }
 
   /// The latest change before `tone` on it, back to the pulse sourceOf
