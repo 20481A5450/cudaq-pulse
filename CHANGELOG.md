@@ -3502,6 +3502,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   cycles it waited for the shared timestep ("2 of them waiting for the
   timestep all controllers share"), and counts as feedback latency only
   the cycles the request waited after the readouts end.
+- **A value an op rejects names its kernel line under a controller's
+  longest program too.** With `Controller(max_program_duration=...)`, an
+  error such as "square amplitude must be finite" came without the line
+  that wrote the value: the compile writes the program's limit before the
+  kernel's records, and the second trace that finds the line looked two
+  words off. It now looks past that record.
 - **A subclass of `ClassicalFunction` sends a request from a kernel.** In a
   kernel, `submit()` on an instance of a subclass ran its host
   implementation while the kernel was traced, on the traced values, and the
