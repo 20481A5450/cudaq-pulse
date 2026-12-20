@@ -780,13 +780,23 @@ _FIRST_COMPILE = {
     # submit() are in kernel/_emit_errors.py, loaded there; a submit() a class
     # names as a request (classical._timed, for a function declared with a
     # timeout) is asked of a method's class where its function is at hand.
-    # Less 153 nodes (31,307 -> 31,154): _made_in_if, which only
+    # Less 12 nodes (31,307 -> 31,295): the submit() of a subclass of
+    # ClassicalFunction is a request too, and ClassicalFunction.submit(f, ...)
+    # one; the errors for a Python call given kernel parameters and for one
+    # that ran a pulse op, and the count of a kernel call's arguments, are in
+    # kernel/_emit_errors.py, loaded there.
+    # Less 31 nodes (31,295 -> 31,264): a submit() read off a class of
+    # classical function, or overridden, is told where an attribute is kept
+    # (kernel/_classical.py, loaded there); a subclass's direct call is
+    # refused in the branch for objects called; a custom() envelope's value
+    # that is not a float is read in kernel/_emit_errors.py, loaded there.
+    # Less 153 nodes (31,264 -> 31,111): _made_in_if, which only
     # kernel/_conditions.py and kernel/_kept.py call, is in _conditions.
-    # Less 9 nodes (31,154 -> 31,145): an if drops the channels its arms
+    # Less 9 nodes (31,111 -> 31,102): an if drops the channels its arms
     # acquired through the tracer's channels (_branch_journal.JournalLines.
     # drop_acquired), which keeps those of lines first fetched in arms for a
     # fetch after the if (kernel/_arm_lines.py).
-    "cudaq_pulse.kernel._emitter": 31_145,
+    "cudaq_pulse.kernel._emitter": 31_102,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
