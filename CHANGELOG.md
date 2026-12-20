@@ -1693,6 +1693,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   starts a submission, and a seed that is not a whole number gets the usage
   line. `challenges/README.rst` says what a scorer reads and what it cannot
   check.
+- **Challenge results page.** The docs list every verified challenge entry:
+  the entrant, the rungs it passed, its key numbers and the commit of `main`
+  it was run on, and say how an entry is verified.
 - **Idle replacement.** `pulse.compile(k).replace_idle(pulse.IdleReplacement(fill,
   threshold=100 * pulse.ns))` is the compiled kernel with the kernel
   `fill(qudit, window)` written into each idle window of its schedules: a

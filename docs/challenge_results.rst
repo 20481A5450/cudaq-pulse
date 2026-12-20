@@ -104,4 +104,4 @@ Issue: `#187 <https://github.com/NVIDIA/cudaq-pulse/issues/187>`_.
      - 2026-12-06
      - Bronze, silver
      - Worst deviation 3.56 %, 8 sequences, the posted ``SEED`` repeated
-     - ``main`` at ``b615e4cd3``
+     - ``main`` with ``fix/rb-scorer-late-import``
