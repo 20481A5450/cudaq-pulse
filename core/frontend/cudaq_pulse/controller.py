@@ -3609,8 +3609,8 @@ def _violations(
     moving = bool(lowered.classical) and limits.min_idle_cycles > 1
     moves: Any = None
     for line, items in sorted(by_line.items()):
-        unit: Any = None
-        for previous, event in _pairs(items):
+        pairs = _pairs(items)
+        for previous, event in pairs:
             distance = event["start_cycles"] - previous["start_cycles"]
             if distance != issue and distance < gap:
                 found.append(
@@ -3619,9 +3619,16 @@ def _violations(
                     f"{previous['start_cycles']}; the controller "
                     f"needs exactly {issue} or at least {gap}"
                 )
-            elif moving and previous["segment"] != event["segment"]:
-                from . import _run_time_spacing
+        if moving:
+            from . import _run_time_spacing
 
+            unit: Any = None
+            for previous, event in pairs:
+                if previous["segment"] == event["segment"]:
+                    continue
+                distance = event["start_cycles"] - previous["start_cycles"]
+                if distance != issue and distance < gap:
+                    continue  # refused above at its lowest lengths
                 if unit is None:
                     unit = _run_time_spacing.unit(lowered, clocks, lines[line])
                 if distance + unit >= gap:
