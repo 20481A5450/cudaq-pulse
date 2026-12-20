@@ -19,6 +19,7 @@ import inspect
 import random
 import re
 import sys
+import threading
 from types import SimpleNamespace
 
 import cudaq_pulse as pulse
@@ -1082,3 +1083,172 @@ def test_a_fetch_refused_after_it_was_kept_moves_nothing_later():
     assert {id(moving[0]) for moving in arm_lines._MOVING.values()} <= left
     before = pulse.compile(a_line_fetched_before_an_arm_then_again).lower(Q[0], Q[1])
     assert _module(low) == _module(before)
+
+
+@pulse.kernel
+def a_coupling_line_first_fetched_in_an_arm_in_a_kept_loop(a, b):
+    for _ in range(3):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def a_coupling_line_fetched_before_a_kept_loop(a, b):
+    get_coupling_line(a, b)
+    for _ in range(3):
+        m = readout(get_readout_line(a), square(64, 0.1))
+        if m:
+            drive(get_coupling_line(a, b), square(16, 0.1))
+    drive(get_coupling_line(a, b), square(8, 0.1))
+
+
+@pulse.kernel
+def a_coupling_line_first_fetched_in_a_kept_loop_in_an_arm(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    if m:
+        for _ in range(3):
+            n = readout(get_readout_line(a), square(64, 0.1))
+            if n:
+                drive(get_coupling_line(a, b), square(40, 0.12))
+    drive(get_coupling_line(a, b), square(8, 0.12))
+
+
+@pulse.kernel
+def a_coupling_line_fetched_before_a_kept_loop_in_an_arm(a, b):
+    m = readout(get_readout_line(a), square(64, 0.1))
+    get_coupling_line(a, b)
+    if m:
+        for _ in range(3):
+            n = readout(get_readout_line(a), square(64, 0.1))
+            if n:
+                drive(get_coupling_line(a, b), square(40, 0.12))
+    drive(get_coupling_line(a, b), square(8, 0.12))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize(
+    ("kernel", "fetched_before"),
+    [
+        (
+            a_coupling_line_first_fetched_in_an_arm_in_a_kept_loop,
+            a_coupling_line_fetched_before_a_kept_loop,
+        ),
+        (
+            a_coupling_line_first_fetched_in_a_kept_loop_in_an_arm,
+            a_coupling_line_fetched_before_a_kept_loop_in_an_arm,
+        ),
+    ],
+)
+def test_a_coupling_line_first_fetched_in_an_arm_in_a_kept_loop_and_again_after_it(
+    kernel, fetched_before, policy
+):
+    """A coupling line is not in the tracer's log of acquisitions: the loop's
+    body traced as it is and undone takes its fetch back through the
+    rollback, and the fetch after the loop is not refused. A loop whose body
+    first fetches a coupling line is written out round by round, as on
+    main; the schedule is the one of the kernel that fetches the line
+    before."""
+    low, before = (
+        pulse.compile(k, schedule=policy).lower(*CS.qudits) for k in (kernel, fetched_before)
+    )
+    assert events(low) == events(before)
+
+
+@pulse.kernel
+def a_line_fetched_again_in_arms_of_ifs_inside_an_if(a, b):
+    m1 = readout(get_readout_line(a), square(64, 0.1))
+    if m1:
+        m2 = readout(get_readout_line(a), square(64, 0.1))
+        if m2:
+            m3 = readout(get_readout_line(a), square(64, 0.1))
+            if m3:
+                drive(get_drive_line(b), square(16, 0.1))
+        m4 = readout(get_readout_line(a), square(64, 0.1))
+        if m4:
+            m5 = readout(get_readout_line(a), square(64, 0.1))
+            if m5:
+                drive(get_drive_line(b), square(16, 0.1))
+            drive(get_drive_line(b), square(24, 0.1))
+    drive(get_drive_line(b), square(8, 0.1))
+
+
+@pulse.kernel
+def a_line_fetched_before_ifs_inside_an_if(a, b):
+    m1 = readout(get_readout_line(a), square(64, 0.1))
+    get_drive_line(b)
+    if m1:
+        m2 = readout(get_readout_line(a), square(64, 0.1))
+        if m2:
+            m3 = readout(get_readout_line(a), square(64, 0.1))
+            if m3:
+                drive(get_drive_line(b), square(16, 0.1))
+        m4 = readout(get_readout_line(a), square(64, 0.1))
+        if m4:
+            m5 = readout(get_readout_line(a), square(64, 0.1))
+            if m5:
+                drive(get_drive_line(b), square(16, 0.1))
+            drive(get_drive_line(b), square(24, 0.1))
+    drive(get_drive_line(b), square(8, 0.1))
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_fetches_again_inside_an_if_keep_what_the_outer_fetch_again_needs(policy):
+    """The fetch in the second inner if's arm takes the first inner if's
+    results while the outer if is open: the fetches inside the outer if
+    stay kept, so that the fetch after it takes the outer if's results."""
+    low, before = (
+        pulse.compile(k, schedule=policy).lower(Q[0], Q[1])
+        for k in (
+            a_line_fetched_again_in_arms_of_ifs_inside_an_if,
+            a_line_fetched_before_ifs_inside_an_if,
+        )
+    )
+    assert events(low) == events(before)
+    assert low.metrics.op_count == before.metrics.op_count
+
+
+def _fetched_in_an_arm_then_again(a, b):
+    m = readout(get_readout_line(a), square(64, 0.05))
+    if m:
+        drive(get_drive_line(b), square(16, 0.1))
+    drive(get_drive_line(b), square(24, 0.1))
+
+
+def test_kernels_whose_fetches_move_compile_in_several_threads_at_once():
+    """What a fetch being written leaves for its channel is kept per tracer:
+    threads tracing at once, some fetches refused, each get their own."""
+    reference = _module(pulse.compile(a_line_fetched_before_an_arm_then_again).lower(Q[0], Q[1]))
+    errors: list[BaseException] = []
+    modules: list[str] = []
+    lock = threading.Lock()
+
+    def work(i):
+        for j in range(24):
+            try:
+                if (i + j) % 3 == 0:
+                    with pytest.raises(CompilationError):
+                        pulse.compile(uncoupled_in_an_arm).lower(Q[0], Q[5])
+                else:
+                    # A kernel of its own each time, which no cache serves.
+                    kernel = pulse.kernel(_fetched_in_an_arm_then_again)
+                    text = _module(pulse.compile(kernel).lower(Q[0], Q[1]))
+                    with lock:
+                        modules.append(text)
+            except BaseException as error:  # noqa: BLE001
+                with lock:
+                    errors.append(error)
+
+    interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        threads = [threading.Thread(target=work, args=(i,)) for i in range(8)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+    finally:
+        sys.setswitchinterval(interval)
+    assert errors == []
+    assert modules and set(modules) == {reference}

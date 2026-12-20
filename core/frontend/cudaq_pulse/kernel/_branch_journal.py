@@ -428,7 +428,14 @@ class JournalLines(_Lines):
         # The newest only: the channels of a large program are not listed.
         for key in list(itertools.islice(reversed(held), len(held) - held_count)):
             if kept and key in kept:
-                kept.setdefault(None, []).append((builder._cur, key, held[key], then))
+                # A log of drops, and by key the place of its newest one,
+                # each naming the one before.
+                drops = kept.get(None)
+                if drops is None:
+                    drops = kept[None] = ([], {})
+                log, newest = drops
+                log.append((builder._cur, key, held[key], then, newest.get(key)))
+                newest[key] = len(log) - 1
             del held[key]
 
     def add(self, key: tuple[Any, ...], values: tuple[IRValue, ...]) -> None:
