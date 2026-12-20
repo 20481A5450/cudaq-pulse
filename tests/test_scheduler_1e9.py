@@ -272,14 +272,17 @@ def test_each_shape_lowers_to_the_same_program_at_more_rounds(name):
     assert all(a == b for a, b in sizes.values()), sizes
 
 
-def _bounded(spec: list, cpu_s: int = 60, rss_mb: int = 600) -> list[str]:
+def _bounded(
+    spec: list, cpu_s: int = 60, rss_mb: int = 600, rounds: int = 10**9, walk: bool = False
+) -> list[str]:
     """For each case of `spec` ("shape", name) or ("seed", n), under each policy:
-    pulse-verify's verdict at 10**9 rounds, in a child stopped past `cpu_s`
-    seconds of CPU or `rss_mb` MB."""
+    pulse-verify's verdict at `rounds` rounds, in a child stopped past `cpu_s`
+    seconds of CPU or `rss_mb` MB, whose passes walk every round if `walk`."""
     code = _child.limits(cpu_s, rss_mb)
     code += "import json\nfrom tests.test_scheduler_1e9 import verdicts\n"
-    code += f"print(json.dumps(verdicts({spec!r})))\n"
-    return json.loads(_run(code, timeout=4 * cpu_s))
+    code += f"print(json.dumps(verdicts({spec!r}, {rounds!r})))\n"
+    env = {"CUDAQ_PULSE_TEST_WALK_LOOPS": "1"} if walk else None
+    return json.loads(_run(code, env, timeout=4 * cpu_s))
 
 
 def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
@@ -291,8 +294,16 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     for kind, arg, *only in spec:
         if kind == "shape":
             cases = [(shape(arg, rounds or 4), policy, _limits(policy)) for policy in POLICIES]
-        elif kind == "kept":
-            cases = [(kept(arg, rounds), policy, lim) for policy, lim in case_list(arg)]
+        elif kind in ("kept", "kept-long"):
+            text = kept(arg, rounds)
+            if kind == "kept-long":
+                # Its first readout, in the kept loop, of 10**15 cycles.
+                text = text.replace(
+                    "%c16_i64 = arith.constant 16 : i64",
+                    "%c16_i64 = arith.constant 1000000000000000 : i64",
+                    1,
+                )
+            cases = [(text, policy, lim) for policy, lim in case_list(arg)]
         elif kind == "case":
             # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
             # under the rcp policies with the limits it differed under.
@@ -316,15 +327,18 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     return found
 
 
-# Kept loops of requests of tests/skip_walk_cases, each with more slots and
+# Kept loops of requests of tests/skip_walk_cases, each with its slots and
 # its outer loop at `rounds`: a loop around a kept loop of 7 rounds, which
 # leave out rounds whose requests fill the link's 64 slots, and a loop over
 # 100_000 slots. A request in the other arm that the slots delayed forward
 # had the backward pass walk every round, at a cost that grew with the
-# rounds and with the square of the slots.
+# rounds and with the square of the slots. And a loop around a kept loop
+# whose requests the link's 3 slots delay: walked round by round, under each
+# policy, while any slot had delayed a request.
 _KEPT = {
     "kept_requests_nested_7": ("64", "%c2 = arith.constant {} : index"),
     "kept_requests_then_7": ("100000", "%c7 = arith.constant {} : index"),
+    "kept_requests_nested_rounds_7": ("3", "%c40 = arith.constant {} : index"),
 }
 
 
@@ -339,12 +353,28 @@ def kept(name: str, rounds: int | None) -> str:
 
 
 def test_kept_loops_of_requests_schedule_10_9_rounds_in_bounded_time_and_memory():
-    # Under alap_rcp both are walked by the lanes' test of a loop whose lines
-    # move by periods of their own (groupLanesMoved) on main too: left out.
-    spec = [["kept", name, "asap", "alap", "rcp"] for name in sorted(_KEPT)]
+    spec = [["kept", name] for name in sorted(_KEPT)]
     found = _bounded(spec, cpu_s=20)
     few = verdicts(spec, None)
     assert found == few, (found, few)
+
+
+def test_kept_loops_of_requests_past_2_61_cycles_are_refused():
+    # 10**18 rounds of tens of cycles each: past any time of a schedule. Each
+    # policy refuses the loop, in bounded time and memory, rather than walk
+    # its rounds or wrap their times.
+    found = _bounded([["kept", name] for name in sorted(_KEPT)], cpu_s=20, rounds=10**18)
+    assert all("runs past" in v for v in found), found
+
+
+def test_kept_loops_of_requests_walked_past_2_61_cycles_are_refused():
+    # 10**4 rounds that each hold a readout of 10**15 cycles (7 in the nested
+    # ones): their times would wrap past 2**63 before the last round. Each
+    # policy refuses the loop as its rounds pass kNever, skipped or walked.
+    spec = [["kept-long", name] for name in sorted(_KEPT)]
+    for walk in (False, True):
+        found = _bounded(spec, cpu_s=20, rounds=10**4, walk=walk)
+        assert all("runs past" in v for v in found), (walk, found)
 
 
 def test_each_shape_schedules_10_9_rounds_in_bounded_time_and_memory():

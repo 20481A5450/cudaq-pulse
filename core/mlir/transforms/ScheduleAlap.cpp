@@ -7633,6 +7633,17 @@ private:
     return !far(now) && far(moved);
   }
 
+  /// Whether a round moved a carried time from `carried` to `next` past
+  /// kNever (reachesNever).
+  static bool walkedPastNever(llvm::ArrayRef<int64_t> carried,
+                              llvm::ArrayRef<int64_t> next,
+                              llvm::ArrayRef<Carried> kinds) {
+    for (auto [now, moved, kind] : llvm::zip(carried, next, kinds))
+      if (kind == Carried::Timed && reachesNever(now, moved))
+        return true;
+    return false;
+  }
+
   /// Refuses `loop`, whose iterations left out would end past kNever
   /// cycles of the program clock.
   [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
@@ -10574,7 +10585,7 @@ private:
       if (slotRounds == 1 && !links.empty())
         forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
-      if (!links.empty() && !lanesBound)
+      if (!links.empty())
         slotsBefore = heldSlots(links, false);
       int64_t savedEnd = iterationEnd;
       // This iteration's own latest op and tail ends (0: none), apart from
@@ -10634,6 +10645,10 @@ private:
           std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
       readyTimes(yield.getOperands(), next);
+      // A round walked past kNever would wrap the times of the ones after:
+      // the loop is refused, as one whose rounds left out would be.
+      if (walkedPastNever(carried, next, kinds)) [[unlikely]]
+        return tooLong(loop);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
         nextOffsets.resize(offsets.size());
@@ -10649,7 +10664,7 @@ private:
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift >= 0 &&
+          repeated && shift >= 0 &&
           (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
           slotsHoldSteadyState(loop, shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
@@ -10678,7 +10693,7 @@ private:
         }
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
-        bool others = !lanesBound && repeated && shift >= 0 &&
+        bool others = repeated && shift >= 0 &&
                       (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
                       slotsHoldSteadyState(loop, shift) &&
                       slotsMoved(links, slotsBefore, false,
@@ -11166,7 +11181,7 @@ private:
       if (slotRounds == 1 && !links.empty())
         forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
-      if (!links.empty() && !lanesBound)
+      if (!links.empty())
         slotsBefore = heldSlots(links, false);
       int64_t savedEnd = iterationEnd;
       // This iteration's own latest op and tail ends (0: none), apart from
@@ -11234,6 +11249,10 @@ private:
           std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
       readyTimes(yield.getOperands(), next);
+      // A round walked past kNever would wrap the times of the ones after:
+      // the loop is refused, as one whose rounds left out would be.
+      if (walkedPastNever(carried, next, kinds)) [[unlikely]]
+        return tooLong(loop);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
         nextOffsets.resize(offsets.size());
@@ -11249,7 +11268,7 @@ private:
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift >= 0 &&
+          repeated && shift >= 0 &&
           (!Gridded || (Stated ? shift % stated->grid == 0
                                : onLoopGrid(loop, shift, count - 1 - k))) &&
           slotsHoldSteadyState(loop, shift) &&
@@ -11280,7 +11299,7 @@ private:
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
         bool others =
-            !lanesBound && repeated && shift >= 0 &&
+            repeated && shift >= 0 &&
             (!Gridded || (Stated ? shift % stated->grid == 0
                                  : onLoopGrid(loop, shift, count - 1 - k))) &&
             slotsHoldSteadyState(loop, shift) &&
@@ -12829,7 +12848,7 @@ private:
       if (slotRounds == 1 && !links.empty())
         forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
-      if (!links.empty() && !lanesBound)
+      if (!links.empty())
         slotsBefore = heldSlots(links, true);
       for (mlir::Value value : bodyValues)
         lateAt.erase(value);
@@ -12944,7 +12963,7 @@ private:
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift <= 0 && offsetsKept &&
+          repeated && shift <= 0 && offsetsKept &&
           (!Gridded ||
            (stated ? shift % stated->grid == 0 : onLoopGrid(loop, shift, k))) &&
           slotsHoldSteadyState(loop, -shift) &&
@@ -12961,7 +12980,7 @@ private:
         }
         if (!cycle)
           cycle.emplace(*this, loop, count, -1);
-        bool others = !lanesBound && repeated && shift <= 0 && offsetsKept &&
+        bool others = repeated && shift <= 0 && offsetsKept &&
                       (!Gridded || (stated ? shift % stated->grid == 0
                                            : onLoopGrid(loop, shift, k))) &&
                       slotsHoldSteadyState(loop, -shift) &&
@@ -13718,8 +13737,9 @@ private:
   /// note the slots they take (LinkSlots::taken).
   int64_t slotRounds = 0;
   int64_t laneReset = 0;
-  /// A link's slots delayed a request in this pass: loop iterations may
-  /// differ, so they are all simulated.
+  /// A link's slots delayed a request in this pass: the loops' groups and
+  /// lane histories are not compared. A loop's rounds that move as the one
+  /// before, its slots too (slotsMoved), are left out all the same.
   bool lanesBound = false;
   /// groupsOf, forward and backward.
   llvm::DenseMap<mlir::Operation *, std::shared_ptr<const LoopGroups>>

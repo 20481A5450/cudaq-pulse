@@ -88,6 +88,10 @@ _DIFFERED = {
     "forward_pass_that_stands": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "lane_taken_over_by_another_group": ("rcp", {"max_drives": 2, "max_readouts": 1}),
     "group_shifts_change_within_a_run": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
+    # Not ones that differed: a loop around a kept loop of requests that the
+    # link's slots delay, its rounds left out under each policy.
+    "kept_requests_nested_rounds_7": ("asap", {}),
+    "kept_requests_nested_rounds_16": ("alap", {}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 

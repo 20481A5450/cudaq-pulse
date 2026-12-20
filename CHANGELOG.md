@@ -3498,6 +3498,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     10**9 rounds did not finish). Each pass now notes only its own delays.
     A time past the 64-bit range while rounds are moved refuses the loop
     as too long instead of dropping that time.
+  - Once a link's slots had delayed any request, every loop after it in
+    the pass was walked round by round: a loop around a kept loop of
+    requests that its slots delay took time and memory growing with its
+    rounds under every policy (10**8 rounds passed 2 GB). Rounds that move
+    as the one before, the link's slots too, are now left out also when a
+    slot delayed a request.
+  - A loop walked round by round past 2**61 cycles wrapped its times
+    (pulse-verify then refused a request starting at a negative cycle, or
+    the pass did not end). It is refused as too long, as a loop whose
+    rounds are left out is.
 - **A value an op rejects names its kernel line under a controller's
   longest program too.** With `Controller(max_program_duration=...)`, an
   error such as "square amplitude must be finite" came without the line
