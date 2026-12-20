@@ -186,6 +186,7 @@ Project status
    api/index
    architecture/index
    examples
+   challenge_results
    visuals
    Performance <performance>
    glossary

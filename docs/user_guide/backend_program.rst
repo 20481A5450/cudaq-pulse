@@ -161,8 +161,8 @@ another, lists each group's rounds in turn (see ``loop`` events below).
 A kernel with list or qudit parameters compiles once for every call, and
 its export says what each call binds: ``program_id`` is the same for every
 call of that compile, and ``symbols`` lists the call's values, each with
-its ``symbol``, ``kind`` and ``value``: a float parameter or element
-(``"float"``), a runtime qudit's slot (``"slot"``, ``s0``, the carrier
+its ``symbol``, ``kind`` and ``value``: a float parameter (``"float"``) or
+list element (``"vector"``), a runtime qudit's slot (``"slot"``, ``s0``, the carrier
 bound), and the native frequencies of the slot's lines (``"frequency"``):
 ``s0.f01``, the frequency its 0-1 drive tone plays at (its
 ``dressed_frequency_hz``, as above), for a drive line, and ``s0.f_ro``, the
@@ -170,7 +170,9 @@ bound), and the native frequencies of the slot's lines (``"frequency"``):
 line. Each event names in its ``symbols`` the slot of its line
 (``qudit``) and, by field (``frequency_hz``, ``phase_rad``,
 ``waveform``), the symbols its value depends on; a tone on a slot's line
-depends on that line's native frequency. Each event has:
+depends on that line's native frequency, and a detuned tone's phase on
+every float that sets the length of a wait, which can move the
+``start_cycles`` of any event. Each event has:
 
 ``index``, ``kind``
     Its position in ``events`` and one of ``"drive"``, ``"readout"``,
