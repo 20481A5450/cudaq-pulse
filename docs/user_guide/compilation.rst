@@ -79,9 +79,10 @@ Return values
 A call returns what the kernel returns: ``None`` without a ``return``, a
 measurement's outcome (0, 1, ...) for a measurement made at the top level of
 the kernel, a number such measurements chose (``ones = (1 if first else 0)
-+ (1 if second else 0)``), values known at compile time, or tuples, lists
-and dicts of these. Returning a value computed from a ``float`` parameter,
-or a measurement made inside a loop or branch, is an error.
++ (1 if second else 0)``, ``not first``), values known at compile time, or
+tuples, NamedTuples, lists and dicts of these. Returning a value computed
+from a ``float`` parameter, a measurement made inside a loop or branch, or
+another object that holds measurements (a dataclass, a set) is an error.
 
 Which arm of an ``if`` on a measurement runs is known only when the program
 runs, so arms that each end the kernel with a ``return`` give one value: the
@@ -252,7 +253,7 @@ the kernel's own arguments.
 choose which.
 
 .. themed-figure:: figures/schedule_policies.svg
-   :alt: Four timelines of one kernel on the drive lines of D1, D2 and D3: an X pulse on D1, one on D2 and two on D3, then a sync of the three lines. asap: D1 at 0 ns, D2 at 0 ns, D3 at 0 and 40 ns, done at 80 ns; alap: D1 at 40 ns, D2 at 40 ns, D3 at 0 and 40 ns, done at 80 ns; rcp: D1 at 0 ns, D2 at 0 ns, D3 at 40 and 80 ns, done at 120 ns; alap_rcp: D1 at 0 ns, D2 at 40 ns, D3 at 40 and 80 ns, done at 120 ns. asap and alap drive 3 lines at once; rcp and alap_rcp never more than 2. Each pulse's Q quadrature is drawn dashed where it is large enough.
+   :alt: Four timelines of one kernel on the drive lines of D1, D2 and D3: an X pulse on D1, one on D2 and two on D3, then a sync of the three lines. asap: D1 at 0 ns, D2 at 0 ns, D3 at 0 and 40 ns, done at 80 ns; alap: D1 at 40 ns, D2 at 40 ns, D3 at 0 and 40 ns, done at 80 ns; rcp: D1 at 0 ns, D2 at 0 ns, D3 at 40 and 80 ns, done at 120 ns; alap_rcp: D1 at 40 ns, D2 at 80 ns, D3 at 40 and 80 ns, done at 120 ns. asap and alap drive 3 lines at once; rcp and alap_rcp never more than 2. Each pulse's Q quadrature is drawn dashed where it is large enough.
    :width: 100%
 
    The four policies on one kernel: an X pulse on D1, one on D2 and two on
@@ -265,8 +266,10 @@ choose which.
    program order and never move a later one ahead of an earlier one, so
    here D1 and D2 take both lanes first and D3's pulses wait, though an
    order starting with D3 would end at 80 ns.
-   ``alap_rcp`` hands out lanes from the end in reverse program order, so
-   D1 here gets the first slot. Dashed blue is a pulse's Q quadrature.
+   ``alap_rcp`` hands out lanes from the end in reverse program order, each
+   pulse taking the lane that frees soonest after it of those free then:
+   D3's two pulses keep one lane, D2 ends at the sync on the other, and D1
+   takes that lane before D2. Dashed blue is a pulse's Q quadrature.
 
 .. _idle-replacement:
 
