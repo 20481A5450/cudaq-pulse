@@ -75,9 +75,9 @@ def PulseDialect : Dialect {
     void printType(::mlir::Type type,
                    ::mlir::DialectAsmPrinter &printer) const override;
     /// The discardable attribute names the passes read and set on every
-    /// compile, interned once (initialize()): interning a name looks it up
-    /// in the context's uniquer, which a pass that did it on each run paid
-    /// for on each compile.
+    /// compile, interned once, the first time namesIn is asked: interning
+    /// a name looks it up in the context's uniquer, which a pass that did
+    /// it on each run paid for on each compile.
     struct InternedNames {
       ::mlir::StringAttr holdCycles;    // pulse.hold_cycles
       ::mlir::StringAttr variable;      // classical.variable

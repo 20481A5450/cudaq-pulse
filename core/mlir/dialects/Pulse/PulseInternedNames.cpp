@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // The attribute names the pulse dialect interns for the passes
-// (PulseDialect::InternedNames, ToneChangeMarks): in a file of their own,
-// so that the code generated for the dialect's ops in PulseDialect.cpp is
-// as it was before them.
+// (PulseDialect::InternedNames, ToneChangeMarks), each set the first time
+// it is asked for.
 
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -15,6 +14,13 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 
 namespace pulse {
+
+/// Held while names are made: passes on several functions at once may ask
+/// together.
+static std::mutex &namesLock() {
+  static std::mutex lock;
+  return lock;
+}
 
 PulseDialect::InternedNames
 PulseDialect::internNames(mlir::MLIRContext *context) {
@@ -32,9 +38,7 @@ PulseDialect::marksIn(mlir::MLIRContext *context) {
   auto *dialect = context->getLoadedDialect<PulseDialect>();
   if (!dialect)
     return nullptr;
-  // Runs of the pass on several functions at once may ask together.
-  static std::mutex lock;
-  std::lock_guard<std::mutex> guard(lock);
+  std::lock_guard<std::mutex> guard(namesLock());
   ToneChangeMarks &marks = dialect->marks;
   if (!marks.unconsumed) {
     auto name = [&](llvm::StringRef text) {
@@ -50,7 +54,14 @@ PulseDialect::marksIn(mlir::MLIRContext *context) {
 const PulseDialect::InternedNames *
 PulseDialect::namesIn(mlir::MLIRContext *context) {
   auto *dialect = context->getLoadedDialect<PulseDialect>();
-  return dialect ? &dialect->names : nullptr;
+  if (!dialect)
+    return nullptr;
+  // Made the first time a compile asks, where it interned them before: a
+  // context interns its strings in the order it did.
+  std::lock_guard<std::mutex> guard(namesLock());
+  if (!dialect->names.holdCycles)
+    dialect->names = internNames(context);
+  return &dialect->names;
 }
 
 } // namespace pulse

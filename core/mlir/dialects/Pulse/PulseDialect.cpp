@@ -142,8 +142,6 @@ void PulseDialect::initialize() {
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
   attachReadoutMeasurement(*getContext());
-  // The names the passes use on every compile (PulseInternedNames.cpp).
-  names = internNames(getContext());
 }
 
 // PulseDialect::addCouplingLines is in CouplingLinesDialect.cpp: the models
