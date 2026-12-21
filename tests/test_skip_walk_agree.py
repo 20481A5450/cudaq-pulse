@@ -1114,9 +1114,8 @@ def test_requests_taking_turns_on_one_slot_schedule_alike_without_a_pass_again()
     """Requests on a link of one slot, in a loop whose lanes take turns: its
     rounds move the lines alike, but the requests hold each other back
     through the one slot, and a jump over runs of rounds there did not
-    hold, at up to 1.18 times the cost. Such a loop is jumped over by runs
-    only where its rounds also move the link's times alike: no jump check
-    fails, as on a loop where runs are not looked for."""
+    hold, at up to 1.18 times the cost. Runs are not looked for in a loop
+    whose requests use a link of one slot: no jump check fails."""
     spec = [
         ["file", "requests_take_turns_on_one_slot_97"],
         ["file", "requests_take_turns_on_one_slot_66"],

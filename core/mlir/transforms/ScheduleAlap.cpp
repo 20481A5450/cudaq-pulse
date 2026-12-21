@@ -6970,10 +6970,6 @@ private:
     llvm::SmallVector<int64_t> linkMoves, linkSlots;
     /// The order of the lane paces (laneTimes).
     bool byTime = false;
-    /// Whether a link has a single slot: requests that take it in turns
-    /// hold each other back in ways its one slot time does not show, so
-    /// rounds of a run move its times alike (RecentPaces, runMoves).
-    bool oneSlot = false;
   };
   struct RoundPace {
     llvm::SmallVector<int64_t> moves, boundMoves;
@@ -7075,6 +7071,9 @@ private:
     uint32_t keyed = 0;
     /// The paces, up to 2, that differed from the one before (noteForRuns).
     int64_t differing = 0;
+    /// Whether the loop's requests take turns on a link of a single slot
+    /// (oneSlotLink): runs are not looked for.
+    bool oneSlotLink = false;
     /// A key of `pace`'s moves, its lanes' among them, and of how many
     /// moves of margins and links it holds: equal paces have equal keys.
     /// Those of margins and links, as many as a link has slots, are left
@@ -7163,11 +7162,9 @@ private:
       } else if (runsCounted) [[unlikely]]
         forgetRuns();
     }
-    /// Whether two paces move the lines and the bounds alike, and the
-    /// link times where a link has a single slot.
+    /// Whether two paces move the lines and the bounds alike.
     static bool sameLineMoves(const RoundPace &a, const RoundPace &b) {
-      return a.moves == b.moves && a.boundMoves == b.boundMoves &&
-             (!a.more().oneSlot || a.more().linkMoves == b.more().linkMoves);
+      return a.moves == b.moves && a.boundMoves == b.boundMoves;
     }
     /// Paces that took no turns in the loop's first rounds are looked at
     /// for runs only now and then (wake): each round's pace is compared
@@ -7240,7 +7237,7 @@ private:
                                      mlir::scf::ForOp loop, int64_t count,
                                      int64_t jumpTries) const {
     if (paces.ring.empty())
-      paces.looked = mostRun(loop, count);
+      paces.looked = paces.oneSlotLink ? 1 : mostRun(loop, count);
     else if (paces.asleep) [[unlikely]]
       paces.wake();
     int64_t most = jumpTries > 0 && !paces.asleep ? paces.looked : 1;
@@ -9603,6 +9600,17 @@ private:
     return slotsOf(submit).free;
   }
 
+  /// Whether one of `links` has a single slot. Requests that take it in
+  /// turns hold each other back through it in ways no pace shows (forward,
+  /// a pace holds no link times at all): a loop of them is not jumped over
+  /// by runs.
+  static bool oneSlotLink(const LoopLinks &links) {
+    for (const auto &[key, submits] : links)
+      if (classical::intAttr(submits.front(), "classical.slots", 64) <= 1)
+        return true;
+    return false;
+  }
+
   /// The links a loop's requests use, each with its submissions.
   using LoopLinks = llvm::SmallVector<
       std::pair<LinkKey, llvm::SmallVector<mlir::Operation *, 2>>, 1>;
@@ -9810,18 +9818,15 @@ private:
   }
 
   /// Per link time (linkTimes), the index of the link whose slot it is, -1
-  /// for the others; `oneSlot` set where a link has a single slot.
-  llvm::SmallVector<int64_t> linkSlotsOf(const LoopLinks &links,
-                                         bool &oneSlot) {
+  /// for the others.
+  llvm::SmallVector<int64_t> linkSlotsOf(const LoopLinks &links) {
     llvm::SmallVector<int64_t> slots;
     for (auto [index, link] : llvm::enumerate(links)) {
       slots.push_back(-1);
       slots.push_back(-1);
       auto it = linkLanes.find(link.first);
-      if (it != linkLanes.end()) {
+      if (it != linkLanes.end())
         slots.append(it->second.free.size(), static_cast<int64_t>(index));
-        oneSlot |= it->second.free.size() == 1;
-      }
     }
     return slots;
   }
@@ -9853,7 +9858,7 @@ private:
       if (!moves)
         return false;
       more->linkMoves = std::move(*moves);
-      more->linkSlots = linkSlotsOf(*links, more->oneSlot);
+      more->linkSlots = linkSlotsOf(*links);
     }
     for (auto [was, now] : llvm::zip(*lastMargins, margins))
       more->marginMoves.push_back(was == kNever || now == kNever ? 0
@@ -11533,6 +11538,8 @@ private:
                        (!unjumped || !unjumped->contains(loop)) &&
                        !loopFacts.blocks;
     RecentPaces lastPaces;
+    if (!links.empty()) [[unlikely]]
+      lastPaces.oneSlotLink = oneSlotLink(links);
     std::optional<llvm::SmallVector<int64_t>> lastMargins;
     std::optional<llvm::SmallVector<int64_t>> lastGroupMargins;
     // The iteration whose margins lastGroupMargins holds.
@@ -14031,6 +14038,8 @@ private:
         placedAfter.clear();
     });
     RecentPaces lastPaces;
+    if (!links.empty()) [[unlikely]]
+      lastPaces.oneSlotLink = oneSlotLink(links);
     std::optional<llvm::SmallVector<int64_t>> lastMargins;
     std::optional<llvm::SmallVector<int64_t>> lastGroupMargins;
     // The iteration whose margins lastGroupMargins holds.

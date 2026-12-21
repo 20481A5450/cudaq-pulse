@@ -3618,13 +3618,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   more, once its paces have repeated five times, so lanes that take
   turns for a few rounds before they settle are walked as before. A run
   is also jumped over only where its rounds move the lines the loop
-  carries alike, and the times of a link with a single slot. A loop
-  whose lines are rebound to each other or joined every round, or whose
-  requests take turns on a link with one slot, is scheduled as before.
-  Going backward, a jump over runs stops two runs before the loop's
-  first round, since what comes before the loop can hold those rounds
-  back; and where a jump over a run still turns out wrong, that loop's
-  rounds are then jumped over one at a time. Schedules are unchanged.
+  carries alike, and never in a loop whose requests use a link with a
+  single slot. A loop whose lines are rebound to each other or joined
+  every round, or whose requests share a one-slot link, is scheduled as
+  before. Going backward, a jump over runs stops two runs before the
+  loop's first round, since what comes before the loop can hold those
+  rounds back; and where a jump over a run still turns out wrong, that
+  loop's rounds are then jumped over one at a time. Schedules are
+  unchanged.
 - **A refused stated period names a need on the loop's grid, counted per
   round.** Where a loop that states its period came out with rounds more
   than a period apart, the error named what one round needs. Where the
