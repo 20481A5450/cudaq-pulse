@@ -17251,10 +17251,20 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
             loop->hasAttr(kStatedPeriodAttr))
           continue;
         if (front < 0) [[unlikely]] {
-          // Kernels' loops carry no place: the change and its loops are
-          // named by their rounds.
+          // Kernels' loops carry no place: the change is named by the
+          // function it takes an answer of, and its loops by their rounds.
           mlir::InFlightDiagnostic error = loop->emitError();
           error << "the " << change->getName().stripDialect();
+          // The function it takes an answer of: the frontend finds the
+          // kernel line of the change by it (cudaq_pulse._schedule_errors).
+          if (change->getNumOperands() >= 2)
+            if (mlir::Operation *def = change->getOperand(1).getDefiningOp())
+              if (std::optional<mlir::Attribute> callee =
+                      def->getInherentAttr("callee"))
+                if (auto symbol =
+                        mlir::dyn_cast_or_null<mlir::FlatSymbolRefAttr>(
+                            *callee))
+                  error << " of an answer of @" << symbol.getValue();
           llvm::SmallVector<mlir::scf::ForOp, 2> around =
               pulse::enclosingLoops(change);
           for (mlir::scf::ForOp each : llvm::reverse(around)) {

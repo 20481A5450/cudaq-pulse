@@ -153,6 +153,112 @@ def _call_sites(
     return found, whole
 
 
+# A loop whose frequency changes, made once their answers are in, cross
+# the free time of their line with no block of rounds that repeats.
+_CROSSING = re.compile(
+    r"^the (?P<kind>shift_frequency|set_frequency)(?: of an answer of @(?P<symbol>\S+))?"
+    r"(?P<loops>(?: in a loop (?:of \d+ rounds|whose rounds are known only as it runs))+), "
+    r"(?P<what>made once its value is in, .*?): (?P<fix>shorten the loop or restructure it)$"
+)
+_RETUNE_KINDS = {"shift_frequency": "pulse.shift_frequency", "set_frequency": "pulse.set_frequency"}
+
+
+class _Retunes(_RecordFinder):
+    """Traces a kernel again to find its frequency changes whose value is
+    known only as the program runs: ``found`` has, in the order the kernel
+    makes them, each one's op kind, the function whose answer it takes
+    (``None`` for a value computed from one), and its (file, line)."""
+
+    found: list[tuple[str, str | None, str, int]] | None = None
+    answers: dict[int, str] | None = None
+
+    def classical_wait(
+        self, index: int, future: int, dtypes: list[str], timeout_ns: float | None
+    ) -> list[Any]:
+        values = super().classical_wait(index, future, dtypes, timeout_ns)
+        if self.answers is not None:
+            for value in values:
+                self.answers[value.vid] = self.classical[index].name
+        return values
+
+    def emit(
+        self,
+        kind: str,
+        operands: tuple[Any, ...] = (),
+        result_types: tuple[str, ...] = (),
+        attrs: dict[str, Any] | None = None,
+    ) -> Any:
+        found = self.found
+        if found is not None and kind in _RETUNE_KINDS.values():
+            from .kernel.ir_builder import AnswerValue, is_symbolic
+
+            value = (attrs or {}).get("freq_hz")
+            if is_symbolic(value):
+                frames = tracing_frames()
+                if frames:
+                    prog, at = frames[0]
+                    filename, lineno, *_ = prog.location(at)
+                    symbol = None
+                    if isinstance(value, AnswerValue) and self.answers is not None:
+                        symbol = self.answers.get(value.vid)
+                    found.append((kind, symbol, filename, lineno or 0))
+        return super().emit(kind, operands, result_types, attrs)
+
+
+def _crossing_error(
+    messages: list[str], kernel: str, fn: Any, trace_args: Sequence[Any], builder: Any
+) -> CompilationError | None:
+    """The error for *messages*, what scheduling *kernel* failed with, when
+    each refuses a loop whose frequency changes cross the free time of
+    their line: each at the kernel line of its change, found by tracing the
+    kernel again, where one line makes such a change of that kind and that
+    function's answer. ``None`` for any other failure."""
+    matched = [_CROSSING.match(message) for message in messages]
+    if not matched or not all(matched):
+        return None
+    names = {f.name: f.base_name for f in builder.classical}
+    found: list[tuple[str, str | None, str, int]] = []
+    try:
+        finder = builder.finder(-1, _Retunes)
+        finder.found = found
+        finder.answers = {}
+        finder.locate(fn, trace_args)
+    except Exception:
+        found = []
+    problems: list[Problem] = []
+    for match in matched:
+        assert match is not None
+        symbol = match["symbol"]
+        called = names.get(symbol, symbol) if symbol else None
+        what = (
+            f"the {match['kind']}"
+            + (f" of an answer of '{called}'" if called else "")
+            + f"{match['loops']}, {match['what']}"
+        )
+        lines = {
+            (file, line)
+            for kind, by, file, line in found
+            if line
+            and kind == _RETUNE_KINDS[match["kind"]]
+            and (symbol is None or by in (None, symbol))
+        }
+        problem = Problem(what, fix=match["fix"])
+        if len(lines) == 1:
+            ((file, line),) = lines
+            problem = Problem(
+                what,
+                fix=match["fix"],
+                file=file,
+                line=line,
+                source=linecache.getline(file, line).strip(),
+            )
+        if problem not in problems:
+            problems.append(problem)
+    return CompilationError(
+        f"kernel '{kernel}' cannot be scheduled", problems=problems, code="runtime_value"
+    )
+
+
 def declared_limit_error(
     text: str,
     kernel: str,
@@ -175,6 +281,9 @@ def declared_limit_error(
     messages = _diagnostics(text)
     if not messages:
         return None
+    crossing = _crossing_error(messages, kernel, fn, trace_args, builder)
+    if crossing is not None:
+        return crossing
     names = {f.name: f.base_name for f in builder.classical}
 
     def called_as(symbol: str) -> str:

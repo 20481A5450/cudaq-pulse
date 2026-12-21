@@ -16,6 +16,7 @@ written out places it, under every policy.
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import subprocess
@@ -801,12 +802,19 @@ def test_a_long_loop_whose_retunes_cross_in_two_long_loops_is_refused():
     """1100 loops of 1100 rounds whose answers cross the line's free time at
     another round of each: no block of at most 1024 rounds repeats with
     every retune at one start and period, so the kernel is refused rather
-    than compiled with a retune made elsewhere than written."""
-    with pytest.raises(RuntimeError, match="no block of at most 1024 rounds repeats") as refused:
+    than compiled with a retune made elsewhere than written, at the kernel
+    line of the retune."""
+    with pytest.raises(pulse.CompilationError) as refused:
         pulse.compile(zigzag(1100, 1100), quantum_system=QS, schedule="asap").lower(Q, OTHER)
-    assert "the shift_frequency in a loop of 1100 rounds in a loop of 1100 rounds" in str(
-        refused.value
-    )
+    lines, first = inspect.getsourcelines(slipping_round)
+    retune = first + next(i for i, text in enumerate(lines) if "shift_frequency(" in text)
+    [problem] = refused.value.problems
+    assert (problem.file, problem.line) == (__file__, retune)
+    text = str(refused.value)
+    assert f"{__file__}:{retune}: the shift_frequency of an answer of 'slipping_detuning' " in text
+    assert "in a loop of 1100 rounds in a loop of 1100 rounds" in text
+    assert "no block of at most 1024 rounds repeats" in text
+    assert "shorten the loop or restructure it" in text
 
 
 _LONG_CHILD = """
