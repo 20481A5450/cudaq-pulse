@@ -6960,8 +6960,11 @@ private:
   static constexpr int64_t kRunRepeats = 5;
   /// The paces a loop notes, from its first, within which a run of two
   /// rounds or more must repeat kRunRepeats times for runs to be looked for
-  /// after them: twice what the longest needs.
+  /// after them every round: twice what the longest needs. After them,
+  /// every kRunWakePaces paces the last rounds are looked at for a run that
+  /// repeated, and runs are looked for every round again from one found.
   static constexpr int64_t kRunSearchPaces = 2 * kRunRepeats * kMostRun;
+  static constexpr uint64_t kRunWakePaces = 64;
   /// The paces of the last rounds in a row that had paces, up to two runs
   /// of the longest, and for each n how many rounds in a row had the pace
   /// of the round n before them: rounds whose paces repeat every n rounds
@@ -6987,11 +6990,26 @@ private:
     /// Whether runs of two rounds or more were counted (countRuns).
     bool runsCounted = false;
     /// The most rounds of a run looked for (Scheduler::mostRun), decided as
-    /// the first pace is noted; 1 once none was found in kRunSearchPaces
-    /// paces (countRuns) or a jump over one could not be made.
+    /// the first pace is noted; 1 once a jump over one could not be made.
     int64_t looked = 1;
     /// Whether some run of two rounds or more repeated kRunRepeats times.
     bool runFound = false;
+    /// Whether runs are looked for only every kRunWakePaces paces (wake):
+    /// none was found in the kRunSearchPaces paces from `searchFrom`.
+    bool asleep = false;
+    uint64_t searchFrom = 0;
+    /// Every kRunWakePaces paces while asleep: where the last rounds
+    /// repeat a run of two rounds or more, look for runs every round again.
+    void wake() {
+      if ((next & (kRunWakePaces - 1)) != 0)
+        return;
+      for (int64_t n = 2; n <= kMostRun; ++n)
+        if (n + 1 < size && at(0) == at(n) && at(1) == at(n + 1)) {
+          asleep = false;
+          searchFrom = next;
+          return;
+        }
+    }
     /// By place in the ring, a key of each pace noted while runs are looked
     /// for (keyOf): two paces of different keys differ, and are told apart
     /// without comparing them.
@@ -7073,11 +7091,12 @@ private:
         if (count >= (kRunRepeats - 1) * n)
           runFound = true;
       }
-      // Paces that took no turns in the loop's first rounds are not looked
-      // at for runs again: each round's pace is then compared with the
-      // round before's only.
-      if (!runFound && next >= static_cast<uint64_t>(kRunSearchPaces))
-        looked = 1;
+      // Paces that took no turns in the loop's first rounds are looked at
+      // for runs only now and then (wake): each round's pace is compared
+      // with the round before's only.
+      if (!runFound &&
+          next - searchFrom >= static_cast<uint64_t>(kRunSearchPaces))
+        asleep = true;
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
     /// whose pace is the one before's, or n of 2 or more whose paces each
@@ -7123,7 +7142,9 @@ private:
                                      int64_t jumpTries) const {
     if (paces.ring.empty())
       paces.looked = mostRun(loop, count);
-    int64_t most = jumpTries > 0 ? paces.looked : 1;
+    else if (paces.asleep) [[unlikely]]
+      paces.wake();
+    int64_t most = jumpTries > 0 && !paces.asleep ? paces.looked : 1;
     paces.note(std::move(pace), most);
     return paces.run(most);
   }
