@@ -3573,10 +3573,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   can take turns: one round moves them by 72 and 96 cycles, the next by
   96 and 72. Rounds were jumped over only where a round moved every lane
   as the one before did, so such a loop was walked round by round: 10,000
-  rounds of a loop around a kept loop of requests took 0.28 s instead of
-  0.002 s on 64 slots, and 1.65 s instead of 0.03 s on 1,000. Rounds whose
+  rounds of a loop around a kept loop of requests took 0.29 s instead of
+  0.001 s on 64 slots, and 1.66 s instead of 0.04 s on 1,000. Rounds whose
   paces repeat every two to four rounds are now jumped over in whole runs
   of them, each moving every time by the paces of its rounds together.
+  A run is jumped over only in a loop of 64 rounds or more, once its
+  paces have repeated five times, so lanes that take turns for a few
+  rounds before they settle are walked as before; going backward, a jump
+  over runs stops two runs before the loop's first round, since what
+  comes before the loop can hold those rounds back; and where a jump over
+  a run still turns out wrong, that loop's rounds are then jumped over one at a time.
+  Schedules are unchanged.
 - **The `@pulse.kernel` and `pulse.compile` docstrings say which parameters
   are run-time arguments.** They said a kernel is specialized on every
   parameter not annotated `float`. Parameters annotated `list[float]`,
