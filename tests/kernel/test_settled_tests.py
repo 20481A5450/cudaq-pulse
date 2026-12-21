@@ -1152,6 +1152,27 @@ _ACROSS = {
         + _drive(1, _P4)
         + _again("m2", _P3)
     ),
+    "a tuple holds it": (
+        _HEAD
+        + "    tt = ((m0, 1), m1)\n"
+        + _IN_ARM
+        + _P3
+        + "if not m0:\n"
+        + _drive(1, _P4)
+        + _P3
+        + "if tt[1]:\n"
+        + _drive(2, _P4)
+        + _again("m1", _P3)
+    ),
+    "a list holds it": (
+        _HEAD
+        + "    tt = ([m0], m1)\n"
+        + _IN_ARM
+        + _P3
+        + "if m0:\n"
+        + _drive(1, _P4)
+        + _again("m1", _P3)
+    ),
     "rebound": _HEAD + _IN_ARM + _P3 + "if m0:\n" + _drive(1, _P4) + _again("m0", _P3),
     "rebound on some paths": (
         _HEAD
@@ -1171,8 +1192,16 @@ _ACROSS = {
 def test_an_arm_settles_a_test_in_a_kept_loop_whose_body_does_not_bind_it(name):
     source = _ACROSS[name]
     expected = _python_table(source)
-    assert _module_table(_compile(source)) == expected
+    kept = _compile(source)
+    assert _module_table(kept) == expected
     assert _module_table(_compile(source, unroll_threshold=10**6)) == expected
+    if name == "a tuple holds it":
+        # A tuple cannot change: the arm settles the test of m0 in the
+        # body, which keeps the if on m0 around it and the if on tt[1].
+        assert _ifs(kept) == 2
+    elif name == "a list holds it":
+        # Another holder of the list may change it: the test stays an if.
+        assert _ifs(kept) == 2
 
 
 def test_a_while_loop_in_an_arm_is_refused_as_before():

@@ -23,10 +23,15 @@ result that enters on a name the body binds (anywhere in it, on any path)
 stands for each round's value of that name, and a test of it outside the
 loop says nothing of it inside. Every other result is one value in every
 round, so what the arms around the loop know of it holds in the body too,
-as it does with the loop written out (``_carried``). A result in a list or
-a dict, and the truth a condition kept in a value forces, are taken as
-carried. Facts of the arms inside the body hold there: they are of one
-round.
+as it does with the loop written out (``_carried``). These are taken as
+carried all the same: a result in a list, a set or a dict (in a tuple it
+is not); a result that another name also holds (``z = m``, ``z = not m``,
+``z = m and n``) where the body binds that other name (facts are kept by
+the id of a result, and a test of that name in the body tests the same
+id); and the truth that the condition kept in a value an if around the
+loop tests forces (``c = m and n`` and ``if c:``: ``if m:`` in the body
+stays an if).
+Facts of the arms inside the body hold there: they are of one round.
 
 The tracer asks only for a value that an if being traced tests, or that a
 condition kept in a value tests once an if on that condition was traced
@@ -37,6 +42,7 @@ if as it always was, and this module is not imported.
 from __future__ import annotations
 
 import sys
+from bisect import bisect_left
 from typing import Any
 
 from .._errors import _hide
@@ -159,13 +165,13 @@ def _across(builder: Any, regions: list[dict[Any, Any]], at: int) -> dict[Any, A
 def _entered(builder: Any, index: int, by_ops: bool) -> tuple[Any, ...] | None:
     """The names entering the loop traced as one body whose region is
     ``builder._regions[index]`` (or, *by_ops*, whose scf.for is
-    ``builder.ops[index]``), and its code: from the frame of the tracer's
-    ``_roll`` that traces it, the innermost one of that place where a loop
-    is traced again; None where none is found."""
-    frame: Any = sys._getframe(1)
-    while frame is not None:
-        if frame.f_code is _ROLL:
-            at = frame.f_locals
+    ``builder.ops[index]``), and its code: from the Python stack entry of
+    the tracer's ``_roll`` that traces it, the innermost one of that place
+    where a loop is traced again; None where none is found."""
+    entry: Any = sys._getframe(1)
+    while entry is not None:
+        if entry.f_code is _ROLL:
+            at = entry.f_locals
             if "saved_locals" in at and at["self"].b is builder:
                 mark = at["checkpoint"]
                 if (mark[0] if by_ops else len(mark[4])) == index:
@@ -176,7 +182,7 @@ def _entered(builder: Any, index: int, by_ops: bool) -> tuple[Any, ...] | None:
                         at["for_idx"],
                         at["exit_idx"],
                     )
-        frame = frame.f_back
+        entry = entry.f_back
     return None
 
 
@@ -185,16 +191,32 @@ def _carried(
 ) -> set[int]:
     """The id of each result and i1 that may stand for each round's value
     in the body of the loop whose instructions are ``prog.instrs[for_idx +
-    1 : exit_idx]``: those held by a name the body binds anywhere, and by
-    a list or a dict, of the names entering the loop (*entered*,
-    *unbound*)."""
+    1 : exit_idx]``: those held by a name the body binds anywhere, and
+    those held in a list, a set or a dict (``_shared_results_in``), of the
+    names entering the loop (*entered*, *unbound*)."""
     stored = {arg for op, arg in prog.instrs[for_idx + 1 : exit_idx] if op in _STORES}
     found: list[int] = []
     for names in (entered, unbound or {}):
         for name, value in names.items():
-            if name in stored or value.__class__ not in _ALONE:
+            if name in stored:
                 _results_in(value, found, 0)
+            elif value.__class__ not in _ALONE:
+                _shared_results_in(value, found, 0)
     return set(found)
+
+
+def _shared_results_in(value: Any, found: list[int], depth: int) -> None:
+    """Add to *found* the id of each measurement result and i1 that
+    *value* holds in a list, a set or a dict, which another holder of it
+    can change. A tuple cannot change: what it holds is looked into."""
+    if depth >= 8:
+        return
+    if isinstance(value, (tuple, frozenset)):
+        for item in value:
+            if item.__class__ not in _ALONE:
+                _shared_results_in(item, found, depth + 1)
+    elif isinstance(value, (list, set, dict)):
+        _results_in(value, found, depth)
 
 
 def _forced_fact(builder: Any, regions: Any, known: dict[Any, Any], vid: int) -> bool | None:
@@ -310,11 +332,8 @@ def _leaves_value(prog: Any, index: int) -> bool:
         return op is bc.RETURN
     # The end of the copy in the other arm: the same instruction, of the
     # same place.
-    other = target
-    size = len(instrs)
-    while other < size and (instrs[other] != instrs[last] or positions[other] != place):
-        other += 1
-    if other == size:
+    other = _copy_at(prog, last, place, target)
+    if other < 0:
         return False
     while (
         last > index
@@ -325,6 +344,55 @@ def _leaves_value(prog: Any, index: int) -> bool:
         last -= 1
         other -= 1
     return last > index and instrs[last][0] not in _LEAVE_NO_VALUE
+
+
+def _copy_at(prog: Any, last: int, place: Any, target: int) -> int:
+    """The first index from *target* on of the instruction
+    ``prog.instrs[last]`` at the place *place* in the source; -1 if none.
+
+    Looked up in an index of the function's instructions by instruction
+    and place, made once per function: a scan to the function's end for
+    each test costs the square of the function's length. A Region's
+    instructions are the function's, but for the ends of the ifs being
+    traced written in: an index is taken where the Region still holds the
+    function's instruction, as a scan of the Region's would."""
+    instrs = prog.instrs
+    want = instrs[last]
+    base = getattr(prog, "base", prog)
+    hit = _COPIES.get(id(base))
+    if hit is None or hit[0] is not base:
+        if len(_COPIES) >= _COPIES_LIMIT:
+            _COPIES.clear()
+        index: dict[Any, list[int]] = {}
+        for at, key in enumerate(zip(base.instrs, base.positions, strict=False)):
+            try:
+                index.setdefault(key, []).append(at)
+            except TypeError:
+                pass
+        hit = (base, index)
+        _COPIES[id(base)] = hit
+    try:
+        found = hit[1].get((want, place))
+    except TypeError:
+        found = None
+    if found is None:
+        # An instruction that is no key (an end written in, or one with an
+        # argument that cannot be hashed): the scan.
+        positions = prog.positions
+        size = len(instrs)
+        other = target
+        while other < size and (instrs[other] != want or positions[other] != place):
+            other += 1
+        return other if other < size else -1
+    for other in found[bisect_left(found, target) :]:
+        if instrs[other] == want:
+            return other
+    return -1
+
+
+# ``_copy_at``'s index per function: ``{id(code): (code, index)}``.
+_COPIES: dict[int, tuple[Any, dict[Any, list[int]]]] = {}
+_COPIES_LIMIT = 4096
 
 
 # The instructions that end a statement or a test, and leave no value.

@@ -3616,7 +3616,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   every round and in loops of loops, and the kept loop schedules as its
   rounds written out. A name the body binds, on every path or on some,
   stands for each round's value and is tested in each round as before; so
-  is a result held in a list or a dict.
+  is a result held in a list, a set or a dict (a result in a tuple keeps
+  what the arms know), a result that another name also holds, as in
+  `z = m`, `z = not m` or `z = m and n`, where the body binds that other
+  name, and a result whose truth the arms know only from a condition kept
+  in a value (`c = m and n` and `if c:` around the loop). In those cases
+  the kept loop keeps its `if m:` and may schedule differently from its
+  rounds written out; results are the same. Each test an arm settles now
+  costs a look-up where it cost a scan to the end of the function: 512
+  tests of `m` in the arm of `if m:` compile in 47 ms, not 159 ms.
 - **A loop whose lanes take turns round by round skips its rounds under
   alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
   can take turns: one round moves them by 72 and 96 cycles, the next by
