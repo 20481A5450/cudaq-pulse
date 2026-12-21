@@ -295,9 +295,9 @@ struct StatedPins {
   /// The schedulings since the region last changed that the forward (0)
   /// and the backward (1) pass asked for.
   int64_t tries[2] = {0, 0};
-  /// By loop that states its period, the most cycles one of its rounds
-  /// needed in the forward schedulings that pinned its rounds: a loop
-  /// refused names that, as in the scheduling that pinned none.
+  /// By loop that states its period, the cycles one of its rounds needed
+  /// where the forward pass first pinned its rounds: a loop refused names
+  /// that, what its rounds needed before any was pinned.
   llvm::SmallDenseMap<mlir::Operation *, int64_t, 2> needs;
 };
 
@@ -8224,10 +8224,8 @@ private:
       *pins = std::make_unique<StatedPins>();
     if ((*pins)->tries[backward] >= kStatedTries)
       return false;
-    if (!backward) {
-      int64_t &need = (*pins)->needs[loop];
-      need = std::max(need, rounds.need);
-    }
+    if (!backward)
+      (*pins)->needs.try_emplace(loop, rounds.need);
     StatedPins::Pins &held = backward ? (*pins)->ends : (*pins)->starts;
     int64_t to = backward ? count - 1 : 0;
     int64_t moved = (to - rounds.reference) * rounds.period;
@@ -8261,15 +8259,16 @@ private:
 
   /// Fails the schedule for `loop`, whose rounds (`rounds`) the pass could
   /// not keep one period apart; the error names the least period it takes
-  /// (refuseStated). What one round needs is the most of this scheduling
-  /// and of those that pinned its rounds before it (StatedPins::needs): a
-  /// loop whose rounds are left out is refused before any is pinned, and
-  /// walked rounds, pinned again and again, come out needing less.
+  /// (refuseStated). What one round needs is what it needed before any of
+  /// its rounds was pinned (StatedPins::needs): a loop whose rounds are
+  /// left out is refused before any is pinned, and walked rounds, pinned
+  /// again and again, come out needing less.
   [[gnu::cold, gnu::noinline]] mlir::LogicalResult
   refuseRounds(mlir::scf::ForOp loop, const StatedRounds &rounds) {
     int64_t need = rounds.need;
     if (pins && *pins)
-      need = std::max(need, (*pins)->needs.lookup(loop));
+      if (auto first = (*pins)->needs.find(loop); first != (*pins)->needs.end())
+        need = first->second;
     statedRefusal = StatedRefusal{loop, rounds.period, need, rounds.grid};
     return mlir::failure();
   }
