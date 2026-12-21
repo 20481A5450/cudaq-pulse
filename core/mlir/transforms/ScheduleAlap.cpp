@@ -8205,22 +8205,11 @@ private:
     return !far(now) && far(moved);
   }
 
-  /// Whether a round whose latest op or tail ended at `latest` moved a
-  /// carried time from `carried` to `next` past kNever (reachesNever). A
-  /// time the round sets is an end of one of its ops, or such an end and a
-  /// latency: while `latest` is far below kNever, none is near it, and the
-  /// times are not gone through.
-  [[gnu::always_inline]] static bool
-  walkedPastNever(int64_t latest, llvm::ArrayRef<int64_t> carried,
-                  llvm::ArrayRef<int64_t> next, llvm::ArrayRef<Carried> kinds) {
-    if (latest < kNever / 2) [[likely]]
-      return false;
-    return anyPastNever(carried, next, kinds);
-  }
-
-  [[gnu::cold, gnu::noinline]] static bool
-  anyPastNever(llvm::ArrayRef<int64_t> carried, llvm::ArrayRef<int64_t> next,
-               llvm::ArrayRef<Carried> kinds) {
+  /// Whether a round moved a carried time from `carried` to `next` past
+  /// kNever (reachesNever).
+  static bool walkedPastNever(llvm::ArrayRef<int64_t> carried,
+                              llvm::ArrayRef<int64_t> next,
+                              llvm::ArrayRef<Carried> kinds) {
     for (auto [now, moved, kind] : llvm::zip(carried, next, kinds))
       if (kind == Carried::Timed && reachesNever(now, moved))
         return true;
@@ -11637,10 +11626,12 @@ private:
       llvm::SmallVector<int64_t> next;
       readyTimes(yield.getOperands(), next);
       // A round walked past kNever would wrap the times of the ones after:
-      // the loop is refused, as one whose rounds left out would be.
-      if (walkedPastNever(
-              std::max({iterationOpsEnd, iterationTailsEnd, iterationEnd}),
-              carried, next, kinds)) [[unlikely]]
+      // the loop is refused, as one whose rounds left out would be. A time
+      // a round sets is an end of one of its ops, or such an end and a
+      // latency: only a round that ends past kNever / 2 can set one there.
+      if (std::max({iterationOpsEnd, iterationTailsEnd, iterationEnd}) >=
+              kNever / 2 &&
+          walkedPastNever(carried, next, kinds)) [[unlikely]]
         return tooLong(loop);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
@@ -12308,10 +12299,12 @@ private:
       llvm::SmallVector<int64_t> next;
       readyTimes(yield.getOperands(), next);
       // A round walked past kNever would wrap the times of the ones after:
-      // the loop is refused, as one whose rounds left out would be.
-      if (walkedPastNever(
-              std::max({iterationOpsEnd, iterationTailsEnd, iterationEnd}),
-              carried, next, kinds)) [[unlikely]]
+      // the loop is refused, as one whose rounds left out would be. A time
+      // a round sets is an end of one of its ops, or such an end and a
+      // latency: only a round that ends past kNever / 2 can set one there.
+      if (std::max({iterationOpsEnd, iterationTailsEnd, iterationEnd}) >=
+              kNever / 2 &&
+          walkedPastNever(carried, next, kinds)) [[unlikely]]
         return tooLong(loop);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
