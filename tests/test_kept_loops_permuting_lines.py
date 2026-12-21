@@ -124,7 +124,8 @@ def program(name: str | dict, written: bool = False, rounds: int | None = None) 
             text += (
                 f"    %hn{i} = arith.constant {holds[i]} : i64\n"
                 f"    %hp{i} = pulse.duration_from_int %hn{i} : (i64) -> !pulse.duration\n"
-                f"    %h{i} = pulse.wait %l{i}, %hp{i} : ({kind[i]}, !pulse.duration) -> {kind[i]}\n"
+                f"    %h{i} = pulse.wait %l{i}, %hp{i} : "
+                f"({kind[i]}, !pulse.duration) -> {kind[i]}\n"
             )
             start.append((f"%h{i}", f"%t{i}"))
         else:
