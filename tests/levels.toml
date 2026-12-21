@@ -40,6 +40,10 @@
 "tests/test_conventions.py" = "the documented units, time bases and signs, one test per rule of the conventions page"
 # The same result on every Python version.
 "tests/kernel/test_ir_golden.py" = "every supported Python version traces the corpus to the same checked-in IR"
+# A loop of one round written out in place compiles (a crash before).
+"tests/test_one_round_loop_written_out.py::test_kept_gives_the_events_written_out[2-alap]" = "a one-round loop around a kept loop compiles and keeps its events"
+"tests/test_one_round_loop_written_out.py::test_kept_gives_the_events_written_out[4-asap]" = "the same loop under asap"
+"tests/test_one_round_loop_written_out.py::test_rounds_left_out_give_the_events_walked" = "the same loops skipped and walked"
 # The right export.
 "tests/classical/test_wire_format.py" = "the wire format is the real-time protocol other software reads"
 # The right physics.
