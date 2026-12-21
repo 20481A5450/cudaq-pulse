@@ -415,3 +415,31 @@ def test_a_custom_system_sweeps_as_a_named_one():
     amplitudes = np.linspace(0, math.pi / 20, 4)
     sweep = pulse.simulate(chevron, q, amplitudes, 1e6, levels=2)
     _assert_members(sweep, [pulse.simulate(chevron, q, a, 1e6, levels=2) for a in amplitudes])
+
+
+def test_the_stretches_of_a_range_are_found_from_its_flat_steps():
+    # _segments against the step-by-step search it replaces.
+    def stepwise(flat, same):
+        count, found, j, pending = len(flat), [], 0, 0
+        while j < count:
+            k = j + 1
+            if flat[j]:
+                while k < count and same[k]:
+                    k += 1
+            if flat[j] and k - j >= 2:
+                if pending < j:
+                    found.append((pending, j, False))
+                found.append((j, k, True))
+                pending = k
+            j = k
+        if pending < count:
+            found.append((pending, count, False))
+        return tuple(found)
+
+    rng = np.random.default_rng(7)
+    for count in (1, 2, 3, 8, 40):
+        for _ in range(50):
+            flat = rng.random(count) < 0.6
+            same = np.zeros(count, dtype=bool)
+            same[1:] = flat[1:] & flat[:-1] & (rng.random(count - 1) < 0.7)
+            assert simulate_module._segments(flat, same) == stepwise(flat, same)

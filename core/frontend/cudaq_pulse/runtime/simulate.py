@@ -4243,9 +4243,13 @@ class _Stepper:
         )
         same = np.zeros(hi - lo, dtype=bool)
         same[1:] = flat[1:] & flat[:-1] & np.all(values[:, 1:, 0] == values[:, :-1, 0], axis=0)
-        if True not in flat.tolist():
+        flags = flat.tolist()
+        if True not in flags:
             # No step is flat: one stretch of RK4 steps.
             return self._stretch(rho, values)
+        if hi - lo > 1 and False not in flags and False not in same[1:].tolist():
+            # Every step flat at one value (a square pulse): one propagator.
+            return self.constant(rho, hi - lo, np.ascontiguousarray(values[:, 0, 0]))
         for first, past, constant in _segments(flat, same):
             if constant:
                 rho = self.constant(rho, past - first, np.ascontiguousarray(values[:, first, 0]))
