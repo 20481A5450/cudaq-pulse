@@ -271,10 +271,14 @@ struct StatedRounds {
   /// Whether some op came out more than a period from where it was in the
   /// round simulated before (`slipped`), or the rounds repeat other than
   /// one period apart once they repeat (`steadyApart`); and the most cycles
-  /// between an op's places in two rounds found, which one round needs.
+  /// between an op's places in two rounds found, which one round needs;
+  /// and where the search for a period that keeps the loop starts
+  /// (refuseStated): the most cycles past the periods between two rounds
+  /// found, all of the rounds' excess put on one.
   bool slipped = false;
   bool steadyApart = false;
   int64_t need = 0;
+  int64_t start = 0;
 };
 
 /// Where the rounds of loops that state their period are pinned, kept from
@@ -303,12 +307,14 @@ constexpr int64_t kStatedTries = 8;
 
 /// A loop that states a period the schedule passes could not keep, refused
 /// once the least period it takes is found (refuseStated): the loop, its
-/// period, the cycles one round came out needing, and the grid its lines
-/// step by. Written and read only where a schedule fails.
+/// period, the cycles one round came out needing, where the search for a
+/// period starts (StatedRounds::start), and the grid its lines step by.
+/// Written and read only where a schedule fails.
 struct StatedRefusal {
   mlir::scf::ForOp loop;
   int64_t period = 0;
   int64_t need = 0;
+  int64_t start = 0;
   int64_t grid = 1;
 };
 static thread_local std::optional<StatedRefusal> statedRefusal;
@@ -7882,6 +7888,7 @@ private:
         rounds.need =
             std::max(rounds.need,
                      since > 1 ? llvm::divideCeilSigned(moved, since) : apart);
+        rounds.start = std::max(rounds.start, apart);
         rounds.slipped = rounds.slipped || apart != rounds.period;
       }
     }
@@ -8247,6 +8254,7 @@ private:
   [[gnu::cold, gnu::noinline]] static void noteRoundShift(StatedRounds &rounds,
                                                           int64_t shift) {
     rounds.need = std::max(rounds.need, shift);
+    rounds.start = std::max(rounds.start, shift);
     rounds.steadyApart = rounds.steadyApart || shift > rounds.period;
   }
 
@@ -8255,8 +8263,8 @@ private:
   /// (refuseStated).
   [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
   refuseRounds(mlir::scf::ForOp loop, const StatedRounds &rounds) {
-    statedRefusal =
-        StatedRefusal{loop, rounds.period, rounds.need, rounds.grid};
+    statedRefusal = StatedRefusal{loop, rounds.period, rounds.need,
+                                  rounds.start, rounds.grid};
     return mlir::failure();
   }
 
@@ -17089,20 +17097,30 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
     // the cycles one round needs are named.
     constexpr int64_t kLongest = int64_t{1} << 48;
     if (at >= 0 && period <= kLongest && grid <= kLongest &&
-        refused.need <= kLongest) {
-      // The longest period the search reaches is tried first: where it does
-      // not keep the loop, no shorter one is tried. Below it the period is
-      // doubled while the copies refuse this loop for its rounds alone:
-      // where a copy refused another loop, or this one with rounds that do
-      // not need more than the period tried, a longer one is not tried.
-      int64_t high = up(std::max(refused.need, period + grid)), top = high;
+        refused.start <= kLongest && refused.need <= kLongest) {
+      // From the period past the rounds' excess put on one, the period is
+      // doubled until a copy keeps the loop. Once two copies in a row have
+      // refused this loop for rounds longer than their period, the longest
+      // period the doubling reaches is tried: where this loop's rounds
+      // need more than even that, no period between is tried.
+      int64_t high = up(std::max(refused.start, period + grid)), top = high;
       for (int tries = 0; tries < 12; ++tries)
         top = up(2 * top);
-      bool kept = false;
-      if (takes(top)) {
+      bool kept = takes(high), outgrown = !kept && longer;
+      std::optional<bool> topKept;
+      for (int tries = 0; tries < 12 && !kept; ++tries) {
+        high = up(2 * high);
+        if (high == top && topKept) {
+          kept = *topKept;
+          break;
+        }
         kept = takes(high);
-        for (int tries = 0; tries < 12 && !kept && longer; ++tries)
-          kept = takes(high = up(2 * high));
+        if (!kept && outgrown && longer && !topKept) {
+          topKept = takes(top);
+          if (!*topKept && longer)
+            break;
+        }
+        outgrown = !kept && longer;
       }
       int64_t low = period;
       if (kept) {

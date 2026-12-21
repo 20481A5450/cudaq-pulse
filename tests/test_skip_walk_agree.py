@@ -1161,9 +1161,10 @@ def test_a_refused_stated_loop_names_a_need_on_its_grid():
 
 
 def test_a_refused_stated_loop_searches_no_longer_than_its_program_compiles():
-    # No period keeps this loop in the copies the refusal schedules, and
-    # those copies at short periods take many times what the program takes;
-    # the search tries the longest period first and stops there.
+    # No period the doubling reaches keeps this loop in the copies the
+    # refusal schedules, whose rounds need more than even the longest; the
+    # search stops there and names the need counted per round, which
+    # compiles.
     text, limits = _scaled_case(2944, 0.3, "rcp")
     line, need = _named_need(verdict(text, "rcp", limits))
     kept = _with_period(text, line, need)
@@ -1175,6 +1176,17 @@ def test_a_refused_stated_loop_searches_no_longer_than_its_program_compiles():
         }
     )
     assert times["refused"] < 8 * times["kept"], times
+
+
+@pytest.mark.parametrize("seed, scale, need", [(1416, 0.3, 40), (2513, 0.5, 100)])
+def test_a_refused_inner_stated_loop_names_the_least_period_found_before(seed, scale, need):
+    # An inner loop whose longest periods make its outer loop's rounds too
+    # long: the search from the period it started at before finds the same
+    # least period that keeps it.
+    text, limits = _scaled_case(seed, scale, "rcp")
+    line, named = _named_need(verdict(text, "rcp", limits))
+    assert named == need
+    assert verdict(_with_period(text, line, need), "rcp", limits) == "accepted"
 
 
 @pytest.mark.level2
