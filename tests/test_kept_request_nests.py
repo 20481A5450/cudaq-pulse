@@ -42,7 +42,7 @@ assert "CUDAQ_PULSE_TEST_WALK_LOOPS" not in os.environ or __name__ == "__main__"
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
 QS = pulse.quantum_system("transmon_surface17")
 Q, OTHER = QS.qudit("X1"), QS.qudit("D1")
-# The rcp policies play one drive at a time: the two drive lines take turns.
+# The rcp policies drive one line at a time: the two drive lines take turns.
 _LANES = {"max_concurrent_drives": 1, "max_concurrent_readouts": 1}
 _NEST_SEEDS = [*range(20)]
 
@@ -72,12 +72,12 @@ def _source(seed: int) -> tuple[str, int]:
     slots = rng.choice([1, 2, 3, 64])
     step = [f"m = readout(r, square({rng.choice([8, 16, 40])}, 0.05))"]
     step += [f"a{i} = {rng.choice(['ask', 'ask_long'])}.submit([m])" for i in range(asks)]
-    played = [rng.choice(["d", "o"]) for _ in range(asks)]
-    for i, line in enumerate(played):
+    driven = [rng.choice(["d", "o"]) for _ in range(asks)]
+    for i, line in enumerate(driven):
         step += [f"if a{i}.result():", f"    drive({line}, square({rng.choice([4, 12, 24])}, 0.1))"]
-    # Each round takes the lines it plays (an unused one is not asked for).
+    # Each round takes the lines it drives (an unused one is not asked for).
     step.insert(0, "d, r = get_drive_line(q), get_readout_line(q)")
-    if "o" in played:
+    if "o" in driven:
         step.insert(1, "o = get_drive_line(other)")
     lines = []
     if called:
