@@ -11537,19 +11537,11 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
-      if (walkAll) [[unlikely]] {
-        // Walked, the rounds of a loop that states its period are noted
-        // repeating where, left out, they would be (noteRoundShift).
-        if constexpr (Stated) {
-          if (mixed)
-            for (const std::optional<int64_t> &group : *lastGroups)
-              if (group)
-                noteRoundShift(*stated, *group);
-          if (steady && k + 1 < count)
-            noteRoundShift(*stated, shift);
-        }
+      // Walked, the rounds of a loop that states its period are noted
+      // repeating where, left out, they would be (noteRoundShift).
+      [[maybe_unused]] bool walkedMixed = mixed, walkedSteady = steady;
+      if (walkAll) [[unlikely]]
         mixed = steady = false;
-      }
       // The orders of their own the loop's submissions keep move with them.
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
@@ -11593,6 +11585,37 @@ private:
             }))
           steady = false;
       }
+      // Walked, the tests the rounds left out would pass above, on their
+      // own copies, so that the rounds are noted where those would be.
+      if constexpr (Stated)
+        if (walkAll && (walkedMixed || walkedSteady)) [[unlikely]] {
+          llvm::SmallVector<std::pair<LinkKey, int64_t>> orders;
+          if ((walkedMixed || groupSkip > 0) &&
+              !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
+                               linksBefore, orders))
+            walkedMixed = false;
+          if (walkedMixed && isolated() && !carriedEndsKnown(loop))
+            walkedMixed = false;
+          for (int asked = 0; roundCaps && asked < 2; ++asked) {
+            if (walkedMixed && !capsRetry.ask(k, [&] {
+                  return groupCapsMove(loop, k, count - 1 - k, false, *groups,
+                                       *lastGroups);
+                }))
+              walkedMixed = false;
+            if (walkedSteady && k + 1 < count && !capsRetry.ask(k, [&] {
+                  return capsMoveAsSkipped(
+                      loop, k, count - 1 - k, false,
+                      [&](mlir::Operation *) { return shift; });
+                }))
+              walkedSteady = false;
+          }
+          if (walkedMixed)
+            for (const std::optional<int64_t> &group : *lastGroups)
+              if (group)
+                noteRoundShift(*stated, *group);
+          if (walkedSteady && k + 1 < count)
+            noteRoundShift(*stated, shift);
+        }
       // Groups tested and not left out (GroupPause), lanes aside.
       if (groupsTested && !mixed && groupSkip == 0 && isolated() &&
           !resources.enabled) [[unlikely]]
