@@ -401,7 +401,7 @@ def test_kept_loops_of_requests_past_2_61_cycles_are_refused():
 def test_kept_loops_of_requests_walked_past_2_61_cycles_are_refused():
     # 10**4 rounds that each hold a readout of 10**15 cycles (7 in the nested
     # ones): their times would wrap past 2**63 before the last round. Each
-    # policy refuses the loop as its rounds pass kNever, skipped or walked.
+    # policy refuses the loop as its rounds pass 2**61 cycles, skipped or walked.
     spec = [["kept-long", name] for name in _REQUESTS]
     for walk in (False, True):
         found = _bounded(spec, cpu_s=20, rounds=10**4, walk=walk)

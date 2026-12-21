@@ -3611,13 +3611,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   every round. Such a loop was walked round by round under `asap`,
   `alap`, `rcp` and `alap_rcp`, and each round kept a start for each of
   its operations: 10,000 rounds took 0.05 s and memory grew with the
-  rounds, past 2 GB at 10**8. Two tests kept these rounds from being left
-  out. One counted a request once for each round of the loops it is in
-  and refused a loop whose count was more than the link's slots, even
-  where the requests of a round take the slots one after another. The
-  other walked every loop after the first request that a slot delayed.
-  The rounds after one that moves the link's slots as it moves the rest
-  repeat it, and that test alone now decides: 10,000 rounds take 0.001 s
+  rounds, past 2 GB at 10**8. Two checks in the scheduler kept these
+  rounds from being left out. One counted a request once for each round
+  of the loops it is in and refused a loop whose count was more than the
+  link's slots, even where the requests of a round take the slots one
+  after another. The other walked every loop after the first request that
+  a slot delayed. The rounds after one that moves the link's slots as it
+  moves the rest repeat it, and that check alone now decides: 10,000 rounds take 0.001 s
   and 10**9 rounds take the same. Programs whose rounds were left out
   before are scheduled as before. A loop walked round by round past 2**61
   cycles wrapped its times (pulse-verify then refused a request starting
