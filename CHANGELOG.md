@@ -3588,7 +3588,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   paces repeat every two to four rounds are now jumped over in whole runs
   of them, each moving every time by the paces of its rounds together.
   A run is jumped over only in a loop of 64 rounds or more, once its
-  paces have repeated five times within the loop's first 40 rounds, so
+  paces have repeated five times within the loop's first 24 rounds, so
   lanes that take turns for a few rounds before they settle are walked as
   before, and not in a loop whose lines are rebound to each other every
   round (`a, b = b, a`), whose turns no lane picks. Going backward, a jump

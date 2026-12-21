@@ -6951,8 +6951,8 @@ private:
   static constexpr int64_t kRunRepeats = 5;
   /// The rounds of a loop, from its first, in which a run of two rounds or
   /// more must repeat kRunRepeats times for runs to be looked for after
-  /// them: two runs of the longest, each found.
-  static constexpr int64_t kRunSearchRounds = 2 * kRunRepeats * kMostRun;
+  /// them: enough for the longest from the loop's first round.
+  static constexpr int64_t kRunSearchRounds = kRunRepeats * kMostRun + kMostRun;
   /// The paces of the last rounds in a row that had paces, up to two runs
   /// of the longest, and for each n how many rounds in a row had the pace
   /// of the round n before them: rounds whose paces repeat every n rounds
@@ -6983,6 +6983,27 @@ private:
     int64_t looked = 1;
     /// Whether some run of two rounds or more repeated kRunRepeats times.
     bool runFound = false;
+    /// By place in the ring, a key of each pace noted while runs are looked
+    /// for (keyOf): two paces of different keys differ, and are told apart
+    /// without comparing them.
+    std::array<uint64_t, kKept> keys{};
+    /// A key of `pace`'s moves: equal paces have equal keys.
+    static uint64_t keyOf(const RoundPace &pace) {
+      constexpr uint64_t kMix = 0x9E3779B97F4A7C15ull;
+      uint64_t key = 0;
+      auto add = [&key](llvm::ArrayRef<int64_t> values) {
+        key = (key ^ values.size()) * kMix;
+        for (int64_t value : values)
+          key = (key ^ static_cast<uint64_t>(value)) * kMix;
+      };
+      const PaceOfLanes &more = pace.more();
+      add(pace.moves);
+      add(pace.boundMoves);
+      add(more.laneMoves);
+      add(more.marginMoves);
+      add(more.linkMoves);
+      return key;
+    }
     void reset() {
       size = 0;
       repeated[0] = 0;
@@ -6992,6 +7013,10 @@ private:
     void forgetRuns() {
       std::fill(repeated.begin() + 1, repeated.end(), 0);
       runsCounted = false;
+    }
+    /// The key of the pace `back` rounds before the last noted (keys).
+    uint64_t keyAt(int64_t back) const {
+      return keys[(next - 1 - static_cast<uint64_t>(back)) & mask];
     }
     /// The pace `back` rounds before the last noted (0: the last).
     const RoundPace &at(int64_t back) const {
@@ -7012,9 +7037,10 @@ private:
       size = std::min(size + 1, static_cast<int64_t>(mask) + 1);
       int64_t &ones = repeated[0];
       ones = size > 1 && at(0) == at(1) ? ones + 1 : 0;
-      if (most > 1 && mask == kKept - 1) [[unlikely]]
+      if (most > 1 && mask == kKept - 1) [[unlikely]] {
+        keys[slot] = keyOf(ring[slot]);
         countRuns(most);
-      else if (runsCounted) [[unlikely]]
+      } else if (runsCounted) [[unlikely]]
         forgetRuns();
     }
     /// The repeats of runs of 2 to `most` rounds after a pace was noted
@@ -7031,7 +7057,8 @@ private:
         else if (ones >= n)
           ++count;
         else
-          count = n < size && at(0) == at(n) ? count + 1 : 0;
+          count = n < size && keyAt(0) == keyAt(n) && at(0) == at(n) ? count + 1
+                                                                     : 0;
         if (count >= (kRunRepeats - 1) * n)
           runFound = true;
       }
