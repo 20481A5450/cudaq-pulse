@@ -6047,8 +6047,10 @@ private:
 
   using GroupShifts = llvm::SmallVector<std::optional<int64_t>, 4>;
 
-  /// slotsHoldSteadyState for a loop whose groups move by `shifts`, the
-  /// way the pass runs (`sign`): each submission by its group's.
+  /// Whether a loop whose groups move by `shifts`, the way the pass runs
+  /// (`sign`), keeps every link's requests within its slots in steady state,
+  /// each submission by its group's: per link, the submissions of one
+  /// iteration stay in flight for ceil(busy / shift) iterations each.
   bool slotsHoldGroups(mlir::scf::ForOp loop, const LoopGroups &groups,
                        const GroupShifts &shifts, int64_t sign) {
     if (!classical)
@@ -9967,36 +9969,6 @@ private:
     return moves;
   }
 
-  /// Whether a loop whose iterations shift by `period` keeps every link's
-  /// requests within its slots in steady state, so that extrapolating it
-  /// cannot exceed them: per link, the submissions of one iteration stay in
-  /// flight for ceil(busy / period) iterations each.
-  bool slotsHoldSteadyState(mlir::scf::ForOp loop, int64_t period) {
-    if (!classical)
-      return true;
-    std::map<LinkKey, std::pair<int64_t, int64_t>> perLink;
-    bool ok = true;
-    loop.getBody()->walk([&](classical::SubmitOp submit) {
-      mlir::Operation *op = submit;
-      std::optional<int64_t> held;
-      if (period > 0)
-        held = inFlight(op, loop, period);
-      auto &[need, slots] = perLink[linkOf(op)];
-      if (!held) {
-        ok = false;
-        return;
-      }
-      if (__builtin_add_overflow(need, *held, &need)) {
-        ok = false;
-        return;
-      }
-      slots = classical::intAttr(op, "classical.slots", 64);
-    });
-    for (auto &[device, entry] : perLink)
-      ok = ok && entry.first <= entry.second;
-    return ok;
-  }
-
   /// `start` of a request on a timestep of every controller (LineGrid::
   /// requests), rounded up (forward) or down (backward): each controller
   /// that issues it starts it at its own timestep, so one on all of theirs
@@ -11674,7 +11646,6 @@ private:
       bool steady =
           repeated && shift >= 0 &&
           (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
-          slotsHoldSteadyState(loop, shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
@@ -11703,7 +11674,6 @@ private:
           cycle.emplace(*this, loop, count, 1);
         bool others = repeated && shift >= 0 &&
                       (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
-                      slotsHoldSteadyState(loop, shift) &&
                       slotsMoved(links, slotsBefore, false,
                                  [&](llvm::ArrayRef<mlir::Operation *>) {
                                    return shift;
@@ -12346,7 +12316,6 @@ private:
           repeated && shift >= 0 &&
           (!Gridded || (Stated ? shift % stated->grid == 0
                                : onLoopGrid(loop, shift, count - 1 - k))) &&
-          slotsHoldSteadyState(loop, shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
@@ -12377,7 +12346,6 @@ private:
             repeated && shift >= 0 &&
             (!Gridded || (Stated ? shift % stated->grid == 0
                                  : onLoopGrid(loop, shift, count - 1 - k))) &&
-            slotsHoldSteadyState(loop, shift) &&
             slotsMoved(
                 links, slotsBefore, false,
                 [&](llvm::ArrayRef<mlir::Operation *>) { return shift; }) &&
@@ -14222,7 +14190,6 @@ private:
           repeated && shift <= 0 && offsetsKept &&
           (!Gridded ||
            (stated ? shift % stated->grid == 0 : onLoopGrid(loop, shift, k))) &&
-          slotsHoldSteadyState(loop, -shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, true,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
@@ -14239,7 +14206,6 @@ private:
         bool others = repeated && shift <= 0 && offsetsKept &&
                       (!Gridded || (stated ? shift % stated->grid == 0
                                            : onLoopGrid(loop, shift, k))) &&
-                      slotsHoldSteadyState(loop, -shift) &&
                       slotsMoved(links, slotsBefore, true,
                                  [&](llvm::ArrayRef<mlir::Operation *>) {
                                    return shift;
