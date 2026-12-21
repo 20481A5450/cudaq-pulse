@@ -3578,6 +3578,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A refused stated period names the same cycles a round needs, rounds
+  left out or walked.** Where a loop that states its period came out with
+  rounds more than a period apart, the error named what one round needs
+  from the scheduling that refused it. With the loop's repeated rounds left
+  out, the passes put the excess of all the rounds between two they read
+  on one round, and refused the loop at once as repeating apart; with
+  every round walked, the same rounds were pinned and scheduled again up
+  to eight times and came out needing less. A kernel with calls, which
+  names that need as it is, could read "needs 144" one way and "needs 132"
+  the other. The need is now counted per round, and walked rounds are
+  noted repeating where left-out rounds are, so both name the same need.
+  With rounds left out, as programs are compiled, the need named is the
+  same as before or less, which loops keep and what they compile to are
+  unchanged, and compiling costs the same. Periods past 2^48 cycles name
+  what one round needs without searching for a longer one, so the search
+  cannot overflow.
+
 - **A kernel that returns its measurements in a NamedTuple, or returns
   `not m`, returns their outcomes.** A call handed back the trace's values
   (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without

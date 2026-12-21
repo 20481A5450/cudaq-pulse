@@ -1108,6 +1108,17 @@ def test_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in range(320, 360)])
 
 
+# Seeds whose refused stated loop named one round's need differently with
+# its rounds left out and walked: walked, the rounds were not noted
+# repeating more than a period apart and were pinned again and again, and
+# left out, the excess of the rounds between two read was put on one.
+_ROUND_NEED_SEEDS = [489, 512, 1518, 1669, 2071, 2263, 2278, 2498, 2585]
+
+
+def test_a_refused_stated_loop_names_one_need_skipped_and_walked():
+    compare([["seed", seed] for seed in _ROUND_NEED_SEEDS])
+
+
 @pytest.mark.level2
 def test_more_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in [*range(320), *range(360, 400)]])
