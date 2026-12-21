@@ -17616,8 +17616,12 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       }
       if (!scheduler.regroup)
         return false;
-      ++regroups;
       auto [loop, factor, owned, permuted] = *scheduler.regroup;
+      // A loop run as the rounds after which its lines are back in their
+      // places permutes no more: those regroups end by themselves and leave
+      // the others their count.
+      if (!permuted)
+        ++regroups;
       dropOriginal(loop);
       if (owned) {
         regroupedOwned.insert(loop);
