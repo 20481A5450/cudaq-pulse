@@ -6904,34 +6904,60 @@ private:
   /// of the round n before them: rounds whose paces repeat every n rounds
   /// have the last n paces those of the n before them.
   struct RecentPaces {
+    /// The paces kept: two runs of the longest, a power of two.
+    static constexpr int64_t kKept = 2 * kMostRun;
+    static_assert((kKept & (kKept - 1)) == 0);
     /// Filled as paces are noted, in place: a round's pace is noted
     /// without an allocation, as the one pace kept before was.
-    llvm::SmallVector<RoundPace, 2 * kMostRun> ring;
-    int64_t size = 0, next = 0;
+    llvm::SmallVector<RoundPace, kKept> ring;
+    /// The paces noted since the loop began (the ring's next place, modulo
+    /// kKept), and since the last reset, up to kKept.
+    uint64_t next = 0;
+    int64_t size = 0;
     /// By n - 1: the rounds in a row, the last noted last, whose pace was
     /// that of the round n before.
     std::array<int64_t, kMostRun> repeated{};
+    /// Whether runs of two rounds or more were counted (countRuns).
+    bool runsCounted = false;
     void reset() {
       size = 0;
-      repeated.fill(0);
+      repeated[0] = 0;
+      if (runsCounted) [[unlikely]]
+        forgetRuns();
+    }
+    void forgetRuns() {
+      std::fill(repeated.begin() + 1, repeated.end(), 0);
+      runsCounted = false;
     }
     /// The pace `back` rounds before the last noted (0: the last).
     const RoundPace &at(int64_t back) const {
-      return ring[(next - 1 - back + 2 * kMostRun) % (2 * kMostRun)];
+      return ring[(next - 1 - static_cast<uint64_t>(back)) & (kKept - 1)];
     }
     /// Note a round's pace, counting the repeats of runs of up to `most`
-    /// rounds (those of longer runs start again from 0). The last `n` + 1
-    /// paces, each that of the round before, are all one: a run of `n`
-    /// rounds then repeats without comparing them again.
+    /// rounds (countRuns): where `most` is 1, it is compared with the
+    /// round before's only, as the one pace kept before was.
     void note(RoundPace &&pace, int64_t most) {
-      if (next == static_cast<int64_t>(ring.size()))
+      size_t slot = next & (kKept - 1);
+      if (slot == ring.size())
         ring.push_back(std::move(pace));
       else
-        ring[next] = std::move(pace);
-      next = (next + 1) % (2 * kMostRun);
-      size = std::min(size + 1, 2 * kMostRun);
+        ring[slot] = std::move(pace);
+      ++next;
+      size = std::min(size + 1, kKept);
       int64_t &ones = repeated[0];
-      ones = 1 < size && at(0) == at(1) ? ones + 1 : 0;
+      ones = size > 1 && at(0) == at(1) ? ones + 1 : 0;
+      if (most > 1) [[unlikely]]
+        countRuns(most);
+      else if (runsCounted) [[unlikely]]
+        forgetRuns();
+    }
+    /// The repeats of runs of 2 to `most` rounds after a pace was noted
+    /// (those of longer runs start again from 0). The last `n` + 1 paces,
+    /// each that of the round before, are all one: a run of `n` rounds then
+    /// repeats without comparing them again.
+    [[gnu::noinline]] void countRuns(int64_t most) {
+      runsCounted = true;
+      int64_t ones = repeated[0];
       for (int64_t n = 2; n <= kMostRun; ++n) {
         int64_t &count = repeated[static_cast<size_t>(n - 1)];
         if (n > most)
@@ -6946,9 +6972,10 @@ private:
     /// whose pace is the one before's, or n of 2 or more whose paces each
     /// of the last kRunRepeats runs of n repeated. 0 where none.
     int64_t run(int64_t most) const {
-      for (int64_t n = 1; n <= most; ++n)
-        if (repeated[static_cast<size_t>(n - 1)] >=
-            (n == 1 ? 1 : (kRunRepeats - 1) * n))
+      if (repeated[0] >= 1)
+        return 1;
+      for (int64_t n = 2; n <= most; ++n)
+        if (repeated[static_cast<size_t>(n - 1)] >= (kRunRepeats - 1) * n)
           return n;
       return 0;
     }
