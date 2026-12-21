@@ -7063,10 +7063,12 @@ private:
           return;
         }
     }
-    /// By place in the ring, a key of each pace noted while runs are looked
-    /// for (keyOf): two paces of different keys differ, and are told apart
-    /// without comparing them.
+    /// By place in the ring, a key of each pace compared while runs are
+    /// looked for (keyOf), made the first time it is compared (`keyed`, a
+    /// bit by place): two paces of different keys differ, and are told
+    /// apart without comparing them.
     std::array<uint64_t, kKept> keys{};
+    uint32_t keyed = 0;
     /// A key of `pace`'s moves, its lanes' among them, and of how many
     /// moves of margins and links it holds: equal paces have equal keys.
     /// Those of margins and links, as many as a link has slots, are left
@@ -7097,8 +7099,14 @@ private:
       runsCounted = false;
     }
     /// The key of the pace `back` rounds before the last noted (keys).
-    uint64_t keyAt(int64_t back) const {
-      return keys[(next - 1 - static_cast<uint64_t>(back)) & mask];
+    uint64_t keyAt(int64_t back) {
+      size_t slot = (next - 1 - static_cast<uint64_t>(back)) & mask;
+      uint32_t bit = uint32_t{1} << slot;
+      if (!(keyed & bit)) {
+        keys[slot] = keyOf(ring[slot]);
+        keyed |= bit;
+      }
+      return keys[slot];
     }
     /// The pace `back` rounds before the last noted (0: the last).
     const RoundPace &at(int64_t back) const {
@@ -7119,11 +7127,41 @@ private:
       size = std::min(size + 1, static_cast<int64_t>(mask) + 1);
       int64_t &ones = repeated[0];
       ones = size > 1 && at(0) == at(1) ? ones + 1 : 0;
-      if (most > 1 && mask == kKept - 1) [[unlikely]] {
-        keys[slot] = keyOf(ring[slot]);
-        countRuns(most);
+      if (mask == kKept - 1) [[unlikely]]
+        noteForRuns(slot, most);
+      else if (runsCounted) [[unlikely]]
+        forgetRuns();
+    }
+    /// Count the repeats of runs after the pace in place `slot` was noted,
+    /// in a ring where runs are looked for.
+    void noteForRuns(size_t slot, int64_t most) {
+      keyed &= ~(uint32_t{1} << slot);
+      int64_t ones = repeated[0];
+      if (most > 1) {
+        // Where the lines the loop carries moved otherwise than the round
+        // before (rebound to each other, joined), no run ending here is
+        // jumped over (runMoves): runs are counted again from here.
+        if (ones == 0 && size > 1 && !sameLineMoves(at(0), at(1)))
+            [[unlikely]] {
+          if (runsCounted)
+            forgetRuns();
+          stopLooking();
+        } else
+          countRuns(most);
       } else if (runsCounted) [[unlikely]]
         forgetRuns();
+    }
+    /// Whether two paces move the lines and the bounds alike.
+    static bool sameLineMoves(const RoundPace &a, const RoundPace &b) {
+      return a.moves == b.moves && a.boundMoves == b.boundMoves;
+    }
+    /// Paces that took no turns in the loop's first rounds are looked at
+    /// for runs only now and then (wake): each round's pace is compared
+    /// with the round before's only.
+    void stopLooking() {
+      if (!runFound &&
+          next - searchFrom >= static_cast<uint64_t>(kRunSearchPaces))
+        asleep = true;
     }
     /// The repeats of runs of 2 to `most` rounds after a pace was noted
     /// (those of longer runs start again from 0). The last `n` + 1 paces,
@@ -7144,12 +7182,7 @@ private:
         if (count >= (kRunRepeats - 1) * n)
           runFound = true;
       }
-      // Paces that took no turns in the loop's first rounds are looked at
-      // for runs only now and then (wake): each round's pace is compared
-      // with the round before's only.
-      if (!runFound &&
-          next - searchFrom >= static_cast<uint64_t>(kRunSearchPaces))
-        asleep = true;
+      stopLooking();
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
     /// whose pace is the one before's, or n of 2 or more whose paces each
