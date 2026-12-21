@@ -2292,10 +2292,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   comes before the drives on its line end in some rounds and after them in
   others, the loop is split in two at the round where the two cross; where
   they cross in a different round of each round of an outer loop, the inner
-  loop is written out if it has at most 1024 rounds, as is a loop whose
-  drives' end in a round comes from the loop around it. At most 4096
-  rounds are written out this way in all. A loop that can be shaped neither way within that, or whose round
-  count is known only at run time, is refused with the line of the change.
+  loop is written out if it has at most 1024 rounds, as is a loop where
+  the time its drives end in a round comes from the loop around it. At
+  most 4096 rounds are written out this way in all. A loop that can be
+  shaped neither way within that, or whose round count is known only at
+  run time, is refused with the line of the change.
   Before, such a loop made every round's change at the last round's answer
   time, after drives it was written before.
 
