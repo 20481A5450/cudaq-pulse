@@ -16287,8 +16287,17 @@ static void writeOutOneRound(mlir::scf::ForOp loop, size_t level) {
   mlir::Operation *before = loop->getPrevNode();
   mlir::Operation *after = loop->getNextNode();
   mlir::Block *block = loop->getBlock();
-  llvm::SmallVector<mlir::Value, 3> bounds{
-      loop.getLowerBound(), loop.getUpperBound(), loop.getStep()};
+  // The constants of the bounds, each once: two bounds may be one constant
+  // (an upper bound of 1 and a step of 1), which is erased only once. They
+  // are made before the loop, so the walk below does not reach them.
+  mlir::Value values[] = {loop.getLowerBound(), loop.getUpperBound(),
+                          loop.getStep()};
+  llvm::SmallVector<mlir::Operation *, 3> bounds;
+  for (mlir::Value bound : values)
+    if (mlir::Operation *constant = bound.getDefiningOp();
+        mlir::isa_and_nonnull<mlir::arith::ConstantOp>(constant) &&
+        !llvm::is_contained(bounds, constant))
+      bounds.push_back(constant);
   peelFront(loop);
   for (mlir::Operation *op = before ? before->getNextNode() : &block->front();
        op && op != after;) {
@@ -16307,9 +16316,8 @@ static void writeOutOneRound(mlir::scf::ForOp loop, size_t level) {
       op->erase();
     op = next;
   }
-  for (mlir::Value bound : bounds)
-    if (auto constant = bound.getDefiningOp<mlir::arith::ConstantOp>();
-        constant && constant->use_empty())
+  for (mlir::Operation *constant : bounds)
+    if (constant->use_empty())
       constant->erase();
 }
 
