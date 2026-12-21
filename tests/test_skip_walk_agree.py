@@ -1119,6 +1119,64 @@ def test_a_refused_stated_loop_names_one_need_skipped_and_walked():
     compare([["seed", seed] for seed in _ROUND_NEED_SEEDS])
 
 
+def _scaled_case(seed: int, scale: float, policy: str) -> tuple[str, dict]:
+    """Seed *seed*'s program with each stated period times *scale*, rounded,
+    and its limits under *policy*."""
+    text, cases = program(seed)
+    text = re.sub(
+        r"pulse\.period_cycles = (\d+) : i64",
+        lambda m: f"pulse.period_cycles = {max(1, round(int(m[1]) * scale))} : i64",
+        text,
+    )
+    return text, dict(cases)[policy]
+
+
+def _with_period(text: str, line: int, cycles: int) -> str:
+    """*text* with the loop at *line* (1-based) stating *cycles*."""
+    lines = text.split("\n")
+    indent = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+    for at in range(line, len(lines)):
+        if lines[at].startswith(" " * indent + "}"):
+            lines[at] = re.sub(
+                r"pulse\.period_cycles = \d+", f"pulse.period_cycles = {cycles}", lines[at]
+            )
+            return "\n".join(lines)
+    raise AssertionError(f"no loop ends after line {line}")
+
+
+def _named_need(refusal: str) -> tuple[int, int]:
+    """The line of the refused loop and the need its refusal names."""
+    found = re.search(r'loc\("-":(\d+):\d+\): this loop states .* needs (\d+) ', refusal)
+    assert found, refusal
+    return int(found[1]), int(found[2])
+
+
+def test_a_refused_stated_loop_names_a_need_on_its_grid():
+    # Counted per round, one round of this loop needs 100 cycles, between
+    # steps of its lines' grid of 3: the refusal names 102, which compiles.
+    text, limits = _scaled_case(168, 0.8, "rcp")
+    line, need = _named_need(verdict(text, "rcp", limits))
+    assert need == 102
+    assert verdict(_with_period(text, line, need), "rcp", limits) == "accepted"
+
+
+def test_a_refused_stated_loop_searches_no_longer_than_its_program_compiles():
+    # No period keeps this loop in the copies the refusal schedules, and
+    # those copies at short periods take many times what the program takes;
+    # the search tries the longest period first and stops there.
+    text, limits = _scaled_case(2944, 0.3, "rcp")
+    line, need = _named_need(verdict(text, "rcp", limits))
+    kept = _with_period(text, line, need)
+    assert verdict(kept, "rcp", limits) == "accepted"
+    times = cpu_seconds_each(
+        {
+            "refused": lambda: verdict(text, "rcp", limits),
+            "kept": lambda: verdict(kept, "rcp", limits),
+        }
+    )
+    assert times["refused"] < 8 * times["kept"], times
+
+
 @pytest.mark.level2
 def test_more_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in [*range(320), *range(360, 400)]])
