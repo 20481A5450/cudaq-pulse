@@ -89,6 +89,17 @@ _DIFFERED = {
     "forward_pass_that_stands": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "lane_taken_over_by_another_group": ("rcp", {"max_drives": 2, "max_readouts": 1}),
     "group_shifts_change_within_a_run": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
+    # A tone change made once an answer or an outcome is in, which holds its
+    # line there: a settling wait after it, a link of one slot, a branch on
+    # the outcome, and a loop that does not carry the line it holds.
+    "answer_retune_settle": ("asap", {}),
+    "answer_retune_every_round": ("asap", {}),
+    "outcome_arm_retune_settle": ("asap", {"readout_latency": 30}),
+    "answer_retune_line_not_carried": ("asap", {}),
+    # The same with the loop that does not carry the line inside one that
+    # does: each outer round's line is held after its inner loop.
+    "held_line_past_inner_loop_3x3": ("asap", {"readout_latency": 100}),
+    "held_line_past_inner_loop_4x12": ("asap", {"readout_latency": 100}),
     # Not one that differed: a request with outcomes of controllers on
     # timesteps of 2 and 3 cycles starts on 6, in rounds synced at their end.
     "request_on_two_grids": ("asap", {}),
@@ -102,6 +113,10 @@ _DIFFERED = {
         "alap_rcp",
         {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
     ),
+    # Not ones that differed: requests on a link of one slot take turns as
+    # the lanes do (test_requests_taking_turns_on_one_slot_...).
+    "requests_take_turns_on_one_slot_97": ("alap_rcp", {"max_drives": 3, "max_readouts": 2}),
+    "requests_take_turns_on_one_slot_66": ("alap_rcp", {"max_drives": 4, "max_readouts": 2}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -798,6 +813,112 @@ def verdict(text: str, policy: str, limits: dict) -> str:
         return next((line.strip() for line in lines if "loc(" in line), str(error))
 
 
+# Loops whose lines 0 and 1 are rebound to each other every round, or joined
+# every round, over lines given by the drive's and the wait's cycles and the
+# cycles held before the loop, driven in `order`, under `policy` with one
+# drive lane fewer than lines (or `lanes`). `via`: "yield" (the loop carries
+# in place 0 the line and tone of place 1 after their drive, and in place 1
+# those of place 0), "if" (a branch swaps them, in either arm) or
+# "sync" (a sync joins lines 0 and 1, kept in their places).
+_REBOUND = {
+    "five": {"lines": [(20, 2, 100), (40, 3, 0), (24, 5, 0), (8, 2, 100), (16, 2, 400)]},
+    "four": {"lines": [(20, 3, 0), (20, 0, 250), (8, 2, 0), (4, 1, 400)]},
+    "if": {
+        "lines": [(40, 3, 100), (12, 5, 0), (4, 5, 20), (4, 5, 20), (8, 3, 20)],
+        "order": [4, 1, 0, 3, 2],
+        "via": "if",
+        "after": True,
+    },
+    "sync": {
+        "lines": [(16, 0, 100), (8, 3, 0), (4, 3, 20), (4, 1, 400), (8, 1, 100)],
+        "order": [0, 4, 3, 1, 2],
+        "via": "sync",
+        "after": True,
+        "policy": "rcp",
+        "lanes": 3,
+    },
+}
+
+
+def rebound_lines(name: str, trips: int) -> str:
+    """The loop of _REBOUND[name], of `trips` rounds."""
+    spec = _REBOUND[name]
+    lines = spec["lines"]
+    k = len(lines)
+    via = spec.get("via", "yield")
+    head, start, body = [], [], []
+    for i, (cycles, wait, held) in enumerate(lines):
+        head += [
+            f"%q{i} = pulse.qudit_alloc {{qudit = {i} : i64}} : !pulse.qudit",
+            f"%l{i}, %t{i} = pulse.get_drive_line %q{i} : (!pulse.qudit) -> ({_D}, {_T})",
+            f"%n{i} = arith.constant {cycles} : i64",
+            f"%w{i} = pulse.square %n{i}, %amp, %z : i64, f64, f64 -> {_W}",
+            f"%i{i} = arith.constant {wait} : i64",
+            f"%p{i} = pulse.duration_from_int %i{i} : (i64) -> !pulse.duration",
+        ]
+        if held:
+            head += [
+                f"%hn{i} = arith.constant {held} : i64",
+                f"%hp{i} = pulse.duration_from_int %hn{i} : (i64) -> !pulse.duration",
+                f"%h{i} = pulse.wait %l{i}, %hp{i} : ({_D}, !pulse.duration) -> {_D}",
+            ]
+        start.append(f"%a{i} = {f'%h{i}' if held else f'%l{i}'}, %b{i} = %t{i}")
+    for i in spec.get("order", range(k)):
+        body += [
+            f"  %d{i}, %u{i} = pulse.drive %a{i}, %w{i}, %b{i} : {_D}, {_W}, {_T} -> {_D}, {_T}",
+            f"  %e{i} = pulse.wait %d{i}, %p{i} : ({_D}, !pulse.duration) -> {_D}",
+        ]
+    places = {i: f"%e{i}, %u{i}" for i in range(k)}
+    pair = f"{_D}, {_T}, {_D}, {_T}"
+    if via == "yield":
+        places[0], places[1] = places[1], places[0]
+    elif via == "if":
+        body += [
+            "  %cc = arith.cmpi sge, %j, %c0 : index",
+            f"  %s:4 = scf.if %cc -> ({pair}) {{",
+            f"    scf.yield %e1, %u1, %e0, %u0 : {pair}",
+            "  } else {",
+            f"    scf.yield %e1, %u1, %e0, %u0 : {pair}",
+            "  }",
+        ]
+        places[0], places[1] = "%s#0, %s#1", "%s#2, %s#3"
+    else:
+        body += [f"  %s:2 = pulse.sync %e0, %e1 : {_D}, {_D} -> {_D}, {_D}"]
+        places[0], places[1] = "%s#0, %u0", "%s#1, %u1"
+    types = ", ".join(f"{_D}, {_T}" for _ in range(k))
+    yielded = ", ".join(places[i] for i in range(k))
+    after = (
+        [f"%f0, %g0 = pulse.drive %o#0, %w0, %o#1 : {_D}, {_W}, {_T} -> {_D}, {_T}"]
+        if spec.get("after")
+        else []
+    )
+    lines_attr = ", ".join(f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(k))
+    text = "\n    ".join(
+        [
+            "%amp = arith.constant 0.1 : f64",
+            "%z = arith.constant 0.0 : f64",
+            "%c0 = arith.constant 0 : index",
+            "%c1 = arith.constant 1 : index",
+            f"%cn = arith.constant {trips} : index",
+            *head,
+            f"%o:{2 * k} = scf.for %j = %c0 to %cn step %c1 iter_args({', '.join(start)})"
+            f" -> ({types}) {{",
+            *body,
+            f"  scf.yield {yielded} : {types}",
+            "}",
+            *after,
+            "return",
+        ]
+    )
+    return f"""{_ALIASES}module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000, lines = [{lines_attr}]>}} {{
+  func.func @kernel() {{
+    {text}
+  }}
+}}
+"""
+
+
 def programs(spec: list) -> list[tuple[str, str, dict]]:
     """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
     ["file-huge", name] (the file with its loops of 1000 rounds at 10**9),
@@ -834,6 +955,12 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             trips, a, b, body = args
             text = beside_wait(trips, (a, b), body)
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "rebound":
+            name, trips = args
+            spec = _REBOUND[name]
+            lanes = spec.get("lanes", len(spec["lines"]) - 1)
+            limits = {"max_drives": lanes, "max_readouts": 1}
+            out.append((rebound_lines(name, trips), spec.get("policy", "alap_rcp"), limits))
         elif kind == "lanes":
             lines, lanes, trips = args
             text = many_lanes(lines, lanes, trips)
@@ -939,6 +1066,62 @@ def _skips_of(name: str, rounds: int | None) -> int:
     module = native.MLIRPipeline().parse_to_module(text)
     module.schedule(policy, **limits)
     return sum(int(n) for n in re.findall(r"pulse\.test_skips = (\d+)", module.print()))
+
+
+def jump_checks(spec: list) -> list[list[int]]:
+    """For each program of `spec`, how many checks of a jump over its rounds
+    failed and how many times the pass was gone through again for one
+    (CUDAQ_PULSE_TEST_JUMP_CHECKS), in a process of its own."""
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__, "--checks", json.dumps(spec)],
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_JUMP_CHECKS="1"),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=Path(__file__).parent.parent,
+    )
+    return json.loads(run.stdout)
+
+
+def _checks_of(text: str, policy: str, limits: dict) -> list[int]:
+    module = native.MLIRPipeline().parse_to_module(text)
+    module.schedule(policy, **limits)
+    found = re.findall(r"pulse\.test_jump_checks = array<i64: (\d+), (\d+)>", module.print())
+    return [sum(int(failed) for failed, _ in found), sum(int(redone) for _, redone in found)]
+
+
+def test_lines_rebound_to_each_other_schedule_alike_without_a_pass_again():
+    """Lines rebound to each other every round, by the loop's yield or by a
+    branch, or joined every round by a sync: the loop's paces repeat every
+    two rounds, but its rounds do not move what it carries alike, and no
+    lane picks those turns. A jump over runs of two rounds there did not
+    hold, and the pass was gone through again, at up to 1.27 times the
+    cost. Such a loop is not jumped over by runs: no jump check fails, as
+    none does where runs are not looked for."""
+    spec = [
+        ["rebound", "five", 66],
+        ["rebound", "four", 1003],
+        ["rebound", "if", 97],
+        ["rebound", "sync", 101],
+    ]
+    compare(spec)
+    assert jump_checks(spec) == [[0, 0]] * len(spec)
+
+
+def test_requests_taking_turns_on_one_slot_schedule_alike_without_a_pass_again():
+    """Requests on a link of one slot, in a loop whose lanes take turns: its
+    rounds move the lines alike, but the requests hold each other back
+    through the one slot, and a jump over runs of rounds there did not
+    hold, at up to 1.18 times the cost. Runs are not looked for in a loop
+    whose requests use a link of one slot: no jump check fails."""
+    spec = [
+        ["file", "requests_take_turns_on_one_slot_97"],
+        ["file", "requests_take_turns_on_one_slot_66"],
+    ]
+    compare(spec)
+    assert jump_checks(spec) == [[0, 0]] * len(programs(spec))
 
 
 def test_cases_built_to_skip_do_skip():
@@ -1097,6 +1280,35 @@ def test_branch_tails_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     assert found == ["accepted"] * len(found), found
 
 
+# Only the outcome-chosen change: the answer_retune_* cases are kept loops
+# that wait on a request in each round, and their schedule takes time in
+# proportion to the rounds, held line or not (the same loops on a tone of
+# their own take as long): answer_retune_every_round under every policy,
+# answer_retune_settle under alap_rcp, and answer_retune_line_not_carried,
+# walked, under alap and alap_rcp. 10**9 rounds of them do not finish.
+_HELD_LINES = ("outcome_arm_retune_settle",)
+
+
+def test_lines_held_at_value_chosen_tone_changes_over_10_9_rounds_schedule_in_bounded_time():
+    # A line held until an answer or an outcome is in, in each of 10**9
+    # rounds: the rounds repeat, so they are left out as at 1000.
+    found, _ = bounded([["file-huge", name] for name in _HELD_LINES])
+    assert found == ["accepted"] * len(found), found
+
+
+def test_tone_changes_each_played_at_once_on_their_line_hold_nothing():
+    # In an arm on an outcome, s923 shifts a phase and at once drives with
+    # the tone on the same line, twice: that drive waits for the tone anyway,
+    # so no line is held there, and the program ends where it did before
+    # tone changes held lines (an earlier version ended 15 cycles later).
+    text = (CASES / "s923.mlir").read_text()
+    ends = {
+        policy: max(event[3] + event[4] for event in outcome(text, policy, limits))
+        for policy, limits in case_list("s923")
+    }
+    assert ends == {"asap": 7783747, "alap": 7783747, "rcp": 7784125, "alap_rcp": 7784125}
+
+
 def test_a_loop_past_2_61_cycles_is_refused():
     # 10**9 rounds that each hold a drive line 10**10 cycles: 10**19 cycles,
     # past any time of a schedule. Each policy refuses it rather than wrap.
@@ -1108,6 +1320,87 @@ def test_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in range(320, 360)])
 
 
+# Seeds whose refused stated loop named one round's need differently with
+# its rounds left out and walked: walked, the rounds were not noted
+# repeating more than a period apart and were pinned again and again, and
+# left out, the excess of the rounds between two read was put on one.
+_ROUND_NEED_SEEDS = [489, 512, 1518, 1669, 2071, 2263, 2278, 2498, 2585]
+
+
+def test_a_refused_stated_loop_names_one_need_skipped_and_walked():
+    compare([["seed", seed] for seed in _ROUND_NEED_SEEDS])
+
+
+def _scaled_case(seed: int, scale: float, policy: str) -> tuple[str, dict]:
+    """Seed *seed*'s program with each stated period times *scale*, rounded,
+    and its limits under *policy*."""
+    text, cases = program(seed)
+    text = re.sub(
+        r"pulse\.period_cycles = (\d+) : i64",
+        lambda m: f"pulse.period_cycles = {max(1, round(int(m[1]) * scale))} : i64",
+        text,
+    )
+    return text, dict(cases)[policy]
+
+
+def _with_period(text: str, line: int, cycles: int) -> str:
+    """*text* with the loop at *line* (1-based) stating *cycles*."""
+    lines = text.split("\n")
+    indent = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+    for at in range(line, len(lines)):
+        if lines[at].startswith(" " * indent + "}"):
+            lines[at] = re.sub(
+                r"pulse\.period_cycles = \d+", f"pulse.period_cycles = {cycles}", lines[at]
+            )
+            return "\n".join(lines)
+    raise AssertionError(f"no loop ends after line {line}")
+
+
+def _named_need(refusal: str) -> tuple[int, int]:
+    """The line of the refused loop and the need its refusal names."""
+    found = re.search(r'loc\("-":(\d+):\d+\): this loop states .* needs (\d+) ', refusal)
+    assert found, refusal
+    return int(found[1]), int(found[2])
+
+
+def test_a_refused_stated_loop_names_a_need_on_its_grid():
+    # Counted per round, one round of this loop needs 100 cycles, between
+    # steps of its lines' grid of 3: the refusal names 102, which compiles.
+    text, limits = _scaled_case(168, 0.8, "rcp")
+    line, need = _named_need(verdict(text, "rcp", limits))
+    assert need == 102
+    assert verdict(_with_period(text, line, need), "rcp", limits) == "accepted"
+
+
+def test_a_refused_stated_loop_searches_no_longer_than_its_program_compiles():
+    # The first period the search tries is refused for another loop, not
+    # around this one, and so is the longest: no period between is tried,
+    # and the refusal takes less than compiling the program once more with
+    # the need it names stated (which that other loop refuses in turn).
+    text, limits = _scaled_case(566, 0.3, "rcp")
+    line, need = _named_need(verdict(text, "rcp", limits))
+    assert need == 102
+    restated = _with_period(text, line, need)
+    times = cpu_seconds_each(
+        {
+            "refused": lambda: verdict(text, "rcp", limits),
+            "restated": lambda: verdict(restated, "rcp", limits),
+        }
+    )
+    assert times["refused"] < 1.5 * times["restated"], times
+
+
+@pytest.mark.parametrize("seed, scale, need", [(1416, 0.3, 40), (2513, 0.5, 100)])
+def test_a_refused_inner_stated_loop_names_the_least_period_found_before(seed, scale, need):
+    # An inner loop whose longest periods make its outer loop's rounds too
+    # long: the search from the period it started at before finds the same
+    # least period that keeps it.
+    text, limits = _scaled_case(seed, scale, "rcp")
+    line, named = _named_need(verdict(text, "rcp", limits))
+    assert named == need
+    assert verdict(_with_period(text, line, need), "rcp", limits) == "accepted"
+
+
 @pytest.mark.level2
 def test_more_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in [*range(320), *range(360, 400)]])
@@ -1117,5 +1410,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--skips":
         names = json.loads(sys.argv[2])
         print(json.dumps({name: _skips_of(name, rounds) for name, rounds in names.items()}))
+    elif sys.argv[1] == "--checks":
+        print(json.dumps([_checks_of(*case) for case in programs(json.loads(sys.argv[2]))]))
     else:
         print(json.dumps(outcomes(json.loads(sys.argv[1]))))
