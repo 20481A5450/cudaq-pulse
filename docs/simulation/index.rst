@@ -817,7 +817,7 @@ Reading a sweep. ``pulse.simulate`` returns a ``SweepResult``, whose
 
 What runs together. On the CPU backend the members' states are stacked and
 evolve as one: each step of the integrator acts on every member at once,
-each with its own coefficients, stretches where no pulse plays take one
+each with its own coefficients, stretches where no pulse is driven take one
 propagator for all of them, and members whose coefficients are equal share
 their work. The members go together up to the program's first measurement
 and then each goes on alone from its own state there, so it branches and

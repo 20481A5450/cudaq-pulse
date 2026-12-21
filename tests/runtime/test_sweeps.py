@@ -19,6 +19,7 @@ import math
 import pickle
 import subprocess
 import sys
+import weakref
 
 import cudaq_pulse as pulse
 import numpy as np
@@ -285,6 +286,34 @@ def test_kept_results_keep_no_module_each():
     assert kept[-1].gate_error(pulse.gates.X) == pytest.approx(
         alone.gate_error(pulse.gates.X), abs=1e-12
     )
+
+
+@pytest.mark.parametrize("values", [0.16, [0.12, 0.16]], ids=["one", "sweep"])
+def test_a_result_frees_its_program_once_read_or_dropped(values):
+    # A result holds the program its calls share only until a reader has
+    # read the map, and in no reference cycle: dropping the result frees
+    # the program at once, without the garbage collector.
+    def kept(read):
+        compiled = pulse.compile(rabi)
+        result = pulse.simulate(compiled, _qubit(), values)
+        member = result[0] if isinstance(result, pulse.SweepResult) else result
+        program = weakref.ref(member._origin[0])
+        del compiled, member
+        if read:
+            result.leakage()
+            return program, result
+        return program, None
+
+    gc.collect()
+    gc.disable()
+    try:
+        program, result = kept(read=False)
+        assert program() is None
+        program, result = kept(read=True)
+        assert program() is None
+        assert result is not None
+    finally:
+        gc.enable()
 
 
 def test_a_copy_keeps_the_map_read_but_not_the_program():

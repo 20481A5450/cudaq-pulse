@@ -2772,7 +2772,7 @@ def _module_for(
     else:
         module = compiled._module
     if compiled.runtime_selects:
-        # A path plays the values its measurements select: on a copy, each op
+        # A path takes the values its measurements select: on a copy, each op
         # that reads a run-time value runs in both arms of an if on the
         # measurement, at the time the schedule gave it.
         module = module.resolve_selects()
@@ -2912,7 +2912,7 @@ def _simulate_compiled(
     else:
         module = compiled._module
     if compiled.runtime_selects:
-        # A path plays the values its measurements select: on a copy, each op
+        # A path takes the values its measurements select: on a copy, each op
         # that reads a run-time value runs in both arms of an if on the
         # measurement, at the time the schedule gave it.
         module = module.resolve_selects()
@@ -3301,7 +3301,7 @@ def _evolve_members(
     coefficients by each member's exact propagator (the same for members of
     the same values), and the other drive stretches by one RK4 step of all
     of them at a time, each with its own coefficients. A program whose
-    couplings play throughout (``_idle.step_through``) steps each member as
+    couplings act throughout (``_idle.step_through``) steps each member as
     ``_CpuBackend.evolve`` does."""
     engine = _Backend(module, dims, dt_ns, base, lock)
     steps = engine.steps(t0, t1)
@@ -3344,7 +3344,7 @@ def _evolve_members(
         jumps = [(re + 1j * im) * _full_operator(f, dims) for re, im, _, _, f in collapse]
         decay = sum((c.conj().T @ c for c in jumps), np.zeros_like(static))
         # Each member's drive terms' parameters, in the operators' order,
-        # and the ranges of steps where they play.
+        # and the ranges of steps where they act.
         params = [[p for _, _, kind, p, _ in programs[k][1] if kind] for k in group]
         supports = [[_propagate.support(p) for p in member] for member in params]
         # As in _CpuBackend.evolve, only the drive terms that overlap the
