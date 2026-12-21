@@ -16566,8 +16566,28 @@ constexpr int64_t kWidePeelRounds = 8;
 constexpr int64_t kMostPeeled = 1024;
 
 /// The most rounds the loops whose changes cross may write out in all
-/// (pulse::loopsAnswersCross): past them, the loop is refused.
-constexpr int64_t kMostCrossingRounds = 1024;
+/// (pulse::loopsAnswersCross): past them, the loop is refused. Each loop
+/// written out has at most 1024 rounds (FramePlacement::crossed).
+constexpr int64_t kMostCrossingRounds = 4096;
+
+/// The rounds written out that reshaping a loop of `trips` rounds, holding
+/// `inside` rounds written out, adds: written out (`front` and `back`
+/// none), each of its rounds copies them, less the one copy the loop held;
+/// else a round peeled off an end copies them, an end split off as a loop
+/// copies them once, and a rest of one round left between replaces the
+/// loop with one copy.
+static int64_t crossingCost(int64_t trips, int64_t front, int64_t back,
+                            int64_t inside) {
+  int64_t round = std::max<int64_t>(inside, 1);
+  if (!front && !back)
+    return trips * round - inside;
+  int64_t cost = 0;
+  for (int64_t end : {front, back})
+    cost += end == 1 ? round : end > 1 ? inside : 0;
+  if (trips - front - back == 1)
+    cost += round - inside;
+  return cost;
+}
 
 /// Whether `problem` asks for more than kMostPeeled iterations off an end
 /// of a loop and leaves more than kMostPeeled of it: one written out
@@ -16910,7 +16930,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // Rounds the loops whose changes cross wrote out (or copied, peeling or
   // splitting a loop that holds rounds written out): in all, and inside
   // each loop, so that a loop around rounds written out counts each of
-  // them once per round of its own. In all at most kMostCrossingRounds.
+  // them once per round of its own (crossingCost). In all at most
+  // kMostCrossingRounds.
   int64_t crossingRounds = 0;
   llvm::DenseMap<mlir::Operation *, int64_t> writtenIn;
   // Scheduler::tonesWait, found by placeableBlocks's walk: the rounds'
@@ -17286,26 +17307,16 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         if (!region.isAncestor(loop->getParentRegion()) ||
             loop->hasAttr(kStatedPeriodAttr))
           continue;
-        // What reshaping it writes out: each round written out or peeled
-        // off copies the rounds written out inside the loop.
+        // What reshaping it adds to the rounds written out: each round
+        // written out or peeled off copies the rounds written out inside the
+        // loop, and a split copies them once (crossingCost).
         if (front >= 0) {
           int64_t trips =
               *pulse::constantTripCount(mlir::cast<mlir::scf::ForOp>(loop));
           if (front + back >= trips)
             back = 0;
-          int64_t inside = writtenIn.lookup(loop);
-          int64_t round = std::max<int64_t>(inside, 1);
-          int64_t cost = 0;
-          if (!front && !back) {
-            cost = trips * round;
-          } else {
-            int64_t rest = trips - front - back;
-            for (int64_t piece : {front, back, rest})
-              cost += piece == 1 ? round : piece > 1 ? inside : 0;
-            // The rest stays the loop, no copy.
-            if (rest > 1)
-              cost -= inside;
-          }
+          int64_t cost =
+              crossingCost(trips, front, back, writtenIn.lookup(loop));
           if (crossingRounds + cost > kMostCrossingRounds)
             front = -1;
           else
@@ -17386,7 +17397,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       // A loop whose changes cross: written out (at most 1024 rounds, as
       // FramePlacement::crossed tells), or the rounds before or after the
       // crossing split off as a loop of their own, each kept; never
-      // reshaped further here, so no more than 1024 rounds are written out.
+      // reshaped further here, so no more than kMostCrossingRounds rounds
+      // are written out in all.
       if (problem.crossing) [[unlikely]] {
         // As counted where noted: the front, the back and the rest between
         // them, each a loop of its own, a single round peeled off.
@@ -17394,14 +17406,12 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         int64_t trips = *pulse::constantTripCount(loop);
         int64_t front = problem.peelFront, back = problem.peelBack;
         int64_t inside = writtenIn.lookup(loop);
-        int64_t round = std::max<int64_t>(inside, 1);
-        auto parent = loop->getParentOfType<mlir::scf::ForOp>();
-        auto written = [&](int64_t rounds) {
-          if (parent)
-            writtenIn[parent.getOperation()] += rounds;
-        };
+        // The loops around it hold what it adds, each counted once.
+        int64_t added = crossingCost(trips, front, back, inside);
+        for (auto parent = loop->getParentOfType<mlir::scf::ForOp>(); parent;
+             parent = parent->getParentOfType<mlir::scf::ForOp>())
+          writtenIn[parent.getOperation()] += added;
         if (!front && !back) {
-          written(trips * round);
           forget(loop);
           unrollFully(loop);
           continue;
@@ -17409,26 +17419,22 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
         int64_t rest = trips - front - back;
         if (rest == 1 && !back)
           forget(loop);
-        if (front > 1) {
+        if (front > 1)
           writtenIn[splitFront(loop, front).getOperation()] = inside;
-        } else if (front) {
+        else if (front)
           peelFront(loop);
-          written(round);
-        }
         mlir::scf::ForOp middle = loop;
         if (back > 1) {
           middle = splitFront(loop, rest);
           writtenIn[middle.getOperation()] = inside;
         } else if (back) {
           peelBack(loop);
-          written(round);
         }
         // A rest of one round is that round, peeled off.
         if (rest == 1) {
           if (middle != loop)
             forget(middle);
           peelFront(middle);
-          written(round);
         }
         continue;
       }

@@ -2942,8 +2942,14 @@ private:
     std::optional<Time> after =
         freeAt(loop.getBody()->getTerminator()->getOperand(index));
     size_t level = pulse::enclosingLoops(loop).size();
-    if (!first || !after || after->periods.size() <= level)
+    if (!first || !after || after->periods.size() <= level) {
+      // Where the line is free in some round is not known (it comes from
+      // a loop around this one, or through lines of other periods): no
+      // start and period is known to place the change, so the loop is
+      // written out, where its rounds place each change.
+      unknownFree(change, loop);
       return std::nullopt;
+    }
     after->base -= after->periods[level];
     first->periods.resize(depth, 0);
     after->periods.resize(depth, 0);
@@ -3040,6 +3046,22 @@ private:
       if (writable(l))
         return note(loops[l], 0, 0, change);
     note(loops[inner], -1, 0, change);
+  }
+
+  /// `change`'s loop `loop`, which carries the line it changes a tone of,
+  /// free at no known time in some round: written out where its rounds,
+  /// copied once more for each loop around it, stay within
+  /// kMostRoundsWrittenOut, else refused.
+  void unknownFree(mlir::Operation *change, mlir::scf::ForOp loop) {
+    if (!crossings)
+      return;
+    std::optional<int64_t> trips = pulse::constantTripCount(loop);
+    int64_t rounds = trips.value_or(kMostRoundsWrittenOut + 1);
+    for (mlir::scf::ForOp outer : pulse::enclosingLoops(loop))
+      if (rounds <= kMostRoundsWrittenOut &&
+          pulse::constantTripCount(outer).value_or(2) > 1)
+        rounds *= 2;
+    note(loop, rounds <= kMostRoundsWrittenOut ? 0 : -1, 0, change);
   }
 
   /// `change`'s loop `loop` with its first `front` rounds taken off.

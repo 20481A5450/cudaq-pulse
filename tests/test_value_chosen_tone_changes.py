@@ -32,6 +32,8 @@ from cudaq_pulse.ops import (
     get_drive_line,
     get_readout_line,
     readout,
+    set_frequency,
+    set_phase,
     shift_frequency,
     shift_phase,
     square,
@@ -1047,7 +1049,7 @@ def test_retunes_that_cross_at_several_rounds_lower_in_bounded_memory():
 # A nest of loops whose inner rounds' answers cross the line's drives at
 # another round of each outer round: the inner loop is written out, and an
 # outer one written out around it would copy those rounds once per round of
-# its own. At most 1024 rounds are written out in all; past that the kernel
+# its own. At most 4096 rounds are written out in all; past that the kernel
 # is refused (an earlier version of this change crashed on a nest of 1, 2
 # and 560 rounds, and wrote out all 2240 rounds of one of 2, 2 and 560).
 def nested_slipping(sizes, unroll_threshold=0):
@@ -1081,9 +1083,9 @@ def _nested_outcome(sizes, policy, unroll_threshold=0):
 
 @pytest.mark.parametrize("policy", POLICIES)
 @pytest.mark.parametrize("sizes", [(1, 2, 560), (2, 2, 560), (2, 560), (5, 1000)])
-def test_a_nest_whose_retunes_cross_writes_out_at_most_1024_rounds_or_is_refused(sizes, policy):
+def test_a_nest_whose_retunes_cross_writes_out_at_most_4096_rounds_or_is_refused(sizes, policy):
     """Kept, a nest either makes each retune where the nest written out
-    makes it or is refused for writing out more than 1024 rounds."""
+    makes it or is refused for writing out more than 4096 rounds."""
     kept = _nested_outcome(sizes, policy)
     if isinstance(kept, str):
         assert "no block of at most 1024 rounds repeats" in kept, kept
@@ -1093,6 +1095,104 @@ def test_a_nest_whose_retunes_cross_writes_out_at_most_1024_rounds_or_is_refused
         rounds *= size
     assert len(kept) == rounds
     assert kept == _nested_outcome(sizes, policy, 10**7)
+
+
+@pytest.mark.parametrize("policy", ["asap", "rcp"])
+@pytest.mark.parametrize("sizes", [(2, 16, 32), (2, 3, 341), (2, 40, 40), (3, 20, 60)])
+def test_a_small_nest_whose_retunes_cross_lowers_as_written(sizes, policy):
+    """Nests of 1024 to 3600 rounds in all lower, each retune where the nest
+    written out makes it (an earlier version of this change counted a round
+    written out again at every level it was copied through and refused
+    them)."""
+    kept = _nested_outcome(sizes, policy)
+    assert not isinstance(kept, str), kept
+    assert kept == _nested_outcome(sizes, policy, 10**7)
+
+
+# Three qudits, rounds in a nest of 4 and 6: a change to another qudit's
+# tone e by an answer, then a third line g's change and drive, and syncs of
+# each drive line with e and g. Where e is free in a round of the inner
+# loop comes from the round of the outer loop before: kept, each change is
+# made where the nest written out makes it (an earlier version of this
+# change made those of the outer loop's later rounds at their answers,
+# before or inside e's drive of the round before under rcp).
+@pulse.classical(max_latency_ns=100)
+def three_phase(bits: pulse.Bits) -> float:
+    return 0.3 * bits[0]
+
+
+@pulse.classical(max_latency_ns=250)
+def three_frequency(bits: pulse.Bits) -> float:
+    return 5.0e9 + 1.0e5 * bits[0]
+
+
+THREE = ("X1", "D2", "D3")
+
+
+def three_round(qs, other):
+    e = get_drive_line(other)
+    d0, r0 = get_drive_line(qs[0]), get_readout_line(qs[0])
+    drive(d0, square(1700, 0.01))
+    m0 = readout(r0, square(100, 0.05))
+    wait(r0, 4903)
+    set_phase(d0.tone, three_phase.submit([m0]).result())
+    shift_phase(e.tone, three_phase.submit([m0]).result())
+    d1, r1 = get_drive_line(qs[1]), get_readout_line(qs[1])
+    drive(d1, square(1881, 0.01))
+    m1 = readout(r1, square(100, 0.05))
+    wait(r1, 4899)
+    set_phase(d1.tone, three_phase.submit([m1]).result())
+    shift_phase(d1.tone, three_phase.submit([m1]).result())
+    wait(d1, 180)
+    d2, r2 = get_drive_line(qs[2]), get_readout_line(qs[2])
+    drive(d2, square(2305, 0.01))
+    m2 = readout(r2, square(100, 0.05))
+    wait(r2, 4901)
+    set_frequency(d2.tone, three_frequency.submit([m2]).result())
+    drive(e, square(5000, 0.01))
+    g = get_drive_line(QS.qudit("Z1"))
+    shift_phase(g.tone, 0.2)
+    drive(g, square(5015, 0.01))
+    sync(d0, e, g)
+    sync(d1, e, g)
+    sync(d2, e, g)
+
+
+def three_nest(unroll_threshold=0):
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(other, *qs):
+        for q, before in zip(qs, (1082, 1287, 1705), strict=True):
+            wait(get_readout_line(q), before)
+        for _ in range(4):
+            for _ in range(6):
+                three_round(qs, other)
+            wait(get_readout_line(qs[0]), 1121)
+        for q in qs:
+            drive(get_drive_line(q), square(32, 0.01))
+
+    return kernel
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_nest_changing_another_qudits_tone_with_three_lines_synced_changes_where_written(
+    policy,
+):
+    qs = [QS.qudit(name) for name in THREE]
+    rows = []
+    for threshold in (0, 10**7):
+        events, changes = _timeline(_lower(three_nest(threshold), (OTHER, *qs), None, policy))
+        drives = {}
+        for kind, line, start, end in events:
+            if kind == "drive":
+                drives.setdefault(line, []).append((start, end))
+        inside = [
+            (line, at)
+            for line, at in changes
+            if any(start < at < end for start, end in drives.get(line, []))
+        ]
+        assert not inside, inside
+        rows.append(changes)
+    assert rows[0] == rows[1]
 
 
 _NEST_CHILD = """
@@ -1114,7 +1214,7 @@ print(json.dumps(out))
 
 def test_a_nest_of_a_million_crossing_rounds_lowers_or_is_refused_in_bounded_memory():
     """2 * 1000 * 1000 rounds whose answers cross at another round of each
-    inner loop: compiled or refused, with no more than 1024 rounds written
+    inner loop: compiled or refused, with no more than 4096 rounds written
     out, within the bounds the 10**6-round answer loops keep (150 MB; an
     earlier version of this change wrote out past 2.4 GB)."""
     from tests import _child

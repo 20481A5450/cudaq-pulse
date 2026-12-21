@@ -242,7 +242,9 @@ op to op like a line.
   two cross at one round is split there into two loops, each of which
   places the change at one start and period. Where they cross at a
   different round in each round of an outer loop, the inner loop is
-  written out. At most 1024 rounds are written out this way in all. A
+  written out if it has at most 1024 rounds, as is a loop whose drives'
+  end in a round comes from the loop around it. At most 4096 rounds are
+  written out this way in all. A
   loop that neither shapes within that, or whose round count is known
   only at run time, is refused at the line of the change.
 - A tone's state carries through ``pulse.sync``: a change made before a
