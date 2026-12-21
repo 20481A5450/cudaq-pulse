@@ -279,6 +279,11 @@ def _bounded(
     pulse-verify's verdict at `rounds` rounds, in a child stopped past `cpu_s`
     seconds of CPU or `rss_mb` MB, whose passes walk every round if `walk`."""
     code = _child.limits(cpu_s, rss_mb)
+    if walk:
+        # The library reads it once, as it loads; tests/test_skip_walk_agree
+        # is then imported without it.
+        code += "import os\nfrom cudaq_pulse._native import _cudaq_pulse_native\n"
+        code += "del os.environ['CUDAQ_PULSE_TEST_WALK_LOOPS']\n"
     code += "import json\nfrom tests.test_scheduler_1e9 import verdicts\n"
     code += f"print(json.dumps(verdicts({spec!r}, {rounds!r})))\n"
     env = {"CUDAQ_PULSE_TEST_WALK_LOOPS": "1"} if walk else None
@@ -381,11 +386,15 @@ def test_kept_loops_of_requests_schedule_10_9_rounds_in_bounded_time_and_memory(
     assert found == few, (found, few)
 
 
+# The loops of _KEPT whose first readout is in their kept loop of requests.
+_REQUESTS = sorted(name for name in _KEPT if name.startswith("kept_requests"))
+
+
 def test_kept_loops_of_requests_past_2_61_cycles_are_refused():
     # 10**18 rounds of tens of cycles each: past any time of a schedule. Each
     # policy refuses the loop, in bounded time and memory, rather than walk
     # its rounds or wrap their times.
-    found = _bounded([["kept", name] for name in sorted(_KEPT)], cpu_s=20, rounds=10**18)
+    found = _bounded([["kept", name] for name in _REQUESTS], cpu_s=20, rounds=10**18)
     assert all("runs past" in v for v in found), found
 
 
@@ -393,7 +402,7 @@ def test_kept_loops_of_requests_walked_past_2_61_cycles_are_refused():
     # 10**4 rounds that each hold a readout of 10**15 cycles (7 in the nested
     # ones): their times would wrap past 2**63 before the last round. Each
     # policy refuses the loop as its rounds pass kNever, skipped or walked.
-    spec = [["kept-long", name] for name in sorted(_KEPT)]
+    spec = [["kept-long", name] for name in _REQUESTS]
     for walk in (False, True):
         found = _bounded(spec, cpu_s=20, rounds=10**4, walk=walk)
         assert all("runs past" in v for v in found), (walk, found)
