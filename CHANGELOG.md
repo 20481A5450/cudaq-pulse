@@ -3614,18 +3614,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   were refused for overlaps that the same rounds written out do not have,
   listed later rounds' pulses on the first round's lines, and could give
   one schedule where repeated rounds were left out and another where every
-  round was walked. Of 4,174 random programs of such loops, 1,834 were
-  refused and 956 differed left out and walked. A loop whose lines are
-  back in their places after some number of rounds (the order of the
-  permutation, at most a few thousand rounds) is now scheduled as one
-  round of that many rounds, in a loop of that many times fewer rounds,
-  the rounds left over written out after it: every line stays in its
-  place, and the schedule is the one of the rounds written out, under
-  every policy, left out or walked, at 10**9 rounds as at 10. A loop whose
-  lines stay in their places is unchanged. Such a loop whose trip count is
-  not a constant, or that states its period, or whose rounds back in place
-  would hold more than 65,536 operations, is refused with an error that
-  says so.
+  round was walked. A loop whose lines are back in their places after
+  some number of rounds (the order of the permutation) is now scheduled
+  as one round of that many rounds, in a loop of that many times fewer
+  rounds, the rounds left over written out after it: every line stays in
+  its place. Of 4,174 random programs of such loops, 1,834 were refused
+  that compile written out, 869 gave other events than written out, and
+  956 differed left out and walked; now none gives other events than
+  written out, and 53 refused and 177 that differ are left, all under rcp
+  or alap_rcp with fewer lanes than lines, where the same loops written
+  with their lines in place fail alike (as 60 of 5,350 loops that never
+  permuted their lines do). Loops of 10**9 rounds schedule in bounded time
+  and memory. A loop whose lines stay in their places is unchanged. Such
+  a loop whose trip count is not a constant, or that states its period, or
+  whose rounds back in place would hold more than 65,536 operations, is
+  refused with an error that says so.
 - **A loop whose lanes take turns round by round skips its rounds under
   alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
   can take turns: one round moves them by 72 and 96 cycles, the next by
