@@ -1044,6 +1044,170 @@ def test_retunes_that_cross_at_several_rounds_lower_in_bounded_memory():
     assert peaks[1] < peaks[0] + 30, peaks
 
 
+# A nest of loops whose inner rounds' answers cross the line's drives at
+# another round of each outer round: the inner loop is written out, and an
+# outer one written out around it would copy those rounds once per round of
+# its own. At most 1024 rounds are written out in all; past that the kernel
+# is refused (an earlier version of this change crashed on a nest of 1, 2
+# and 560 rounds, and wrote out all 2240 rounds of one of 2, 2 and 560).
+def nested_slipping(sizes, unroll_threshold=0):
+    """Loops of *sizes* rounds, outermost first, around zigzag rounds."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(q, other):
+        r = get_readout_line(q)
+        wait(r, 1950)
+        if len(sizes) == 3:
+            for _ in range(sizes[0]):
+                for _ in range(sizes[1]):
+                    for _ in range(sizes[2]):
+                        slipping_round(q, other, 4999)
+        else:
+            for _ in range(sizes[0]):
+                for _ in range(sizes[1]):
+                    slipping_round(q, other, 4999)
+
+    return kernel
+
+
+def _nested_outcome(sizes, policy, unroll_threshold=0):
+    """The retunes' times, or the refusal's text."""
+    try:
+        scheduled = _lower(nested_slipping(sizes, unroll_threshold), (Q, OTHER), None, policy)
+    except pulse.CompilationError as refused:
+        return str(refused)
+    return [at for _, at in _timeline(scheduled)[1]]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("sizes", [(1, 2, 560), (2, 2, 560), (2, 560), (5, 1000)])
+def test_a_nest_whose_retunes_cross_writes_out_at_most_1024_rounds_or_is_refused(sizes, policy):
+    """Kept, a nest either makes each retune where the nest written out
+    makes it or is refused for writing out more than 1024 rounds."""
+    kept = _nested_outcome(sizes, policy)
+    if isinstance(kept, str):
+        assert "no block of at most 1024 rounds repeats" in kept, kept
+        return
+    rounds = 1
+    for size in sizes:
+        rounds *= size
+    assert len(kept) == rounds
+    assert kept == _nested_outcome(sizes, policy, 10**7)
+
+
+_NEST_CHILD = """
+import json, resource, sys
+import cudaq_pulse as pulse
+from tests.test_value_chosen_tone_changes import OTHER, Q, QS, nested_slipping
+out = {}
+for policy in ("asap", "rcp"):
+    try:
+        pulse.compile(nested_slipping((2, 1000, 1000)), quantum_system=QS, schedule=policy).lower(
+            Q, OTHER
+        ).duration
+        out[policy] = "compiled"
+    except pulse.CompilationError as refused:
+        out[policy] = "refused" if "1024 rounds" in str(refused) else str(refused)
+print(json.dumps(out))
+"""
+
+
+def test_a_nest_of_a_million_crossing_rounds_is_refused_in_bounded_memory():
+    """2 * 1000 * 1000 rounds whose answers cross at another round of each
+    inner loop: refused within the bounds the 10**6-round answer loops keep
+    (an earlier version of this change wrote out past 2.4 GB)."""
+    from tests import _child
+
+    run = subprocess.run(
+        [sys.executable, "-c", _child.limits(60, 150) + _NEST_CHILD],
+        capture_output=True,
+        text=True,
+        cwd=Path(__file__).parent.parent,
+        env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p)),
+        timeout=240,
+    )
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert json.loads(run.stdout.splitlines()[-1]) == {"asap": "refused", "rcp": "refused"}
+
+
+# Two rounds whose change, to the tone of another qudit's line, comes in a
+# cycle before that line's drive of the round before ends in the second
+# round: kept, it is made where the rounds written out make it, as that
+# drive ends (an earlier version of this change made it a cycle earlier,
+# inside the drive, in the one round left of the loop).
+@pulse.classical(max_latency_ns=100)
+def other_line_value(bits: pulse.Bits) -> float:
+    return 0.3 * bits[0]
+
+
+def other_line_round(q, other, op):
+    o = get_drive_line(other)
+    d, r = get_drive_line(q), get_readout_line(q)
+    drive(d, square(1996, 0.01))
+    m = readout(r, square(100, 0.05))
+    wait(r, 4899)
+    op(o.tone, other_line_value.submit([m]).result())
+    drive(o, square(5000, 0.01))
+    sync(d, o)
+
+
+def other_line(op, unroll_threshold=0):
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(q, other):
+        wait(get_readout_line(q), 1395)
+        for _ in range(2):
+            other_line_round(q, other, op)
+        drive(get_drive_line(q), square(32, 0.01))
+
+    return kernel
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("op", [shift_phase, shift_frequency], ids=["phase", "frequency"])
+def test_two_rounds_changing_another_lines_tone_make_each_change_where_written(op, policy):
+    rows = []
+    for threshold in (0, 10**7):
+        events, changes = _timeline(_lower(other_line(op, threshold), (Q, OTHER), None, policy))
+        [line] = {line for line, _ in changes}
+        drives = [(s, e) for kind, at, s, e in events if kind == "drive" and at == line]
+        made = [at for _, at in changes]
+        assert not any(s < at < e for at in made for s, e in drives), (made, drives)
+        rows.append(made)
+    assert rows[0] == rows[1]
+
+
+# A settling wait after a change by an answer, with nothing driving the tone
+# after it: the wait starts once the change is made, kept or written out (an
+# earlier version of this change ran it 32 to 232 with the change at 541).
+def settle_at_the_end(rounds, unroll_threshold=0):
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        for _ in range(rounds):
+            drive(d, square(32, 0.1))
+            m = readout(r, square(40, 0.05))
+            shift_frequency(d.tone, slipping_detuning.submit([m]).result())
+            wait(d, 200)
+
+    return kernel
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+@pytest.mark.parametrize("rounds", [1, 40])
+def test_a_settling_wait_with_nothing_after_it_starts_at_the_change(rounds, policy):
+    rows = []
+    for threshold in (0, 10**7):
+        events, changes = _timeline(
+            _lower(settle_at_the_end(rounds, threshold), (Q,), None, policy)
+        )
+        waits = [(s, e) for kind, _, s, e in events if kind == "wait" and e - s == 200]
+        made = [at for _, at in changes]
+        assert len(waits) == len(made) == rounds
+        assert all(s >= at for (s, _), at in zip(waits, made, strict=True)), (waits, made)
+        rows.append((waits, made))
+    assert rows[0] == rows[1]
+
+
 @pulse.kernel
 def retuned_then_line_fetched(q, other):
     d, r = get_drive_line(q), get_readout_line(q)

@@ -229,21 +229,22 @@ op to op like a line.
 - A change whose value is the answer of a classical call, or computed
   from an outcome, or that stands in an arm of a branch on an outcome or
   an answer, is made once that value is in, and holds there the line
-  that next plays the tone (its own line, another line that plays it, or
-  the line that plays a tone of its own): what follows it on that line
-  starts no earlier. A wait written after it is a settling time from the
+  that next drives the tone (its own line, another line that drives it,
+  or the line that drives a tone of its own; its own line where nothing
+  drives it after the change): what follows it on that line starts no
+  earlier. A wait written after it is a settling time from the
   change.
 - In a loop kept as a loop, such a change is made in each round once its
   value is in and no later than the next pulse on its line, as in the
-  loop written out. When the value comes in before the line is free in
-  some rounds and after it in others, no single start and period places
+  loop written out. When the value comes in before the drives on its
+  line end in some rounds and after them in others, no single start and period places
   the change, so the schedule passes reshape the loop. A loop in which the
   two cross at one round is split there into two loops, each of which
   places the change at one start and period. Where they cross at a
   different round in each round of an outer loop, the inner loop is
-  written out if it has at most 1024 rounds. A loop that neither shapes,
-  or whose round count is known only at run time, is refused at the line
-  of the change.
+  written out. At most 1024 rounds are written out this way in all. A
+  loop that neither shapes within that, or whose round count is known
+  only at run time, is refused at the line of the change.
 - A tone's state carries through ``pulse.sync``: a change made before a
   sync applies to the next pulse on the tone after it, however long the
   sync holds the line.

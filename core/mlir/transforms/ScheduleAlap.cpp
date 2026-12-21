@@ -10311,12 +10311,13 @@ private:
   }
 
   /// Where `change` holds a line: the version, current at it, of the line
-  /// that next plays the tone it changes (firstPlayer), null where none
-  /// does, or where that line plays it next with nothing on the line in
-  /// between (it then starts no earlier than the tone is ready, in the same
-  /// arm); and the outermost loop around the change that does not carry
-  /// the line, with the result that hands the tone on (holdPastLoop). `known`
-  /// gives a version found before at an op (lineBefore).
+  /// that next plays the tone it changes (firstPlayer), or of the tone's
+  /// own line where none does; null where that line plays it next with
+  /// nothing on the line in between (it then starts no earlier than the
+  /// tone is ready, in the same arm); and the outermost loop around the change
+  /// that does not carry the line, with the result that hands the tone on
+  /// (holdPastLoop). `known` gives a version found before at an op
+  /// (lineBefore).
   struct HeldShape {
     mlir::Value line;
     mlir::Operation *outermost = nullptr;
@@ -10327,8 +10328,10 @@ private:
               llvm::function_ref<mlir::Value(mlir::Operation *)> known) {
     HeldShape shape;
     mlir::Operation *player = playerOf(change->getResult(0));
+    // A tone no pulse plays after the change holds its own line: a wait
+    // written after the change settles from it all the same.
     mlir::Operation *allocation =
-        player ? trace(player->getOperand(0)) : nullptr;
+        player ? trace(player->getOperand(0)) : rootOf(change->getOperand(0));
     if (!allocation ||
         !mlir::isa<pulse::GetDriveLineOp, pulse::GetReadoutLineOp>(allocation))
       return shape;
@@ -10341,7 +10344,7 @@ private:
       heldAhead = true;
     }
     linesAt[change] = line;
-    if (!line || (player->getOperand(0) == line &&
+    if (!line || (player && player->getOperand(0) == line &&
                   player->getBlock() == change->getBlock()))
       return shape;
     mlir::Operation *outermost = nullptr;
@@ -16562,6 +16565,10 @@ constexpr int64_t kWidePeelRounds = 8;
 /// then take no more scheduling than the loop's did.
 constexpr int64_t kMostPeeled = 1024;
 
+/// The most rounds the loops whose changes cross may write out in all
+/// (pulse::loopsAnswersCross): past them, the loop is refused.
+constexpr int64_t kMostCrossingRounds = 1024;
+
 /// Whether `problem` asks for more than kMostPeeled iterations off an end
 /// of a loop and leaves more than kMostPeeled of it: one written out
 /// (nearly) whole is written out as ever, as splitting it would leave a
@@ -16900,6 +16907,12 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // (Scheduler::chosenRetune): only then can a loop's changes cross
   // (pulse::loopsAnswersCross).
   bool retunesChosen = false;
+  // Rounds the loops whose changes cross wrote out (or copied, peeling or
+  // splitting a loop that holds rounds written out): in all, and inside
+  // each loop, so that a loop around rounds written out counts each of
+  // them once per round of its own. In all at most kMostCrossingRounds.
+  int64_t crossingRounds = 0;
+  llvm::DenseMap<mlir::Operation *, int64_t> writtenIn;
   // Scheduler::tonesWait, found by placeableBlocks's walk: the rounds'
   // copies of a loop's ops wait as the ops do.
   bool tonesWait = (classical || readsOutcomes) && changesWait;
@@ -17258,12 +17271,46 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     // rather than make a change elsewhere than written.
     retunesChosen = retunesChosen || scheduler.chosenRetune;
     if (problems.empty() && retunesChosen &&
-        mlir::isa<mlir::func::FuncOp>(root)) [[unlikely]]
-      for (auto [loop, front, back, change] :
-           pulse::loopsAnswersCross(root, latency)) {
+        mlir::isa<mlir::func::FuncOp>(root)) [[unlikely]] {
+      llvm::SmallVector<pulse::AnswerCrossing> crossings =
+          pulse::loopsAnswersCross(root, latency);
+      // A loop noted inside another one noted waits for a round to come:
+      // reshaping the outer one may copy or erase it.
+      llvm::erase_if(crossings, [&](const pulse::AnswerCrossing &c) {
+        return llvm::any_of(crossings, [&](const pulse::AnswerCrossing &o) {
+          return std::get<0>(o) != std::get<0>(c) &&
+                 std::get<0>(o)->isProperAncestor(std::get<0>(c));
+        });
+      });
+      for (auto [loop, front, back, change] : crossings) {
         if (!region.isAncestor(loop->getParentRegion()) ||
             loop->hasAttr(kStatedPeriodAttr))
           continue;
+        // What reshaping it writes out: each round written out or peeled
+        // off copies the rounds written out inside the loop.
+        if (front >= 0) {
+          int64_t trips =
+              *pulse::constantTripCount(mlir::cast<mlir::scf::ForOp>(loop));
+          if (front + back >= trips)
+            back = 0;
+          int64_t inside = writtenIn.lookup(loop);
+          int64_t round = std::max<int64_t>(inside, 1);
+          int64_t cost = 0;
+          if (!front && !back) {
+            cost = trips * round;
+          } else {
+            int64_t rest = trips - front - back;
+            for (int64_t piece : {front, back, rest})
+              cost += piece == 1 ? round : piece > 1 ? inside : 0;
+            // The rest stays the loop, no copy.
+            if (rest > 1)
+              cost -= inside;
+          }
+          if (crossingRounds + cost > kMostCrossingRounds)
+            front = -1;
+          else
+            crossingRounds += cost;
+        }
         if (front < 0) [[unlikely]] {
           // Kernels' loops carry no place: the change is named by the
           // function it takes an answer of, and its loops by their rounds.
@@ -17287,16 +17334,16 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
             else
               error << " in a loop whose rounds are known only as it runs";
           }
-          error << ", made once its value is in, comes later than the line "
-                   "that plays its tone is free in some rounds and earlier "
-                   "in others, and no block of at most 1024 rounds repeats "
-                   "so that it is made there in every one: shorten the loop "
-                   "or restructure it";
+          error << ", made once its value is in, comes after the drives "
+                   "on its line end in some rounds and before in others, and "
+                   "no block of at most 1024 rounds repeats so that it is made "
+                   "there in every one: shorten the loop or restructure it";
           return mlir::failure();
         }
         problems.push_back(NotAffine{mlir::cast<mlir::scf::ForOp>(loop), front,
                                      back, nullptr, nullptr, true});
       }
+    }
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
       // backward round that would gave way to the forward schedule above
@@ -17341,25 +17388,48 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       // crossing split off as a loop of their own, each kept; never
       // reshaped further here, so no more than 1024 rounds are written out.
       if (problem.crossing) [[unlikely]] {
-        int64_t trips = *pulse::constantTripCount(problem.loop);
-        // Changes that cross at either end: the front first, the rest in a
-        // round to come.
-        if (problem.peelFront + problem.peelBack >= trips)
-          problem.peelBack = 0;
-        if (!problem.peelFront && !problem.peelBack) {
-          forget(problem.loop);
-          unrollFully(problem.loop);
+        // As counted where noted: the front, the back and the rest between
+        // them, each a loop of its own, a single round peeled off.
+        mlir::scf::ForOp loop = problem.loop;
+        int64_t trips = *pulse::constantTripCount(loop);
+        int64_t front = problem.peelFront, back = problem.peelBack;
+        int64_t inside = writtenIn.lookup(loop);
+        int64_t round = std::max<int64_t>(inside, 1);
+        auto parent = loop->getParentOfType<mlir::scf::ForOp>();
+        auto written = [&](int64_t rounds) {
+          if (parent)
+            writtenIn[parent.getOperation()] += rounds;
+        };
+        if (!front && !back) {
+          written(trips * round);
+          forget(loop);
+          unrollFully(loop);
           continue;
         }
-        if (problem.peelFront > 1)
-          splitFront(problem.loop, problem.peelFront);
-        else if (problem.peelFront)
-          peelFront(problem.loop);
-        trips -= problem.peelFront;
-        if (problem.peelBack > 1)
-          splitFront(problem.loop, trips - problem.peelBack);
-        else if (problem.peelBack)
-          peelBack(problem.loop);
+        int64_t rest = trips - front - back;
+        if (rest == 1 && !back)
+          forget(loop);
+        if (front > 1) {
+          writtenIn[splitFront(loop, front).getOperation()] = inside;
+        } else if (front) {
+          peelFront(loop);
+          written(round);
+        }
+        mlir::scf::ForOp middle = loop;
+        if (back > 1) {
+          middle = splitFront(loop, rest);
+          writtenIn[middle.getOperation()] = inside;
+        } else if (back) {
+          peelBack(loop);
+          written(round);
+        }
+        // A rest of one round is that round, peeled off.
+        if (rest == 1) {
+          if (middle != loop)
+            forget(middle);
+          peelFront(middle);
+          written(round);
+        }
         continue;
       }
       // A line of a loop whose ops still move apart once its first round is
