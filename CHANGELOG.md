@@ -3605,6 +3605,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop around a kept loop of requests leaves its rounds out under
+  every policy.** Where a round's requests outnumber the link's slots,
+  as 7 requests a round on 3 slots do, the requests wait for the slots in
+  every round. Such a loop was walked round by round under `asap`,
+  `alap`, `rcp` and `alap_rcp`, and each round kept a start for each of
+  its operations: 10,000 rounds took 0.05 s and memory grew with the
+  rounds, past 2 GB at 10**8. Two tests kept these rounds from being left
+  out. One counted a request once for each round of the loops it is in
+  and refused a loop whose count was more than the link's slots, even
+  where the requests of a round take the slots one after another. The
+  other walked every loop after the first request that a slot delayed.
+  The rounds after one that moves the link's slots as it moves the rest
+  repeat it, and that test alone now decides: 10,000 rounds take 0.001 s
+  and 10**9 rounds take the same. Programs whose rounds were left out
+  before are scheduled as before. A loop walked round by round past 2**61
+  cycles wrapped its times (pulse-verify then refused a request starting
+  at a negative cycle, or the pass did not end), and one whose rounds
+  would jump past them was walked instead (10**18 rounds of a loop of
+  requests passed 5 GB in seconds). Both are now refused as too long, as
+  a loop whose rounds are left out is.
+
 - **A loop whose lanes take turns round by round skips its rounds under
   alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
   can take turns: one round moves them by 72 and 96 cycles, the next by
@@ -3755,18 +3776,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     10**9 rounds did not finish). Each pass now notes only its own delays.
     A time past the 64-bit range while rounds are moved refuses the loop
     as too long instead of dropping that time.
-  - Once a link's slots had delayed any request, every loop after it in
-    the pass was walked round by round: a loop around a kept loop of
-    requests that its slots delay took time and memory growing with its
-    rounds under every policy (10**8 rounds passed 2 GB). Rounds that move
-    as the one before, the link's slots too, are now left out also when a
-    slot delayed a request.
-  - A loop walked round by round past 2**61 cycles wrapped its times
-    (pulse-verify then refused a request starting at a negative cycle, or
-    the pass did not end), and one whose rounds would jump past them was
-    walked instead (10**18 rounds of a loop of requests passed 5 GB in
-    seconds). Both are refused as too long, as a loop whose rounds are left
-    out is.
 - **An op that reads several values one measurement-conditioned if chose
   runs once in each arm.** With `n, amp, sigma, beta` set in the arms of
   `if m:` and read by one `drag`, the drive was copied into 16 nested arms
