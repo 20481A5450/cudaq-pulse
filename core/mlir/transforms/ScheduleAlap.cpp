@@ -18630,6 +18630,190 @@ prepareStatements(mlir::func::FuncOp function) {
   return mlir::success();
 }
 
+/// The most ops the rounds of one loop written out together may hold, the
+/// loop's body times the rounds after which its carried lines are back in
+/// their places (keepLinesInPlace).
+constexpr int64_t kMostPermutedOps = int64_t(1) << 16;
+
+/// Where each line, tone or link `loop` carries comes from in the round
+/// before: at index j, the index of the argument whose value the round
+/// yields a later version of at j (every other value: j). Empty when every
+/// such value stays in its place, or when one is not a version of an
+/// argument of the loop.
+static llvm::SmallVector<unsigned> carriedPlaces(mlir::scf::ForOp loop) {
+  mlir::Operation *yield = loop.getBody()->getTerminator();
+  llvm::SmallVector<unsigned> from;
+  bool moved = false;
+  for (auto [j, value] : llvm::enumerate(yield->getOperands())) {
+    if (!pulse::isLinearPulseType(value.getType())) {
+      if (!from.empty())
+        from.push_back(j);
+      continue;
+    }
+    mlir::Value next = value;
+    while (next) {
+      auto argument = mlir::dyn_cast<mlir::BlockArgument>(next);
+      if (argument && argument.getOwner() == loop.getBody())
+        break;
+      // A value from outside the loop is no version of what it carries.
+      if (!loop->isAncestor(next.getParentRegion()->getParentOp()))
+        return {};
+      next = pulse::linearPredecessor(next);
+    }
+    if (!next)
+      return {};
+    unsigned at = mlir::cast<mlir::BlockArgument>(next).getArgNumber() - 1;
+    if (at != j && !moved) {
+      moved = true;
+      for (unsigned k = 0; k < j; ++k)
+        from.push_back(k);
+    }
+    if (moved)
+      from.push_back(at);
+  }
+  return from;
+}
+
+/// A loop each of whose rounds hands the lines (tones, links) it carries on
+/// in other places than it took them, `a, b = b, a` written in a kernel: a
+/// round's ops play on other lines than the round before's. The schedule
+/// passes, and everything that reads a schedule, take a value a loop
+/// carries to be a version of the one it starts from (linearPredecessor):
+/// such a loop is written as the rounds after which every line is back in
+/// its place (the order of the permutation), run as one round of a loop of
+/// that many fewer rounds, and the rounds left over written out after it.
+/// Every line then stays in its place, and the program is the one written.
+/// A loop whose lines stay in their places is not touched.
+static mlir::LogicalResult keepLinesInPlace(mlir::scf::ForOp loop) {
+  llvm::SmallVector<unsigned> from = carriedPlaces(loop);
+  if (from.empty())
+    return mlir::success();
+  // A permutation (each place taken once, by a value of its type), and the
+  // rounds after which it is the identity: the least common multiple of
+  // its cycles' lengths.
+  const unsigned size = from.size();
+  llvm::SmallVector<bool> taken(size, false);
+  for (unsigned j = 0; j < size; ++j) {
+    if (taken[from[j]] || loop.getRegionIterArgs()[from[j]].getType() !=
+                              loop.getRegionIterArgs()[j].getType())
+      return mlir::success();
+    taken[from[j]] = true;
+  }
+  int64_t order = 1;
+  llvm::SmallVector<bool> seen(size, false);
+  for (unsigned j = 0; j < size; ++j) {
+    int64_t length = 0;
+    for (unsigned k = j; !seen[k]; k = from[k]) {
+      seen[k] = true;
+      ++length;
+    }
+    if (length > 1)
+      order = std::lcm(order, length);
+    if (order > kMostPermutedOps)
+      break;
+  }
+  if (order == 1)
+    return mlir::success();
+  if (loop->getDiscardableAttr(kStatedPeriodAttr))
+    return loop.emitError(
+        "this loop states its period, and its rounds hand the lines they "
+        "carry on in other places, so that a line's operations do not "
+        "repeat every round; keep each line in its place, or state no "
+        "period");
+  std::optional<int64_t> trips = pulse::constantTripCount(loop);
+  if (!trips)
+    return loop.emitError(
+               "the rounds of this loop hand the lines they carry on in "
+               "other places, back in theirs every ")
+           << order
+           << " rounds, and its trip count is not a constant; keep each "
+              "line in its place, or give the loop a constant trip count";
+  int64_t bodyOps = 0;
+  loop.getBody()->walk([&](mlir::Operation *) { ++bodyOps; });
+  if (order > kMostPermutedOps / std::max<int64_t>(1, bodyOps))
+    return loop.emitError(
+               "the rounds of this loop hand the lines they carry on in "
+               "other places, back in theirs only every ")
+           << order << " rounds, past the " << kMostPermutedOps
+           << " operations those rounds may hold together; keep each line "
+              "in its place";
+  int64_t lower = *pulse::constantIndex(loop.getLowerBound());
+  int64_t step = *pulse::constantIndex(loop.getStep());
+  int64_t whole = *trips / order, left = *trips % order;
+  mlir::OpBuilder builder(loop);
+  mlir::Location loc = loop.getLoc();
+  mlir::Type ivType = loop.getInductionVar().getType();
+  auto constant = [&](int64_t value) -> mlir::Value {
+    return mlir::arith::ConstantOp::create(
+        builder, loc, ivType, builder.getIntegerAttr(ivType, value));
+  };
+  // The ops of one round with `iv` its induction variable and `args` what
+  // it starts from: what it yields.
+  auto writeRound = [&](mlir::Value iv, mlir::ValueRange args) {
+    mlir::IRMapping map;
+    map.map(loop.getInductionVar(), iv);
+    map.map(loop.getRegionIterArgs(), args);
+    for (mlir::Operation &op : loop.getBody()->without_terminator())
+      builder.clone(op, map);
+    llvm::SmallVector<mlir::Value> yielded;
+    for (mlir::Value value : loop.getBody()->getTerminator()->getOperands())
+      yielded.push_back(map.lookupOrDefault(value));
+    return yielded;
+  };
+  const bool readsIv = !loop.getInductionVar().use_empty();
+  llvm::SmallVector<mlir::Value> state(loop.getInitArgs());
+  if (whole > 0) {
+    auto blocks = mlir::scf::ForOp::create(
+        builder, loc, constant(lower), constant(lower + whole * order * step),
+        constant(order * step), state);
+    for (mlir::NamedAttribute attribute : loop->getDiscardableAttrs())
+      blocks->setDiscardableAttr(attribute.getName(), attribute.getValue());
+    mlir::OpBuilder::InsertionGuard guard(builder);
+    builder.setInsertionPointToStart(blocks.getBody());
+    llvm::SmallVector<mlir::Value> args(blocks.getRegionIterArgs());
+    for (int64_t round = 0; round < order; ++round) {
+      mlir::Value iv = blocks.getInductionVar();
+      if (readsIv && round > 0)
+        iv = mlir::arith::AddIOp::create(builder, loc, iv,
+                                         constant(round * step));
+      args = writeRound(iv, args);
+    }
+    mlir::scf::YieldOp::create(builder, loc, args);
+    state.assign(blocks.getResults().begin(), blocks.getResults().end());
+  }
+  for (int64_t round = 0; round < left; ++round)
+    state =
+        writeRound(readsIv ? constant(lower + (whole * order + round) * step)
+                           : loop.getInductionVar(),
+                   state);
+  loop.replaceAllUsesWith(state);
+  loop.erase();
+  return mlir::success();
+}
+
+/// keepLinesInPlace on every loop of `function`, inner loops first: a loop
+/// around one then sees its lines where the rounds written out leave them.
+static mlir::LogicalResult keepLinesInPlace(mlir::func::FuncOp function) {
+  llvm::SmallVector<mlir::scf::ForOp, 4> loops;
+  std::function<void(mlir::Region &)> collect = [&](mlir::Region &region) {
+    for (mlir::Block &block : region)
+      for (mlir::Operation &op : block) {
+        if (op.getNumRegions() == 0)
+          continue;
+        for (mlir::Region &inner : op.getRegions())
+          collect(inner);
+        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op);
+            loop && loop.getNumRegionIterArgs() > 1)
+          loops.push_back(loop);
+      }
+  };
+  collect(function.getBody());
+  for (mlir::scf::ForOp loop : loops)
+    if (mlir::failed(keepLinesInPlace(loop)))
+      return mlir::failure();
+  return mlir::success();
+}
+
 static mlir::LogicalResult schedule(mlir::func::FuncOp function,
                                     Resources resources, bool isAlap,
                                     bool withCalls = false) {
@@ -18666,6 +18850,10 @@ static mlir::LogicalResult schedule(mlir::func::FuncOp function,
   if (pulse::leaveIfVerified() &&
       mlir::failed(pulse::refuseLeaveIf(function, "the schedule passes")))
       [[unlikely]]
+    return mlir::failure();
+  // A loop whose rounds hand its lines on in other places, as the rounds
+  // after which they are back in theirs.
+  if (mlir::failed(keepLinesInPlace(function)))
     return mlir::failure();
   // Nor, yet, an expectation anywhere but directly in the function.
   if (simulation::loaded()) [[unlikely]]
