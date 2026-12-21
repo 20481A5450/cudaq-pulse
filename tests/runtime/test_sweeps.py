@@ -213,7 +213,11 @@ def test_which_arguments_sweep():
     # An array of no dimensions is one value.
     assert isinstance(pulse.simulate(rabi, q, np.float64(0.1)), pulse.SimulationResult)
     assert isinstance(pulse.simulate(rabi, q, np.array(0.1)), pulse.SimulationResult)
-    # A tuple or a 1-D array for a list[float] parameter is its one list.
+    # A tuple or a 1-D array for a list[float] parameter is its one list
+    # (simulate._may_sweep names the kind the kernel gives one).
+    from cudaq_pulse.kernel import _kernel
+
+    assert simulate_module._LIST_KIND == _kernel._VECTOR
     for one in ((0.05, 0.1), np.array([0.05, 0.1])):
         assert isinstance(pulse.simulate(train, q, one), pulse.SimulationResult)
     # A module's float parameters sweep too.

@@ -1873,6 +1873,11 @@ _ORIGIN_OPTIONS = (
 )
 
 
+# The kind a kernel gives a list[float] parameter (kernel._kernel._VECTOR),
+# named here so that a call does not import it.
+_LIST_KIND = 1
+
+
 def _may_sweep(program: Any, args: tuple[Any, ...]) -> bool:
     """Whether ``simulate(program, *args)``, given a list, a tuple or an
     array, may sweep (``runtime._sweep``): not where each of them goes to
@@ -1886,11 +1891,9 @@ def _may_sweep(program: Any, args: tuple[Any, ...]) -> bool:
         kinds = getattr(getattr(program, "kernel", None), "_kinds", None)
         if kinds is None:
             return True
-    from ..kernel._kernel import _VECTOR
-
     for i, value in enumerate(args):
         if isinstance(value, (list, tuple, np.ndarray)) and (
-            kinds.get(i) != _VECTOR
+            kinds.get(i) != _LIST_KIND
             or (value.ndim > 1 if value.__class__ is np.ndarray else value and _nested(value[0]))
         ):
             return True
@@ -3434,7 +3437,7 @@ def _segments(flat: Any, same: Any) -> tuple[tuple[int, int, bool], ...]:
     *flat* and *same* (as ``play`` finds them): (first, past the last,
     whether its coefficients are constant)."""
     count = len(flat)
-    starts = np.flatnonzero(flat).tolist()
+    starts = flat.nonzero()[0].tolist()
     if not starts:
         return ((0, count, False),)
     # Only the flat steps can start a constant stretch: the others are
