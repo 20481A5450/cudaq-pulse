@@ -18709,11 +18709,20 @@ static mlir::LogicalResult keepLinesInPlace(mlir::scf::ForOp loop) {
     }
     if (length > 1)
       order = std::lcm(order, length);
-    if (order > kMostPermutedOps)
+    // Past any loop the passes write out: the least common multiple of
+    // many cycles could overflow.
+    if (order > kMostPermutedOps) {
+      order = kMostPermutedOps + 1;
       break;
+    }
   }
   if (order == 1)
     return mlir::success();
+  auto rounds = [order](mlir::InFlightDiagnostic diagnostic) {
+    if (order > kMostPermutedOps)
+      return std::move(diagnostic << "more than " << kMostPermutedOps);
+    return std::move(diagnostic << order);
+  };
   if (loop->getDiscardableAttr(kStatedPeriodAttr))
     return loop.emitError(
         "this loop states its period, and its rounds hand the lines they "
@@ -18722,19 +18731,18 @@ static mlir::LogicalResult keepLinesInPlace(mlir::scf::ForOp loop) {
         "period");
   std::optional<int64_t> trips = pulse::constantTripCount(loop);
   if (!trips)
-    return loop.emitError(
+    return rounds(loop.emitError(
                "the rounds of this loop hand the lines they carry on in "
-               "other places, back in theirs every ")
-           << order
+               "other places, back in theirs every "))
            << " rounds, and its trip count is not a constant; keep each "
               "line in its place, or give the loop a constant trip count";
   int64_t bodyOps = 0;
   loop.getBody()->walk([&](mlir::Operation *) { ++bodyOps; });
   if (order > kMostPermutedOps / std::max<int64_t>(1, bodyOps))
-    return loop.emitError(
+    return rounds(loop.emitError(
                "the rounds of this loop hand the lines they carry on in "
-               "other places, back in theirs only every ")
-           << order << " rounds, past the " << kMostPermutedOps
+               "other places, back in theirs only every "))
+           << " rounds, past the " << kMostPermutedOps
            << " operations those rounds may hold together; keep each line "
               "in its place";
   int64_t lower = *pulse::constantIndex(loop.getLowerBound());
