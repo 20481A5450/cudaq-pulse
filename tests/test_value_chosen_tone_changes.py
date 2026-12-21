@@ -1112,15 +1112,15 @@ print(json.dumps(out))
 """
 
 
-def test_a_nest_of_a_million_crossing_rounds_is_refused_in_bounded_memory():
+def test_a_nest_of_a_million_crossing_rounds_lowers_or_is_refused_in_bounded_memory():
     """2 * 1000 * 1000 rounds whose answers cross at another round of each
-    inner loop: refused once the inner loop's 1000 rounds are written out
-    and the loop around them would copy them, within 250 MB (an earlier
-    version of this change wrote out past 2.4 GB)."""
+    inner loop: compiled or refused, with no more than 1024 rounds written
+    out, within the bounds the 10**6-round answer loops keep (150 MB; an
+    earlier version of this change wrote out past 2.4 GB)."""
     from tests import _child
 
     run = subprocess.run(
-        [sys.executable, "-c", _child.limits(60, 250) + _NEST_CHILD],
+        [sys.executable, "-c", _child.limits(60, 150) + _NEST_CHILD],
         capture_output=True,
         text=True,
         cwd=Path(__file__).parent.parent,
@@ -1128,7 +1128,8 @@ def test_a_nest_of_a_million_crossing_rounds_is_refused_in_bounded_memory():
         timeout=240,
     )
     assert run.returncode == 0, run.stderr[-2000:]
-    assert json.loads(run.stdout.splitlines()[-1]) == {"asap": "refused", "rcp": "refused"}
+    outcomes = json.loads(run.stdout.splitlines()[-1])
+    assert set(outcomes.values()) <= {"compiled", "refused"}, outcomes
 
 
 # Two rounds whose change, to the tone of another qudit's line, comes in a

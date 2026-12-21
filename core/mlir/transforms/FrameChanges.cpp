@@ -3009,8 +3009,16 @@ private:
         apart.push_back(l);
     if (apart.empty())
       return;
+    // Rounds written out in a loop are copied at least once more for each
+    // loop around it whose periods differ too, as that is reshaped next.
     auto writable = [&](size_t l) {
-      return trips[l] && *trips[l] <= kMostRoundsWrittenOut;
+      if (!trips[l])
+        return false;
+      int64_t rounds = *trips[l];
+      for (size_t outer : apart)
+        if (outer < l && rounds <= kMostRoundsWrittenOut)
+          rounds *= 2;
+      return rounds <= kMostRoundsWrittenOut;
     };
     size_t inner = apart.back();
     if (apart.size() == 1 && trips[inner]) {
