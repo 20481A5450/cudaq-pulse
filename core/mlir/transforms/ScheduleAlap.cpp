@@ -7873,8 +7873,15 @@ private:
           rounds.slipped = true;
           continue;
         }
-        int64_t apart = (backward ? then - at : at - then) - periods;
-        rounds.need = std::max(rounds.need, apart);
+        int64_t moved = backward ? then - at : at - then;
+        int64_t apart = moved - periods;
+        // What one round needs, the same with the rounds between left out
+        // or walked: of rounds that each came out the same distance on,
+        // that distance (`moved` over `since`, rounded up), not all the
+        // rounds' excess over the period put on one.
+        rounds.need =
+            std::max(rounds.need,
+                     since > 1 ? llvm::divideCeilSigned(moved, since) : apart);
         rounds.slipped = rounds.slipped || apart != rounds.period;
       }
     }
@@ -17034,7 +17041,11 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
       apart.erase();
       return kept;
     };
-    if (at >= 0) {
+    // Twelve doublings of periods past 2^48 cycles would overflow: there
+    // the cycles one round needs are named.
+    constexpr int64_t kLongest = int64_t{1} << 48;
+    if (at >= 0 && period <= kLongest && grid <= kLongest &&
+        refused.need <= kLongest) {
       int64_t high = up(std::max(refused.need, period + grid));
       for (int tries = 0; tries < 12 && !takes(high); ++tries)
         high = up(2 * high);

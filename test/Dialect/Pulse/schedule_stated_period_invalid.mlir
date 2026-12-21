@@ -35,6 +35,29 @@ func.func @longer(%q: !pulse.qudit) {
 
 !d = !pulse.drive_line
 !t = !pulse.tone
+
+// A round of 2^58 cycles under a period of 2^57: periods this long are not
+// searched (twelve doublings of them would overflow), and the error names
+// what one round needs.
+func.func @longest(%q: !pulse.qudit) {
+  %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> (!d, !t)
+  %cycles = arith.constant 288230376151711744 : i64
+  %length = pulse.duration_from_int %cycles : (i64) -> !pulse.duration
+  %c0 = arith.constant 0 : index
+  %c1 = arith.constant 1 : index
+  %c3 = arith.constant 3 : index
+  // expected-error @+1 {{this loop states a period of 144115188075855872 cycles, and one round of it needs 288230376151711744 (144115188075855872 more); raise pulse.period_cycles or shorten the round}}
+  %o:2 = scf.for %i = %c0 to %c3 step %c1 iter_args(%a0 = %a, %at0 = %at) -> (!d, !t) {
+    %a1 = pulse.wait %a0, %length : (!d, !pulse.duration) -> !d
+    scf.yield %a1, %at0 : !d, !t
+  } {pulse.period_cycles = 144115188075855872 : i64}
+  return
+}
+
+// -----
+
+!d = !pulse.drive_line
+!t = !pulse.tone
 !w = !pulse.waveform
 
 // A trip count known only while the program runs.
