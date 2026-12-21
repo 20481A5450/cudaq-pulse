@@ -295,6 +295,10 @@ struct StatedPins {
   /// The schedulings since the region last changed that the forward (0)
   /// and the backward (1) pass asked for.
   int64_t tries[2] = {0, 0};
+  /// By loop that states its period, the most cycles one of its rounds
+  /// needed in the forward schedulings that pinned its rounds: a loop
+  /// refused names that, as in the scheduling that pinned none.
+  llvm::SmallDenseMap<mlir::Operation *, int64_t, 2> needs;
 };
 
 /// How many times a region is scheduled again to pin the rounds of its
@@ -8212,13 +8216,18 @@ private:
   /// False where that cannot help: the rounds repeat more than a period
   /// apart, or the tries are spent.
   [[gnu::cold, gnu::noinline]] bool pinRounds(const StatedRounds &rounds,
-                                              int64_t count, bool backward) {
+                                              int64_t count, bool backward,
+                                              mlir::Operation *loop) {
     if (rounds.steadyApart || !pins)
       return false;
     if (!*pins)
       *pins = std::make_unique<StatedPins>();
     if ((*pins)->tries[backward] >= kStatedTries)
       return false;
+    if (!backward) {
+      int64_t &need = (*pins)->needs[loop];
+      need = std::max(need, rounds.need);
+    }
     StatedPins::Pins &held = backward ? (*pins)->ends : (*pins)->starts;
     int64_t to = backward ? count - 1 : 0;
     int64_t moved = (to - rounds.reference) * rounds.period;
@@ -8252,11 +8261,16 @@ private:
 
   /// Fails the schedule for `loop`, whose rounds (`rounds`) the pass could
   /// not keep one period apart; the error names the least period it takes
-  /// (refuseStated).
-  [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
+  /// (refuseStated). What one round needs is the most of this scheduling
+  /// and of those that pinned its rounds before it (StatedPins::needs): a
+  /// loop whose rounds are left out is refused before any is pinned, and
+  /// walked rounds, pinned again and again, come out needing less.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
   refuseRounds(mlir::scf::ForOp loop, const StatedRounds &rounds) {
-    statedRefusal =
-        StatedRefusal{loop, rounds.period, rounds.need, rounds.grid};
+    int64_t need = rounds.need;
+    if (pins && *pins)
+      need = std::max(need, (*pins)->needs.lookup(loop));
+    statedRefusal = StatedRefusal{loop, rounds.period, need, rounds.grid};
     return mlir::failure();
   }
 
@@ -11770,7 +11784,7 @@ private:
       // Under alap or alap_rcp the forward schedule is the backward pass's
       // start: its rounds are held a period apart or more, unpinned.
       if ((stated->slipped || stated->steadyApart) && !lateToo &&
-          !pinRounds(*stated, count, /*backward=*/false)) {
+          !pinRounds(*stated, count, /*backward=*/false, loop)) {
         iteration.pop_back();
         return refuseRounds(loop, *stated);
       }
@@ -13794,7 +13808,7 @@ private:
     // and the region scheduled again; where that cannot help, the forward
     // schedule, which keeps them so, stands.
     if (stated && (stated->slipped || stated->steadyApart)) [[unlikely]]
-      if (!pinRounds(*stated, count, /*backward=*/true))
+      if (!pinRounds(*stated, count, /*backward=*/true, loop))
         roundsApart = true;
     return mlir::success();
   }
