@@ -9,17 +9,24 @@
 #include "mlir/IR/DialectImplementation.h"
 #include "mlir/IR/MLIRContext.h"
 
+#include <atomic>
 #include <mutex>
 
 #include "cudaq-pulse/Dialect/Pulse/PulseDialect.h.inc"
 
 namespace pulse {
 
-/// Held while names are made: passes on several functions at once may ask
-/// together.
-static std::mutex &namesLock() {
-  static std::mutex lock;
-  return lock;
+struct PulseDialect::NameState {
+  /// Held while names are made: passes on several functions at once may ask
+  /// together.
+  std::mutex lock;
+  /// Set, after the names they stand for, once those are made: a reader
+  /// that sees one set sees the names without taking the lock.
+  std::atomic<bool> namesReady{false}, marksReady{false};
+};
+
+PulseDialect::NameStatePtr PulseDialect::makeNameState() {
+  return {new NameState, [](NameState *state) { delete state; }};
 }
 
 PulseDialect::InternedNames
@@ -38,17 +45,20 @@ PulseDialect::marksIn(mlir::MLIRContext *context) {
   auto *dialect = context->getLoadedDialect<PulseDialect>();
   if (!dialect)
     return nullptr;
-  std::lock_guard<std::mutex> guard(namesLock());
-  ToneChangeMarks &marks = dialect->marks;
-  if (!marks.unconsumed) {
+  NameState &state = *dialect->nameState;
+  if (state.marksReady.load(std::memory_order_acquire)) [[likely]]
+    return &dialect->marks;
+  std::lock_guard<std::mutex> guard(state.lock);
+  if (!state.marksReady.load(std::memory_order_relaxed)) {
     auto name = [&](llvm::StringRef text) {
       return mlir::StringAttr::get(context, text);
     };
-    marks = {name("pulse.unconsumed"),   name("pulse.carried"),
-             name("pulse.carried_in"),   name("pulse.exit_updates"),
-             name("pulse.then_updates"), name("pulse.else_updates")};
+    dialect->marks = {name("pulse.unconsumed"),   name("pulse.carried"),
+                      name("pulse.carried_in"),   name("pulse.exit_updates"),
+                      name("pulse.then_updates"), name("pulse.else_updates")};
+    state.marksReady.store(true, std::memory_order_release);
   }
-  return &marks;
+  return &dialect->marks;
 }
 
 const PulseDialect::InternedNames *
@@ -58,9 +68,14 @@ PulseDialect::namesIn(mlir::MLIRContext *context) {
     return nullptr;
   // Made the first time a compile asks, where it interned them before: a
   // context interns its strings in the order it did.
-  std::lock_guard<std::mutex> guard(namesLock());
-  if (!dialect->names.holdCycles)
+  NameState &state = *dialect->nameState;
+  if (state.namesReady.load(std::memory_order_acquire)) [[likely]]
+    return &dialect->names;
+  std::lock_guard<std::mutex> guard(state.lock);
+  if (!state.namesReady.load(std::memory_order_relaxed)) {
     dialect->names = internNames(context);
+    state.namesReady.store(true, std::memory_order_release);
+  }
   return &dialect->names;
 }
 

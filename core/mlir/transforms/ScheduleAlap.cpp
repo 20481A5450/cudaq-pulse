@@ -2216,7 +2216,7 @@ public:
         callsOnControllers = true;
 #endif
     }
-    // Interned once for the context, when the pulse dialect was loaded.
+    // Interned once for the context, the first time a compile asks.
     mlir::MLIRContext *context = region.getContext();
     if (const auto *names = pulse::PulseDialect::namesIn(context)) [[likely]] {
       variableName = names->variable;

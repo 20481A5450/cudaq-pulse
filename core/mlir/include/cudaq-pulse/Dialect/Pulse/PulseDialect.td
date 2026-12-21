@@ -107,6 +107,13 @@ def PulseDialect : Dialect {
     /// The ToneChangeMarks of `context`, made the first time: null where it
     /// has no pulse dialect loaded.
     static const ToneChangeMarks *marksIn(::mlir::MLIRContext *context);
+    /// What namesIn and marksIn hold while they intern, and whether each
+    /// set is made: one per dialect object, so a child forked while another
+    /// thread interned starts with a new context and a lock nobody holds.
+    struct NameState;
+    using NameStatePtr = ::std::unique_ptr<NameState, void (*)(NameState *)>;
+    NameStatePtr nameState{nullptr, nullptr};
+    static NameStatePtr makeNameState();
   }];
 }
 
