@@ -16,33 +16,37 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **`pulse.simulate` sweeps: an array for a `float` parameter simulates the
   program once per value, in one call.** `pulse.simulate(rabi, qubit,
   np.linspace(0, 0.4, 41))` compiles the kernel once, binds each member's
-  value, and returns a `SweepResult` whose readers give arrays over the
-  sweep: `level_population(1)` is 41 numbers, `sweep[7]` is member 7's
-  `SimulationResult`. Several swept arguments broadcast as a NumPy ufunc's
-  do, so two arrays from `np.meshgrid` (or `a[:, None]` against `b`) make a
-  grid, and every reader keeps its 2-D shape. A Python list or tuple of
-  numbers for a `float` parameter sweeps too; a `list[float]` parameter
-  takes a list as one value and sweeps over an array whose last axis is the
-  list. Qudits, ints and parameters not annotated `float` stay fixed.
-  Shapes that do not broadcast, an empty sweep and values that are not real
-  numbers raise, naming each swept parameter. On the CPU backend the
-  members evolve stacked, one integrator step for all of them, up to the
-  program's first measurement, and each then branches and draws its shots
-  as its own simulation does; every member's result is its simulation alone,
-  to rounding. The GPU backend, readout models,
-  expectations, classical calls, coupling lines, trajectory models,
-  members whose values set a length and a register of more than 4 levels
-  without `dt_ns` (whose steps adapt to each member's state) simulate the
-  members one by one, with the same results. A call with no swept argument returns a
-  `SimulationResult` as before. Type checkers see the same from the
-  argument types: `pulse.simulate` is overloaded on the kernel's parameters
-  (`Kernel[P]`, for kernels of up to 12 parameters), so a call whose
-  arguments have their parameters' types is a `SimulationResult` and one
-  that gives an array or a list of numbers for a `float` is a
-  `SweepResult`. A new section of the simulation guide,
-  "Sweeps", and a transmon tutorial, "A Rabi Chevron: Sweeping Two
-  Values", show both; the tutorials and examples that looped over a value
-  now sweep it.
+  value, and returns a `SweepResult` whose readers give arrays over the sweep:
+  `level_population(1)` is 41 numbers, `sweep[7]` is member 7's
+  `SimulationResult`. Several swept arguments broadcast as a NumPy ufunc's do,
+  so two arrays from `np.meshgrid` (or `a[:, None]` against `b`) make a grid,
+  and every reader keeps its 2-D shape. A Python list or tuple of numbers for
+  a `float` parameter sweeps too, and so does a list or an array of times,
+  each member taking its time in nanoseconds; a `list[float]` parameter takes
+  a list as one value and sweeps over an array whose last axis is the list.
+  Qudits, ints and parameters not annotated `float` stay fixed. Shapes that do
+  not broadcast, an empty sweep, values that are not real numbers (a bool and
+  `None` among them), a masked array and a list of lists for a `list[float]`
+  raise, naming the swept parameter. On the CPU backend the members evolve
+  stacked, one integrator step for all of them, up to the program's first
+  measurement, and each then branches and draws its shots as its own
+  simulation does; every member's result is its simulation alone, to rounding.
+  The GPU backend, readout models, expectations, classical calls, coupling
+  lines, trajectory models, members whose values set a length and a register
+  of more than 4 levels without `dt_ns` (whose steps adapt to each member's
+  state) simulate the members one by one, with the same results. A call with
+  no swept argument returns a `SimulationResult` as before, and does no work
+  for a sweep. Type checkers see the same from the argument types:
+  `pulse.simulate` is overloaded on the kernel's parameters (`Kernel[P]`, for
+  kernels of up to 12 parameters), so a call whose arguments have their
+  parameters' types is a `SimulationResult` and one that gives an array or a
+  list of numbers for a `float` is a `SweepResult` (an array of no dimensions
+  for a `float`, and a tuple or a 1-D array for a `list[float]`, are one value
+  that types as a sweep). A new section of the simulation guide, "Sweeps", and
+  a transmon tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the
+  tutorials and examples that looped over a value now sweep it.
+  `benchmarks/simulation/sweep_batching.py` times a sweep against a loop of
+  single calls on registers of dimension 3 to 27.
 - **`pulse.electronics`: control hardware composed from parts.** Sequencers,
   DACs and ADCs, `Tones` banks, waveform `Memory`, a `FineDelay`, a
   `Discriminator`, a `Reference` clock and `DigitalLink`s make `Output` and
@@ -374,13 +378,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `--system`.
 - **A concise `repr` for `EmulationResult`.** It reports shots, calls, late
   answers and wall time without expanding per-shot traces (#785).
-- **Maps of a program on the Simulation page, and Examples for `simulate`,
-  `simulate_map` and `KernelMap`.** A new section of
-  `docs/simulation/index.rst` takes the calibrated X of
-  `transmon_surface17` through `pulse.simulate_map`: its error, leakage and
-  Pauli errors and how they relate, two maps composed, a map applied to a
-  state, and what a map costs and refuses. `tests/test_simulation_page.py`
-  runs the section and checks what it prints (#868).
+- **Gate errors of a program on the Simulation page.** A new section of
+  `docs/simulation/index.rst` takes the calibrated X of `transmon_surface17`
+  through `gate_error`, `leakage` and `pauli_error` of its simulation's
+  result: its error, leakage and Pauli errors and how they relate, and what
+  reading them costs and refuses. `tests/test_simulation_page.py` runs the
+  section and checks what it prints (#868).
 - **A flux CZ for `transmon_surface17`, kept in the calibration database:
   `cudaq_pulse.quantum_systems.transmon.transmon_surface17_flux_cz()`.** It
   returns the Pulse MLIR text of one definition `@cz`: a net-zero flux pulse
@@ -393,8 +396,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `examples/transmon/transmon_surface17_flux_cz.py` and the transmon tutorial
   "A Flux CZ in the Calibration Database" call it by name on X2 and D4 from a
   shot loaded with `pulse.load`, with values named `X2__D4.cz.<name>`, set
-  its phase corrections, and assert its error as a CZ from
-  `pulse.simulate_map`: below 1e-3 without the qubits' decay, and what the
+  its phase corrections, and assert its error as a CZ, the `gate_error`
+  of its simulation: below 1e-3 without the qubits' decay, and what the
   qubits' coherence leaves with it. `rebind` gives it new values or lengths.
   The transmon target page lists the lines a kernel takes, the flux line as
   a coupling line among them. The system's calibrated `FluxCZ` is unchanged.
@@ -979,23 +982,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the loop no earlier than its last round is done with it, so a function
   loaded as already scheduled keeps it. A program that keeps no loop as a
   loop is scheduled as before.
-- **The map of a kernel, seen from the program's tones.**
-  `pulse.simulate_map(kernel, *args, quantum_system=..., levels=...)` simulates
-  a program from a basis of states of every simulated level and returns a
-  `KernelMap`: what one run does to any state, turned from each simulated
-  qudit's own reference into that of the program's tones (each qudit's drive
-  tone at the end of the program, with its phase changes), so that a qudit
-  moved away from its tone shows the phase it gathers against it. Its figures
-  read the computational subspace: `error(ideal)` (one minus the average gate
-  fidelity, leakage counted), `leakage()` and `pauli_error(ideal)` (the Pauli
+- **The error of a gate, read from a simulation's result.**
+  `result.gate_error(gate)` (one minus the average gate fidelity, leakage
+  counted), `result.leakage()` and `result.pauli_error(gate)` (the Pauli
   errors that follow the gate, by label, in the order `cudaq.Pauli1` and
-  `cudaq.Pauli2` take them); `ideal` is a unitary or a gate of `pulse.gates`.
-  `second @ first` composes maps, `m(state)` applies one. A program whose
-  tones end differently on different paths of measurement outcomes, or are
-  set from a value known only at run time, is refused. The
-  `SimulationResult` docstring and the simulation page now say which
-  reference `density_matrix` is in: an idle on a moved qudit shows no phase
-  there.
+  `cudaq.Pauli2` take them; `gate` is a unitary or a gate of `pulse.gates`)
+  read the map of the program: what one run does to any state, turned from
+  each simulated qudit's own reference into that of the program's tones (the
+  tone of each qudit's drive line at the end of the program, with its phase
+  changes, as the line states it; a coupling line's tone is no qudit's
+  reference), so that a qudit moved away from its tone shows the phase it
+  gathers against it. The first of them read simulates the program again from
+  the L**2 states that fix its map, stacked through one run of the CPU stepper
+  and with the options the result was simulated with, and keeps the map for
+  the others; a `simulate` whose result reads none costs nothing more. On a
+  sweep they give an array over the sweep (`pauli_error`, a dict of arrays). A
+  tone set from a value known only at run time, a program whose tones a
+  measurement can change (past 1024 paths of outcomes), a result simulated
+  with `t_end`, a post-selected result and a deep-copied or unpickled one
+  refuse them (a map read before the copy is kept). A result keeps only what
+  they need to simulate the call again, no module of its own, and lets it go
+  once the map is read. The `SimulationResult` docstring and the simulation
+  page now say which reference `density_matrix` is in: an idle on a moved
+  qudit shows no phase there.
 - **A function a call runs may have more pulses at once than may run at
   once.** Under `rcp` and `alap_rcp` such a function was refused ("has 9
   drives at once, and 4 may run at once"). The schedule passes now schedule a
@@ -1262,14 +1271,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   docstring shows a program with a `Processor` and the report it prints, and
   says that `scheduled.controller_usage` is the same report; `UsageReport`'s
   reads `within_limits` and one processor's row (#894).
-- **`simulate_map` of a program that holds a coupling line.** It refused
-  such a program, as it read the drive lines' tones from the export, which
-  holds no pulse on a coupling line. It now reads them from the program's
-  lines: the map is the program's simulation of each state, seen from the
-  tone of each qudit's drive line as it ends (the frequency each line
-  states for its tone, a broadcast line's or a transition's, found by the
-  line itself as the export finds it); a coupling line's tone is no
-  qudit's reference.
 - **A program without its coupling lines, for a backend's export.**
   `backends._without_coupling_lines(program)`, private and supported beside
   `backends._coupling_pulses`, gives a program that holds coupling lines
@@ -2303,21 +2304,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
-- **`pulse.simulate_map` and `KernelMap` are removed; the result of
-  `pulse.simulate` reads the gate's error itself.** `result.gate_error(gate)`
-  (was `KernelMap.error`), `result.leakage()` and `result.pauli_error(gate)`
-  simulate the program again from the L**2 states that fix its map, stacked
-  and with the options the result was simulated with, the first time one
-  of them is read, and keep the map for the others; a `simulate` whose
-  result reads none costs nothing more. On a sweep they give an array over
-  the sweep (`pauli_error`, a dict of arrays). The refusals are those of
-  the map (a tone set to a value known only at run time, and a program
-  whose tones a measurement can change, past 1024 paths of outcomes), and a result simulated with `t_end`, a
-  post-selected result and a deep-copied or unpickled one refuse them (a map
-  read before the copy is kept). A result keeps only what the readers need
-  to simulate the call again: no module of its own. The composition,
-  the superoperator and the application of a map to a state are no longer
-  public.
+- **A driven range of a simulation finds its stretches of constant
+  coefficients without a Python step per time step.** The CPU stepper
+  looked at every step of a driven range in turn for the start of a
+  stretch it steps with one exact propagator; it now goes over only the
+  steps whose coefficients are flat. `pulse.simulate` of a 32 ns Gaussian on
+  one transmon runs 6,700 Python bytecode instructions in place of 18,700,
+  and takes about 5% less time; its operations and results are the same.
 - **A tone change set by an answer or an outcome waits for it.** A phase
   or frequency change whose value a classical call answers, or that sits in
   an arm of a branch on an outcome, is now made once that value is in, and
@@ -2424,9 +2417,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   adaptive steps cost more than fixed ones, over their last six, the
   simulation goes back to fixed steps from the next point of their grid.
   Small registers keep their kept maps, flat stretches their exact
-  propagators, and a given `dt_ns` its fixed steps; `simulate_map` keeps
-  the fixed default step for every state, so that its map is the same
-  whether its states run in batches or one at a time. Measured on CI
+  propagators, and a given `dt_ns` its fixed steps; the map that
+  `gate_error`, `leakage` and `pauli_error` read keeps the fixed default
+  step for every state, so that it is the same whether its states run in
+  batches or one at a time. Measured on CI
   (Linux x86-64, py3.12) against main: a pumped `cat_chain:1` hold of
   300 ns, 6.66 s to 0.25 s (error against a 0.01 ns reference 1.2e-11);
   `examples/cat/stabilized_cat.py` 36.0 s to 1.76 s; the cat tab of the
@@ -2518,14 +2512,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   included, takes no more multiplications than the products mode by mode.
   A detuned two-photon exchange of 8 x 3 levels takes one matrix product
   per slope in place of nine; the results agree to rounding.
-- **`pulse.simulate_map` evolves its states together.** The L**2 states a
-  map is built from run through one run of the CPU stepper, stacked along a
-  batch axis, instead of one `simulate` each: the program is lowered and its
-  Hamiltonians formed once, and each RK4 step or kept map acts on all the
-  states at once. The map is the same to rounding. A program that measures,
-  calls functions or takes expectations, a model that simulates by
-  trajectories, and the GPU backend still run the states one at a time.
-
 - **RK4 on the density matrix takes fewer array operations a step.** A
   register too large for a kept map (more than 4 levels in all) steps its
   driven stretches with RK4 on the state; each Lindbladian there is now
@@ -2565,7 +2551,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   only.** An error that is not a `PulseError` keeps its whole traceback, as
   does an `InternalError` (a bug); a `PulseError` keeps your lines. One that
   leaves a public call (calling a kernel, `lower`, `compile`, `simulate`,
-  `simulate_map`, `emulate`, `load`, `quantum_system`,
+  `emulate`, `load`, `quantum_system`,
   `export_to_controller`, `export_to_emulator`) leaves cudaq-pulse's own
   lines out of its traceback, and drops the `PulseError` of cudaq-pulse that
   caused it when its message begins or ends with that one's: a kernel that
@@ -2753,16 +2739,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - The bytecode decoder skips source-position records for CPython's inline
   caches, reducing peak memory while compiling large kernels. Source spans
   for instructions are preserved.
-- **`simulate` and `simulate_map` check each option before the program is
-  lowered.** An `integrator` other than `"rk4"` on the CPU backend, which
+- **`simulate` checks each option before the program is lowered.** An `integrator` other than `"rk4"` on the CPU backend, which
   integrates with RK4 and ignored it, raises `InvalidValueError` that says
   it applies to `backend="gpu"`. A `handlers` that is not a mapping and a
   `latency_branching` that is not a bool, which ran, raise
   `InvalidTypeError`, as does an `integrator`, `backend`, `dephasing` or
   `branches` that is not a string, naming the choices. A negative `seed`
-  raises `InvalidValueError` (it raised `InvalidTypeError`). `simulate_map`
-  checks `backend`, `integrator` and `dephasing` the same way before it
-  lowers the program and runs its simulations (#867).
+  raises `InvalidValueError` (it raised `InvalidTypeError`) (#867).
 - **`backends.get()` and `backends.register()` error messages include actionable
   hints.** `BackendNotFoundError` suggests a close registered or installed
   backend name (`did you mean ...?`) and mentions calling
@@ -4341,7 +4324,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `InvalidValueError`, and one that is neither an int nor a handle (`"D1"`,
   `0.0`) raises `InvalidTypeError`, naming the key and the system's qudits.
   An index of a qudit the program does not use is still allowed and
-  ignored. `simulate_map(levels=...)` takes its keys the same way.
+  ignored.
 - **A loop of a few hundred rounds that measures and calls a classical
   function simulates.** `simulate` walked a program with calls with two or
   three nested Python calls per round, and raised `RecursionError` from
