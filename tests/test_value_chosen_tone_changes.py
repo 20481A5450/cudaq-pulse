@@ -786,10 +786,11 @@ def _long_rows(policy):
 def test_a_long_loop_whose_retunes_cross_keeps_blocks_that_retune_where_written(policy):
     """A crossing loop is not written out: it is split where the answers
     cross the line's free time, each part kept, a short loop inside written
-    out where it crosses at another round of each outer round. Kept, each retune is made where the loop written out makes
-    it (an earlier version of this change kept such a loop over 1024 rounds
-    as it was, every retune at the round's last answer: cycle 19999600 for
-    the first, where it is made at 2000)."""
+    out where it crosses at another round of each outer round. Kept, each
+    retune is made where the loop written out makes it (an earlier version
+    of this change kept such a loop over 1024 rounds as it was, every
+    retune at the round's last answer: cycle 19999600 for the first, where
+    it is made at 2000)."""
     rows = _long_rows(policy)
     for name, (_, crossed) in LONG.items():
         kept, written_out = rows[f"{name}/kept"], rows[f"{name}/written_out"]
