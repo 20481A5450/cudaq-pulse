@@ -1004,8 +1004,7 @@ static bool choosesOnly(mlir::scf::IfOp branch) {
 /// that no lane picks, and a jump over runs of them does not hold.
 static bool carriedRebound(mlir::scf::ForOp loop) {
   mlir::Block *body = loop.getBody();
-  llvm::SmallVector<mlir::Value, 8> todo;
-  llvm::DenseSet<mlir::Value> seen;
+  llvm::SmallVector<mlir::Value, 8> todo, seen;
   for (auto [index, yielded] :
        llvm::enumerate(body->getTerminator()->getOperands())) {
     if (!isLineType(yielded.getType()))
@@ -1015,8 +1014,9 @@ static bool carriedRebound(mlir::scf::ForOp loop) {
     seen.clear();
     while (!todo.empty() && !own) {
       mlir::Value next = todo.pop_back_val();
-      if (!seen.insert(next).second)
+      if (llvm::is_contained(seen, next))
         continue;
+      seen.push_back(next);
       if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(next)) {
         // Argument 0 is the loop's index.
         if (arg.getOwner() == body && arg.getArgNumber() > 0) {
@@ -1036,8 +1036,11 @@ static bool carriedRebound(mlir::scf::ForOp loop) {
         own = true;
         continue;
       }
+      // A line is made from lines: the ops on it, and those that join it
+      // with others.
       for (mlir::Value operand : op->getOperands())
-        todo.push_back(operand);
+        if (isLineType(operand.getType()))
+          todo.push_back(operand);
     }
     if (other && !own)
       return true;
@@ -6960,10 +6963,11 @@ private:
   static constexpr int64_t kRunRepeats = 5;
   /// The paces a loop notes, from its first, within which a run of two
   /// rounds or more must repeat kRunRepeats times for runs to be looked for
-  /// after them every round: twice what the longest needs. After them,
+  /// after them every round: what the longest needs from the loop's first
+  /// round. After them,
   /// every kRunWakePaces paces the last rounds are looked at for a run that
   /// repeated, and runs are looked for every round again from one found.
-  static constexpr int64_t kRunSearchPaces = 2 * kRunRepeats * kMostRun;
+  static constexpr int64_t kRunSearchPaces = (kRunRepeats + 1) * kMostRun;
   static constexpr uint64_t kRunWakePaces = 64;
   /// The paces of the last rounds in a row that had paces, up to two runs
   /// of the longest, and for each n how many rounds in a row had the pace
@@ -7055,8 +7059,10 @@ private:
     /// rounds (countRuns): where `most` is 1, it is compared with the
     /// round before's only, as the one pace kept before was.
     void note(RoundPace &&pace, int64_t most) {
-      if (ring.empty())
+      if (ring.empty()) {
         mask = most > 1 ? kKept - 1 : 1;
+        ring.reserve(mask + 1);
+      }
       size_t slot = next & mask;
       if (slot == ring.size())
         ring.push_back(std::move(pace));
