@@ -288,7 +288,7 @@ def _bounded(
 def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
     """pulse-verify's verdict on each case of `spec` (see _bounded) at
     `rounds` rounds, or a seed's at its own (None)."""
-    from tests.test_skip_walk_agree import _DIFFERED, CASES, case_list, program, verdict
+    from tests.test_skip_walk_agree import CASES, case_list, program, verdict
 
     found = []
     for kind, arg, *only in spec:
@@ -303,17 +303,17 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
                     "%c16_i64 = arith.constant 1000000000000000 : i64",
                     1,
                 )
-            cases = [(text, policy, lim) for policy, lim in case_list(arg)]
+            cases = [(text, policy, lim) for policy, lim in case_list(_kept_case(arg))]
         elif kind == "case":
             # A case of tests/skip_walk_cases whose one loop runs %cn rounds,
-            # under the rcp policies with the limits it differed under.
+            # under each policy with the limits tests/test_skip_walk_agree
+            # gives it.
             text = re.sub(
                 r"%cn = arith.constant \d+ : index",
                 f"%cn = arith.constant {rounds} : index",
                 (CASES / f"{arg}.mlir").read_text(),
             )
-            lim = _DIFFERED[arg][1]
-            cases = [(text, policy, lim) for policy in ("rcp", "alap_rcp")]
+            cases = [(text, policy, lim) for policy, lim in case_list(arg)]
         else:
             # At scale, as tests/test_skip_walk_agree writes them: a measured
             # branch only in a loop not in a loop.
@@ -332,23 +332,45 @@ def verdicts(spec: list, rounds: int | None = 10**9) -> list[str]:
 # leave out rounds whose requests fill the link's 64 slots, and a loop over
 # 100_000 slots. A request in the other arm that the slots delayed forward
 # had the backward pass walk every round, at a cost that grew with the
-# rounds and with the square of the slots. And a loop around a kept loop
-# whose requests the link's 3 slots delay: walked round by round, under each
-# policy, while any slot had delayed a request.
+# rounds and with the square of the slots. In kept_requests_in_a_loop_7 the
+# kept loop is in an arm of a branch in each round of the outer loop.
+#
+# After a run-time wait on two controllers (after_wait_*), a kept loop of
+# kept loops whose lines move by periods of their own on timelines of
+# their own (their own slots: None), which were walked.
+#
+# kept_requests_in_a_loop_7 on 64 and on 1000 slots: under alap_rcp its two
+# drive lanes, picked best fit, take turns every round of the outer loop, so
+# no round moves its lanes as the one before did; runs of two rounds do.
+#
+# kept_requests_nested_rounds_7: a loop around a kept loop whose requests
+# the link's 3 slots delay: walked round by round while any slot had
+# delayed a request.
 _KEPT = {
+    "after_wait_answer": (None, "%c4 = arith.constant {} : index"),
+    "after_wait_length": (None, "%c5 = arith.constant {} : index"),
+    "kept_requests_in_a_loop_7": ("64", "%c3 = arith.constant {} : index"),
+    "kept_requests_in_a_loop_7_on_1000": ("1000", "%c3 = arith.constant {} : index"),
     "kept_requests_nested_7": ("64", "%c2 = arith.constant {} : index"),
     "kept_requests_then_7": ("100000", "%c7 = arith.constant {} : index"),
     "kept_requests_nested_rounds_7": ("3", "%c40 = arith.constant {} : index"),
 }
 
 
+def _kept_case(name: str) -> str:
+    """The case of tests/skip_walk_cases that `name` of _KEPT is."""
+    return name.split("_on_")[0]
+
+
 def kept(name: str, rounds: int | None) -> str:
     """The case `name` of _KEPT, its outer loop of `rounds` (its own: None)."""
     slots, trip = _KEPT[name]
-    text = (ROOT / "tests" / "skip_walk_cases" / f"{name}.mlir").read_text()
+    text = (ROOT / "tests" / "skip_walk_cases" / f"{_kept_case(name)}.mlir").read_text()
     own = trip.format(trip.split()[0][2:])
-    assert "slots = 3 : i64" in text and own in text, name
-    text = text.replace("slots = 3 : i64", f"slots = {slots} : i64")
+    assert own in text, name
+    if slots is not None:
+        assert "slots = 3 : i64" in text, name
+        text = text.replace("slots = 3 : i64", f"slots = {slots} : i64")
     return text if rounds is None else text.replace(own, trip.format(rounds))
 
 
@@ -425,6 +447,25 @@ def test_lane_cases_schedule_10_9_rounds_in_bounded_time_and_memory(name, policy
     """The loops of tests/skip_walk_cases built on lanes that move apart,
     take turns or are taken over, at 10**9 rounds under rcp and alap_rcp."""
     found = _bounded([["case", name, policy]])
+    assert all(line.endswith(": accepted") for line in found), found
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_in_an_arm_schedules_10_9_rounds_in_bounded_time_and_memory(policy):
+    """tests/skip_walk_cases/kept_requests_in_an_arm at 10**9 rounds: a kept
+    loop of requests in one arm of a branch whose other arm takes lanes too.
+    Under alap_rcp its rounds were walked, as if the branch around the loop
+    merged the lanes of each round, at a cost growing with the rounds."""
+    found = _bounded([["case", "kept_requests_in_an_arm", policy]], cpu_s=20)
+    assert all(line.endswith(": accepted") for line in found), found
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_requests_on_two_grids_schedule_10_9_rounds_in_bounded_time_and_memory(policy):
+    """tests/skip_walk_cases/request_on_two_grids at 10**9 rounds: each
+    request on a timestep of both controllers, in rounds that move by a
+    pace off them."""
+    found = _bounded([["case", "request_on_two_grids", policy]])
     assert all(line.endswith(": accepted") for line in found), found
 
 

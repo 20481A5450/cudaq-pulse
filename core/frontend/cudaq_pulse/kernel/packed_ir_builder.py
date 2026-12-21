@@ -948,7 +948,9 @@ class PackedIRBuilder:
             ub = _as_i64(attrs.get("ub", 0), "loop upper bound")
             step = _as_i64(attrs.get("step", 1), "loop step")
             self._record(_FOR_BEGIN, [lb, ub, step])
-            self._regions.append({"cached": len(self._numeric_vids), "mark": object()})
+            # "mark": the region's own, an object a checkpoint's copy keeps
+            # (kernel/_arm_lines.py); an if's is a list.
+            self._regions.append({"cached": len(self._numeric_vids), "mark": {}})
             self._open_scope(loop=True)
         elif kind == "scf.for_end":
             self._close_scope()
@@ -963,10 +965,10 @@ class PackedIRBuilder:
             # "if": what the if tests, for a test inside its arms of the same
             # value (``_settled``); the arm is the else arm once the region
             # has an "else".
-            # "mark": the region's own, which a checkpoint's copy keeps
-            # (kernel/_arm_lines.py).
+            # "mark": the region's own, which a checkpoint's copy keeps,
+            # holding where its record ends (kernel/_arm_lines.py).
             self._regions.append(
-                {"cached": len(self._numeric_vids), "if": operands, "mark": object()}
+                {"cached": len(self._numeric_vids), "if": operands, "mark": [self._cur]}
             )
             self._arm_lines = self._arm_lines or {}
             self._open_scope(False)
@@ -1556,7 +1558,7 @@ class PackedIRBuilder:
             # the kernel line, for what is said about the wait later.
             from ._break_sites import put_wait
 
-            put_wait(self, line, result, cycles, lowest, highest)
+            put_wait(self, line, result, cycles, lowest, highest, grid)
             return
         else:
             cycles = self._get_numeric_vid(rounded, "i64", specializes=False)
