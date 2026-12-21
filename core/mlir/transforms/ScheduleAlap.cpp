@@ -6908,10 +6908,14 @@ private:
     static constexpr int64_t kKept = 2 * kMostRun;
     static_assert((kKept & (kKept - 1)) == 0);
     /// Filled as paces are noted, in place: a round's pace is noted
-    /// without an allocation, as the one pace kept before was.
-    llvm::SmallVector<RoundPace, kKept> ring;
+    /// without an allocation, as the one pace kept before was. Two places
+    /// where runs are not looked for, kKept where they are (`mask`, set by
+    /// the first pace noted: a loop looks for runs from its first round or
+    /// never).
+    llvm::SmallVector<RoundPace, 2> ring;
+    uint64_t mask = 0;
     /// The paces noted since the loop began (the ring's next place, modulo
-    /// kKept), and since the last reset, up to kKept.
+    /// the ring's size), and since the last reset, up to kKept.
     uint64_t next = 0;
     int64_t size = 0;
     /// By n - 1: the rounds in a row, the last noted last, whose pace was
@@ -6931,22 +6935,24 @@ private:
     }
     /// The pace `back` rounds before the last noted (0: the last).
     const RoundPace &at(int64_t back) const {
-      return ring[(next - 1 - static_cast<uint64_t>(back)) & (kKept - 1)];
+      return ring[(next - 1 - static_cast<uint64_t>(back)) & mask];
     }
     /// Note a round's pace, counting the repeats of runs of up to `most`
     /// rounds (countRuns): where `most` is 1, it is compared with the
     /// round before's only, as the one pace kept before was.
     void note(RoundPace &&pace, int64_t most) {
-      size_t slot = next & (kKept - 1);
+      if (ring.empty())
+        mask = most > 1 ? kKept - 1 : 1;
+      size_t slot = next & mask;
       if (slot == ring.size())
         ring.push_back(std::move(pace));
       else
         ring[slot] = std::move(pace);
       ++next;
-      size = std::min(size + 1, kKept);
+      size = std::min(size + 1, static_cast<int64_t>(mask) + 1);
       int64_t &ones = repeated[0];
       ones = size > 1 && at(0) == at(1) ? ones + 1 : 0;
-      if (most > 1) [[unlikely]]
+      if (most > 1 && mask == kKept - 1) [[unlikely]]
         countRuns(most);
       else if (runsCounted) [[unlikely]]
         forgetRuns();
@@ -7001,6 +7007,17 @@ private:
                    (!runsUnjumped || !runsUnjumped->contains(loop))
                ? kMostRun
                : 1;
+  }
+  /// Note the pace of a round of `loop`, of `count` rounds, in `paces`,
+  /// with `jumpTries` jumps left to try: the rounds of the run it ends that
+  /// a jump may move by whole (RecentPaces::run), 0 where none. Out of the
+  /// passes' loops, which keep the steps they take each round as they were.
+  [[gnu::noinline]] int64_t notePace(RecentPaces &paces, RoundPace &&pace,
+                                     mlir::scf::ForOp loop, int64_t count,
+                                     int64_t jumpTries) const {
+    int64_t most = jumpTries > 0 ? mostRun(loop, count) : 1;
+    paces.note(std::move(pace), most);
+    return paces.run(most);
   }
   /// Backward, the round before which a jump over runs of `run` rounds
   /// stops (jumpRounds' `last`): the first rounds of a loop can be held by
@@ -11348,13 +11365,10 @@ private:
                                   lastMargins, margins, nullptr, {}, 1))
               pace.reset();
           int64_t run = 0;
-          if (pace) {
-            int64_t most = jumpTries > 0 ? mostRun(loop, count) : 1;
-            lastPaces.note(std::move(*pace), most);
-            run = lastPaces.run(most);
-          } else {
+          if (pace)
+            run = notePace(lastPaces, std::move(*pace), loop, count, jumpTries);
+          else
             lastPaces.reset();
-          }
           if (run > 0 && jumpTries > 0 && runFits(run, count - 1 - k)) {
             if (auto made = jumpRounds(loop, k, count - 1, 1,
                                        lastPaces.last(run), carried, floors)) {
@@ -13899,13 +13913,10 @@ private:
                     margins, jumpOverLinks ? &links : nullptr, jumpLinks, -1))
               pace.reset();
           int64_t run = 0;
-          if (pace) {
-            int64_t most = jumpTries > 0 ? mostRun(loop, count) : 1;
-            lastPaces.note(std::move(*pace), most);
-            run = lastPaces.run(most);
-          } else {
+          if (pace)
+            run = notePace(lastPaces, std::move(*pace), loop, count, jumpTries);
+          else
             lastPaces.reset();
-          }
           if (run > 0 && jumpTries > 0 && runFits(run, k - runMargin(run))) {
             if (auto made =
                     jumpOverLinks
