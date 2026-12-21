@@ -1,0 +1,286 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A kept loop whose rounds hand the lines they carry on to each other: round
+k + 1 plays on slot i the line round k played on slot perm[i] (`a, b = b, a`
+for two lines, a rotation of three, two swaps of four, a swap and a rotation
+of five). Every line is back in its place after the permutation's order of
+rounds.
+
+The schedule passes, and everything that reads their schedule, take a value
+a loop carries to be a version of the one it starts from. Such loops were
+refused for overlaps that the same loop written out does not have, gave
+other events than written out (a round's pulses listed on the line the
+first round played them on), and gave other schedules where repeated
+rounds were left out than where every round was walked.
+
+Each case gives the events of the same rounds written out, under every
+policy, and the same events with repeated rounds left out as walked. The
+library reads CUDAQ_PULSE_TEST_WALK_LOOPS once, as it loads: the walked side
+runs in a process of its own. At 10**9 rounds each schedules in bounded time
+and memory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+from cudaq_pulse._native import _cudaq_pulse_native as native
+
+from tests import _child
+
+assert "CUDAQ_PULSE_TEST_WALK_LOOPS" not in os.environ or __name__ == "__main__"
+
+ROOT = Path(__file__).parent.parent
+_D, _T, _W = "!pulse.drive_line", "!pulse.tone", "!pulse.waveform"
+
+# name: lines, their pulse lengths and the waits after them, the
+# permutation, rounds, the order of the lines in a round, holds before the
+# loop, rounds of a loop around it, and a drive after it.
+CASES = {
+    # Refused under alap for an overlap; under asap and rcp, a round's
+    # pulses were listed on the line the first round played them on.
+    "swap_of_two": dict(lens=[4, 8], perm=[1, 0], rounds=3),
+    "swap_of_two_odd_rounds": dict(lens=[4, 8], perm=[1, 0], rounds=63, after=True),
+    # Refused where rounds are left out, accepted walked.
+    "rotation_of_three_after_a_hold": dict(
+        lens=[8, 8, 8], perm=[1, 2, 0], rounds=12, order=[0, 2, 1], holds=[0, 0, 20]
+    ),
+    "rotation_of_three_with_waits": dict(
+        lens=[16, 20, 24],
+        waits=[1, 0, 3],
+        perm=[1, 2, 0],
+        rounds=64,
+        order=[0, 2, 1],
+        holds=[0, 0, 250],
+        after=True,
+    ),
+    "two_swaps_of_four": dict(lens=[4, 8, 12, 16], perm=[1, 0, 3, 2], rounds=65, after=True),
+    "rotation_of_four": dict(
+        lens=[4, 8, 12, 20], perm=[1, 2, 3, 0], rounds=67, holds=[50, 0, 0, 0]
+    ),
+    # Back in place every 6 rounds: 101 = 16 * 6 + 5.
+    "swap_and_rotation_of_five": dict(
+        lens=[4, 8, 12, 16, 20], perm=[1, 0, 3, 4, 2], rounds=101, after=True
+    ),
+    # The loop around sees its lines where the inner rounds left them: 5
+    # rotations of three leave them rotated twice.
+    "rotation_in_a_loop": dict(lens=[4, 8, 12], perm=[1, 2, 0], rounds=5, outer=3, after=True),
+    "lines_that_stay_in_a_loop_that_swaps": dict(
+        lens=[4, 12, 8], perm=[0, 2, 1], rounds=64, outer=2, holds=[0, 100, 0], after=True
+    ),
+}
+
+POLICIES = [
+    ("asap", {}),
+    ("alap", {}),
+    ("rcp", {"max_drives": 1, "max_readouts": 1}),
+    ("rcp", {"max_drives": 2, "max_readouts": 1}),
+    ("alap_rcp", {"max_drives": 1, "max_readouts": 1}),
+    ("alap_rcp", {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}),
+]
+
+
+def program(name: str | dict, written: bool = False, rounds: int | None = None) -> str:
+    """The case `name` (of CASES, or the case itself) as MLIR: its loop
+    kept, or its rounds written out."""
+    case = CASES[name] if isinstance(name, str) else name
+    lens, perm = case["lens"], case["perm"]
+    k = len(lens)
+    waits = case.get("waits", [0] * k)
+    holds = case.get("holds", [0] * k)
+    order = case.get("order", list(range(k)))
+    n = case["rounds"] if rounds is None else rounds
+    outer = case.get("outer", 0)
+    text = ""
+    for i in range(k):
+        text += (
+            f"    %q{i} = pulse.qudit_alloc {{qudit = {i} : i64}} : !pulse.qudit\n"
+            f"    %l{i}, %t{i} = pulse.get_drive_line %q{i} : (!pulse.qudit) -> ({_D}, {_T})\n"
+            f"    %n{i} = arith.constant {lens[i]} : i64\n"
+            f"    %w{i} = pulse.square %n{i}, %amp, %z : i64, f64, f64 -> {_W}\n"
+            f"    %i{i} = arith.constant {waits[i]} : i64\n"
+            f"    %p{i} = pulse.duration_from_int %i{i} : (i64) -> !pulse.duration\n"
+        )
+    start = []
+    for i in range(k):
+        if holds[i]:
+            text += (
+                f"    %hn{i} = arith.constant {holds[i]} : i64\n"
+                f"    %hp{i} = pulse.duration_from_int %hn{i} : (i64) -> !pulse.duration\n"
+                f"    %h{i} = pulse.wait %l{i}, %hp{i} : ({_D}, !pulse.duration) -> {_D}\n"
+            )
+            start.append((f"%h{i}", f"%t{i}"))
+        else:
+            start.append((f"%l{i}", f"%t{i}"))
+    types = ", ".join(f"{_D}, {_T}" for _ in range(k))
+
+    def round_of(tag: str, indent: str, lines: list) -> tuple[str, list]:
+        body = ""
+        for i in order:
+            line, tone = lines[i]
+            body += (
+                f"{indent}%d{tag}_{i}, %u{tag}_{i} = pulse.drive {line}, %w{i}, {tone} : "
+                f"{_D}, {_W}, {_T} -> {_D}, {_T}\n"
+                f"{indent}%e{tag}_{i} = pulse.wait %d{tag}_{i}, %p{i} : "
+                f"({_D}, !pulse.duration) -> {_D}\n"
+            )
+        return body, [(f"%e{tag}_{perm[i]}", f"%u{tag}_{perm[i]}") for i in range(k)]
+
+    def loop(tag: str, indent: str, lines: list) -> tuple[str, list]:
+        if written:
+            body = ""
+            for r in range(n):
+                more, lines = round_of(f"{tag}r{r}", indent, lines)
+                body += more
+            return body, lines
+        carried = ", ".join(
+            f"%a{tag}{i} = {lines[i][0]}, %b{tag}{i} = {lines[i][1]}" for i in range(k)
+        )
+        body, out = round_of(tag, indent + "  ", [(f"%a{tag}{i}", f"%b{tag}{i}") for i in range(k)])
+        yielded = ", ".join(x for pair in out for x in pair)
+        return (
+            f"{indent}%o{tag}:{2 * k} = scf.for %i{tag} = %c0 to %cn step %c1 "
+            f"iter_args({carried}) -> ({types}) {{\n{body}"
+            f"{indent}  scf.yield {yielded} : {types}\n{indent}}}\n",
+            [(f"%o{tag}#{2 * i}", f"%o{tag}#{2 * i + 1}") for i in range(k)],
+        )
+
+    if outer:
+        carried = ", ".join(f"%A{i} = {start[i][0]}, %B{i} = {start[i][1]}" for i in range(k))
+        body, out = loop("x", "      ", [(f"%A{i}", f"%B{i}") for i in range(k)])
+        yielded = ", ".join(x for pair in out for x in pair)
+        text += (
+            f"    %O:{2 * k} = scf.for %j = %c0 to %cm step %c1 "
+            f"iter_args({carried}) -> ({types}) {{\n"
+            f"{body}      scf.yield {yielded} : {types}\n    }}\n"
+        )
+        ends = [(f"%O#{2 * i}", f"%O#{2 * i + 1}") for i in range(k)]
+    else:
+        body, ends = loop("x", "    ", start)
+        text += body
+    if case.get("after"):
+        text += (
+            f"    %f, %g = pulse.drive {ends[0][0]}, %w0, {ends[0][1]} : "
+            f"{_D}, {_W}, {_T} -> {_D}, {_T}\n"
+        )
+    lines = ", ".join(f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(k))
+    return f"""module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000, lines = [{lines}]>}} {{
+  func.func @kernel() {{
+    %c0 = arith.constant 0 : index
+    %c1 = arith.constant 1 : index
+    %cn = arith.constant {n} : index
+    %cm = arith.constant {outer or 1} : index
+    %amp = arith.constant 0.1 : f64
+    %z = arith.constant 0.0 : f64
+{text}    return
+  }}
+}}
+"""
+
+
+def events(text: str, policy: str, limits: dict) -> list:
+    """The sorted events of `text` scheduled under `policy`, which
+    pulse-verify accepts, or the refusal."""
+    try:
+        module = native.MLIRPipeline().parse_to_module(text)
+        module.schedule(policy, **limits)
+        module.run_passes(["pulse-verify"])
+        return sorted(list(event) for event in module.events())
+    except RuntimeError as error:
+        return ["refused", str(error)[:300]]
+
+
+def all_events() -> list:
+    return [events(program(name), p, lim) for name in sorted(CASES) for p, lim in POLICIES]
+
+
+def _run(code: str, env: dict | None = None, timeout: int = 600) -> str:
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, "-c", code],
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        env=dict(os.environ, PYTHONPATH=path, **(env or {})),
+        timeout=timeout,
+    )
+    assert run.returncode == 0, f"the child exited {run.returncode}: {run.stderr[-2000:]}"
+    return run.stdout.splitlines()[-1]
+
+
+@pytest.mark.parametrize("name", sorted(CASES))
+@pytest.mark.parametrize(("policy", "limits"), POLICIES)
+def test_kept_gives_the_events_written_out(name, policy, limits):
+    kept = events(program(name), policy, limits)
+    assert kept[0] != "refused", kept
+    assert kept == events(program(name, written=True), policy, limits)
+
+
+def test_rounds_left_out_give_the_events_walked():
+    code = "import json\nfrom tests.test_kept_loops_permuting_lines import all_events\n"
+    code += "print(json.dumps(all_events()))\n"
+    walked = json.loads(_run(code, {"CUDAQ_PULSE_TEST_WALK_LOOPS": "1"}))
+    names = [(name, p, lim) for name in sorted(CASES) for p, lim in POLICIES]
+    differ = [n for n, a, b in zip(names, all_events(), walked, strict=True) if a != b]
+    assert not differ, differ
+
+
+def verdicts(rounds: int) -> list[str]:
+    """pulse-verify's verdict on each case at `rounds` rounds, under each
+    policy."""
+    found = []
+    for name in sorted(CASES):
+        text = program(name, rounds=rounds)
+        for policy, limits in POLICIES:
+            try:
+                module = native.MLIRPipeline().parse_to_module(text)
+                module.schedule(policy, **limits)
+                module.run_passes(["pulse-verify"])
+                found.append(f"{name} {policy}: accepted")
+            except RuntimeError as error:
+                found.append(f"{name} {policy}: {str(error)[:200]}")
+    return found
+
+
+def test_each_case_schedules_10_9_rounds_in_bounded_time_and_memory():
+    code = _child.limits(60, 600)
+    code += "import json\nfrom tests.test_kept_loops_permuting_lines import verdicts\n"
+    code += "print(json.dumps(verdicts(10**9)))\n"
+    found = json.loads(_run(code, timeout=240))
+    assert all(line.endswith(": accepted") for line in found), found
+
+
+def _cycles(*lengths: int) -> list[int]:
+    """A permutation of cycles of `lengths` lines, each a rotation."""
+    perm, first = [], 0
+    for length in lengths:
+        perm += [first + (i + 1) % length for i in range(length)]
+        first += length
+    return perm
+
+
+def test_a_loop_back_in_place_every_210_rounds_gives_the_events_written_out():
+    """Cycles of 2, 3, 5 and 7 lines: back in place every 210 rounds, which
+    the passes write out as one round of a kept loop."""
+    case = dict(lens=[4 + 4 * (i % 3) for i in range(17)], perm=_cycles(2, 3, 5, 7), rounds=423)
+    kept = events(program(case), "asap", {})
+    assert kept[0] != "refused", kept
+    assert kept == events(program(case, written=True), "asap", {})
+
+
+def test_a_loop_back_in_place_past_the_rounds_written_together_is_refused():
+    """Cycles of 3, 4, 5, 7 and 11 lines: back in place every 4620 rounds,
+    more than the passes write out together. Refused, naming the rounds."""
+    case = dict(lens=[4] * 30, perm=_cycles(3, 4, 5, 7, 11), rounds=10**6)
+    refused = events(program(case), "asap", {})
+    assert refused[0] == "refused" and "every 4620 rounds" in refused[1], refused
+
+
+if __name__ == "__main__":
+    print(json.dumps(all_events()))
