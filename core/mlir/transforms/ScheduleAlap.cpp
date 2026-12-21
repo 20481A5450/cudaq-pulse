@@ -2121,6 +2121,9 @@ public:
         callsOnControllers = true;
 #endif
     }
+    mlir::MLIRContext *context = region.getContext();
+    variableName = mlir::StringAttr::get(context, "classical.variable");
+    holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
     auto count = static_cast<size_t>(isolated() ? lanesPer->count : 1);
     floors.assign(count, 0);
     ends.assign(count, 0);
@@ -4158,6 +4161,15 @@ private:
   // ── Timelines ─────────────────────────────────────────────────────────
 
   bool isolated() const { return lanesPer != nullptr; }
+
+  /// Whether `op` is a variable wait, and holdOf(op): read by the names
+  /// interned once, for each op the passes place in every round.
+  bool variableWait(mlir::Operation *op) const {
+    return static_cast<bool>(op->getDiscardableAttr(variableName));
+  }
+  int64_t heldFor(mlir::Operation *op) const {
+    return classical::intAttr(op, holdName, 0);
+  }
 
   /// The timeline of a call, block, line or tone allocation, or of the
   /// first line or tone `op` plays on.
@@ -10144,7 +10156,7 @@ private:
         return mlir::failure();
       int64_t t = timelineOf(op);
       int64_t start =
-          std::max(ready(op->getOperand(0)) + holdOf(op), floorOf(t));
+          std::max(ready(op->getOperand(0)) + heldFor(op), floorOf(t));
       if constexpr (InRound)
         start = std::max(start, roundFloorOf(op));
       int64_t owner = several() ? controllerOf(op) : kAnyOwner;
@@ -10182,7 +10194,7 @@ private:
         }
         // A variable wait is a barrier: every line of its timeline is done
         // before it.
-        if (op->hasAttr("classical.variable"))
+        if (variableWait(op))
           start = std::max(start, endOf(t));
       }
       int64_t step = 1;
@@ -10227,7 +10239,7 @@ private:
       if (step > 1)
         start = pulse::LineGrid::roundUp(start, step);
       place(op, start, t, *duration);
-      if (classical && op->hasAttr("classical.variable")) {
+      if (classical && variableWait(op)) {
         floors[t] = std::max(floors[t], start + *duration);
         if constexpr (Gridded)
           if (controllers.count() > 1)
@@ -10883,6 +10895,8 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     GroupPause groupPause;
+    // The orders of their own a round left out moves (linkOrderShifts).
+    llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
     RecentStates recent;
     std::optional<RecentLanes> recentLanes;
     // A loop regrouped on its own grids that is gone through past the
@@ -11155,7 +11169,6 @@ private:
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
-      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
                            linksBefore, linkShifts)) [[unlikely]] {
@@ -11556,6 +11569,8 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     GroupPause groupPause;
+    // The orders of their own a round left out moves (linkOrderShifts).
+    llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
     RecentStates recent;
     // Lanes that repeat only every few iterations regroup a loop of calls
     // (a loop without is summarized by the controller check as it is).
@@ -11810,7 +11825,6 @@ private:
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
-      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
                            linksBefore, linkShifts)) [[unlikely]] {
@@ -12213,6 +12227,7 @@ private:
                   const std::map<LinkKey, int64_t> &orders,
                   const std::map<LinkKey, int64_t> &before,
                   llvm::SmallVectorImpl<std::pair<LinkKey, int64_t>> &moved) {
+    moved.clear();
     // Not a structured binding: clang 14 does not capture one in a lambda.
     for (const auto &order : orders) {
       const LinkKey &key = order.first;
@@ -12925,7 +12940,7 @@ private:
         return mlir::success();
       }
     }
-    if (classical && op->hasAttr("classical.variable")) {
+    if (classical && variableWait(op)) {
       // A variable wait keeps its forward time; nothing before it ends later.
       int64_t start = forwardStartOf(op);
       pinned.insert(op);
@@ -13019,7 +13034,7 @@ private:
       else
         record(op, start);
       noteArmStart(owner, start);
-      bound(op->getOperand(0), start - holdOf(op));
+      bound(op->getOperand(0), start - heldFor(op));
       if (mlir::Value tone = toneOperand(op))
         bound(tone, start + lineDelayOf(op, resources, trace));
       if (classical) {
@@ -13315,6 +13330,8 @@ private:
     std::optional<Unshifted> unshifted;
     std::optional<GroupShifts> lastGroups;
     GroupPause groupPause;
+    // The orders of their own a round left out moves (linkOrderShifts).
+    llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
     Track track;
     bool simulatedFirst = false;
     RecentStates recent;
@@ -13626,7 +13643,6 @@ private:
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
-      llvm::SmallVector<std::pair<LinkKey, int64_t>, 2> linkShifts;
       if ((mixed || groupSkip > 0) &&
           !linkOrderShifts(loop, *groups, *nowGroups, true, linkLate,
                            linksBefore, linkShifts)) [[unlikely]] {
@@ -14484,8 +14500,6 @@ private:
   /// Whether some branch has arms that both take lanes (lanesByTime).
   /// roundsMergeLanes, by loop.
   llvm::DenseMap<mlir::Operation *, bool> roundsMerge;
-  /// carriedEndsKnown, by loop.
-  llvm::DenseMap<mlir::Operation *, bool> endsKnown;
   /// The iterations left to skip of the loop whose lanes are being checked
   /// (lanesByTime).
   int64_t lanesLeft = 0;
@@ -14497,6 +14511,10 @@ private:
   /// time is from the lane's the way the pass runs, negative where the lane
   /// held it back (kNever where that is not known).
   llvm::SmallVector<llvm::SmallVector<int64_t> *, 2> marginWatch;
+  /// carriedEndsKnown, by loop.
+  llvm::DenseMap<mlir::Operation *, bool> endsKnown;
+  /// The names variableWait and heldFor read.
+  mlir::StringAttr variableName, holdName;
   void noteMargin(int64_t margin) {
     for (auto *margins : marginWatch)
       margins->push_back(margin);
