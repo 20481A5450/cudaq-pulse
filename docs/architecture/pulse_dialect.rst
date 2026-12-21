@@ -233,6 +233,15 @@ op to op like a line.
   the line that plays a tone of its own): what follows it on that line
   starts no earlier. A wait written after it is a settling time from the
   change.
+- In a loop kept as a loop, such a change is made in each round once its
+  value is in and no later than the next pulse on its line, as in the
+  loop written out. When the value comes in before the line is free in
+  some rounds and after it in others, no single start and period places
+  the change, so the schedule passes reshape the loop: one of at most 1024
+  rounds is written out; a longer one in which the two cross at one round
+  is split there into two loops, each of which places the change at one
+  start and period. A loop that neither shapes, or whose round count is
+  known only at run time, is refused at the line of the change.
 - A tone's state carries through ``pulse.sync``: a change made before a
   sync applies to the next pulse on the tone after it, however long the
   sync holds the line.

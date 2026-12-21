@@ -102,7 +102,7 @@ namespace pulse {
 /// See cudaq-pulse/Transforms/Passes.h.
 bool resultWaitsNoted();
 void noteResultWaits();
-/// The loops of `function`, scheduled, in which a frequency change made
+/// The loops of `function`, scheduled, in which a tone change made
 /// once its value is in (an answer, or an outcome `latency` cycles after
 /// its readout ends) is at no one start and period: the value is in later
 /// than its tone or line is free in some rounds and earlier in others
@@ -2559,8 +2559,8 @@ public:
   /// such a loop.
   bool lateToo = false;
   bool metStated = false;
-  /// Whether holdLine met a frequency change in a loop that waits for its
-  /// value (pulse::loopsAnswersCross looks only then).
+  /// Whether holdLine met a tone change in a loop that waits for its value
+  /// (pulse::loopsAnswersCross looks only then).
   bool chosenRetune = false;
   /// Whether a tone change of the region may wait for its value, which
   /// only one in a branch or of a value that is no constant can, in a
@@ -10189,8 +10189,7 @@ private:
       holds = (!def || !def->hasTrait<mlir::OpTrait::ConstantLike>()) &&
               ready(value) > 0;
     }
-    if (holds && !chosenRetune &&
-        mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
+    if (holds && !chosenRetune)
       chosenRetune = change->getParentOfType<mlir::scf::ForOp>() != nullptr;
     mlir::Value line, version;
     auto pending = llvm::find_if(
@@ -11036,8 +11035,13 @@ private:
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
-    runningKinds.push_back({loop.getOperation(), &kinds});
-    auto stopped = llvm::make_scope_exit([&] { runningKinds.pop_back(); });
+    // Only a held line reads them (timeHeldTone).
+    if (tonesWait)
+      runningKinds.push_back({loop.getOperation(), &kinds});
+    auto stopped = llvm::make_scope_exit([&] {
+      if (tonesWait)
+        runningKinds.pop_back();
+    });
     // Times the body reads from outside the loop; like the enclosing floor,
     // they stop mattering once every carried value is past them.
     int64_t outside = floor;
@@ -11699,8 +11703,13 @@ private:
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
-    runningKinds.push_back({loop.getOperation(), &kinds});
-    auto stopped = llvm::make_scope_exit([&] { runningKinds.pop_back(); });
+    // Only a held line reads them (timeHeldTone).
+    if (tonesWait)
+      runningKinds.push_back({loop.getOperation(), &kinds});
+    auto stopped = llvm::make_scope_exit([&] {
+      if (tonesWait)
+        runningKinds.pop_back();
+    });
     // Times the body reads from outside the loop; like the enclosing floor,
     // they stop mattering once every carried value is past them.
     int64_t outside = floor;
@@ -14776,6 +14785,9 @@ struct NotAffine {
   /// The op whose starts told it (writeTiming), whose samples give the
   /// loop's round.
   mlir::Operation *op = nullptr;
+  /// Told by pulse::loopsAnswersCross: reshaped as told, and written out
+  /// only where the loop makes at most 1024 rounds.
+  bool crossing = false;
 };
 
 /// The iterations to peel off `loop` so that of the starts `line` it plays
@@ -15590,14 +15602,28 @@ static bool walkPreOrder(mlir::Region &region, Fn &&fn) {
   return true;
 }
 
+/// Whether the tone change `op` may wait for a value (Scheduler::tonesWait):
+/// its value is not a constant, or it is in an arm of a branch.
+[[gnu::noinline]] static bool toneChangeMayWait(mlir::Operation *op) {
+  if (op->getNumOperands() >= 2) {
+    mlir::Operation *value = op->getOperand(1).getDefiningOp();
+    if (!value || !value->hasTrait<mlir::OpTrait::ConstantLike>())
+      return true;
+  }
+  return op->getParentOfType<mlir::scf::IfOp>() != nullptr;
+}
+
 /// The schedule blocks in `region` that no other block in it encloses, once
 /// each line in it, outside those blocks, has one timeline
-/// (checkOneAcquisition); and whether an op of `region` reads a readout
-/// (readsReadout).
+/// (checkOneAcquisition); whether an op of `region` reads a readout
+/// (readsReadout); and whether a tone change outside those blocks may wait
+/// for a value (toneChangeMayWait).
 [[gnu::always_inline]] static inline mlir::FailureOr<
     llvm::SmallVector<pulse::ScheduleBlockOp>>
-placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead) {
+placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead,
+                bool &changesWait) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
+  changesWait = false;
   // A function's body reads nothing from outside it (readsReadout).
   bool outside = !mlir::isa<mlir::func::FuncOp>(region.getParentOp());
   readsOutcomes = false;
@@ -15614,6 +15640,8 @@ placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead) {
   bool whole = walkPreOrder(region, [&](mlir::Operation *op) {
     if (!settled && readsReadout(op, region, outside))
       readsOutcomes = settled = true;
+    if (!changesWait && isToneChange(op)) [[unlikely]]
+      changesWait = toneChangeMayWait(op);
     if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
       blocks.push_back(block);
       if (!settled)
@@ -16849,7 +16877,8 @@ static mlir::LogicalResult
 scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                bool isAlap, bool classical, const Timelines &timelines,
                const pulse::LineGrid &grid,
-               const pulse::Controllers &controllers, bool readsOutcomes) {
+               const pulse::Controllers &controllers, bool readsOutcomes,
+               bool changesWait) {
   // Each round either writes an affine schedule, removes an iteration from
   // a loop, (a bounded number of times) regroups one, or schedules the same
   // round once more without the alap last end, so this terminates.
@@ -16867,28 +16896,13 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
   // rounds last peeled.
   llvm::DenseMap<mlir::Operation *, int64_t> frontPeels;
   int64_t latency = readoutLatencyOf(resources, controllers);
-  // Whether a round met a frequency change in a loop that waits for its
-  // value (Scheduler::chosenRetune): only then can a loop's retunes cross
+  // Whether a round met a tone change in a loop that waits for its value
+  // (Scheduler::chosenRetune): only then can a loop's changes cross
   // (pulse::loopsAnswersCross).
   bool retunesChosen = false;
-  // Scheduler::tonesWait, found once: the rounds' copies of a loop's ops
-  // wait as the ops do.
-  bool tonesWait =
-      (classical || readsOutcomes) &&
-      region
-          .walk([](mlir::Operation *op) {
-            if (!isToneChange(op))
-              return mlir::WalkResult::advance();
-            mlir::Operation *value = op->getNumOperands() >= 2
-                                         ? op->getOperand(1).getDefiningOp()
-                                         : nullptr;
-            if ((op->getNumOperands() >= 2 &&
-                 (!value || !value->hasTrait<mlir::OpTrait::ConstantLike>())) ||
-                op->getParentOfType<mlir::scf::IfOp>())
-              return mlir::WalkResult::interrupt();
-            return mlir::WalkResult::advance();
-          })
-          .wasInterrupted();
+  // Scheduler::tonesWait, found by placeableBlocks's walk: the rounds'
+  // copies of a loop's ops wait as the ops do.
+  bool tonesWait = (classical || readsOutcomes) && changesWait;
   // The loops a jump did not hold in where no split helps (jumpSplitAt).
   llvm::DenseSet<mlir::Operation *> unjumped;
   // The loops left by a split after the round a jump started from
@@ -17235,7 +17249,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       });
     if (problems.empty())
       problems = periodMismatch(region, root);
-    // A kept loop whose frequency changes made once their values are in
+    // A kept loop whose tone changes made once their values are in
     // would be made elsewhere than written in some rounds (the value is in
     // later than the tone or line is free in some, earlier in others)
     // repeats a block in which each is at one start and period: written
@@ -17280,8 +17294,8 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
                    "or restructure it";
           return mlir::failure();
         }
-        problems.push_back(
-            NotAffine{mlir::cast<mlir::scf::ForOp>(loop), front, back});
+        problems.push_back(NotAffine{mlir::cast<mlir::scf::ForOp>(loop), front,
+                                     back, nullptr, nullptr, true});
       }
     if (problems.empty()) {
       // The schedule that stands starts no operation before time zero: a
@@ -17295,7 +17309,7 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     // Each round schedules the whole region again: a few may peel several
     // iterations of a loop, the rest at most one or unroll.
     bool wide = llvm::any_of(problems, [](const NotAffine &problem) {
-      return problem.peelFront + problem.peelBack > 1;
+      return !problem.crossing && problem.peelFront + problem.peelBack > 1;
     });
     bool narrow = wide && ++widePeels > kWidePeelRounds;
     arithmeticCycles.drop();
@@ -17322,6 +17336,32 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
     };
     for (NotAffine &problem : problems) {
       dropOriginal(problem.loop);
+      // A loop whose changes cross: written out (at most 1024 rounds, as
+      // FramePlacement::crossed tells), or the rounds before or after the
+      // crossing split off as a loop of their own, each kept; never
+      // reshaped further here, so no more than 1024 rounds are written out.
+      if (problem.crossing) [[unlikely]] {
+        int64_t trips = *pulse::constantTripCount(problem.loop);
+        // Changes that cross at either end: the front first, the rest in a
+        // round to come.
+        if (problem.peelFront + problem.peelBack >= trips)
+          problem.peelBack = 0;
+        if (!problem.peelFront && !problem.peelBack) {
+          forget(problem.loop);
+          unrollFully(problem.loop);
+          continue;
+        }
+        if (problem.peelFront > 1)
+          splitFront(problem.loop, problem.peelFront);
+        else if (problem.peelFront)
+          peelFront(problem.loop);
+        trips -= problem.peelFront;
+        if (problem.peelBack > 1)
+          splitFront(problem.loop, trips - problem.peelBack);
+        else if (problem.peelBack)
+          peelBack(problem.loop);
+        continue;
+      }
       // A line of a loop whose ops still move apart once its first round is
       // peeled off moves apart in every round: where the rounds read an
       // outcome (readsAnOutcome), twice as many are peeled each time it
@@ -17445,8 +17485,8 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
                  Resources resources, bool isAlap, bool classical,
                  const Timelines &timelines, const pulse::LineGrid &grid,
                  const pulse::Controllers &controllers, bool mayRead) {
-  bool readsOutcomes = true;
-  auto blocks = placeableBlocks(region, readsOutcomes, mayRead);
+  bool readsOutcomes = true, changesWait = true;
+  auto blocks = placeableBlocks(region, readsOutcomes, mayRead, changesWait);
   if (mlir::failed(blocks))
     return mlir::failure();
   for (pulse::ScheduleBlockOp block : *blocks) {
@@ -17466,22 +17506,24 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
   // Lines on several controllers are traced under every policy: an outcome
   // reaches each controller at its own time.
   bool traced = grid.enabled() || controllers.enabled();
-  if (mlir::failed(traced ? scheduleRounds<true, false>(
-                                region, root, resources, isAlap, classical,
-                                timelines, grid, controllers, readsOutcomes)
-                          : scheduleRounds<false, false>(
-                                region, root, resources, isAlap, classical,
-                                timelines, grid, controllers, readsOutcomes))) {
+  if (mlir::failed(
+          traced ? scheduleRounds<true, false>(
+                       region, root, resources, isAlap, classical, timelines,
+                       grid, controllers, readsOutcomes, changesWait)
+                 : scheduleRounds<false, false>(
+                       region, root, resources, isAlap, classical, timelines,
+                       grid, controllers, readsOutcomes, changesWait))) {
     // A region that holds a loop that states its period is scheduled by the
     // code that knows of them.
     if (!std::exchange(statedRegionMet, false)) [[likely]]
       return mlir::failure();
-    if (mlir::failed(traced ? scheduleRounds<true, true>(
-                                  region, root, resources, isAlap, classical,
-                                  timelines, grid, controllers, readsOutcomes)
-                            : scheduleRounds<false, true>(
-                                  region, root, resources, isAlap, classical,
-                                  timelines, grid, controllers, readsOutcomes)))
+    if (mlir::failed(
+            traced ? scheduleRounds<true, true>(
+                         region, root, resources, isAlap, classical, timelines,
+                         grid, controllers, readsOutcomes, changesWait)
+                   : scheduleRounds<false, true>(
+                         region, root, resources, isAlap, classical, timelines,
+                         grid, controllers, readsOutcomes, changesWait)))
       return mlir::failure();
   }
 

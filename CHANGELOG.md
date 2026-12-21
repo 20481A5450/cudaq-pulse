@@ -2273,48 +2273,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
-- **A tone change whose value is an answer, or which an outcome chooses,
-  holds the line that next plays its tone until that value is in.** A
-  change is made where the program reaches it on its tone's line; one whose
-  value a classical call answers, or that stands in an arm of a branch on
-  an outcome, is now made once the answer or the outcome is in, and what
-  follows it on the line that next plays the tone starts no earlier, in
-  written order: the tone's own line, another qudit's line that plays it,
-  or the line that plays a tone of its own (`d.tones[(1, 2)]`). Where that
-  line plays the tone straight after the change, nothing is held: the
-  pulse waits for the tone anyway. A wait written after such a retune is a
-  settling time from the retune: `shift_frequency(d.tone,
-  estimate.submit([m]).result())`, `wait(d, 200)` and a drive now play the
-  drive 200 cycles after the answer is in (cycle 448 where the answer is in
-  at 248), where before the retune was placed at cycle 32, before its answer,
-  the wait ran from 32 and the drive played as the answer came in. A
-  retune in an arm of a branch on an outcome, then a wait of 200, now plays
-  the drive at 340 where the outcome is usable at 140 (before: 232). A kept
-  loop places each round's change, and the line's ops after it, where the
-  loop written out does, under every policy: before, a shift by an answer
-  in every round of a loop on a link of one slot was placed elsewhere than
-  written out in 39 of 40 rounds. A kept loop whose frequency changes'
-  values come in earlier than the line is free in some rounds and later in
-  others (inner rounds that each wait for an answer after a drive of the
-  round around them, or answers that slip a little later each round),
-  which no start and period can place, is kept as a loop of blocks in
-  which each change is made where its value is in, or where the line is
-  free if that is later: a loop of at most 1024 rounds is written out
-  inside the loops around it, and a longer one in which the two cross
-  once is split where they cross, at any number of rounds. A loop that
-  neither makes alike (both cross in several loops of over 1024 rounds
-  each) is refused, naming the loop and the change, rather than compiled
-  with a change made elsewhere than written. A phase change there, which
-  plays alike wherever it is made before the next pulse, stays kept and is
-  made once the round's last value is in. The drive that plays with such a change
-  already waited for its value; programs without such a change are
-  unchanged. A controller without `runtime_frequency` or `runtime_phase`
-  still refuses a change whose value is known only at run time. Schedules
-  this changes: a `shift_frequency` by an answer followed by a drive is
-  exported at the answer (cycle 501 where it was 0); the validation
-  program `runtime_frequency`, which retunes by an answer and then waits,
-  is 513 ns long where it was 344 ns, and its first drive, scheduled late,
-  starts at 172 where it started at 0.
+- **A tone change set by an answer or an outcome waits for it.** A phase
+  or frequency change whose value a classical call answers, or that sits in
+  an arm of a branch on an outcome, is now made once that value is in, and
+  the next op on the line that plays its tone starts no earlier. A wait
+  written after such a change is a settling time: `shift_frequency(d.tone,
+  estimate.submit([m]).result())`, `wait(d, 200)` and a drive play the
+  drive 200 cycles after the answer (cycle 448 for an answer at 248;
+  before, the change sat at cycle 32, ahead of its answer). The validation
+  program `runtime_frequency` is 513 ns long where it was 344 ns. Programs
+  without such a change are scheduled as before.
+
+- **Kept loops make answer-set tone changes where the written-out loop
+  does.** In each round a change is made once its value is in and no later
+  than the next pulse on its line, under every policy. Where the answer
+  comes before the line is free in some rounds and after it in others, the
+  loop is written out if it has at most 1024 rounds, or split in two at the
+  round where the two cross. A loop that can be shaped neither way (they
+  cross at a different round of each of many long loops), or whose round
+  count is known only at run time, is refused with the line of the change.
+  Before, such a loop made every round's change at the last round's answer
+  time, after drives it was written before.
 
 - **Kept loops walked round by round schedule faster.** A loop whose
   rounds cannot be left out, such as rounds of requests on a link of few

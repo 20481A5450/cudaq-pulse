@@ -323,8 +323,12 @@ bool passesThrough(mlir::scf::ForOp loop, unsigned index);
 /// it takes, before the change on the timeline of its tone.
 class LinesAtChanges {
 public:
-  LinesAtChanges(mlir::func::FuncOp function, bool segments)
-      : segments(segments) {
+  /// With `chosen` (FramePlacement::hasChosenValue), also notes whether a
+  /// change of the function may have its value chosen while the program
+  /// runs (anyChosen): a branch, or a change `chosen` says so of.
+  LinesAtChanges(mlir::func::FuncOp function, bool segments,
+                 bool (*chosen)(mlir::Operation *) = nullptr)
+      : segments(segments), chosen(chosen) {
     if (segments) {
       mlir::MLIRContext *context = function->getContext();
       timeline = mlir::StringAttr::get(context, classical::kTimelineAttr);
@@ -336,6 +340,10 @@ public:
   }
 
   mlir::Value at(mlir::Operation *change) const { return lines.lookup(change); }
+
+  /// Whether the walk met a branch or a change whose value is chosen while
+  /// the program runs (with `chosen` only).
+  bool anyChosen = false;
 
   /// The op that opens the segment `change` is in, or null in the first.
   mlir::Operation *opener(mlir::Operation *change) const {
@@ -359,6 +367,7 @@ private:
   llvm::SmallVector<std::pair<mlir::Operation *, mlir::Value>> replaced;
   llvm::DenseMap<mlir::Operation *, mlir::Value> lines;
   bool segments;
+  bool (*chosen)(mlir::Operation *);
   mlir::StringAttr timeline, variable, blocking;
   /// The latest op that opened a segment on each timeline, in program
   /// order, and the one before each change.
@@ -407,6 +416,8 @@ private:
       note(argument);
     for (mlir::Operation &op : block) {
       if (isFrameChange(&op)) {
+        if (chosen && !anyChosen)
+          anyChosen = chosen(&op);
         if (mlir::Operation *line = lineOfTone(&op))
           if (mlir::Value version = current.lookup(line))
             lines[&op] = version;
@@ -423,6 +434,8 @@ private:
         else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
           listed[&op] = opened;
       }
+      if (chosen && !anyChosen && mlir::isa<mlir::scf::IfOp>(op))
+        anyChosen = true;
       for (mlir::Region &region : op.getRegions())
         for (mlir::Block &inner : region) {
           size_t mark = replaced.size();
@@ -716,6 +729,9 @@ public:
   static bool hasChosenValue(mlir::Operation *change) {
     return valueChosen(change);
   }
+  /// What chosenIn would find, known from a walk made anyway
+  /// (LinesAtChanges::anyChosen).
+  void knowChosen(bool any) { anyChosen = any; }
 
   /// Places `change`, made where `line` (null if none) is the version of
   /// its tone's line, in the segment `opener` (null in the first) opens.
@@ -2964,10 +2980,8 @@ private:
   /// A kept loop where `change`, made once its value is in at one of `a`
   /// and `b` and its tone or line free at the other, is no one start and
   /// period: the value is in later in some rounds and earlier in others.
-  /// Only for a change of frequency, which changes the phase the tone gains
-  /// until its next pulse: a phase change plays alike wherever between its
-  /// value and that pulse it is made, and stays where both its value is in
-  /// and its line is free in every round. Notes for the schedule passes
+  /// Kept as it is, every round's change would be made at the latest of
+  /// them, past pulses it is written before. Notes for the schedule passes
   /// (pulse::loopsAnswersCross) how the loop repeats a block in which each
   /// change is at one start and period:
   ///  - the innermost loop where `a` and `b` have different periods,
@@ -2981,8 +2995,7 @@ private:
   ///  - else none: the loop is refused.
   void crossed(mlir::Operation *change, const Time &a, const Time &b,
                llvm::ArrayRef<std::optional<int64_t>> trips) {
-    if (!crossings ||
-        !mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
+    if (!crossings)
       return;
     llvm::SmallVector<mlir::scf::ForOp, 2> loops =
         pulse::enclosingLoops(change);
@@ -3026,8 +3039,7 @@ private:
 
   /// `change`'s loop `loop` with its first `front` rounds taken off.
   void crossed(mlir::Operation *change, mlir::scf::ForOp loop, int64_t front) {
-    if (!crossings ||
-        !mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change))
+    if (!crossings)
       return;
     std::optional<int64_t> trips = pulse::constantTripCount(loop);
     if (trips && *trips > front)
@@ -4156,7 +4168,8 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
           if (!lines) {
             if (!segments)
               segments = classical::declaresClassicalCalls(module);
-            lines.emplace(function, *segments);
+            lines.emplace(function, *segments, &FramePlacement::hasChosenValue);
+            placement.knowChosen(lines->anyChosen);
           }
           placement.place(op, lines->at(op), lines->opener(op));
         }
@@ -4329,13 +4342,11 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
   auto module = function->getParentOfType<mlir::ModuleOp>();
   if (!module || pulse::saysCouplingLines(module))
     return loops;
-  // Only a loop that holds a frequency change made once its value is in is
+  // Only a loop that holds a tone change made once its value is in is
   // written out (FramePlacement::crossed).
   if (!function
            .walk([](mlir::Operation *op) {
-             if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(
-                     op) &&
-                 op->getParentOfType<mlir::scf::ForOp>() &&
+             if (isFrameChange(op) && op->getParentOfType<mlir::scf::ForOp>() &&
                  FramePlacement::hasChosenValue(op))
                return mlir::WalkResult::interrupt();
              return mlir::WalkResult::advance();
@@ -4347,7 +4358,9 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
   Outcomes outcomes(module, latency);
   FramePlacement placement(context, names, outcomes);
   placement.noteCrossings(&loops);
-  LinesAtChanges lines(function, classical::declaresClassicalCalls(module));
+  LinesAtChanges lines(function, classical::declaresClassicalCalls(module),
+                       &FramePlacement::hasChosenValue);
+  placement.knowChosen(lines.anyChosen);
   // The changes are placed as pulse-frame-changes places them, then given
   // back what they held: that pass places them once the schedule stands.
   llvm::SmallVector<std::pair<mlir::Operation *, mlir::DictionaryAttr>> held;

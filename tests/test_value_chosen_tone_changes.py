@@ -574,7 +574,13 @@ def test_kept_rounds_retune_alike_skipped_and_walked():
     )
     walked = json.loads(run.stdout)
     skipped = {
-        policy: (_rounds_rows(policy), _nest_rows(policy), _long_rows(policy))
+        policy: (
+            _rounds_rows(policy),
+            _nest_rows(policy),
+            _long_rows(policy),
+            _phase_rows(policy),
+            _several_rows(policy),
+        )
         for policy in POLICIES
     }
     assert json.loads(json.dumps(skipped)) == walked
@@ -659,14 +665,13 @@ def test_a_kept_nest_whose_values_come_in_round_by_round_retunes_where_written(p
     """In each outer round the line is free at one time and the inner
     rounds' answers come in 40 cycles apart: earlier than the line is free
     in some rounds and later in others, which no start and period of a kept
-    loop gives. A frequency change there is written out, so each is made
-    where its answer is in, or where the line is free if that is later, as
-    the rounds written out make it: the phase the tone gains until the drive
-    after depends on it (an earlier version of this change made the kept
-    nest's changes before the drive of their round, or else all at the
-    drive after the loop). Phase shifts, which play alike wherever they are
-    made before the next pulse, stay kept, each made once its outcome is
-    usable and while no pulse plays on the line."""
+    loop gives. A tone change there is written out, so each is made where
+    its answer is in, or where the line is free if that is later, as the
+    rounds written out make it, and before the next pulse on its line (an
+    earlier version of this change made the kept nest's changes before the
+    drive of their round, or else all at the drive after the loop). Each
+    phase shift by an outcome is made once its outcome is usable and while
+    no pulse plays on the line."""
     rows = _nest_rows(policy)
     for nest, written in (("outcome", False), ("answer", True), ("carried", True)):
         kept, written_out = rows[f"{nest}/kept"], rows[f"{nest}/written_out"]
@@ -817,22 +822,174 @@ def test_a_long_loop_whose_retunes_cross_in_two_long_loops_is_refused():
     assert "shorten the loop or restructure it" in text
 
 
+# A phase change made once its answer is in is made, as a frequency change
+# is, no later than the next pulse on its line: a kept loop whose answers
+# cross the line's free time between rounds is written out, split where they
+# cross, or refused, as for a frequency change (an earlier version of this
+# change kept such a loop of phase changes as it was, every change at the
+# round's last answer: cycle 27001 for each of 6 rounds, past the drives at
+# 5000, 10000, ... that the changes come before as written).
+def slipping_phase_round(q, other):
+    d, r, o = get_drive_line(q), get_readout_line(q), get_drive_line(other)
+    drive(d, square(2000, 0.01))
+    m = readout(r, square(100, 0.05))
+    wait(r, 5001 - 100)
+    shift_phase(d.tone, slipping_detuning.submit([m]).result())
+    drive(o, square(5000, 0.01))
+    sync(d, o)
+
+
+slipping_phase_call = pulse.kernel(slipping_phase_round)
+
+
+def slipping_phase(rounds, before, unroll_threshold=0, called=False):
+    """*rounds* slipping rounds of phase changes, the readout line *before*
+    cycles late: the answers cross the drive line's free time at round
+    1399 - *before*."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(q, other):
+        wait(get_readout_line(q), before)
+        for _ in range(rounds):
+            if called:
+                slipping_phase_call(q, other)
+            else:
+                slipping_phase_round(q, other)
+
+    return kernel
+
+
+PHASES = {
+    # 6 rounds that cross at round 4: written out.
+    "short": lambda u: slipping_phase(6, 1395, u),
+    # The same, the round a kernel the loop calls.
+    "called": lambda u: slipping_phase(6, 1395, u, called=True),
+    # 1500 rounds that cross at round 1399: split there.
+    "long": lambda u: slipping_phase(1500, 0, u),
+}
+
+
+def _phase_rows(policy):
+    """For each of PHASES, kept and written out under `policy`: the
+    answers, the drive line's drives and its phase changes."""
+    rows = {}
+    for name, kernel in PHASES.items():
+        for form, threshold in (("kept", 0), ("written_out", 10**7)):
+            events, changes = _timeline(_lower(kernel(threshold), (Q, OTHER), None, policy))
+            [line] = {line for line, _ in changes}
+            rows[f"{name}/{form}"] = (
+                [s for kind, _, s, _ in events if kind == "answer"],
+                [(s, e) for kind, at, s, e in events if kind == "drive" and at == line],
+                [at for _, at in changes],
+            )
+    return rows
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_a_kept_loop_makes_each_phase_change_after_its_answer_and_before_the_next_drive(policy):
+    """Kept, each round's phase change is made where the loop written out
+    makes it: once its answer is in, and no later than the next drive on
+    its line."""
+    rows = _phase_rows(policy)
+    for name in PHASES:
+        kept, written_out = rows[f"{name}/kept"], rows[f"{name}/written_out"]
+        assert kept == written_out, name
+        answers, drives, made = kept
+        assert len(made) == len(answers) == len(drives), name
+        for i, (at, answer) in enumerate(zip(made, answers, strict=True)):
+            assert at >= answer, (name, i, at, answer)
+            if i + 1 < len(drives):
+                assert at <= drives[i + 1][0], (name, i, at, drives[i + 1])
+
+
+# Several retunes in one round, each on its own qudit's drive line, whose
+# answers cross that line's free time at a round of their own: the loop is
+# reshaped once for each, and no more than 1024 rounds are written out.
+SEVERAL = ("D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "Z1")
+
+
+def several_round(qs, other):
+    o = get_drive_line(other)
+    for q in qs:
+        d, r = get_drive_line(q), get_readout_line(q)
+        drive(d, square(2000, 0.01))
+        m = readout(r, square(100, 0.05))
+        wait(r, 5001 - 100)
+        shift_frequency(d.tone, slipping_detuning.submit([m]).result())
+    drive(o, square(5000, 0.01))
+    for q in qs:
+        sync(get_drive_line(q), o)
+
+
+def several(rounds, unroll_threshold=0):
+    """*rounds* rounds of retunes on the lines of SEVERAL whose answers
+    cross at rounds 1399, 1299, ..., 599."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def kernel(qs, other):
+        for i, q in enumerate(qs):
+            wait(get_readout_line(q), 100 * i)
+        for _ in range(rounds):
+            several_round(qs, other)
+
+    return kernel
+
+
+def _several_rows(policy, rounds=1500):
+    """Kept and written out under `policy`: by line, the answers' times are
+    not told apart, so the retunes' times on each line and the end."""
+    qs = [QS.qudit(name) for name in SEVERAL]
+    rows = {}
+    for form, threshold in (("kept", 0), ("written_out", 10**7)):
+        events, changes = _timeline(_lower(several(rounds, threshold), (qs, OTHER), None, policy))
+        by_line: dict[int, list[int]] = {}
+        for line, at in changes:
+            by_line.setdefault(line, []).append(at)
+        rows[form] = (
+            {str(line): made for line, made in sorted(by_line.items())},
+            [s for kind, _, s, _ in events if kind == "answer"],
+            max(e for *_, e in events),
+        )
+    return rows
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_retunes_that_cross_at_several_rounds_of_one_loop_retune_where_written(policy):
+    """Nine retunes whose answers cross at nine rounds of one loop of 1500:
+    kept, each is made where the loop written out makes it."""
+    rows = _several_rows(policy)
+    kept, written_out = rows["kept"], rows["written_out"]
+    assert kept == written_out
+    made, answers, _ = kept
+    assert len(made) == len(SEVERAL)
+    assert sum(len(at) for at in made.values()) == len(answers)
+
+
 _LONG_CHILD = """
 import json, sys
 import cudaq_pulse as pulse
-from tests.test_value_chosen_tone_changes import OTHER, Q, QS, slipping
+from tests.test_value_chosen_tone_changes import (
+    OTHER, Q, QS, SEVERAL, several, slipping, slipping_phase
+)
 out = {{}}
-for name, kernel in (("split", slipping({many})), ("blocks", slipping(2, {many} // 2))):
+qs = [QS.qudit(name) for name in SEVERAL]
+for name, kernel, args in (
+    ("split", slipping({many}), (Q, OTHER)),
+    ("blocks", slipping(2, {many} // 2), (Q, OTHER)),
+    ("phase", slipping_phase({many}, 0), (Q, OTHER)),
+    ("several", several({many}), (qs, OTHER)),
+):
     for policy in {policies!r}:
-        lowered = pulse.compile(kernel, quantum_system=QS, schedule=policy).lower(Q, OTHER)
+        lowered = pulse.compile(kernel, quantum_system=QS, schedule=policy).lower(*args)
         out[f"{{name}}/{{policy}}"] = str(lowered.duration.exact_ns)
 print(json.dumps(out))
 """
 
 
 def test_long_loops_whose_retunes_cross_lower_in_bounded_memory():
-    """10**6 slipping rounds, as one loop and as 5 * 10**5 blocks of 2,
-    lower within the bounds the 10**6-round answer loops keep (150 MB)."""
+    """10**6 slipping rounds, as one loop, as 5 * 10**5 blocks of 2, of
+    phase changes, and of nine retunes that cross at nine rounds, lower
+    within the bounds the 10**6-round answer loops keep (150 MB)."""
     from tests import _child
 
     code = _child.limits(60, 150) + _LONG_CHILD.format(many=10**6, policies=POLICIES)
@@ -847,7 +1004,7 @@ def test_long_loops_whose_retunes_cross_lower_in_bounded_memory():
     )
     assert run.returncode == 0, run.stderr[-2000:]
     durations = json.loads(run.stdout.splitlines()[-1])
-    assert len(durations) == 2 * len(POLICIES)
+    assert len(durations) == 4 * len(POLICIES)
 
 
 @pulse.kernel
@@ -892,7 +1049,13 @@ if __name__ == "__main__":
     print(
         json.dumps(
             {
-                policy: (_rounds_rows(policy), _nest_rows(policy), _long_rows(policy))
+                policy: (
+                    _rounds_rows(policy),
+                    _nest_rows(policy),
+                    _long_rows(policy),
+                    _phase_rows(policy),
+                    _several_rows(policy),
+                )
                 for policy in policies
             }
         )
