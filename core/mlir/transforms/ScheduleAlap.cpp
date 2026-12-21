@@ -998,7 +998,7 @@ static bool choosesOnly(mlir::scf::IfOp branch) {
               .wasInterrupted();
 }
 
-/// Whether `loop` carries in some place a value made, by ops of its body
+/// Whether `loop` carries in some place a line made, by ops of its body
 /// without regions, only from what it carried in others the round before:
 /// its lines rebound to each other (a, b = b, a). Their rounds take turns
 /// that no lane picks, and a jump over runs of them does not hold.
@@ -1008,6 +1008,8 @@ static bool carriedRebound(mlir::scf::ForOp loop) {
   llvm::DenseSet<mlir::Value> seen;
   for (auto [index, yielded] :
        llvm::enumerate(body->getTerminator()->getOperands())) {
+    if (!isLineType(yielded.getType()))
+      continue;
     bool own = false, other = false;
     todo.assign(1, yielded);
     seen.clear();
@@ -6956,10 +6958,6 @@ private:
   /// jump moves by it whole (RecentPaces::run): lanes taking turns for a
   /// few rounds only, before they settle, repeat a time or two.
   static constexpr int64_t kRunRepeats = 5;
-  /// The rounds of a loop, from its first, in which a run of two rounds or
-  /// more must repeat kRunRepeats times for runs to be looked for after
-  /// them: enough for the longest from the loop's first round.
-  static constexpr int64_t kRunSearchRounds = kRunRepeats * kMostRun + kMostRun;
   /// The paces of the last rounds in a row that had paces, up to two runs
   /// of the longest, and for each n how many rounds in a row had the pace
   /// of the round n before them: rounds whose paces repeat every n rounds
@@ -6984,12 +6982,9 @@ private:
     std::array<int64_t, kMostRun> repeated{};
     /// Whether runs of two rounds or more were counted (countRuns).
     bool runsCounted = false;
-    /// The most rounds of a run looked for (Scheduler::mostRun), decided by
-    /// the first pace noted; 1 from the round on which none was found in
-    /// kRunSearchRounds rounds (countRuns).
+    /// The most rounds of a run looked for (Scheduler::mostRun), decided as
+    /// the first pace is noted.
     int64_t looked = 1;
-    /// Whether some run of two rounds or more repeated kRunRepeats times.
-    bool runFound = false;
     /// By place in the ring, a key of each pace noted while runs are looked
     /// for (keyOf): two paces of different keys differ, and are told apart
     /// without comparing them.
@@ -7066,14 +7061,7 @@ private:
         else
           count = n < size && keyAt(0) == keyAt(n) && at(0) == at(n) ? count + 1
                                                                      : 0;
-        if (count >= (kRunRepeats - 1) * n)
-          runFound = true;
       }
-      // Paces that took no turns in the loop's first rounds are not looked
-      // at for runs again: each round then compares its pace with the round
-      // before's only.
-      if (!runFound && next >= static_cast<uint64_t>(kRunSearchRounds))
-        looked = 1;
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
     /// whose pace is the one before's, or n of 2 or more whose paces each
