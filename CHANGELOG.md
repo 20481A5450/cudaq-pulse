@@ -3686,7 +3686,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bounds whose every length fits, such as `(24, 64)` or `(16, 16)`, compile.
   A call whose float argument sets a wait's length is refused alike. Waits
   that take their length from one answer are checked as if each could take
-  any length in its bounds on its own. The lengths move the lines in whole timesteps of the program, so a line
+  any length in its bounds on its own: no program they can break compiles,
+  and one whose shared lengths never break the spacing may be refused. The
+  lengths move the lines in whole timesteps of the program, so a line
   of a controller with a slower clock, or with `cycles_per_timestep`, moves
   by a timestep's worth of its own cycles, and only the lengths that land
   on a distance it cannot issue are refused. An answer between two
