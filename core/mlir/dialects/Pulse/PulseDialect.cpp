@@ -142,15 +142,21 @@ void PulseDialect::initialize() {
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
   attachReadoutMeasurement(*getContext());
-  mlir::MLIRContext *context = getContext();
+  names = internNames(getContext());
+}
+
+PulseDialect::InternedNames
+PulseDialect::internNames(mlir::MLIRContext *context) {
   auto name = [&](llvm::StringRef text) {
     return mlir::StringAttr::get(context, text);
   };
-  names = {name("pulse.hold_cycles"),    name("classical.variable"),
-           name("pulse.schedule_state"), name("pulse.unconsumed"),
-           name("pulse.carried"),        name("pulse.carried_in"),
-           name("pulse.exit_updates"),   name("pulse.then_updates"),
-           name("pulse.else_updates")};
+  return {name("pulse.hold_cycles"),    name("classical.variable"),
+          name("pulse.schedule_state"), name("pulse.unconsumed"),
+          name("pulse.carried"),        name("pulse.carried_in"),
+          name("pulse.exit_updates"),   name("pulse.then_updates"),
+          name("pulse.else_updates"),   name("pulse.qudit_count"),
+          name("pulse.control_system"), name("pulse.quantum_system"),
+          name("frequency_hz")};
 }
 
 const PulseDialect::InternedNames *

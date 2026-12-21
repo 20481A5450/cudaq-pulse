@@ -14433,10 +14433,16 @@ public:
       throw std::invalid_argument(
           "packed: parameter names and types have different lengths");
 
+    // The names every build sets, interned once for the context.
+    std::optional<pulse::PulseDialect::InternedNames> ownNames;
+    const auto *names = pulse::PulseDialect::namesIn(ctx_.get());
+    if (!names) [[unlikely]]
+      names = &ownNames.emplace(pulse::PulseDialect::internNames(ctx_.get()));
+
     auto module = mlir::ModuleOp::create(loc, mlir::StringRef(name));
     // Owned from the start, so a record that fails frees what was built.
     mlir::OwningOpRef<mlir::ModuleOp> owningModule(module);
-    module->setAttr("pulse.qudit_count",
+    module->setAttr(names->quditCount,
                     builder_->getI64IntegerAttr(qudit_count));
     auto controlSystem =
         pulse::controlSystemAt(builder_->getContext(), clock_ghz);
@@ -14444,14 +14450,14 @@ public:
       throw std::invalid_argument("packed: clock_ghz " +
                                   std::to_string(clock_ghz) +
                                   " has no exact period in femtoseconds");
-    module->setAttr(pulse::kControlSystemAttr, controlSystem);
+    module->setAttr(names->controlSystem, controlSystem);
 
     // The frequencies of qudits 0 to qudit_count - 1, in the module's
     // quantum system.
     const double *fdata = qubit_freqs.data();
     size_t flen = static_cast<size_t>(qudit_count);
     llvm::SmallVector<double> freqVec(fdata, fdata + flen);
-    module->setAttr(pulse::kQuantumSystemAttr,
+    module->setAttr(names->quantumSystem,
                     pulse::quantumSystemAt(builder_->getContext(), freqVec));
     // A readout line's tone, by qudit: the readout frequency where given.
     const double *readoutData = readout_freqs ? readout_freqs->data() : fdata;
@@ -15183,7 +15189,7 @@ public:
         auto gdl = pulse::GetDriveLineOp::create(*builder_, loc, driveTy,
                                                  toneTy, qref);
         if (p[0] >= 0)
-          gdl->setAttr("frequency_hz",
+          gdl->setAttr(names->frequencyHz,
                        builder_->getF64FloatAttr(freqVec[p[0]]));
         if (plen == kNamedLinePayload)
           namedLine(gdl, p);
@@ -15200,7 +15206,7 @@ public:
                                                    toneTy, qref);
         if (p[0] >= 0) {
           grl->setAttr(
-              "frequency_hz",
+              names->frequencyHz,
               builder_->getF64FloatAttr(static_cast<size_t>(p[0]) < readoutLen
                                             ? readoutData[p[0]]
                                             : freqVec[p[0]]));

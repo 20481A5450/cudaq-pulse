@@ -85,11 +85,20 @@ def PulseDialect : Dialect {
       // The marks the tone-change pass sets (its Names).
       ::mlir::StringAttr unconsumed, carried, carriedIn, exitUpdates,
           thenUpdates, elseUpdates;
+      // What a module built from a kernel's record states, and the
+      // frequency of each line it fetches.
+      ::mlir::StringAttr quditCount;    // pulse.qudit_count
+      ::mlir::StringAttr controlSystem; // pulse.control_system
+      ::mlir::StringAttr quantumSystem; // pulse.quantum_system
+      ::mlir::StringAttr frequencyHz;   // frequency_hz
     };
     InternedNames names;
     /// The InternedNames of `context`: null where it has no pulse dialect
     /// loaded.
     static const InternedNames *namesIn(::mlir::MLIRContext *context);
+    /// The InternedNames interned in `context` now: what namesIn gives,
+    /// for a context without the dialect loaded.
+    static InternedNames internNames(::mlir::MLIRContext *context);
   }];
 }
 
