@@ -36,7 +36,7 @@ from tests import _child
 assert "CUDAQ_PULSE_TEST_WALK_LOOPS" not in os.environ or __name__ == "__main__"
 
 ROOT = Path(__file__).parent.parent
-_D, _T, _W = "!pulse.drive_line", "!pulse.tone", "!pulse.waveform"
+_D, _R, _T, _W = "!pulse.drive_line", "!pulse.readout_line", "!pulse.tone", "!pulse.waveform"
 
 # name: lines, their pulse lengths and the waits after them, the
 # permutation, rounds, the order of the lines in a round, holds before the
@@ -70,6 +70,14 @@ CASES = {
     # The loop around sees its lines where the inner rounds left them: 5
     # rotations of three leave them rotated twice.
     "rotation_in_a_loop": dict(lens=[4, 8, 12], perm=[1, 2, 0], rounds=5, outer=3, after=True),
+    # Readout lines swapped every round, with a drive line that stays; and
+    # a readout line that stays while two drive lines swap.
+    "readout_lines_swapped": dict(
+        lens=[8, 12, 16], perm=[0, 2, 1], reads=[False, True, True], rounds=33, after=True
+    ),
+    "readout_line_in_place": dict(
+        lens=[8, 4, 12], perm=[1, 0, 2], reads=[False, False, True], rounds=65, outer=2
+    ),
     "lines_that_stay_in_a_loop_that_swaps": dict(
         lens=[4, 12, 8], perm=[0, 2, 1], rounds=64, outer=2, holds=[0, 100, 0], after=True
     ),
@@ -96,11 +104,15 @@ def program(name: str | dict, written: bool = False, rounds: int | None = None) 
     order = case.get("order", list(range(k)))
     n = case["rounds"] if rounds is None else rounds
     outer = case.get("outer", 0)
+    # A readout line in place of a drive line, read every round.
+    reads = case.get("reads", [False] * k)
+    kind = [_R if r else _D for r in reads]
     text = ""
     for i in range(k):
+        fetch = "get_readout_line" if reads[i] else "get_drive_line"
         text += (
             f"    %q{i} = pulse.qudit_alloc {{qudit = {i} : i64}} : !pulse.qudit\n"
-            f"    %l{i}, %t{i} = pulse.get_drive_line %q{i} : (!pulse.qudit) -> ({_D}, {_T})\n"
+            f"    %l{i}, %t{i} = pulse.{fetch} %q{i} : (!pulse.qudit) -> ({kind[i]}, {_T})\n"
             f"    %n{i} = arith.constant {lens[i]} : i64\n"
             f"    %w{i} = pulse.square %n{i}, %amp, %z : i64, f64, f64 -> {_W}\n"
             f"    %i{i} = arith.constant {waits[i]} : i64\n"
@@ -112,22 +124,30 @@ def program(name: str | dict, written: bool = False, rounds: int | None = None) 
             text += (
                 f"    %hn{i} = arith.constant {holds[i]} : i64\n"
                 f"    %hp{i} = pulse.duration_from_int %hn{i} : (i64) -> !pulse.duration\n"
-                f"    %h{i} = pulse.wait %l{i}, %hp{i} : ({_D}, !pulse.duration) -> {_D}\n"
+                f"    %h{i} = pulse.wait %l{i}, %hp{i} : ({kind[i]}, !pulse.duration) -> {kind[i]}\n"
             )
             start.append((f"%h{i}", f"%t{i}"))
         else:
             start.append((f"%l{i}", f"%t{i}"))
-    types = ", ".join(f"{_D}, {_T}" for _ in range(k))
+    types = ", ".join(f"{kind[i]}, {_T}" for i in range(k))
 
     def round_of(tag: str, indent: str, lines: list) -> tuple[str, list]:
         body = ""
         for i in order:
             line, tone = lines[i]
+            if reads[i]:
+                body += (
+                    f"{indent}%d{tag}_{i}, %u{tag}_{i}, %m{tag}_{i} = pulse.readout {line}, "
+                    f"%w{i}, {tone}, iq : {_R}, {_W}, {_T} -> {_R}, {_T}, !pulse.measurement\n"
+                )
+            else:
+                body += (
+                    f"{indent}%d{tag}_{i}, %u{tag}_{i} = pulse.drive {line}, %w{i}, {tone} : "
+                    f"{_D}, {_W}, {_T} -> {_D}, {_T}\n"
+                )
             body += (
-                f"{indent}%d{tag}_{i}, %u{tag}_{i} = pulse.drive {line}, %w{i}, {tone} : "
-                f"{_D}, {_W}, {_T} -> {_D}, {_T}\n"
                 f"{indent}%e{tag}_{i} = pulse.wait %d{tag}_{i}, %p{i} : "
-                f"({_D}, !pulse.duration) -> {_D}\n"
+                f"({kind[i]}, !pulse.duration) -> {kind[i]}\n"
             )
         return body, [(f"%e{tag}_{perm[i]}", f"%u{tag}_{perm[i]}") for i in range(k)]
 
@@ -173,7 +193,10 @@ def program(name: str | dict, written: bool = False, rounds: int | None = None) 
             f"    %f, %g = pulse.drive {ends[0][0]}, %w0, {ends[0][1]} : "
             f"{_D}, {_W}, {_T} -> {_D}, {_T}\n"
         )
-    lines = ", ".join(f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(k))
+    lines = ", ".join(
+        f"#pulse.line<{'readout' if reads[i] else 'drive'}, qudits = [{i}], controller = 0>"
+        for i in range(k)
+    )
     return f"""module attributes {{pulse.control_system =
     #pulse.control_system<clock_period_fs = 1000000, lines = [{lines}]>}} {{
   func.func @kernel() {{
