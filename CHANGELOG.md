@@ -3629,6 +3629,26 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a loop whose trip count is not a constant, or that states its period, or
   whose rounds back in place would hold more than 65,536 operations, is
   refused with an error that says so.
+- **What an arm knows holds in a loop kept as a loop, as written out.**
+  Inside an arm of `if m:` a test of `m` is the jump Python takes, and the
+  arm no outcome reaches is not traced; with the loop written out, every
+  round's `if m:` was settled so. A loop kept as a loop took none of what
+  the arms around it know, so its body kept `if m:` with an arm that never
+  runs, and the schedules placed for that arm: under `alap_rcp` a lane
+  handed to it left a drive 2 cycles later than written out. Now a result
+  the body does not bind keeps what the arms around the loop know of it, in
+  every round and in loops of loops, and the kept loop schedules as its
+  rounds written out. A name the body binds, on every path or on some,
+  stands for each round's value and is tested in each round as before; so
+  is a result held in a list, a set or a dict (a result in a tuple keeps
+  what the arms know), a result that another name also holds, as in
+  `z = m`, `z = not m` or `z = m and n`, where the body binds that other
+  name, and a result whose truth the arms know only from a condition kept
+  in a value (`c = m and n` and `if c:` around the loop). In those cases
+  the kept loop keeps its `if m:` and may schedule differently from its
+  rounds written out; results are the same. Each test an arm settles now
+  costs a look-up where it cost a scan to the end of the function: 512
+  tests of `m` in the arm of `if m:` compile in 47 ms, not 159 ms.
 - **A loop whose lanes take turns round by round skips its rounds under
   alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
   can take turns: one round moves them by 72 and 96 cycles, the next by
@@ -3710,7 +3730,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bounds whose every length fits, such as `(24, 64)` or `(16, 16)`, compile.
   A call whose float argument sets a wait's length is refused alike. Waits
   that take their length from one answer are checked as if each could take
-  any length in its bounds on its own. The lengths move the lines in whole timesteps of the program, so a line
+  any length in its bounds on its own: no program they can break compiles,
+  and one whose shared lengths never break the spacing may be refused. The
+  lengths move the lines in whole timesteps of the program, so a line
   of a controller with a slower clock, or with `cycles_per_timestep`, moves
   by a timestep's worth of its own cycles, and only the lengths that land
   on a distance it cannot issue are refused. An answer between two
