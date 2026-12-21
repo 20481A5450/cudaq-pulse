@@ -9,6 +9,7 @@
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
 
+#include <mutex>
 #include <tuple>
 #include <type_traits>
 
@@ -151,12 +152,29 @@ PulseDialect::internNames(mlir::MLIRContext *context) {
     return mlir::StringAttr::get(context, text);
   };
   return {name("pulse.hold_cycles"),    name("classical.variable"),
-          name("pulse.schedule_state"), name("pulse.unconsumed"),
-          name("pulse.carried"),        name("pulse.carried_in"),
-          name("pulse.exit_updates"),   name("pulse.then_updates"),
-          name("pulse.else_updates"),   name("pulse.qudit_count"),
+          name("pulse.schedule_state"), name("pulse.qudit_count"),
           name("pulse.control_system"), name("pulse.quantum_system"),
           name("frequency_hz")};
+}
+
+const PulseDialect::ToneChangeMarks *
+PulseDialect::marksIn(mlir::MLIRContext *context) {
+  auto *dialect = context->getLoadedDialect<PulseDialect>();
+  if (!dialect)
+    return nullptr;
+  // Runs of the pass on several functions at once may ask together.
+  static std::mutex lock;
+  std::lock_guard<std::mutex> guard(lock);
+  ToneChangeMarks &marks = dialect->marks;
+  if (!marks.unconsumed) {
+    auto name = [&](llvm::StringRef text) {
+      return mlir::StringAttr::get(context, text);
+    };
+    marks = {name("pulse.unconsumed"),   name("pulse.carried"),
+             name("pulse.carried_in"),   name("pulse.exit_updates"),
+             name("pulse.then_updates"), name("pulse.else_updates")};
+  }
+  return &marks;
 }
 
 const PulseDialect::InternedNames *

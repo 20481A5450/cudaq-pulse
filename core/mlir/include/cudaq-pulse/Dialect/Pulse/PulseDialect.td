@@ -82,9 +82,6 @@ def PulseDialect : Dialect {
       ::mlir::StringAttr holdCycles;    // pulse.hold_cycles
       ::mlir::StringAttr variable;      // classical.variable
       ::mlir::StringAttr scheduleState; // pulse.schedule_state
-      // The marks the tone-change pass sets (its Names).
-      ::mlir::StringAttr unconsumed, carried, carriedIn, exitUpdates,
-          thenUpdates, elseUpdates;
       // What a module built from a kernel's record states, and the
       // frequency of each line it fetches.
       ::mlir::StringAttr quditCount;    // pulse.qudit_count
@@ -99,6 +96,17 @@ def PulseDialect : Dialect {
     /// The InternedNames interned in `context` now: what namesIn gives,
     /// for a context without the dialect loaded.
     static InternedNames internNames(::mlir::MLIRContext *context);
+    /// The marks the tone-change pass sets (its Names), interned the first
+    /// time a run of it asks (marksIn): a program without a tone change
+    /// never makes them.
+    struct ToneChangeMarks {
+      ::mlir::StringAttr unconsumed, carried, carriedIn, exitUpdates,
+          thenUpdates, elseUpdates;
+    };
+    ToneChangeMarks marks;
+    /// The ToneChangeMarks of `context`, made the first time: null where it
+    /// has no pulse dialect loaded.
+    static const ToneChangeMarks *marksIn(::mlir::MLIRContext *context);
   }];
 }
 

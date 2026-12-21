@@ -686,16 +686,16 @@ private:
 };
 
 /// The names of the attributes the pass sets: those the pulse dialect
-/// interned once for the context (InternedNames), else interned here.
+/// interned once for the context (ToneChangeMarks), else interned here.
 struct Names {
   explicit Names(mlir::MLIRContext *context) {
-    if (const auto *names = pulse::PulseDialect::namesIn(context)) [[likely]] {
-      unconsumed = names->unconsumed;
-      carried = names->carried;
-      carriedIn = names->carriedIn;
-      exitUpdates = names->exitUpdates;
-      thenUpdates = names->thenUpdates;
-      elseUpdates = names->elseUpdates;
+    if (const auto *marks = pulse::PulseDialect::marksIn(context)) [[likely]] {
+      unconsumed = marks->unconsumed;
+      carried = marks->carried;
+      carriedIn = marks->carriedIn;
+      exitUpdates = marks->exitUpdates;
+      thenUpdates = marks->thenUpdates;
+      elseUpdates = marks->elseUpdates;
       return;
     }
     unconsumed = mlir::StringAttr::get(context, "pulse.unconsumed");
