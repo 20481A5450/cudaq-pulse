@@ -213,6 +213,9 @@ def test_which_arguments_sweep():
     # An array of no dimensions is one value.
     assert isinstance(pulse.simulate(rabi, q, np.float64(0.1)), pulse.SimulationResult)
     assert isinstance(pulse.simulate(rabi, q, np.array(0.1)), pulse.SimulationResult)
+    # A tuple or a 1-D array for a list[float] parameter is its one list.
+    for one in ((0.05, 0.1), np.array([0.05, 0.1])):
+        assert isinstance(pulse.simulate(train, q, one), pulse.SimulationResult)
     # A module's float parameters sweep too.
     generic = rabi.lower(q, 0.1).generic
     assert pulse.simulate(generic, np.array([0.1, 0.2])).shape == (2,)
@@ -230,6 +233,35 @@ def test_shapes_that_do_not_broadcast_are_refused():
         pulse.simulate(rabi, q, ["a", "b"])
     with pytest.raises(pulse.InvalidValueError, match="do not broadcast together"):
         pulse.simulate(chevron, q, np.zeros((2, 3)), np.zeros(2))
+
+
+def test_values_a_float_argument_refuses_are_refused_in_a_sweep():
+    q = _qubit()
+    # A bool, as a bool argument is, and None, by name, not as nan.
+    for given in (np.array([True, False]), [0.1, True], [np.True_]):
+        with pytest.raises(pulse.InvalidTypeError, match="'amplitude'.*holds a bool"):
+            pulse.simulate(rabi, q, given)
+    with pytest.raises(pulse.InvalidTypeError, match="'amplitude'.*holds None"):
+        pulse.simulate(rabi, q, [0.1, None])
+    # A masked array would simulate its masked values.
+    with pytest.raises(pulse.InvalidTypeError, match="not a masked one"):
+        pulse.simulate(rabi, q, np.ma.array([0.1, 0.16], mask=[0, 1]))
+    # A list of lists for a list[float] parameter says how to sweep it.
+    with pytest.raises(pulse.InvalidTypeError, match="list\\[float\\] parameter.*np.array"):
+        pulse.simulate(train, q, [[0.05, 0.1], [0.1, 0.05]])
+
+
+def test_times_sweep_a_float_parameter_in_nanoseconds():
+    q = _qubit()
+    times = pulse.simulate(wait_then_flip, q, [1 * pulse.us, 2 * pulse.us])
+    numbers = pulse.simulate(wait_then_flip, q, [1000.0, 2000.0])
+    assert [m.times_ns for m in times] == [m.times_ns for m in numbers]
+    assert np.array_equal(times.density_matrix, numbers.density_matrix)
+    in_array = pulse.simulate(wait_then_flip, q, np.array([1 * pulse.us, 2 * pulse.us]))
+    assert [m.times_ns for m in in_array] == [m.times_ns for m in numbers]
+    # A single time is refused, as without a sweep.
+    with pytest.raises(pulse.InvalidTypeError, match="is a time"):
+        pulse.simulate(wait_then_flip, q, 1 * pulse.us)
 
 
 def test_members_a_readout_model_simulates_one_by_one(monkeypatch):
@@ -343,6 +375,14 @@ def test_a_call_without_a_sweep_loads_nothing_of_it():
         "def k(q, a: float):\n"
         "    drive(get_drive_line(q), square(8, a))\n"
         "r = pulse.simulate(k, pulse.quantum_system('transmon_surface17').qudits[0], 0.1)\n"
+        "assert type(r) is pulse.SimulationResult\n"
+        "assert 'cudaq_pulse.runtime._sweep' not in sys.modules\n"
+        "@pulse.kernel\n"
+        "def train(q, amplitudes: list[float]):\n"
+        "    for a in amplitudes:\n"
+        "        drive(get_drive_line(q), square(8, a))\n"
+        "r = pulse.simulate(train, pulse.quantum_system('transmon_surface17').qudits[0], "
+        "[0.1, 0.2])\n"
         "assert type(r) is pulse.SimulationResult\n"
         "assert 'cudaq_pulse.runtime._sweep' not in sys.modules\n"
     )

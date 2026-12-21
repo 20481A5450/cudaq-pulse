@@ -721,22 +721,38 @@ What sweeps, and what stays fixed:
 - An argument sweeps when the kernel's parameter is annotated ``float``
   and the argument is an array of one or more dimensions, or a list or a
   tuple of numbers: a Python list given for a ``float`` parameter is a
-  sweep. A NumPy scalar or an array of no dimensions is one value.
+  sweep. A NumPy scalar or an array of no dimensions is one value. A
+  bool, ``None`` and a masked array are refused, as a bool is for a
+  ``float`` argument.
 - Every other argument is the same for every member: qudits, ints, other
   scalars, and anything given to a parameter not annotated ``float`` or
   ``list[float]``. The kernel is specialized on such a value, as without a
   sweep, so an array given to an unannotated parameter is one value (a
   waveform's samples, say), not a sweep: annotate the parameter ``float``
   to sweep it.
-- A time (``2 * pulse.us``) is one value, and NumPy arrays of times are
-  refused. To sweep a wait or a duration, take it as a ``float`` in
-  nanoseconds and multiply in the kernel: ``wait(line, wait_ns * pulse.ns)``
-  with ``np.array([0.0, 2000.0, 5000.0])`` for ``wait_ns``.
-- A ``list[float]`` parameter takes a list as one value. To sweep it, give
-  an array of two or more dimensions: its last axis is each member's list,
-  and its leading axes are the sweep's.
+- To sweep a wait or a duration, take it as a ``float`` in nanoseconds
+  and multiply in the kernel: ``wait(line, wait_ns * pulse.ns)`` with
+  ``np.array([0.0, 2000.0, 5000.0])`` for ``wait_ns``. A list or an array
+  of times sweeps such a parameter too, each member taking its time in
+  nanoseconds: ``[1 * pulse.us, 2 * pulse.us]`` is the sweep of 1000.0
+  and 2000.0. A single time given for a ``float`` parameter is refused,
+  as without a sweep.
+- A ``list[float]`` parameter takes a list, a tuple or a 1-D array as one
+  value. To sweep it, give an array of two or more dimensions: its last
+  axis is each member's list, and its leading axes are the sweep's. A list
+  of lists is refused, with the error naming the parameter: give
+  ``np.array`` of it.
 - A module with run-time float parameters (``lowered.generic``) sweeps the
   same way: ``pulse.simulate(lowered.generic, amplitudes)``.
+- Type checkers see the same from the argument types: ``pulse.simulate``
+  is overloaded on the kernel's parameters, so a call whose arguments
+  have their parameters' types is a ``SimulationResult``, and one that
+  gives an array, or a list or tuple of numbers, for a parameter of
+  another type is a ``SweepResult``. A type does not say how many
+  dimensions an array has, so two calls type as a ``SweepResult`` and
+  return a ``SimulationResult``: an array of no dimensions for a
+  ``float``, and a tuple or a 1-D array for a ``list[float]``. Give a
+  ``float`` (``float(x)``) or a list there, and the two agree.
 
 Several swept arguments broadcast together as NumPy broadcasts the
 arguments of a ufunc: arrays of one shape pair up member for member, and

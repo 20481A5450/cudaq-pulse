@@ -10,9 +10,10 @@ other argument (qudits, ints, scalars) is the same for every member. A
 more dimensions given for it sweeps its leading axes, its last axis the
 list of each member.
 
-Loaded only for a call that gives such an array: ``simulate`` looks at the
-class of each argument and comes here for a list, a tuple or an array, and
-a call without one runs as it did.
+Loaded only for a call that may sweep: ``simulate`` looks at the class of
+each argument and comes here for a list, a tuple or an array, unless each
+goes to a ``list[float]`` parameter as its one list
+(``simulate._may_sweep``); a call without one runs as it did.
 
 The members share one compilation: each is the kernel's call with its own
 values, which binds them to the module the first compiled
@@ -86,14 +87,41 @@ def _swept_array(value: Any, kind: str | None, name: str) -> npt.NDArray[np.floa
     where it is one value."""
     if kind is None:
         return None
+    if isinstance(value, np.ma.MaskedArray):
+        raise InvalidTypeError(
+            f"a sweep of {name!r} takes a plain array, not a masked one, whose masked "
+            "values would be simulated too; give value.compressed() for the values not "
+            "masked, or value.filled(x)"
+        )
     if kind == _LIST:
         # A list or tuple is one value of a list[float] parameter; an array of
         # lists sweeps its leading axes.
         if value.__class__ is not np.ndarray or value.ndim < 2:
+            if value.__class__ is not np.ndarray and any(
+                isinstance(v, (list, tuple, np.ndarray)) for v in value
+            ):
+                raise InvalidTypeError(
+                    f"{name!r} is a list[float] parameter, which takes a list of numbers as "
+                    f"one value; got a list of lists, {_shown(value)}. To sweep it, give an "
+                    "array of two or more dimensions, np.array(...), whose last axis is each "
+                    "member's list"
+                )
             return None
     elif value.__class__ is np.ndarray:
         if value.ndim == 0:
             return None
+    # A bool is refused, as it is for a float argument, and None is no number.
+    try:
+        held = np.asarray(value, dtype=object) if value.__class__ is not np.ndarray else value
+    except ValueError:
+        held = np.empty(0)
+    if held.dtype.kind in "bO":
+        for v in held.ravel():
+            if v is None or isinstance(v, (bool, np.bool_)):
+                raise InvalidTypeError(
+                    f"a sweep of {name!r} takes real numbers; got {_shown(value)}, which "
+                    f"holds {'None' if v is None else 'a bool'}"
+                )
     try:
         given = np.asarray(value)
         if given.dtype.kind == "c":

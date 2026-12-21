@@ -1569,7 +1569,11 @@ def simulate(
     checkers see the same: a ``SimulationResult`` where every argument has
     its parameter's type, and a ``SweepResult`` where an array, or a list or
     tuple of numbers, stands for a ``float`` (for a kernel of up to 12
-    parameters; a longer one is typed as a ``SimulationResult``).
+    parameters; a longer one is typed as a ``SimulationResult``). A type
+    does not say how many dimensions an array has: an array of no
+    dimensions for a ``float``, and a tuple or a 1-D array for a
+    ``list[float]``, are one value, a ``SimulationResult``, that types as a
+    ``SweepResult``; give a ``float`` or a list there for the two to agree.
 
     Example::
 
@@ -1754,13 +1758,11 @@ def simulate(
         for value in args:
             # A list, a tuple or an array may sweep a float parameter
             # (runtime._sweep); any other argument is one value.
-            if isinstance(value, (list, tuple, np.ndarray)):
+            if isinstance(value, (list, tuple, np.ndarray)) and _may_sweep(program, args):
                 from . import _sweep
 
                 sweep = _sweep.swept(program, args)
                 if sweep is not None:
-                    # Type checkers see SimulationResult: the arguments do not
-                    # say whether they sweep.
                     return _sweep.simulated(
                         program,
                         sweep,
@@ -1869,6 +1871,34 @@ _ORIGIN_OPTIONS = (
     "readout",
     "latency_branching",
 )
+
+
+def _may_sweep(program: Any, args: tuple[Any, ...]) -> bool:
+    """Whether ``simulate(program, *args)``, given a list, a tuple or an
+    array, may sweep (``runtime._sweep``): not where each of them goes to
+    a ``list[float]`` parameter as its one value (a list of numbers, not of
+    lists, which runtime._sweep refuses by name), so that such a call does
+    no work for a sweep."""
+    kinds = getattr(program, "_kinds", None)
+    if kinds is None:
+        # A CompiledKernel's kernel holds them; a module or anything else
+        # is left to runtime._sweep.
+        kinds = getattr(getattr(program, "kernel", None), "_kinds", None)
+        if kinds is None:
+            return True
+    from ..kernel._kernel import _VECTOR
+
+    for i, value in enumerate(args):
+        if isinstance(value, (list, tuple, np.ndarray)) and (
+            kinds.get(i) != _VECTOR
+            or (value.ndim > 1 if value.__class__ is np.ndarray else value and _nested(value[0]))
+        ):
+            return True
+    return False
+
+
+def _nested(value: Any) -> bool:
+    return isinstance(value, (list, tuple, np.ndarray))
 
 
 class _Origin(tuple[Any, ...]):
@@ -3404,20 +3434,25 @@ def _segments(flat: Any, same: Any) -> tuple[tuple[int, int, bool], ...]:
     *flat* and *same* (as ``play`` finds them): (first, past the last,
     whether its coefficients are constant)."""
     count = len(flat)
-    if not flat.any():
+    starts = np.flatnonzero(flat).tolist()
+    if not starts:
         return ((0, count, False),)
+    # Only the flat steps can start a constant stretch: the others are
+    # passed over in one move, not one Python step at a time.
+    following = same.tolist()
     found = []
     j = 0
     pending = 0
-    while j < count:
-        k = j + 1
-        if flat[j]:
-            while k < count and same[k]:
-                k += 1
-        if flat[j] and k - j >= 2:
-            if pending < j:
-                found.append((pending, j, False))
-            found.append((j, k, True))
+    for start in starts:
+        if start < j:
+            continue
+        k = start + 1
+        while k < count and following[k]:
+            k += 1
+        if k - start >= 2:
+            if pending < start:
+                found.append((pending, start, False))
+            found.append((start, k, True))
             pending = k
         j = k
     if pending < count:
@@ -3464,23 +3499,24 @@ def _rk4_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
     step at a time.
 
     A member's Lindbladian at a time is the static part plus each drive
-    term's part times the member's coefficient, so each stage applies the
-    static part and every term's part to all members at once, and adds the
-    term's parts with each member's coefficients: on a register small
-    enough for kept maps, as the superoperators those maps are built from
-    (``_propagate.rk4_map``) on the flattened states; otherwise on the
-    matrices, as ``_Stepper._rk4`` does."""
+    term's part times the member's coefficient. On a register small enough
+    for kept maps, each stage applies the static part and every term's
+    superoperator (those ``_propagate.rk4_map`` builds its maps from) to
+    all members' flattened states at once, and adds the term's parts with
+    each member's coefficients. Otherwise each stage forms each member's
+    Hamiltonian and applies its Lindbladian to the member's matrix, as
+    ``_Stepper._rk4`` does, all members at once."""
     count, terms, n = values.shape[0], values.shape[1], values.shape[2]
     h = stepper.h
     dim = stepper.dim
     start = rho
-    # Each member's coefficients at the start, middle and end of each step,
-    # the static part's (1) first: samples x members x (1 + terms).
-    weights = np.ones((n * 3, count, 1 + terms))
-    weights[:, :, 1:] = values.transpose(2, 3, 0, 1).reshape(n * 3, count, terms)
-    weights = weights[:, :, None, :]
     with np.errstate(over="ignore", invalid="ignore"):
         if dim <= _propagate.MAX_MAPPED_DIM:
+            # Each member's coefficients at the start, middle and end of each
+            # step, the static part's (1) first: samples x members x (1 + terms).
+            weights = np.ones((n * 3, count, 1 + terms))
+            weights[:, :, 1:] = values.transpose(2, 3, 0, 1).reshape(n * 3, count, terms)
+            weights = weights[:, :, None, :]
             if stepper._dissipator is None:
                 stepper._dissipator = _propagate.dissipator(stepper.jumps, dim, stepper.key[3])
             if stepper._terms is None:
@@ -3506,28 +3542,45 @@ def _rk4_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
                 v = v + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
             rho = v.reshape(count, dim, dim)
         else:
-            hermitian = np.concatenate([stepper.static[None], stepper.operators])
-            pairs = [(c, c.conj().T) for c in stepper.jumps]
-            half_decay = 0.5 * stepper.decay
+            # As _Stepper._rk4 does, on every member at once: each member's
+            # Hamiltonian at a sample, its summed terms, then one
+            # commutator of it per member, not one per term.
+            operators, static = stepper.operators, stepper.static
+            jumps = len(stepper.jumps)
+            half_decay = 0.5 * stepper.decay if jumps else None
+            if jumps:
+                # The jumps side by side: r c^+ for every jump and member is
+                # one product, and the sum of c (r c^+) over the jumps one
+                # product per member.
+                lefts = np.concatenate(stepper.jumps, axis=1)
+                rights = np.concatenate([c.conj().T for c in stepper.jumps], axis=1)
+            # Each step's coefficients: steps x 3 x members x terms.
+            coefficients = values.transpose(2, 3, 0, 1)
 
-            def lindblad(r: Any, w: Any) -> Any:
-                inner = r[:, None]
-                commutators = (hermitian @ inner - inner @ hermitian).reshape(
-                    count, 1 + terms, dim * dim
-                )
-                out = (-1j * (w @ commutators)).reshape(count, dim, dim)
-                if pairs:
-                    out -= half_decay @ r
-                    out -= r @ half_decay
-                    for c, cd in pairs:
-                        out += c @ r @ cd
+            def side(w: Any) -> Any:
+                # a = -iH - decay/2 of each member's Hamiltonian H.
+                a = np.tensordot(w, operators, axes=1)
+                a += static
+                a *= -1j
+                if half_decay is not None:
+                    a -= half_decay
+                return a
+
+            def lindblad(r: Any, a: Any) -> Any:
+                # a r + r a^+ (r is Hermitian) and the jumps' sum.
+                out = a @ r
+                out += out.conj().transpose(0, 2, 1)
+                if jumps:
+                    applied = (r.reshape(count * dim, dim) @ rights).reshape(count, dim, jumps, dim)
+                    out += lefts @ applied.transpose(0, 2, 1, 3).reshape(count, jumps * dim, dim)
                 return out
 
-            for i in range(0, 3 * n, 3):
-                k1 = lindblad(rho, weights[i])
-                k2 = lindblad(rho + 0.5 * h * k1, weights[i + 1])
-                k3 = lindblad(rho + 0.5 * h * k2, weights[i + 1])
-                k4 = lindblad(rho + h * k3, weights[i + 2])
+            for step in coefficients:
+                a0, a1, a2 = side(step[0]), side(step[1]), side(step[2])
+                k1 = lindblad(rho, a0)
+                k2 = lindblad(rho + 0.5 * h * k1, a1)
+                k3 = lindblad(rho + 0.5 * h * k2, a1)
+                k4 = lindblad(rho + h * k3, a2)
                 rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
     if not _bounded(rho, start):
         raise _DivergedError(h)
@@ -4187,22 +4240,11 @@ class _Stepper:
         )
         same = np.zeros(hi - lo, dtype=bool)
         same[1:] = flat[1:] & flat[:-1] & np.all(values[:, 1:, 0] == values[:, :-1, 0], axis=0)
-        j = 0
-        pending = 0
-        count = hi - lo
-        while j < count:
-            k = j + 1
-            if flat[j]:
-                while k < count and same[k]:
-                    k += 1
-            if flat[j] and k - j >= 2:
-                if pending < j:
-                    rho = self._stretch(rho, values[:, pending:j, :])
-                rho = self.constant(rho, k - j, np.ascontiguousarray(values[:, j, 0]))
-                pending = k
-            j = k
-        if pending < count:
-            rho = self._stretch(rho, values[:, pending:, :])
+        for first, past, constant in _segments(flat, same):
+            if constant:
+                rho = self.constant(rho, past - first, np.ascontiguousarray(values[:, first, 0]))
+            else:
+                rho = self._stretch(rho, values[:, first:past, :])
         return rho
 
     def ranges(self, t0: float, steps: int) -> list[tuple[int, int]]:
