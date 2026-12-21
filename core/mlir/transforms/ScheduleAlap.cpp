@@ -6958,6 +6958,10 @@ private:
   /// jump moves by it whole (RecentPaces::run): lanes taking turns for a
   /// few rounds only, before they settle, repeat a time or two.
   static constexpr int64_t kRunRepeats = 5;
+  /// The paces a loop notes, from its first, within which a run of two
+  /// rounds or more must repeat kRunRepeats times for runs to be looked for
+  /// after them: twice what the longest needs.
+  static constexpr int64_t kRunSearchPaces = 2 * kRunRepeats * kMostRun;
   /// The paces of the last rounds in a row that had paces, up to two runs
   /// of the longest, and for each n how many rounds in a row had the pace
   /// of the round n before them: rounds whose paces repeat every n rounds
@@ -6983,8 +6987,11 @@ private:
     /// Whether runs of two rounds or more were counted (countRuns).
     bool runsCounted = false;
     /// The most rounds of a run looked for (Scheduler::mostRun), decided as
-    /// the first pace is noted.
+    /// the first pace is noted; 1 once none was found in kRunSearchPaces
+    /// paces (countRuns) or a jump over one could not be made.
     int64_t looked = 1;
+    /// Whether some run of two rounds or more repeated kRunRepeats times.
+    bool runFound = false;
     /// By place in the ring, a key of each pace noted while runs are looked
     /// for (keyOf): two paces of different keys differ, and are told apart
     /// without comparing them.
@@ -7063,7 +7070,14 @@ private:
         else
           count = n < size && keyAt(0) == keyAt(n) && at(0) == at(n) ? count + 1
                                                                      : 0;
+        if (count >= (kRunRepeats - 1) * n)
+          runFound = true;
       }
+      // Paces that took no turns in the loop's first rounds are not looked
+      // at for runs again: each round's pace is then compared with the
+      // round before's only.
+      if (!runFound && next >= static_cast<uint64_t>(kRunSearchPaces))
+        looked = 1;
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
     /// whose pace is the one before's, or n of 2 or more whose paces each
