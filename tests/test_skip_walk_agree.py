@@ -89,6 +89,17 @@ _DIFFERED = {
     "forward_pass_that_stands": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
     "lane_taken_over_by_another_group": ("rcp", {"max_drives": 2, "max_readouts": 1}),
     "group_shifts_change_within_a_run": ("alap_rcp", {"max_drives": 2, "max_readouts": 1}),
+    # A tone change made once an answer or an outcome is in, which holds its
+    # line there: a settling wait after it, a link of one slot, a branch on
+    # the outcome, and a loop that does not carry the line it holds.
+    "answer_retune_settle": ("asap", {}),
+    "answer_retune_every_round": ("asap", {}),
+    "outcome_arm_retune_settle": ("asap", {"readout_latency": 30}),
+    "answer_retune_line_not_carried": ("asap", {}),
+    # The same with the loop that does not carry the line inside one that
+    # does: each outer round's line is held after its inner loop.
+    "held_line_past_inner_loop_3x3": ("asap", {"readout_latency": 100}),
+    "held_line_past_inner_loop_4x12": ("asap", {"readout_latency": 100}),
     # Not one that differed: a request with outcomes of controllers on
     # timesteps of 2 and 3 cycles starts on 6, in rounds synced at their end.
     "request_on_two_grids": ("asap", {}),
@@ -1202,6 +1213,35 @@ def test_branch_tails_of_10_9_rounds_schedule_in_bounded_time_and_memory():
     assert found == ["accepted"] * len(found), found
 
 
+# Only the outcome-chosen change: the answer_retune_* cases are kept loops
+# that wait on a request in each round, and their schedule takes time in
+# proportion to the rounds, held line or not (the same loops on a tone of
+# their own take as long): answer_retune_every_round under every policy,
+# answer_retune_settle under alap_rcp, and answer_retune_line_not_carried,
+# walked, under alap and alap_rcp. 10**9 rounds of them do not finish.
+_HELD_LINES = ("outcome_arm_retune_settle",)
+
+
+def test_lines_held_at_value_chosen_tone_changes_over_10_9_rounds_schedule_in_bounded_time():
+    # A line held until an answer or an outcome is in, in each of 10**9
+    # rounds: the rounds repeat, so they are left out as at 1000.
+    found, _ = bounded([["file-huge", name] for name in _HELD_LINES])
+    assert found == ["accepted"] * len(found), found
+
+
+def test_tone_changes_each_played_at_once_on_their_line_hold_nothing():
+    # In an arm on an outcome, s923 shifts a phase and at once drives with
+    # the tone on the same line, twice: that drive waits for the tone anyway,
+    # so no line is held there, and the program ends where it did before
+    # tone changes held lines (an earlier version ended 15 cycles later).
+    text = (CASES / "s923.mlir").read_text()
+    ends = {
+        policy: max(event[3] + event[4] for event in outcome(text, policy, limits))
+        for policy, limits in case_list("s923")
+    }
+    assert ends == {"asap": 7783747, "alap": 7783747, "rcp": 7784125, "alap_rcp": 7784125}
+
+
 def test_a_loop_past_2_61_cycles_is_refused():
     # 10**9 rounds that each hold a drive line 10**10 cycles: 10**19 cycles,
     # past any time of a schedule. Each policy refuses it rather than wrap.
@@ -1211,6 +1251,87 @@ def test_a_loop_past_2_61_cycles_is_refused():
 
 def test_stated_period_nests_schedule_alike_skipped_and_walked():
     compare([["seed", seed] for seed in range(320, 360)])
+
+
+# Seeds whose refused stated loop named one round's need differently with
+# its rounds left out and walked: walked, the rounds were not noted
+# repeating more than a period apart and were pinned again and again, and
+# left out, the excess of the rounds between two read was put on one.
+_ROUND_NEED_SEEDS = [489, 512, 1518, 1669, 2071, 2263, 2278, 2498, 2585]
+
+
+def test_a_refused_stated_loop_names_one_need_skipped_and_walked():
+    compare([["seed", seed] for seed in _ROUND_NEED_SEEDS])
+
+
+def _scaled_case(seed: int, scale: float, policy: str) -> tuple[str, dict]:
+    """Seed *seed*'s program with each stated period times *scale*, rounded,
+    and its limits under *policy*."""
+    text, cases = program(seed)
+    text = re.sub(
+        r"pulse\.period_cycles = (\d+) : i64",
+        lambda m: f"pulse.period_cycles = {max(1, round(int(m[1]) * scale))} : i64",
+        text,
+    )
+    return text, dict(cases)[policy]
+
+
+def _with_period(text: str, line: int, cycles: int) -> str:
+    """*text* with the loop at *line* (1-based) stating *cycles*."""
+    lines = text.split("\n")
+    indent = len(lines[line - 1]) - len(lines[line - 1].lstrip())
+    for at in range(line, len(lines)):
+        if lines[at].startswith(" " * indent + "}"):
+            lines[at] = re.sub(
+                r"pulse\.period_cycles = \d+", f"pulse.period_cycles = {cycles}", lines[at]
+            )
+            return "\n".join(lines)
+    raise AssertionError(f"no loop ends after line {line}")
+
+
+def _named_need(refusal: str) -> tuple[int, int]:
+    """The line of the refused loop and the need its refusal names."""
+    found = re.search(r'loc\("-":(\d+):\d+\): this loop states .* needs (\d+) ', refusal)
+    assert found, refusal
+    return int(found[1]), int(found[2])
+
+
+def test_a_refused_stated_loop_names_a_need_on_its_grid():
+    # Counted per round, one round of this loop needs 100 cycles, between
+    # steps of its lines' grid of 3: the refusal names 102, which compiles.
+    text, limits = _scaled_case(168, 0.8, "rcp")
+    line, need = _named_need(verdict(text, "rcp", limits))
+    assert need == 102
+    assert verdict(_with_period(text, line, need), "rcp", limits) == "accepted"
+
+
+def test_a_refused_stated_loop_searches_no_longer_than_its_program_compiles():
+    # The first period the search tries is refused for another loop, not
+    # around this one, and so is the longest: no period between is tried,
+    # and the refusal takes less than compiling the program once more with
+    # the need it names stated (which that other loop refuses in turn).
+    text, limits = _scaled_case(566, 0.3, "rcp")
+    line, need = _named_need(verdict(text, "rcp", limits))
+    assert need == 102
+    restated = _with_period(text, line, need)
+    times = cpu_seconds_each(
+        {
+            "refused": lambda: verdict(text, "rcp", limits),
+            "restated": lambda: verdict(restated, "rcp", limits),
+        }
+    )
+    assert times["refused"] < 1.5 * times["restated"], times
+
+
+@pytest.mark.parametrize("seed, scale, need", [(1416, 0.3, 40), (2513, 0.5, 100)])
+def test_a_refused_inner_stated_loop_names_the_least_period_found_before(seed, scale, need):
+    # An inner loop whose longest periods make its outer loop's rounds too
+    # long: the search from the period it started at before finds the same
+    # least period that keeps it.
+    text, limits = _scaled_case(seed, scale, "rcp")
+    line, named = _named_need(verdict(text, "rcp", limits))
+    assert named == need
+    assert verdict(_with_period(text, line, need), "rcp", limits) == "accepted"
 
 
 @pytest.mark.level2

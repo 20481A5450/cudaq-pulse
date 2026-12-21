@@ -2273,6 +2273,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A tone change set by an answer or an outcome waits for it.** A phase
+  or frequency change whose value a classical call answers, or that sits in
+  an arm of a branch on an outcome, is now made once that value is in, and
+  the next op on the line that drives its tone starts no earlier (the
+  tone's own line, if nothing drives it after the change). A wait written
+  after such a change is a settling time. For example, after
+  `shift_frequency(d.tone, estimate.submit([m]).result())` and
+  `wait(d, 200)`, the next drive on `d` starts 200 cycles after the answer
+  arrives: at cycle 448 for an answer at 248. Before, the change sat at
+  cycle 32, ahead of its answer. The validation
+  program `runtime_frequency` is 513 ns long where it was 344 ns. Programs
+  without such a change are scheduled as before.
+
+- **Kept loops make answer-set tone changes where the written-out loop
+  does.** In each round a change is made once its value is in and no later
+  than the next pulse on its line, under every policy. Where the answer
+  comes before the drives on its line end in some rounds and after them in
+  others, the loop is split in two at the round where the two cross; where
+  they cross in a different round of each round of an outer loop, the inner
+  loop is written out if it has at most 1024 rounds, as is a loop where
+  the time its drives end in a round comes from the loop around it. At
+  most 4096 rounds are written out this way in all. A loop that can be
+  shaped neither way within that, or whose round count is known only at
+  run time, is refused with the line of the change.
+  Before, such a loop made every round's change at the last round's answer
+  time, after drives it was written before.
+
 - **Kept loops walked round by round schedule faster.** A loop whose
   rounds cannot be left out, such as rounds of requests on a link of few
   slots, is scheduled with 2 to 4% fewer instructions than before: each
@@ -3596,6 +3623,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   comes before the loop can hold those rounds back; and where a jump over
   a run still turns out wrong, that loop's rounds are then jumped over
   one at a time. Schedules are unchanged.
+- **A refused stated period names a need on the loop's grid, counted per
+  round.** Where a loop that states its period came out with rounds more
+  than a period apart, the error named what one round needs. Where the
+  passes had left rounds out between two they simulated, they counted all
+  the excess of those rounds on one round, so a kernel with calls, whose
+  need is named as counted, could read more than its rounds needed. The
+  need is now counted per round. Where no period the passes try keeps the
+  loop, the need named is rounded up to the grid of the lines the loop
+  uses, so it can be stated as it is; before, it could fall between steps
+  of the grid and be refused for that. The number named is either lower
+  than before or the number before rounded up to the loop's grid. The
+  search for a period that keeps the loop starts where it did before;
+  where a longer period cannot help the first period it tries (the loop's
+  rounds need more than it, or a loop not around this one is refused) and
+  the longest period it reaches is refused so too, the periods between are
+  not tried, and periods past 2^48 cycles are not searched, so the search
+  neither repeats schedules that cannot keep nor overflows. Which loops
+  keep and what they compile to are unchanged.
+
 - **A kernel that returns its measurements in a NamedTuple, or returns
   `not m`, returns their outcomes.** A call handed back the trace's values
   (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
@@ -4773,6 +4819,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   condition on two loops' rounds) is refused as not known ("where the check
   does not find where the rounds written out place it") rather than walked
   round by round. Fixed #664.
+- **A loop of one round whose rounds read a measurement no longer crashes
+  the compile.** Once scheduled, such a loop is written out in place, and
+  the constants of its bounds are then removed if nothing else reads them.
+  Its upper bound and its step can be the same constant, 1, which was
+  removed twice: compiling crashed (a segmentation fault), most often under
+  `alap` and `alap_rcp`, for instance for `for _ in range(1):` around a kept
+  loop whose rounds change a tone's phase with a measured value and sync
+  three lines. Each constant is now removed once. Schedules are unchanged.
 
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by
