@@ -443,3 +443,39 @@ def test_the_stretches_of_a_range_are_found_from_its_flat_steps():
             same = np.zeros(count, dtype=bool)
             same[1:] = flat[1:] & flat[:-1] & (rng.random(count - 1) < 0.7)
             assert simulate_module._segments(flat, same) == stepwise(flat, same)
+
+
+# np.matrix warns that it is not the recommended class.
+@pytest.mark.filterwarnings("ignore::PendingDeprecationWarning")
+def test_array_subclasses_are_taken_as_their_arrays(tmp_path):
+    q = _qubit()
+    one = np.memmap(tmp_path / "one.dat", dtype=float, mode="w+", shape=(2,))
+    one[:] = [0.05, 0.1]
+    rows = np.memmap(tmp_path / "rows.dat", dtype=float, mode="w+", shape=(2, 2))
+    rows[:] = [[0.05, 0.1], [0.1, 0.05]]
+    # For a list[float] parameter a 1-D memmap is one list, and a 2-D one
+    # sweeps, as plain arrays do.
+    assert isinstance(pulse.simulate(train, q, one), pulse.SimulationResult)
+    _assert_members(
+        pulse.simulate(train, q, rows), [pulse.simulate(train, q, list(r)) for r in rows]
+    )
+    assert pulse.simulate(rabi, q, one).shape == (2,)
+    # A matrix and a masked array go to the kernel, which names what it takes.
+    with pytest.raises(pulse.InvalidTypeError, match="must be a list of real numbers, not matrix"):
+        pulse.simulate(train, q, np.matrix([0.05, 0.1]))
+    with pytest.raises(pulse.InvalidValueError, match="is nan"):
+        pulse.simulate(train, q, np.ma.array([0.05, 0.1], mask=[0, 1]))
+    # An array of no dimensions is one value, masked or not.
+    assert isinstance(pulse.simulate(rabi, q, np.ma.masked_array(0.1)), pulse.SimulationResult)
+
+
+def test_members_from_a_matrix_that_is_not_hermitian_are_their_simulations():
+    # initial_state is checked for its trace only: a step that takes the
+    # members as Hermitian would be wrong here.
+    q = _qubit()
+    start = np.zeros((5, 5), dtype=complex)
+    start[0, 0], start[0, 1] = 1.0, 0.3
+    options = {"levels": 5, "dt_ns": 0.04, "initial_state": start}
+    amplitudes = [0.05, 0.1]
+    sweep = pulse.simulate(chevron, q, amplitudes, 0.0, **options)
+    _assert_members(sweep, [pulse.simulate(chevron, q, a, 0.0, **options) for a in amplitudes])

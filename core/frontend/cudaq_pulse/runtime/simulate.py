@@ -1894,7 +1894,11 @@ def _may_sweep(program: Any, args: tuple[Any, ...]) -> bool:
     for i, value in enumerate(args):
         if isinstance(value, (list, tuple, np.ndarray)) and (
             kinds.get(i) != _LIST_KIND
-            or (value.ndim > 1 if value.__class__ is np.ndarray else value and _nested(value[0]))
+            or (
+                value.ndim > 1
+                if isinstance(value, np.ndarray)
+                else len(value) > 0 and _nested(value[0])
+            )
         ):
             return True
     return False
@@ -3365,6 +3369,10 @@ def _evolve_members(
             shapes.append((shape, [k]))
     h = (t1 - t0) / steps
     out = np.array(states)
+    # Whether the members start Hermitian, as density matrices are: RK4
+    # then keeps them so, and a step may take a r + (a r)^+ for a r + r b
+    # (_rk4_members). An initial_state is checked for its trace only.
+    hermitian = bool(np.array_equal(out, out.conj().transpose(0, 2, 1)))
     for _, group in shapes:
         hamiltonian, collapse = programs[group[0]][1], programs[group[0]][2]
         static = np.zeros((engine.dim, engine.dim), dtype=np.complex128)
@@ -3425,7 +3433,7 @@ def _evolve_members(
                         values[m, row, a - lo : b - lo, :] += np.asarray(
                             evaluate_callback(kind, p, times), dtype=float
                         ).reshape(b - a, 3)
-                rho = _play_members(stepper, rho, values)
+                rho = _play_members(stepper, rho, values, hermitian)
                 stepper.done = hi
             rho = stepper.idle(rho, steps - stepper.done)
             out[rows] = rho
@@ -3463,12 +3471,12 @@ def _segments(flat: Any, same: Any) -> tuple[tuple[int, int, bool], ...]:
     return tuple(found)
 
 
-def _play_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
+def _play_members(stepper: _Stepper, rho: Any, values: Any, hermitian: bool) -> Any:
     """``_Stepper.play`` of each member of *rho* (members x dim x dim) over
     one range of steps, its coefficients *values* (members x terms x steps
     x 3): its stretches of constant coefficients by its exact propagator,
     and the others by RK4 for every member whose stretches are the same at
-    once (``_rk4_members``)."""
+    once (``_rk4_members``, told whether the members started *hermitian*)."""
     flat = np.all(values[:, :, :, 0] == values[:, :, :, 1], axis=1) & np.all(
         values[:, :, :, 1] == values[:, :, :, 2], axis=1
     )
@@ -3491,12 +3499,12 @@ def _play_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
                         part[i], k - j, np.ascontiguousarray(values[m, :, j, 0])
                     )
             else:
-                part = _rk4_members(stepper, part, values[members][:, :, j:k, :])
+                part = _rk4_members(stepper, part, values[members][:, :, j:k, :], hermitian)
         out[members] = part
     return out
 
 
-def _rk4_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
+def _rk4_members(stepper: _Stepper, rho: Any, values: Any, hermitian: bool) -> Any:
     """RK4 steps of each member of *rho* (members x dim x dim) under its own
     coefficients *values* (members x terms x steps x 3), every member one
     step at a time.
@@ -3508,7 +3516,8 @@ def _rk4_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
     all members' flattened states at once, and adds the term's parts with
     each member's coefficients. Otherwise each stage forms each member's
     Hamiltonian and applies its Lindbladian to the member's matrix, as
-    ``_Stepper._rk4`` does, all members at once."""
+    ``_Stepper._rk4`` does, all members at once; where the members started
+    *hermitian*, a r + r a^+ is taken as (a r) + (a r)^+."""
     count, terms, n = values.shape[0], values.shape[1], values.shape[2]
     h = stepper.h
     dim = stepper.dim
@@ -3570,9 +3579,13 @@ def _rk4_members(stepper: _Stepper, rho: Any, values: Any) -> Any:
                 return a
 
             def lindblad(r: Any, a: Any) -> Any:
-                # a r + r a^+ (r is Hermitian) and the jumps' sum.
+                # a r + r a^+, as (a r) + (a r)^+ where the members are
+                # Hermitian, and the jumps' sum.
                 out = a @ r
-                out += out.conj().transpose(0, 2, 1)
+                if hermitian:
+                    out += out.conj().transpose(0, 2, 1)
+                else:
+                    out += r @ a.conj().transpose(0, 2, 1)
                 if jumps:
                     applied = (r.reshape(count * dim, dim) @ rights).reshape(count, dim, jumps, dim)
                     out += lefts @ applied.transpose(0, 2, 1, 3).reshape(count, jumps * dim, dim)

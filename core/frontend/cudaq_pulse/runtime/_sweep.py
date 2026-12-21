@@ -87,32 +87,34 @@ def _swept_array(value: Any, kind: str | None, name: str) -> npt.NDArray[np.floa
     where it is one value."""
     if kind is None:
         return None
+    if kind == _FLOAT and isinstance(value, np.ndarray) and value.ndim == 0:
+        # An array of no dimensions is one value, whatever its class.
+        return None
+    if kind == _LIST and (
+        not isinstance(value, np.ndarray) or isinstance(value, np.matrix) or value.ndim < 2
+    ):
+        # A list, a tuple or an array of one dimension is one value of a
+        # list[float] parameter (a matrix too: the kernel names what it
+        # takes); an array of lists sweeps its leading axes.
+        if not isinstance(value, np.ndarray) and any(
+            isinstance(v, (list, tuple, np.ndarray)) for v in value
+        ):
+            raise InvalidTypeError(
+                f"{name!r} is a list[float] parameter, which takes a list of numbers as "
+                f"one value; got a list of lists, {_shown(value)}. To sweep it, give an "
+                "array of two or more dimensions, np.array(...), whose last axis is each "
+                "member's list"
+            )
+        return None
     if isinstance(value, np.ma.MaskedArray):
         raise InvalidTypeError(
             f"a sweep of {name!r} takes a plain array, not a masked one, whose masked "
             "values would be simulated too; give value.compressed() for the values not "
             "masked, or value.filled(x)"
         )
-    if kind == _LIST:
-        # A list or tuple is one value of a list[float] parameter; an array of
-        # lists sweeps its leading axes.
-        if value.__class__ is not np.ndarray or value.ndim < 2:
-            if value.__class__ is not np.ndarray and any(
-                isinstance(v, (list, tuple, np.ndarray)) for v in value
-            ):
-                raise InvalidTypeError(
-                    f"{name!r} is a list[float] parameter, which takes a list of numbers as "
-                    f"one value; got a list of lists, {_shown(value)}. To sweep it, give an "
-                    "array of two or more dimensions, np.array(...), whose last axis is each "
-                    "member's list"
-                )
-            return None
-    elif value.__class__ is np.ndarray:
-        if value.ndim == 0:
-            return None
     # A bool is refused, as it is for a float argument, and None is no number.
     try:
-        held = np.asarray(value, dtype=object) if value.__class__ is not np.ndarray else value
+        held = value if isinstance(value, np.ndarray) else np.asarray(value, dtype=object)
     except ValueError:
         held = np.empty(0)
     if held.dtype.kind in "bO":
