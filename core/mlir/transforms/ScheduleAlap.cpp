@@ -17090,13 +17090,20 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
     constexpr int64_t kLongest = int64_t{1} << 48;
     if (at >= 0 && period <= kLongest && grid <= kLongest &&
         refused.need <= kLongest) {
-      // Doubled while the copies refuse this loop for its rounds alone:
+      // The longest period the search reaches is tried first: where it does
+      // not keep the loop, no shorter one is tried. Below it the period is
+      // doubled while the copies refuse this loop for its rounds alone:
       // where a copy refused another loop, or this one with rounds that do
-      // not need more than the period tried, a longer period is not tried.
-      int64_t high = up(std::max(refused.need, period + grid));
-      bool kept = takes(high);
-      for (int tries = 0; tries < 12 && !kept && longer; ++tries)
-        kept = takes(high = up(2 * high));
+      // not need more than the period tried, a longer one is not tried.
+      int64_t high = up(std::max(refused.need, period + grid)), top = high;
+      for (int tries = 0; tries < 12; ++tries)
+        top = up(2 * top);
+      bool kept = false;
+      if (takes(top)) {
+        kept = takes(high);
+        for (int tries = 0; tries < 12 && !kept && longer; ++tries)
+          kept = takes(high = up(2 * high));
+      }
       int64_t low = period;
       if (kept) {
         while (high - low > grid) {
