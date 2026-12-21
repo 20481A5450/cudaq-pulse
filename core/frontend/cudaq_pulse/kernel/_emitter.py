@@ -4291,8 +4291,9 @@ class PulseIREmitter:
                     return line.value, tone.value
                 lines.log.append((fname, call_args[0]))
                 line_op = True
-                if getattr(self.b, "_arm_lines", None) is not None:
-                    # A first fetch from the first if on (_arm_lines).
+                if self.b._arm_lines is not None:
+                    # A first fetch from the first if on (_arm_lines; every
+                    # builder class says None).
                     from ._arm_lines import first_fetch
 
                     first_fetch(self, (call_args[0].vid, fname), fname)
