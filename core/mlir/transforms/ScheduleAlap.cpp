@@ -6989,7 +6989,10 @@ private:
     /// for (keyOf): two paces of different keys differ, and are told apart
     /// without comparing them.
     std::array<uint64_t, kKept> keys{};
-    /// A key of `pace`'s moves: equal paces have equal keys.
+    /// A key of `pace`'s moves, its lanes' among them, and of how many
+    /// moves of margins and links it holds: equal paces have equal keys.
+    /// Those of margins and links, as many as a link has slots, are left
+    /// out: a key costs a round about what the moves it is made of do.
     static uint64_t keyOf(const RoundPace &pace) {
       constexpr uint64_t kMix = 0x9E3779B97F4A7C15ull;
       uint64_t key = 0;
@@ -7002,9 +7005,8 @@ private:
       add(pace.moves);
       add(pace.boundMoves);
       add(more.laneMoves);
-      add(more.marginMoves);
-      add(more.linkMoves);
-      return key;
+      return (key ^ more.marginMoves.size() ^ (more.linkMoves.size() << 32)) *
+             kMix;
     }
     void reset() {
       size = 0;
@@ -11490,8 +11492,12 @@ private:
               k = jump->check - 1;
               continue;
             }
-            // A loop whose jumps keep failing to be made stops trying.
-            if (++failedJumps >= kMostFailedJumps)
+            // A loop whose jump over runs could not be made no longer looks
+            // for runs, and jumps as one that never did; one whose jumps
+            // keep failing to be made stops trying.
+            if (run > 1) [[unlikely]]
+              lastPaces.looked = 1;
+            else if (++failedJumps >= kMostFailedJumps)
               jumpTries = 0;
           }
         }
@@ -14047,8 +14053,12 @@ private:
               k = jump->check + 1;
               continue;
             }
-            // A loop whose jumps keep failing to be made stops trying.
-            if (++failedJumps >= kMostFailedJumps)
+            // A loop whose jump over runs could not be made no longer looks
+            // for runs, and jumps as one that never did; one whose jumps
+            // keep failing to be made stops trying.
+            if (run > 1) [[unlikely]]
+              lastPaces.looked = 1;
+            else if (++failedJumps >= kMostFailedJumps)
               jumpTries = 0;
           }
         }
