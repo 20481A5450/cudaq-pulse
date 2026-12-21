@@ -237,11 +237,13 @@ op to op like a line.
   value is in and no later than the next pulse on its line, as in the
   loop written out. When the value comes in before the line is free in
   some rounds and after it in others, no single start and period places
-  the change, so the schedule passes reshape the loop: one of at most 1024
-  rounds is written out; a longer one in which the two cross at one round
-  is split there into two loops, each of which places the change at one
-  start and period. A loop that neither shapes, or whose round count is
-  known only at run time, is refused at the line of the change.
+  the change, so the schedule passes reshape the loop. A loop in which the
+  two cross at one round is split there into two loops, each of which
+  places the change at one start and period. Where they cross at a
+  different round in each round of an outer loop, the inner loop is
+  written out if it has at most 1024 rounds. A loop that neither shapes,
+  or whose round count is known only at run time, is refused at the line
+  of the change.
 - A tone's state carries through ``pulse.sync``: a change made before a
   sync applies to the next pulse on the tone after it, however long the
   sync holds the line.

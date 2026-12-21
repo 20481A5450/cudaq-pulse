@@ -2288,10 +2288,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   does.** In each round a change is made once its value is in and no later
   than the next pulse on its line, under every policy. Where the answer
   comes before the line is free in some rounds and after it in others, the
-  loop is written out if it has at most 1024 rounds, or split in two at the
-  round where the two cross. A loop that can be shaped neither way (they
-  cross at a different round of each of many long loops), or whose round
-  count is known only at run time, is refused with the line of the change.
+  loop is split in two at the round where the two cross; where they cross
+  in a different round of each round of an outer loop, the inner loop is
+  written out if it has at most 1024 rounds. A loop that can be shaped
+  neither way, or whose round count is known only at run time, is refused
+  with the line of the change.
   Before, such a loop made every round's change at the last round's answer
   time, after drives it was written before.
 

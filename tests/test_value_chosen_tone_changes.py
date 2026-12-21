@@ -698,9 +698,9 @@ def test_a_kept_nest_whose_values_come_in_round_by_round_retunes_where_written(p
             assert not any(s < at < e for s, e in line_ops), (nest, at, line_ops)
 
 
-# Loops longer than the 1024 rounds a crossing loop is written out to. Each
-# round the drive line plays 2000 cycles and then waits for another line's
-# 5000-cycle drive, while the readout line reads and waits 5001 (or 4999)
+# Loops longer than the 1024 rounds an inner crossing loop is written out
+# to. Each round the drive line plays 2000 cycles and then waits for another
+# line's 5000-cycle drive, while the readout line reads and waits 5001 (or 4999)
 # cycles: the answer, one cycle later (or earlier) each round, comes in
 # before the drive line is free in some rounds and after it in others, and
 # always before the drive line's next drive.
@@ -784,10 +784,9 @@ def _long_rows(policy):
 
 @pytest.mark.parametrize("policy", POLICIES)
 def test_a_long_loop_whose_retunes_cross_keeps_blocks_that_retune_where_written(policy):
-    """Over 1024 rounds a crossing loop is not written out: it is kept as a
-    loop of blocks in which each retune is at one start and period, split
-    where the answers cross the line's free time, a short loop inside
-    written out. Kept, each retune is made where the loop written out makes
+    """A crossing loop is not written out: it is split where the answers
+    cross the line's free time, each part kept, a short loop inside written
+    out where it crosses at another round of each outer round. Kept, each retune is made where the loop written out makes
     it (an earlier version of this change kept such a loop over 1024 rounds
     as it was, every retune at the round's last answer: cycle 19999600 for
     the first, where it is made at 2000)."""
