@@ -6966,9 +6966,11 @@ private:
   /// again where its check fails.
   static constexpr int64_t kFewestRunRounds = 64;
   /// The most rounds of a run `loop`, of `count` rounds, jumps over whole:
-  /// 1 where it may not jump over runs (runsUnjumped, kFewestRunRounds).
+  /// 1 where it may not jump over runs (runsUnjumped, kFewestRunRounds), and
+  /// without resources, where no lanes are picked best fit to take turns:
+  /// there each round's pace is compared with the round before's only.
   int64_t mostRun(mlir::scf::ForOp loop, int64_t count) const {
-    return count >= kFewestRunRounds &&
+    return resources.enabled && count >= kFewestRunRounds &&
                    (!runsUnjumped || !runsUnjumped->contains(loop))
                ? kMostRun
                : 1;
