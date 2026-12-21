@@ -17064,9 +17064,10 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
         at = index;
       ++index;
     });
-    // Whether the copy scheduled last kept, or refused this loop only for
-    // needing more than the period tried.
-    bool longer = true;
+    // Whether the copy scheduled last was refused where a longer period of
+    // this loop cannot help: for this loop's rounds needing more than the
+    // period tried, or for a loop that is not around this one.
+    bool helpless = false;
     auto takes = [&](int64_t cycles) {
       mlir::OpBuilder builder(function.getContext());
       auto apart = mlir::ModuleOp::create(function.getLoc());
@@ -17093,10 +17094,10 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
         kept = mlir::succeeded(schedule(copy, resources, isAlap, false));
         searchingPeriods = false;
       }
-      // A longer period helps only a copy that refused this loop for
-      // rounds longer than the period tried.
-      longer = kept || (statedRefusal && statedRefusal->loop == target &&
-                        statedRefusal->need > cycles);
+      helpless = !kept && statedRefusal &&
+                 (statedRefusal->loop == target
+                      ? statedRefusal->need > cycles
+                      : !statedRefusal->loop->isProperAncestor(target));
       statedRefusal.reset();
       apart.erase();
       return kept;
@@ -17107,28 +17108,23 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
     if (at >= 0 && period <= kLongest && grid <= kLongest &&
         refused.start <= kLongest && refused.need <= kLongest) {
       // From the period past the rounds' excess put on one, the period is
-      // doubled until a copy keeps the loop. Once two copies in a row have
-      // refused this loop for rounds longer than their period, the longest
-      // period the doubling reaches is tried: where this loop's rounds
-      // need more than even that, no period between is tried.
+      // doubled until a copy keeps the loop. Where the first copy is refused
+      // where a longer period cannot help, the longest period the doubling
+      // reaches is tried next, and where it is refused so too, no period
+      // between is tried.
       int64_t high = up(std::max(refused.start, period + grid)), top = high;
       for (int tries = 0; tries < 12; ++tries)
         top = up(2 * top);
-      bool kept = takes(high), outgrown = !kept && longer;
+      bool kept = takes(high);
       std::optional<bool> topKept;
-      for (int tries = 0; tries < 12 && !kept; ++tries) {
+      if (!kept && helpless) {
+        topKept = takes(top);
+        if (!*topKept && helpless)
+          high = top;
+      }
+      for (int tries = 0; tries < 12 && !kept && high != top; ++tries) {
         high = up(2 * high);
-        if (high == top && topKept) {
-          kept = *topKept;
-          break;
-        }
-        kept = takes(high);
-        if (!kept && outgrown && longer && !topKept) {
-          topKept = takes(top);
-          if (!*topKept && longer)
-            break;
-        }
-        outgrown = !kept && longer;
+        kept = high == top && topKept ? *topKept : takes(high);
       }
       int64_t low = period;
       if (kept) {
