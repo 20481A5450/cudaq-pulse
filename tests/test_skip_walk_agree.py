@@ -1161,21 +1161,21 @@ def test_a_refused_stated_loop_names_a_need_on_its_grid():
 
 
 def test_a_refused_stated_loop_searches_no_longer_than_its_program_compiles():
-    # No period the doubling reaches keeps this loop in the copies the
-    # refusal schedules, whose rounds need more than even the longest; the
-    # search stops there and names the need counted per round, which
-    # compiles.
-    text, limits = _scaled_case(2944, 0.3, "rcp")
+    # The first period the search tries is refused for another loop, not
+    # around this one, and so is the longest: no period between is tried,
+    # and the refusal takes less than compiling the program once more with
+    # the need it names stated (which that other loop refuses in turn).
+    text, limits = _scaled_case(566, 0.3, "rcp")
     line, need = _named_need(verdict(text, "rcp", limits))
-    kept = _with_period(text, line, need)
-    assert verdict(kept, "rcp", limits) == "accepted"
+    assert need == 102
+    restated = _with_period(text, line, need)
     times = cpu_seconds_each(
         {
             "refused": lambda: verdict(text, "rcp", limits),
-            "kept": lambda: verdict(kept, "rcp", limits),
+            "restated": lambda: verdict(restated, "rcp", limits),
         }
     )
-    assert times["refused"] < 8 * times["kept"], times
+    assert times["refused"] < 1.5 * times["restated"], times
 
 
 @pytest.mark.parametrize("seed, scale, need", [(1416, 0.3, 40), (2513, 0.5, 100)])
