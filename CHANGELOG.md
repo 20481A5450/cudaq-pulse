@@ -3588,12 +3588,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   paces repeat every two to four rounds are now jumped over in whole runs
   of them, each moving every time by the paces of its rounds together.
   A run is jumped over only in a loop of 64 rounds or more, once its
-  paces have repeated five times, so lanes that take turns for a few
-  rounds before they settle are walked as before; going backward, a jump
+  paces have repeated five times within the loop's first 40 rounds, so
+  lanes that take turns for a few rounds before they settle are walked as
+  before, and not in a loop whose lines are rebound to each other every
+  round (`a, b = b, a`), whose turns no lane picks. Going backward, a jump
   over runs stops two runs before the loop's first round, since what
   comes before the loop can hold those rounds back; and where a jump over
-  a run still turns out wrong, that loop's rounds are then jumped over one at a time.
-  Schedules are unchanged.
+  a run still turns out wrong, that loop's rounds are then jumped over
+  one at a time. Schedules are unchanged.
 - **A kernel that returns its measurements in a NamedTuple, or returns
   `not m`, returns their outcomes.** A call handed back the trace's values
   (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without

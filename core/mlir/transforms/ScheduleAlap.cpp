@@ -998,6 +998,44 @@ static bool choosesOnly(mlir::scf::IfOp branch) {
               .wasInterrupted();
 }
 
+/// Whether `loop` carries in some place a value made only from what it
+/// carried in others the round before: its lines rebound to each other
+/// (a, b = b, a). Their rounds take turns that no lane picks, and a jump
+/// over runs of them does not hold.
+static bool carriedRebound(mlir::scf::ForOp loop) {
+  mlir::Block *body = loop.getBody();
+  llvm::SmallVector<mlir::Value, 8> todo;
+  llvm::DenseSet<mlir::Value> seen;
+  for (auto [index, yielded] :
+       llvm::enumerate(body->getTerminator()->getOperands())) {
+    bool own = false, other = false;
+    todo.assign(1, yielded);
+    seen.clear();
+    while (!todo.empty() && !own) {
+      mlir::Value next = todo.pop_back_val();
+      if (!seen.insert(next).second)
+        continue;
+      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(next)) {
+        // Argument 0 is the loop's index.
+        if (arg.getOwner() == body && arg.getArgNumber() > 0) {
+          if (arg.getArgNumber() == index + 1)
+            own = true;
+          else
+            other = true;
+        }
+        continue;
+      }
+      if (mlir::Operation *op = next.getDefiningOp();
+          op && op->getBlock() == body)
+        for (mlir::Value operand : op->getOperands())
+          todo.push_back(operand);
+    }
+    if (other && !own)
+      return true;
+  }
+  return false;
+}
+
 /// Whether an op in `loop`'s body, other than arithmetic, waits for what
 /// it carries at `index`: in this round or, through what it carries, in a
 /// later one. One after the loop does not count, nor does a branch that
@@ -6911,6 +6949,10 @@ private:
   /// jump moves by it whole (RecentPaces::run): lanes taking turns for a
   /// few rounds only, before they settle, repeat a time or two.
   static constexpr int64_t kRunRepeats = 5;
+  /// The rounds of a loop, from its first, in which a run of two rounds or
+  /// more must repeat kRunRepeats times for runs to be looked for after
+  /// them: two runs of the longest, each found.
+  static constexpr int64_t kRunSearchRounds = 2 * kRunRepeats * kMostRun;
   /// The paces of the last rounds in a row that had paces, up to two runs
   /// of the longest, and for each n how many rounds in a row had the pace
   /// of the round n before them: rounds whose paces repeat every n rounds
@@ -6935,6 +6977,12 @@ private:
     std::array<int64_t, kMostRun> repeated{};
     /// Whether runs of two rounds or more were counted (countRuns).
     bool runsCounted = false;
+    /// The most rounds of a run looked for (Scheduler::mostRun), decided by
+    /// the first pace noted; 1 from the round on which none was found in
+    /// kRunSearchRounds rounds (countRuns).
+    int64_t looked = 1;
+    /// Whether some run of two rounds or more repeated kRunRepeats times.
+    bool runFound = false;
     void reset() {
       size = 0;
       repeated[0] = 0;
@@ -6984,7 +7032,14 @@ private:
           ++count;
         else
           count = n < size && at(0) == at(n) ? count + 1 : 0;
+        if (count >= (kRunRepeats - 1) * n)
+          runFound = true;
       }
+      // Paces that took no turns in the loop's first rounds are not looked
+      // at for runs again: each round then compares its pace with the round
+      // before's only.
+      if (!runFound && next >= static_cast<uint64_t>(kRunSearchRounds))
+        looked = 1;
     }
     /// The fewest rounds n, at most `most`, whose paces repeat: one round
     /// whose pace is the one before's, or n of 2 or more whose paces each
@@ -7016,7 +7071,8 @@ private:
   /// there each round's pace is compared with the round before's only.
   int64_t mostRun(mlir::scf::ForOp loop, int64_t count) const {
     return resources.enabled && count >= kFewestRunRounds &&
-                   (!runsUnjumped || !runsUnjumped->contains(loop))
+                   (!runsUnjumped || !runsUnjumped->contains(loop)) &&
+                   !carriedRebound(loop)
                ? kMostRun
                : 1;
   }
@@ -7027,7 +7083,9 @@ private:
   [[gnu::noinline]] int64_t notePace(RecentPaces &paces, RoundPace &&pace,
                                      mlir::scf::ForOp loop, int64_t count,
                                      int64_t jumpTries) const {
-    int64_t most = jumpTries > 0 ? mostRun(loop, count) : 1;
+    if (paces.ring.empty())
+      paces.looked = mostRun(loop, count);
+    int64_t most = jumpTries > 0 ? paces.looked : 1;
     paces.note(std::move(pace), most);
     return paces.run(most);
   }
@@ -7199,6 +7257,34 @@ private:
   }
   llvm::DenseMap<mlir::Operation *, llvm::SmallBitVector> carriedOutcomeFlags;
 
+  /// The fewest of `copies` runs before which two of `times`, each moving
+  /// by its own of `by` a run, meet the way the pass runs (`sign`): those
+  /// `pair` says can hold each other back. kNever never meets. Out of
+  /// jumpRounds, so the pairs are gone through with what they read held in
+  /// registers.
+  template <typename Pair>
+  static int64_t runsBeforeMeeting(llvm::ArrayRef<int64_t> times,
+                                   llvm::ArrayRef<int64_t> by, int64_t sign,
+                                   int64_t copies, Pair pair) {
+    const size_t size = times.size();
+    for (size_t i = 0; i < size; ++i) {
+      int64_t a = times[i];
+      if (a == kNever)
+        continue;
+      for (size_t j = 0; j < size; ++j) {
+        int64_t b = times[j];
+        if (i == j || b == kNever || !pair(i, j))
+          continue;
+        int64_t gap = sign * (b - a);
+        int64_t closing = sign * (by[i] - by[j]);
+        if (gap <= 0 || closing <= 0)
+          continue;
+        copies = std::min(copies, gap / closing - 1);
+      }
+    }
+    return copies;
+  }
+
   /// How a run of rounds moves each time, its rounds' paces together
   /// (jumpRounds).
   struct RunMoves {
@@ -7353,54 +7439,36 @@ private:
     // keeps its own pace.
     bool shortOf = false;
     const llvm::SmallBitVector &outcome = carriedOutcomes(loop);
-    if (!eachPhase(
-            carried, PaceField::Carried, [&](llvm::ArrayRef<int64_t> values) {
-              for (auto [i, a] : llvm::enumerate(values))
-                for (auto [j, b] : llvm::enumerate(values)) {
-                  if (i == j || a == kNever || b == kNever ||
-                      (!outcome.test(i) && !outcome.test(j)))
-                    continue;
-                  int64_t gap = sign * (b - a);
-                  int64_t closing = sign * (moves[i] - moves[j]);
-                  if (gap <= 0 || closing <= 0)
-                    continue;
-                  if (int64_t before = gap / closing - 1; before < copies) {
-                    copies = before;
-                    shortOf = true;
-                  }
-                }
-            }))
+    // The jump stops short where two values meet before its last round.
+    auto closeIn = [&](int64_t fewer) {
+      if (fewer < copies) {
+        copies = fewer;
+        shortOf = true;
+      }
+    };
+    if (!eachPhase(carried, PaceField::Carried,
+                   [&](llvm::ArrayRef<int64_t> values) {
+                     closeIn(runsBeforeMeeting(
+                         values, moves, sign, copies, [&](size_t i, size_t j) {
+                           return outcome.test(i) || outcome.test(j);
+                         }));
+                   }))
       return std::nullopt;
     // Under resources an op takes a lane by comparing its time with the
     // lanes' and theirs with each other's: while no two of them cross, each
     // op takes the lane it took in the rounds that gave the paces, and every
     // time moves by its pace. The jump stops short of the first round where
     // a lane meets another lane or a carried value it closes on.
-    auto cut = [&](int64_t a, int64_t moveA, int64_t b, int64_t moveB) {
-      if (a == kNever || b == kNever)
-        return;
-      int64_t gap = sign * (b - a);
-      int64_t closing = sign * (moveA - moveB);
-      if (gap <= 0 || closing <= 0)
-        return;
-      if (int64_t before = gap / closing - 1; before < copies) {
-        copies = before;
-        shortOf = true;
-      }
-    };
     llvm::SmallVector<int64_t> lanes;
     if (!more.laneMoves.empty()) {
       lanes = laneTimes(more.byTime);
       if (lanes.size() != more.laneMoves.size())
         return std::nullopt;
-      if (!eachPhase(lanes, PaceField::Lanes,
-                     [&](llvm::ArrayRef<int64_t> times) {
-                       for (auto [i, lane] : llvm::enumerate(times)) {
-                         for (auto [j, other] : llvm::enumerate(times))
-                           if (i != j)
-                             cut(lane, laneMoves[i], other, laneMoves[j]);
-                       }
-                     }))
+      if (!eachPhase(
+              lanes, PaceField::Lanes, [&](llvm::ArrayRef<int64_t> times) {
+                closeIn(runsBeforeMeeting(times, laneMoves, sign, copies,
+                                          [](size_t, size_t) { return true; }));
+              }))
         return std::nullopt;
     }
     // A request takes the latest slot of its link (backward): while no two
@@ -7411,11 +7479,11 @@ private:
       return std::nullopt;
     if (!links.empty() &&
         !eachPhase(links, PaceField::Links, [&](llvm::ArrayRef<int64_t> times) {
-          for (size_t i = 0; i < times.size(); ++i)
-            for (size_t j = 0; j < times.size(); ++j)
-              if (i != j && more.linkSlots[i] >= 0 &&
-                  more.linkSlots[i] == more.linkSlots[j])
-                cut(times[i], linkMoves[i], times[j], linkMoves[j]);
+          llvm::ArrayRef<int64_t> slots = more.linkSlots;
+          closeIn(runsBeforeMeeting(
+              times, linkMoves, sign, copies, [slots](size_t i, size_t j) {
+                return slots[i] >= 0 && slots[i] == slots[j];
+              }));
         }))
       return std::nullopt;
     {
@@ -16779,14 +16847,16 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (scheduler.headPeel || scheduler.regroup || scheduler.jumpSplit)
         arithmeticCycles.drop();
       if (scheduler.jumpSplit) [[unlikely]] {
-        ++jumpSplits;
         if (!scheduler.splitAtLockMade)
           ++jumpCheckCounts.redone;
         mlir::scf::ForOp loop = scheduler.jumpSplit->loop;
+        // A loop whose jump over runs failed jumps single rounds from then
+        // on: that ends, one loop at a time, without a split counted.
         if (scheduler.runJumpFailed) {
           runsUnjumped.insert(loop);
           return true;
         }
+        ++jumpSplits;
         int64_t at = scheduler.jumpSplit->iterations;
         if (at <= 0 || at >= *pulse::constantTripCount(loop)) {
           unjumped.insert(loop);

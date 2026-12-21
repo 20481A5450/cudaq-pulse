@@ -798,6 +798,72 @@ def verdict(text: str, policy: str, limits: dict) -> str:
         return next((line.strip() for line in lines if "loc(" in line), str(error))
 
 
+# Lines rebound to each other every round: the loop carries in place 0 the
+# line and tone of place 1 after their drive, and in place 1 those of place
+# 0, so lines 0 and 1 take turns in each place. By line: the drive's and the
+# wait's cycles, and the cycles held before the loop.
+_REBOUND = {
+    "five": [(20, 2, 100), (40, 3, 0), (24, 5, 0), (8, 2, 100), (16, 2, 400)],
+    "four": [(20, 3, 0), (20, 0, 250), (8, 2, 0), (4, 1, 400)],
+}
+
+
+def rebound_lines(name: str, trips: int) -> str:
+    """A loop of `trips` rounds over the lines of _REBOUND[name], drives
+    picked from one lane fewer than lines, lines 0 and 1 rebound to each
+    other every round."""
+    lines = _REBOUND[name]
+    k = len(lines)
+    head, start, body = [], [], []
+    for i, (cycles, wait, held) in enumerate(lines):
+        head += [
+            f"%q{i} = pulse.qudit_alloc {{qudit = {i} : i64}} : !pulse.qudit",
+            f"%l{i}, %t{i} = pulse.get_drive_line %q{i} : (!pulse.qudit) -> ({_D}, {_T})",
+            f"%n{i} = arith.constant {cycles} : i64",
+            f"%w{i} = pulse.square %n{i}, %amp, %z : i64, f64, f64 -> {_W}",
+            f"%i{i} = arith.constant {wait} : i64",
+            f"%p{i} = pulse.duration_from_int %i{i} : (i64) -> !pulse.duration",
+        ]
+        if held:
+            head += [
+                f"%hn{i} = arith.constant {held} : i64",
+                f"%hp{i} = pulse.duration_from_int %hn{i} : (i64) -> !pulse.duration",
+                f"%h{i} = pulse.wait %l{i}, %hp{i} : ({_D}, !pulse.duration) -> {_D}",
+            ]
+        start.append(f"%a{i} = {f'%h{i}' if held else f'%l{i}'}, %b{i} = %t{i}")
+        body += [
+            f"  %d{i}, %u{i} = pulse.drive %a{i}, %w{i}, %b{i} : {_D}, {_W}, {_T} -> {_D}, {_T}",
+            f"  %e{i} = pulse.wait %d{i}, %p{i} : ({_D}, !pulse.duration) -> {_D}",
+        ]
+    order = [1, 0, *range(2, k)]
+    types = ", ".join(f"{_D}, {_T}" for _ in range(k))
+    yielded = ", ".join(f"%e{i}, %u{i}" for i in order)
+    lines_attr = ", ".join(f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(k))
+    text = "\n    ".join(
+        [
+            "%amp = arith.constant 0.1 : f64",
+            "%z = arith.constant 0.0 : f64",
+            "%c0 = arith.constant 0 : index",
+            "%c1 = arith.constant 1 : index",
+            f"%cn = arith.constant {trips} : index",
+            *head,
+            f"%o:{2 * k} = scf.for %j = %c0 to %cn step %c1 iter_args({', '.join(start)})"
+            f" -> ({types}) {{",
+            *body,
+            f"  scf.yield {yielded} : {types}",
+            "}",
+            "return",
+        ]
+    )
+    return f"""{_ALIASES}module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000, lines = [{lines_attr}]>}} {{
+  func.func @kernel() {{
+    {text}
+  }}
+}}
+"""
+
+
 def programs(spec: list) -> list[tuple[str, str, dict]]:
     """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
     ["file-huge", name] (the file with its loops of 1000 rounds at 10**9),
@@ -834,6 +900,10 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             trips, a, b, body = args
             text = beside_wait(trips, (a, b), body)
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "rebound":
+            name, trips = args
+            limits = {"max_drives": len(_REBOUND[name]) - 1, "max_readouts": 1}
+            out.append((rebound_lines(name, trips), "alap_rcp", limits))
         elif kind == "lanes":
             lines, lanes, trips = args
             text = many_lanes(lines, lanes, trips)
@@ -939,6 +1009,41 @@ def _skips_of(name: str, rounds: int | None) -> int:
     module = native.MLIRPipeline().parse_to_module(text)
     module.schedule(policy, **limits)
     return sum(int(n) for n in re.findall(r"pulse\.test_skips = (\d+)", module.print()))
+
+
+def jump_checks(spec: list) -> list[list[int]]:
+    """For each program of `spec`, how many checks of a jump over its rounds
+    failed and how many times the pass was gone through again for one
+    (CUDAQ_PULSE_TEST_JUMP_CHECKS), in a process of its own."""
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__, "--checks", json.dumps(spec)],
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_JUMP_CHECKS="1"),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=Path(__file__).parent.parent,
+    )
+    return json.loads(run.stdout)
+
+
+def _checks_of(text: str, policy: str, limits: dict) -> list[int]:
+    module = native.MLIRPipeline().parse_to_module(text)
+    module.schedule(policy, **limits)
+    found = re.findall(r"pulse\.test_jump_checks = array<i64: (\d+), (\d+)>", module.print())
+    return [sum(int(failed) for failed, _ in found), sum(int(redone) for _, redone in found)]
+
+
+def test_lines_rebound_to_each_other_schedule_alike_without_a_pass_again():
+    """Lines rebound to each other every round take turns in each place, so
+    the loop's paces repeat every two rounds. No lane picks those turns: a
+    jump over runs of two rounds there did not hold, and the pass was gone
+    through again, at up to 1.26 times the cost. Such a loop is not jumped
+    over by runs."""
+    spec = [["rebound", "five", 66], ["rebound", "four", 1003]]
+    compare(spec)
+    assert jump_checks(spec) == [[0, 0], [0, 0]]
 
 
 def test_cases_built_to_skip_do_skip():
@@ -1117,5 +1222,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--skips":
         names = json.loads(sys.argv[2])
         print(json.dumps({name: _skips_of(name, rounds) for name, rounds in names.items()}))
+    elif sys.argv[1] == "--checks":
+        print(json.dumps([_checks_of(*case) for case in programs(json.loads(sys.argv[2]))]))
     else:
         print(json.dumps(outcomes(json.loads(sys.argv[1]))))
