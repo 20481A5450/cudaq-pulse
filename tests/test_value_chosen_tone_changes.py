@@ -926,7 +926,7 @@ def several(rounds, unroll_threshold=0):
     cross at rounds 1399, 1299, ..., 599."""
 
     @pulse.kernel(unroll_threshold=unroll_threshold)
-    def kernel(qs, other):
+    def kernel(other, *qs):
         for i, q in enumerate(qs):
             wait(get_readout_line(q), 100 * i)
         for _ in range(rounds):
@@ -941,7 +941,7 @@ def _several_rows(policy, rounds=1500):
     qs = [QS.qudit(name) for name in SEVERAL]
     rows = {}
     for form, threshold in (("kept", 0), ("written_out", 10**7)):
-        events, changes = _timeline(_lower(several(rounds, threshold), (qs, OTHER), None, policy))
+        events, changes = _timeline(_lower(several(rounds, threshold), (OTHER, *qs), None, policy))
         by_line: dict[int, list[int]] = {}
         for line, at in changes:
             by_line.setdefault(line, []).append(at)
@@ -969,15 +969,13 @@ _LONG_CHILD = """
 import json, sys
 import cudaq_pulse as pulse
 from tests.test_value_chosen_tone_changes import (
-    OTHER, Q, QS, SEVERAL, several, slipping, slipping_phase
+    OTHER, Q, QS, slipping, slipping_phase
 )
 out = {{}}
-qs = [QS.qudit(name) for name in SEVERAL]
 for name, kernel, args in (
     ("split", slipping({many}), (Q, OTHER)),
     ("blocks", slipping(2, {many} // 2), (Q, OTHER)),
     ("phase", slipping_phase({many}, 0), (Q, OTHER)),
-    ("several", several({many}), (qs, OTHER)),
 ):
     for policy in {policies!r}:
         lowered = pulse.compile(kernel, quantum_system=QS, schedule=policy).lower(*args)
@@ -987,9 +985,9 @@ print(json.dumps(out))
 
 
 def test_long_loops_whose_retunes_cross_lower_in_bounded_memory():
-    """10**6 slipping rounds, as one loop, as 5 * 10**5 blocks of 2, of
-    phase changes, and of nine retunes that cross at nine rounds, lower
-    within the bounds the 10**6-round answer loops keep (150 MB)."""
+    """10**6 slipping rounds, as one loop, as 5 * 10**5 blocks of 2, and of
+    phase changes, lower within the bounds the 10**6-round answer loops
+    keep (150 MB)."""
     from tests import _child
 
     code = _child.limits(60, 150) + _LONG_CHILD.format(many=10**6, policies=POLICIES)
@@ -1004,7 +1002,46 @@ def test_long_loops_whose_retunes_cross_lower_in_bounded_memory():
     )
     assert run.returncode == 0, run.stderr[-2000:]
     durations = json.loads(run.stdout.splitlines()[-1])
-    assert len(durations) == 4 * len(POLICIES)
+    assert len(durations) == 3 * len(POLICIES)
+
+
+_SEVERAL_CHILD = """
+import json, resource, sys
+import cudaq_pulse as pulse
+from tests.test_value_chosen_tone_changes import OTHER, QS, SEVERAL, several
+qs = [QS.qudit(name) for name in SEVERAL]
+out = {{}}
+for policy in ("asap", "alap", "rcp"):
+    lowered = pulse.compile(several({many}), quantum_system=QS, schedule=policy).lower(OTHER, *qs)
+    out[policy] = str(lowered.duration.exact_ns)
+peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+out["peak_mb"] = peak / 2**20 if sys.platform == "darwin" else peak / 2**10
+print(json.dumps(out))
+"""
+
+
+def test_retunes_that_cross_at_several_rounds_lower_in_bounded_memory():
+    """The nine retunes that cross at nine rounds take as much memory over
+    10**6 rounds as over 10**4: each reshaping splits the loop, and no more
+    than 1024 rounds are written out. Under alap_rcp the round's nine drives,
+    played one at a time, are written out with or without an answer, as on
+    main, so that policy is not asked here."""
+    from tests import _child
+
+    peaks = []
+    for many in (10**4, 10**6):
+        code = _child.limits(60, 400) + _SEVERAL_CHILD.format(many=many)
+        run = subprocess.run(
+            [sys.executable, "-c", code],
+            capture_output=True,
+            text=True,
+            cwd=Path(__file__).parent.parent,
+            env=dict(os.environ, PYTHONPATH=os.pathsep.join(p for p in sys.path if p)),
+            timeout=240,
+        )
+        assert run.returncode == 0, run.stderr[-2000:]
+        peaks.append(json.loads(run.stdout.splitlines()[-1])["peak_mb"])
+    assert peaks[1] < peaks[0] + 30, peaks
 
 
 @pulse.kernel

@@ -2960,9 +2960,13 @@ private:
     }
     // The line free later in every round after the first: there, as the
     // rounds written out make it, the first round taken off the loop where
-    // it is made elsewhere.
+    // it is made elsewhere. A phase change made later than there in the
+    // first round plays alike: it is still after its value and, as in the
+    // rounds after, before the round's next pulse on its line.
     if (notBeforeIn(*after, known, trips)) {
-      if (after->base != firstAt)
+      if (after->base < firstAt ||
+          (after->base != firstAt &&
+           mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp>(change)))
         crossed(change, loop, /*front=*/1);
       return after;
     }
@@ -2984,14 +2988,12 @@ private:
   /// them, past pulses it is written before. Notes for the schedule passes
   /// (pulse::loopsAnswersCross) how the loop repeats a block in which each
   /// change is at one start and period:
-  ///  - the innermost loop where `a` and `b` have different periods,
-  ///    written out where it makes at most kMostRoundsWrittenOut rounds
-  ///    (a block of its rounds in each round of the loops around it);
-  ///  - else, where only that loop's periods differ, as the two cross once
-  ///    in it (each is linear in its round), the rounds before and after
-  ///    they cross apart: the fewer taken off an end, or the loop split in
-  ///    two there;
-  ///  - else a loop around it, of different periods, written out;
+  ///  - where only one loop's periods differ, as the two cross once in it
+  ///    (each is linear in its round), the loop split in two there;
+  ///  - else the innermost or else an outer loop where `a` and `b` have
+  ///    different periods, written out where it makes at most
+  ///    kMostRoundsWrittenOut rounds (a block of its rounds in each round
+  ///    of the loops around it);
   ///  - else none: the loop is refused.
   void crossed(mlir::Operation *change, const Time &a, const Time &b,
                llvm::ArrayRef<std::optional<int64_t>> trips) {
@@ -3011,8 +3013,6 @@ private:
       return trips[l] && *trips[l] <= kMostRoundsWrittenOut;
     };
     size_t inner = apart.back();
-    if (writable(inner))
-      return note(loops[inner], 0, 0, change);
     if (apart.size() == 1 && trips[inner]) {
       // a - b = gap + step k in round k: the first round where it has the
       // other sign.
@@ -3025,11 +3025,8 @@ private:
       __int128 at = gap >= 0 ? gap / -step + 1 : (-gap + step - 1) / step;
       if (at <= 0 || at >= rounds)
         return;
-      int64_t before = static_cast<int64_t>(at);
-      if (before <= kMostRoundsWrittenOut ||
-          rounds - before > kMostRoundsWrittenOut)
-        return note(loops[inner], before, 0, change);
-      return note(loops[inner], 0, rounds - before, change);
+      // Split there: two loops kept, each of one start and period.
+      return note(loops[inner], static_cast<int64_t>(at), 0, change);
     }
     for (size_t l : llvm::reverse(apart))
       if (writable(l))
