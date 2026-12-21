@@ -3605,6 +3605,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A refused stated period names a need on the loop's grid, counted per
+  round.** Where a loop that states its period came out with rounds more
+  than a period apart, the error named what one round needs. Where the
+  passes had left rounds out between two they simulated, they counted all
+  the excess of those rounds on one round, so a kernel with calls, whose
+  need is named as counted, could read more than its rounds needed. The
+  need is now counted per round. Where no period the passes try keeps the
+  loop, the need named is rounded up to the grid of the lines the loop
+  uses, so it can be stated as it is; before, it could fall between steps
+  of the grid and be refused for that. The number named is either lower
+  than before or the number before rounded up to the loop's grid. The
+  search for a period that keeps the loop starts where it did before;
+  where a longer period cannot help the first period it tries (the loop's
+  rounds need more than it, or a loop not around this one is refused) and
+  the longest period it reaches is refused so too, the periods between are
+  not tried, and periods past 2^48 cycles are not searched, so the search
+  neither repeats schedules that cannot keep nor overflows. Which loops
+  keep and what they compile to are unchanged.
+
 - **A kernel that returns its measurements in a NamedTuple, or returns
   `not m`, returns their outcomes.** A call handed back the trace's values
   (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without

@@ -283,10 +283,14 @@ struct StatedRounds {
   /// Whether some op came out more than a period from where it was in the
   /// round simulated before (`slipped`), or the rounds repeat other than
   /// one period apart once they repeat (`steadyApart`); and the most cycles
-  /// between an op's places in two rounds found, which one round needs.
+  /// between an op's places in two rounds found, which one round needs;
+  /// and where the search for a period that keeps the loop starts
+  /// (refuseStated): the most cycles past the periods between two rounds
+  /// found, all of the rounds' excess put on one.
   bool slipped = false;
   bool steadyApart = false;
   int64_t need = 0;
+  int64_t start = 0;
 };
 
 /// Where the rounds of loops that state their period are pinned, kept from
@@ -315,12 +319,14 @@ constexpr int64_t kStatedTries = 8;
 
 /// A loop that states a period the schedule passes could not keep, refused
 /// once the least period it takes is found (refuseStated): the loop, its
-/// period, the cycles one round came out needing, and the grid its lines
-/// step by. Written and read only where a schedule fails.
+/// period, the cycles one round came out needing, where the search for a
+/// period starts (StatedRounds::start), and the grid its lines step by.
+/// Written and read only where a schedule fails.
 struct StatedRefusal {
   mlir::scf::ForOp loop;
   int64_t period = 0;
   int64_t need = 0;
+  int64_t start = 0;
   int64_t grid = 1;
 };
 static thread_local std::optional<StatedRefusal> statedRefusal;
@@ -7966,8 +7972,16 @@ private:
           rounds.slipped = true;
           continue;
         }
-        int64_t apart = (backward ? then - at : at - then) - periods;
-        rounds.need = std::max(rounds.need, apart);
+        int64_t moved = backward ? then - at : at - then;
+        int64_t apart = moved - periods;
+        // What one round needs, the same with the rounds between left out
+        // or walked: of rounds that each came out the same distance on,
+        // that distance (`moved` over `since`, rounded up), not all the
+        // rounds' excess over the period put on one.
+        rounds.need =
+            std::max(rounds.need,
+                     since > 1 ? llvm::divideCeilSigned(moved, since) : apart);
+        rounds.start = std::max(rounds.start, apart);
         rounds.slipped = rounds.slipped || apart != rounds.period;
       }
     }
@@ -8333,6 +8347,7 @@ private:
   [[gnu::cold, gnu::noinline]] static void noteRoundShift(StatedRounds &rounds,
                                                           int64_t shift) {
     rounds.need = std::max(rounds.need, shift);
+    rounds.start = std::max(rounds.start, shift);
     rounds.steadyApart = rounds.steadyApart || shift > rounds.period;
   }
 
@@ -8341,8 +8356,8 @@ private:
   /// (refuseStated).
   [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
   refuseRounds(mlir::scf::ForOp loop, const StatedRounds &rounds) {
-    statedRefusal =
-        StatedRefusal{loop, rounds.period, rounds.need, rounds.grid};
+    statedRefusal = StatedRefusal{loop, rounds.period, rounds.need,
+                                  rounds.start, rounds.grid};
     return mlir::failure();
   }
 
@@ -11993,6 +12008,9 @@ private:
       lastGroups = std::move(nowGroups);
       llvm::SmallVector<int64_t> previous = std::move(carried);
       carried = std::move(next);
+      // Walked, the rounds of a loop that states its period are noted
+      // repeating where, left out, they would be (noteRoundShift).
+      [[maybe_unused]] bool walkedMixed = mixed, walkedSteady = steady;
       if (walkAll) [[unlikely]]
         mixed = steady = false;
       // The orders of their own the loop's submissions keep move with them.
@@ -12038,6 +12056,37 @@ private:
             }))
           steady = false;
       }
+      // Walked, the tests the rounds left out would pass above, on their
+      // own copies, so that the rounds are noted where those would be.
+      if constexpr (Stated)
+        if (walkAll && (walkedMixed || walkedSteady)) [[unlikely]] {
+          llvm::SmallVector<std::pair<LinkKey, int64_t>> orders;
+          if ((walkedMixed || groupSkip > 0) &&
+              !linkOrderShifts(loop, *groups, *lastGroups, false, linkReady,
+                               linksBefore, orders))
+            walkedMixed = false;
+          if (walkedMixed && isolated() && !carriedEndsKnown(loop))
+            walkedMixed = false;
+          for (int asked = 0; roundCaps && asked < 2; ++asked) {
+            if (walkedMixed && !capsRetry.ask(k, [&] {
+                  return groupCapsMove(loop, k, count - 1 - k, false, *groups,
+                                       *lastGroups);
+                }))
+              walkedMixed = false;
+            if (walkedSteady && k + 1 < count && !capsRetry.ask(k, [&] {
+                  return capsMoveAsSkipped(
+                      loop, k, count - 1 - k, false,
+                      [&](mlir::Operation *) { return shift; });
+                }))
+              walkedSteady = false;
+          }
+          if (walkedMixed)
+            for (const std::optional<int64_t> &group : *lastGroups)
+              if (group)
+                noteRoundShift(*stated, *group);
+          if (walkedSteady && k + 1 < count)
+            noteRoundShift(*stated, shift);
+        }
       // Groups tested and not left out (GroupPause), lanes aside.
       if (groupsTested && !mixed && groupSkip == 0 && isolated() &&
           !resources.enabled) [[unlikely]]
@@ -17704,6 +17753,10 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
         at = index;
       ++index;
     });
+    // Whether the copy scheduled last was refused where a longer period of
+    // this loop cannot help: for this loop's rounds needing more than the
+    // period tried, or for a loop that is not around this one.
+    bool helpless = false;
     auto takes = [&](int64_t cycles) {
       mlir::OpBuilder builder(function.getContext());
       auto apart = mlir::ModuleOp::create(function.getLoc());
@@ -17711,10 +17764,13 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
       builder.setInsertionPointToEnd(apart.getBody());
       auto copy = mlir::cast<mlir::func::FuncOp>(builder.clone(*function));
       int64_t seen = 0;
+      mlir::Operation *target = nullptr;
       copy.walk([&](mlir::scf::ForOp loop) {
-        if (seen++ == at)
+        if (seen++ == at) {
+          target = loop;
           loop->setDiscardableAttr(kStatedPeriodAttr,
                                    builder.getI64IntegerAttr(cycles));
+        }
       });
       bool kept;
       {
@@ -17727,16 +17783,40 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
         kept = mlir::succeeded(schedule(copy, resources, isAlap, false));
         searchingPeriods = false;
       }
+      helpless = !kept && statedRefusal &&
+                 (statedRefusal->loop == target
+                      ? statedRefusal->need > cycles
+                      : !statedRefusal->loop->isProperAncestor(target));
       statedRefusal.reset();
       apart.erase();
       return kept;
     };
-    if (at >= 0) {
-      int64_t high = up(std::max(refused.need, period + grid));
-      for (int tries = 0; tries < 12 && !takes(high); ++tries)
+    // Twelve doublings of periods past 2^48 cycles would overflow: there
+    // the cycles one round needs are named.
+    constexpr int64_t kLongest = int64_t{1} << 48;
+    if (at >= 0 && period <= kLongest && grid <= kLongest &&
+        refused.start <= kLongest && refused.need <= kLongest) {
+      // From the period past the rounds' excess put on one, the period is
+      // doubled until a copy keeps the loop. Where the first copy is refused
+      // where a longer period cannot help, the longest period the doubling
+      // reaches is tried next, and where it is refused so too, no period
+      // between is tried.
+      int64_t high = up(std::max(refused.start, period + grid)), top = high;
+      for (int tries = 0; tries < 12; ++tries)
+        top = up(2 * top);
+      bool kept = takes(high);
+      std::optional<bool> topKept;
+      if (!kept && helpless) {
+        topKept = takes(top);
+        if (!*topKept && helpless)
+          high = top;
+      }
+      for (int tries = 0; tries < 12 && !kept && high != top; ++tries) {
         high = up(2 * high);
+        kept = high == top && topKept ? *topKept : takes(high);
+      }
       int64_t low = period;
-      if (takes(high)) {
+      if (kept) {
         while (high - low > grid) {
           int64_t mid = up(low + (high - low) / 2);
           if (mid >= high)
@@ -17747,7 +17827,8 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
       }
     }
   }
-  int64_t need = least.value_or(refused.need);
+  // On the loop's grid, as every period the search tries.
+  int64_t need = least.value_or(up(refused.need));
   if (need > period)
     return refused.loop.emitError("this loop states a period of ")
            << period << " cycles, and one round of it needs " << need << " ("
