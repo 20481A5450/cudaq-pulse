@@ -6970,6 +6970,10 @@ private:
     llvm::SmallVector<int64_t> linkMoves, linkSlots;
     /// The order of the lane paces (laneTimes).
     bool byTime = false;
+    /// Whether a link has a single slot: requests that take it in turns
+    /// hold each other back in ways its one slot time does not show, so
+    /// rounds of a run move its times alike (RecentPaces, runMoves).
+    bool oneSlot = false;
   };
   struct RoundPace {
     llvm::SmallVector<int64_t> moves, boundMoves;
@@ -7069,6 +7073,8 @@ private:
     /// apart without comparing them.
     std::array<uint64_t, kKept> keys{};
     uint32_t keyed = 0;
+    /// The paces, up to 2, that differed from the one before (noteForRuns).
+    int64_t differing = 0;
     /// A key of `pace`'s moves, its lanes' among them, and of how many
     /// moves of margins and links it holds: equal paces have equal keys.
     /// Those of margins and links, as many as a link has slots, are left
@@ -7137,6 +7143,12 @@ private:
     void noteForRuns(size_t slot, int64_t most) {
       keyed &= ~(uint32_t{1} << slot);
       int64_t ones = repeated[0];
+      // Runs are counted from the second pace that differs from the one
+      // before: a loop whose paces settle after one round jumps without.
+      if (ones == 0 && size > 1 && differing < 2)
+        ++differing;
+      if (differing < 2)
+        return;
       if (most > 1) {
         // Where the lines the loop carries moved otherwise than the round
         // before (rebound to each other, joined), no run ending here is
@@ -7151,9 +7163,11 @@ private:
       } else if (runsCounted) [[unlikely]]
         forgetRuns();
     }
-    /// Whether two paces move the lines and the bounds alike.
+    /// Whether two paces move the lines and the bounds alike, and the
+    /// link times where a link has a single slot.
     static bool sameLineMoves(const RoundPace &a, const RoundPace &b) {
-      return a.moves == b.moves && a.boundMoves == b.boundMoves;
+      return a.moves == b.moves && a.boundMoves == b.boundMoves &&
+             (!a.more().oneSlot || a.more().linkMoves == b.more().linkMoves);
     }
     /// Paces that took no turns in the loop's first rounds are looked at
     /// for runs only now and then (wake): each round's pace is compared
@@ -7459,7 +7473,7 @@ private:
       // moves what the loop carries and the bounds as the others do. Where
       // they do not (lines rebound to each other, joined, chosen by turns),
       // what one round moves holds another back in ways no pace shows.
-      if (round->moves != front.moves || round->boundMoves != front.boundMoves)
+      if (!RecentPaces::sameLineMoves(*round, front))
         return std::nullopt;
       const PaceOfLanes &its = round->more();
       if (!add(whole.moves, round->moves, first) ||
@@ -9796,15 +9810,18 @@ private:
   }
 
   /// Per link time (linkTimes), the index of the link whose slot it is, -1
-  /// for the others.
-  llvm::SmallVector<int64_t> linkSlotsOf(const LoopLinks &links) {
+  /// for the others; `oneSlot` set where a link has a single slot.
+  llvm::SmallVector<int64_t> linkSlotsOf(const LoopLinks &links,
+                                         bool &oneSlot) {
     llvm::SmallVector<int64_t> slots;
     for (auto [index, link] : llvm::enumerate(links)) {
       slots.push_back(-1);
       slots.push_back(-1);
       auto it = linkLanes.find(link.first);
-      if (it != linkLanes.end())
+      if (it != linkLanes.end()) {
         slots.append(it->second.free.size(), static_cast<int64_t>(index));
+        oneSlot |= it->second.free.size() == 1;
+      }
     }
     return slots;
   }
@@ -9836,7 +9853,7 @@ private:
       if (!moves)
         return false;
       more->linkMoves = std::move(*moves);
-      more->linkSlots = linkSlotsOf(*links);
+      more->linkSlots = linkSlotsOf(*links, more->oneSlot);
     }
     for (auto [was, now] : llvm::zip(*lastMargins, margins))
       more->marginMoves.push_back(was == kNever || now == kNever ? 0

@@ -113,6 +113,10 @@ _DIFFERED = {
         "alap_rcp",
         {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
     ),
+    # Not ones that differed: requests on a link of one slot take turns as
+    # the lanes do (test_requests_taking_turns_on_one_slot_...).
+    "requests_take_turns_on_one_slot_97": ("alap_rcp", {"max_drives": 3, "max_readouts": 2}),
+    "requests_take_turns_on_one_slot_66": ("alap_rcp", {"max_drives": 4, "max_readouts": 2}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -1104,6 +1108,21 @@ def test_lines_rebound_to_each_other_schedule_alike_without_a_pass_again():
     ]
     compare(spec)
     assert jump_checks(spec) == [[0, 0]] * len(spec)
+
+
+def test_requests_taking_turns_on_one_slot_schedule_alike_without_a_pass_again():
+    """Requests on a link of one slot, in a loop whose lanes take turns: its
+    rounds move the lines alike, but the requests hold each other back
+    through the one slot, and a jump over runs of rounds there did not
+    hold, at up to 1.18 times the cost. Such a loop is jumped over by runs
+    only where its rounds also move the link's times alike: no jump check
+    fails, as on a loop where runs are not looked for."""
+    spec = [
+        ["file", "requests_take_turns_on_one_slot_97"],
+        ["file", "requests_take_turns_on_one_slot_66"],
+    ]
+    compare(spec)
+    assert jump_checks(spec) == [[0, 0]] * len(programs(spec))
 
 
 def test_cases_built_to_skip_do_skip():
