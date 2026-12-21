@@ -998,10 +998,10 @@ static bool choosesOnly(mlir::scf::IfOp branch) {
               .wasInterrupted();
 }
 
-/// Whether `loop` carries in some place a value made only from what it
-/// carried in others the round before: its lines rebound to each other
-/// (a, b = b, a). Their rounds take turns that no lane picks, and a jump
-/// over runs of them does not hold.
+/// Whether `loop` carries in some place a value made, by ops of its body
+/// without regions, only from what it carried in others the round before:
+/// its lines rebound to each other (a, b = b, a). Their rounds take turns
+/// that no lane picks, and a jump over runs of them does not hold.
 static bool carriedRebound(mlir::scf::ForOp loop) {
   mlir::Block *body = loop.getBody();
   llvm::SmallVector<mlir::Value, 8> todo;
@@ -1025,10 +1025,17 @@ static bool carriedRebound(mlir::scf::ForOp loop) {
         }
         continue;
       }
-      if (mlir::Operation *op = next.getDefiningOp();
-          op && op->getBlock() == body)
-        for (mlir::Value operand : op->getOperands())
-          todo.push_back(operand);
+      mlir::Operation *op = next.getDefiningOp();
+      if (!op || op->getBlock() != body)
+        continue;
+      // What a branch or a loop inside yields is not followed: such a value
+      // is taken to be made from what the place carried.
+      if (op->getNumRegions() > 0) {
+        own = true;
+        continue;
+      }
+      for (mlir::Value operand : op->getOperands())
+        todo.push_back(operand);
     }
     if (other && !own)
       return true;
