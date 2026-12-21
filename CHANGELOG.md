@@ -3578,6 +3578,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`compile` refuses a followed change made inside a pump.** A phase or frequency
+  change of a drive tone that a coupling line's tone follows, made while its pump
+  plays, was placed by `compile` and then refused by `simulate`. `compile` now refuses
+  it with the same message (in cycles), so no compiled program is one `simulate`
+  refuses for it. A change at the pump's start or end is still accepted. (#698)
+
 - **A kernel that returns its measurements in a NamedTuple, or returns
   `not m`, returns their outcomes.** A call handed back the trace's values
   (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without

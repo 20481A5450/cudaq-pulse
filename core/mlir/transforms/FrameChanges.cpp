@@ -123,6 +123,11 @@ namespace coupled {
 /// its place, an outcome usable `latency` cycles after its readout ends;
 /// either way the marks are set again from the code.
 bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency);
+/// Refuses a followed change made strictly inside a pump that follows it
+/// (the refusal `simulate` makes), so that a compiled program is never one
+/// that `simulate` refuses for it. Failure, with the error emitted on the
+/// change.
+mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -3801,7 +3806,11 @@ struct PulseFrameChangesPass
         return;
     }
     // An unchanged module needs no verifying again.
-    if (!placeAndMark<true>(module, readoutLatency))
+    bool placed = placeAndMark<true>(module, readoutLatency);
+    if (pulse::saysCouplingLines(module) &&
+        mlir::failed(pulse::coupled::refuseFollowedInsidePump(module)))
+      return signalPassFailure();
+    if (!placed)
       markAllAnalysesPreserved();
   }
 
@@ -3887,6 +3896,75 @@ inline namespace coupled {
 bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency) {
   return place ? ::placeAndMark<true>(module, latency)
                : ::placeAndMark<false>(module, latency);
+}
+
+mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module) {
+  for (auto function : module.getOps<mlir::func::FuncOp>()) {
+    // Only a change and a pump outside loops have one time to compare.
+    llvm::SmallVector<mlir::Operation *> changes;
+    function.walk([&](mlir::Operation *op) {
+      if (isFrameChange(op) && followedChange(op) &&
+          pulse::enclosingLoops(op).empty())
+        changes.push_back(op);
+    });
+    if (changes.empty())
+      continue;
+    pulse::ToneRoots roots;
+    // The qudits whose drive line `tone` is the tone of.
+    auto quditsOf = [&](mlir::Value tone) {
+      llvm::SmallVector<int64_t, 2> qudits;
+      if (auto line =
+              llvm::dyn_cast_or_null<pulse::GetDriveLineOp>(roots(tone)))
+        for (mlir::Value operand : line->getOperands())
+          if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+            qudits.push_back(alloc.getQuditAttr().getInt());
+      return qudits;
+    };
+    mlir::WalkResult result = function.walk([&](pulse::DriveOp pump) {
+      if (!mlir::isa<pulse::CouplingLineType>(pump.getLine().getType()) ||
+          !pulse::enclosingLoops(pump).empty())
+        return mlir::WalkResult::advance();
+      auto tone =
+          llvm::dyn_cast_or_null<pulse::ToneOp>(roots(pump->getOperand(2)));
+      if (!tone)
+        return mlir::WalkResult::advance();
+      auto said = tone->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          pulse::kCouplingToneAttr);
+      if (!said || said.size() != 4)
+        return mlir::WalkResult::advance();
+      std::optional<int64_t> pumpStart = pulse::startCycles(pump);
+      std::optional<int64_t> pumpLength = pulse::durationCycles(pump);
+      if (!pumpStart || !pumpLength)
+        return mlir::WalkResult::advance();
+      const int64_t start = *pumpStart;
+      const int64_t end = start + *pumpLength;
+      for (mlir::Operation *change : changes) {
+        std::optional<int64_t> made = pulse::startCycles(change);
+        if (!made)
+          continue;
+        const int64_t at = *made;
+        if (at <= start || at >= end)
+          continue;
+        for (int64_t qudit : quditsOf(change->getOperand(0)))
+          for (unsigned k = 0; k < 2; ++k)
+            if (said[2 * k] == qudit && said[2 * k + 1] != 0) {
+              change->emitError()
+                  << "a phase or frequency change of the drive tone of qudit "
+                  << qudit << " is made at cycle " << at
+                  << ", while the drive at cycles " << start << "-" << end
+                  << " at the tone of the coupling line of qudits " << said[0]
+                  << " and " << said[2]
+                  << ", which follows it, plays; make it before or after "
+                     "that drive";
+              return mlir::WalkResult::interrupt();
+            }
+      }
+      return mlir::WalkResult::advance();
+    });
+    if (result.wasInterrupted())
+      return mlir::failure();
+  }
+  return mlir::success();
 }
 } // namespace coupled
 } // namespace pulse

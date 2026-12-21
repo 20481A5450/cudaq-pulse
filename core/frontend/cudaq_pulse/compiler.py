@@ -32,6 +32,7 @@ from ._errors import (
     _closest,
     _hide,
     _short_traceback,
+    pump_refusal,
 )
 from ._native import PackedValueError, PulseModuleBuilder
 from ._units import Time, _time
@@ -1335,7 +1336,13 @@ class ScheduledKernel:
             if clocks is not None and clocks.readout_latency_cycles is not None:
                 args = (*args[:3], clocks.readout_latency_cycles, args[4])
             with self._lock:
-                module = self._module.specialize(list(arguments), [], *args)
+                try:
+                    module = self._module.specialize(list(arguments), [], *args)
+                except RuntimeError as error:
+                    refused = pump_refusal(str(error))
+                    if refused is None:
+                        raise
+                    raise refused from None
             self._concrete_module = module
         return self._concrete_module
 
