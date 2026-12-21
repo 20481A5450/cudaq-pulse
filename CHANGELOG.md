@@ -4781,6 +4781,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   condition on two loops' rounds) is refused as not known ("where the check
   does not find where the rounds written out place it") rather than walked
   round by round. Fixed #664.
+- **A loop of one round whose rounds read a measurement no longer crashes
+  the compile.** Once scheduled, such a loop is written out in place, and
+  the constants of its bounds are then removed if nothing else reads them.
+  Its upper bound and its step can be the same constant, 1, which was
+  removed twice: compiling crashed (a segmentation fault), most often under
+  `alap` and `alap_rcp`, for instance for `for _ in range(1):` around a kept
+  loop whose rounds change a tone's phase with a measured value and sync
+  three lines. Each constant is now removed once. Schedules are unchanged.
 
 - **A long program that changes a tone no drive plays with compiles in time
   linear in its length.** Scheduling placed each phase or frequency change by
