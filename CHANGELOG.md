@@ -3605,6 +3605,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop whose lanes take turns round by round skips its rounds under
+  alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
+  can take turns: one round moves them by 72 and 96 cycles, the next by
+  96 and 72. Rounds were jumped over only where a round moved every lane
+  as the one before did, so such a loop was walked round by round:
+  10,000 rounds of a loop around a kept loop of requests took 0.29 s
+  instead of 0.001 s on 64 slots, and 1.66 s instead of 0.04 s on 1,000.
+  Rounds whose paces repeat every two to four rounds are now jumped over
+  in whole runs of them, each moving every time by the paces of its
+  rounds together. A run is jumped over only in a loop of 64 rounds or
+  more, once its paces have repeated five times, so lanes that take
+  turns for a few rounds before they settle are walked as before. A run
+  is also jumped over only where its rounds move the lines the loop
+  carries alike, and never in a loop whose requests use a link with a
+  single slot. A loop whose lines are rebound to each other or joined
+  every round, or whose requests share a one-slot link, is scheduled as
+  before. Going backward, a jump over runs stops two runs before the
+  loop's first round, since what comes before the loop can hold those
+  rounds back; and where a jump over a run still turns out wrong, that
+  loop's rounds are then jumped over one at a time. Schedules are
+  unchanged.
 - **A refused stated period names a need on the loop's grid, counted per
   round.** Where a loop that states its period came out with rounds more
   than a period apart, the error named what one round needs. Where the

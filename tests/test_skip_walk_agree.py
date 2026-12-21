@@ -113,6 +113,10 @@ _DIFFERED = {
         "alap_rcp",
         {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2},
     ),
+    # Not ones that differed: requests on a link of one slot take turns as
+    # the lanes do (test_requests_taking_turns_on_one_slot_...).
+    "requests_take_turns_on_one_slot_97": ("alap_rcp", {"max_drives": 3, "max_readouts": 2}),
+    "requests_take_turns_on_one_slot_66": ("alap_rcp", {"max_drives": 4, "max_readouts": 2}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
@@ -809,6 +813,112 @@ def verdict(text: str, policy: str, limits: dict) -> str:
         return next((line.strip() for line in lines if "loc(" in line), str(error))
 
 
+# Loops whose lines 0 and 1 are rebound to each other every round, or joined
+# every round, over lines given by the drive's and the wait's cycles and the
+# cycles held before the loop, driven in `order`, under `policy` with one
+# drive lane fewer than lines (or `lanes`). `via`: "yield" (the loop carries
+# in place 0 the line and tone of place 1 after their drive, and in place 1
+# those of place 0), "if" (a branch swaps them, in either arm) or
+# "sync" (a sync joins lines 0 and 1, kept in their places).
+_REBOUND = {
+    "five": {"lines": [(20, 2, 100), (40, 3, 0), (24, 5, 0), (8, 2, 100), (16, 2, 400)]},
+    "four": {"lines": [(20, 3, 0), (20, 0, 250), (8, 2, 0), (4, 1, 400)]},
+    "if": {
+        "lines": [(40, 3, 100), (12, 5, 0), (4, 5, 20), (4, 5, 20), (8, 3, 20)],
+        "order": [4, 1, 0, 3, 2],
+        "via": "if",
+        "after": True,
+    },
+    "sync": {
+        "lines": [(16, 0, 100), (8, 3, 0), (4, 3, 20), (4, 1, 400), (8, 1, 100)],
+        "order": [0, 4, 3, 1, 2],
+        "via": "sync",
+        "after": True,
+        "policy": "rcp",
+        "lanes": 3,
+    },
+}
+
+
+def rebound_lines(name: str, trips: int) -> str:
+    """The loop of _REBOUND[name], of `trips` rounds."""
+    spec = _REBOUND[name]
+    lines = spec["lines"]
+    k = len(lines)
+    via = spec.get("via", "yield")
+    head, start, body = [], [], []
+    for i, (cycles, wait, held) in enumerate(lines):
+        head += [
+            f"%q{i} = pulse.qudit_alloc {{qudit = {i} : i64}} : !pulse.qudit",
+            f"%l{i}, %t{i} = pulse.get_drive_line %q{i} : (!pulse.qudit) -> ({_D}, {_T})",
+            f"%n{i} = arith.constant {cycles} : i64",
+            f"%w{i} = pulse.square %n{i}, %amp, %z : i64, f64, f64 -> {_W}",
+            f"%i{i} = arith.constant {wait} : i64",
+            f"%p{i} = pulse.duration_from_int %i{i} : (i64) -> !pulse.duration",
+        ]
+        if held:
+            head += [
+                f"%hn{i} = arith.constant {held} : i64",
+                f"%hp{i} = pulse.duration_from_int %hn{i} : (i64) -> !pulse.duration",
+                f"%h{i} = pulse.wait %l{i}, %hp{i} : ({_D}, !pulse.duration) -> {_D}",
+            ]
+        start.append(f"%a{i} = {f'%h{i}' if held else f'%l{i}'}, %b{i} = %t{i}")
+    for i in spec.get("order", range(k)):
+        body += [
+            f"  %d{i}, %u{i} = pulse.drive %a{i}, %w{i}, %b{i} : {_D}, {_W}, {_T} -> {_D}, {_T}",
+            f"  %e{i} = pulse.wait %d{i}, %p{i} : ({_D}, !pulse.duration) -> {_D}",
+        ]
+    places = {i: f"%e{i}, %u{i}" for i in range(k)}
+    pair = f"{_D}, {_T}, {_D}, {_T}"
+    if via == "yield":
+        places[0], places[1] = places[1], places[0]
+    elif via == "if":
+        body += [
+            "  %cc = arith.cmpi sge, %j, %c0 : index",
+            f"  %s:4 = scf.if %cc -> ({pair}) {{",
+            f"    scf.yield %e1, %u1, %e0, %u0 : {pair}",
+            "  } else {",
+            f"    scf.yield %e1, %u1, %e0, %u0 : {pair}",
+            "  }",
+        ]
+        places[0], places[1] = "%s#0, %s#1", "%s#2, %s#3"
+    else:
+        body += [f"  %s:2 = pulse.sync %e0, %e1 : {_D}, {_D} -> {_D}, {_D}"]
+        places[0], places[1] = "%s#0, %u0", "%s#1, %u1"
+    types = ", ".join(f"{_D}, {_T}" for _ in range(k))
+    yielded = ", ".join(places[i] for i in range(k))
+    after = (
+        [f"%f0, %g0 = pulse.drive %o#0, %w0, %o#1 : {_D}, {_W}, {_T} -> {_D}, {_T}"]
+        if spec.get("after")
+        else []
+    )
+    lines_attr = ", ".join(f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(k))
+    text = "\n    ".join(
+        [
+            "%amp = arith.constant 0.1 : f64",
+            "%z = arith.constant 0.0 : f64",
+            "%c0 = arith.constant 0 : index",
+            "%c1 = arith.constant 1 : index",
+            f"%cn = arith.constant {trips} : index",
+            *head,
+            f"%o:{2 * k} = scf.for %j = %c0 to %cn step %c1 iter_args({', '.join(start)})"
+            f" -> ({types}) {{",
+            *body,
+            f"  scf.yield {yielded} : {types}",
+            "}",
+            *after,
+            "return",
+        ]
+    )
+    return f"""{_ALIASES}module attributes {{pulse.control_system =
+    #pulse.control_system<clock_period_fs = 1000000, lines = [{lines_attr}]>}} {{
+  func.func @kernel() {{
+    {text}
+  }}
+}}
+"""
+
+
 def programs(spec: list) -> list[tuple[str, str, dict]]:
     """The cases of `spec`: ["file", name], ["nested", inner, outer], ["seed", n],
     ["file-huge", name] (the file with its loops of 1000 rounds at 10**9),
@@ -845,6 +955,12 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             trips, a, b, body = args
             text = beside_wait(trips, (a, b), body)
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
+        elif kind == "rebound":
+            name, trips = args
+            spec = _REBOUND[name]
+            lanes = spec.get("lanes", len(spec["lines"]) - 1)
+            limits = {"max_drives": lanes, "max_readouts": 1}
+            out.append((rebound_lines(name, trips), spec.get("policy", "alap_rcp"), limits))
         elif kind == "lanes":
             lines, lanes, trips = args
             text = many_lanes(lines, lanes, trips)
@@ -950,6 +1066,62 @@ def _skips_of(name: str, rounds: int | None) -> int:
     module = native.MLIRPipeline().parse_to_module(text)
     module.schedule(policy, **limits)
     return sum(int(n) for n in re.findall(r"pulse\.test_skips = (\d+)", module.print()))
+
+
+def jump_checks(spec: list) -> list[list[int]]:
+    """For each program of `spec`, how many checks of a jump over its rounds
+    failed and how many times the pass was gone through again for one
+    (CUDAQ_PULSE_TEST_JUMP_CHECKS), in a process of its own."""
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__, "--checks", json.dumps(spec)],
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_JUMP_CHECKS="1"),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=Path(__file__).parent.parent,
+    )
+    return json.loads(run.stdout)
+
+
+def _checks_of(text: str, policy: str, limits: dict) -> list[int]:
+    module = native.MLIRPipeline().parse_to_module(text)
+    module.schedule(policy, **limits)
+    found = re.findall(r"pulse\.test_jump_checks = array<i64: (\d+), (\d+)>", module.print())
+    return [sum(int(failed) for failed, _ in found), sum(int(redone) for _, redone in found)]
+
+
+def test_lines_rebound_to_each_other_schedule_alike_without_a_pass_again():
+    """Lines rebound to each other every round, by the loop's yield or by a
+    branch, or joined every round by a sync: the loop's paces repeat every
+    two rounds, but its rounds do not move what it carries alike, and no
+    lane picks those turns. A jump over runs of two rounds there did not
+    hold, and the pass was gone through again, at up to 1.27 times the
+    cost. Such a loop is not jumped over by runs: no jump check fails, as
+    none does where runs are not looked for."""
+    spec = [
+        ["rebound", "five", 66],
+        ["rebound", "four", 1003],
+        ["rebound", "if", 97],
+        ["rebound", "sync", 101],
+    ]
+    compare(spec)
+    assert jump_checks(spec) == [[0, 0]] * len(spec)
+
+
+def test_requests_taking_turns_on_one_slot_schedule_alike_without_a_pass_again():
+    """Requests on a link of one slot, in a loop whose lanes take turns: its
+    rounds move the lines alike, but the requests hold each other back
+    through the one slot, and a jump over runs of rounds there did not
+    hold, at up to 1.18 times the cost. Runs are not looked for in a loop
+    whose requests use a link of one slot: no jump check fails."""
+    spec = [
+        ["file", "requests_take_turns_on_one_slot_97"],
+        ["file", "requests_take_turns_on_one_slot_66"],
+    ]
+    compare(spec)
+    assert jump_checks(spec) == [[0, 0]] * len(programs(spec))
 
 
 def test_cases_built_to_skip_do_skip():
@@ -1238,5 +1410,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--skips":
         names = json.loads(sys.argv[2])
         print(json.dumps({name: _skips_of(name, rounds) for name, rounds in names.items()}))
+    elif sys.argv[1] == "--checks":
+        print(json.dumps([_checks_of(*case) for case in programs(json.loads(sys.argv[2]))]))
     else:
         print(json.dumps(outcomes(json.loads(sys.argv[1]))))
