@@ -9600,17 +9600,6 @@ private:
     return slotsOf(submit).free;
   }
 
-  /// Whether one of `links` has a single slot. Requests that take it in
-  /// turns hold each other back through it in ways no pace shows (forward,
-  /// a pace holds no link times at all): a loop of them is not jumped over
-  /// by runs.
-  static bool oneSlotLink(const LoopLinks &links) {
-    for (const auto &[key, submits] : links)
-      if (classical::intAttr(submits.front(), "classical.slots", 64) <= 1)
-        return true;
-    return false;
-  }
-
   /// The links a loop's requests use, each with its submissions.
   using LoopLinks = llvm::SmallVector<
       std::pair<LinkKey, llvm::SmallVector<mlir::Operation *, 2>>, 1>;
@@ -9629,6 +9618,17 @@ private:
       it->second.push_back(submit);
     });
     return links;
+  }
+
+  /// Whether one of `links` has a single slot. Requests that take it in
+  /// turns hold each other back through it in ways no pace shows (forward,
+  /// a pace holds no link times at all): a loop of them is not jumped over
+  /// by runs.
+  static bool oneSlotLink(const LoopLinks &links) {
+    for (const auto &[key, submits] : links)
+      if (classical::intAttr(submits.front(), "classical.slots", 64) <= 1)
+        return true;
+    return false;
   }
 
   /// The largest budget of a request on a link, which bounds how long past
