@@ -2273,6 +2273,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A tone change set by an answer or an outcome waits for it.** A phase
+  or frequency change whose value a classical call answers, or that sits in
+  an arm of a branch on an outcome, is now made once that value is in, and
+  the next op on the line that drives its tone starts no earlier (the
+  tone's own line, if nothing drives it after the change). A wait written
+  after such a change is a settling time. For example, after
+  `shift_frequency(d.tone, estimate.submit([m]).result())` and
+  `wait(d, 200)`, the next drive on `d` starts 200 cycles after the answer
+  arrives: at cycle 448 for an answer at 248. Before, the change sat at
+  cycle 32, ahead of its answer. The validation
+  program `runtime_frequency` is 513 ns long where it was 344 ns. Programs
+  without such a change are scheduled as before.
+
+- **Kept loops make answer-set tone changes where the written-out loop
+  does.** In each round a change is made once its value is in and no later
+  than the next pulse on its line, under every policy. Where the answer
+  comes before the drives on its line end in some rounds and after them in
+  others, the loop is split in two at the round where the two cross; where
+  they cross in a different round of each round of an outer loop, the inner
+  loop is written out if it has at most 1024 rounds, as is a loop where
+  the time its drives end in a round comes from the loop around it. At
+  most 4096 rounds are written out this way in all. A loop that can be
+  shaped neither way within that, or whose round count is known only at
+  run time, is refused with the line of the change.
+  Before, such a loop made every round's change at the last round's answer
+  time, after drives it was written before.
+
 - **Kept loops walked round by round schedule faster.** A loop whose
   rounds cannot be left out, such as rounds of requests on a link of few
   slots, is scheduled with 2 to 4% fewer instructions than before: each
