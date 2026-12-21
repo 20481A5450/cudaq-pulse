@@ -877,7 +877,7 @@ def _surface_d5() -> Op:
 
 
 def _kept_requests() -> Op:
-    # 500 rounds kept as a loop: a readout, then in one arm 7 requests on
+    # 100 rounds kept as a loop: a readout, then in one arm 7 requests on
     # the readouts of an inner loop, in the other one request, each answer
     # driving or not. On a link of 2 slots the requests of one round wait
     # on those of the round before. Everything is made here, not at module
@@ -895,7 +895,7 @@ def _kept_requests() -> Op:
     def kept(q):
         d = get_drive_line(q)
         r = get_readout_line(q)
-        for _ in range(500):
+        for _ in range(100):
             if readout(r, square(8, 0.05)):
                 for _ in range(7):
                     if ask.submit([readout(r, square(16, 0.05))]).result()[0]:
@@ -907,13 +907,13 @@ def _kept_requests() -> Op:
 
 
 def _constant_tone_chains() -> Op:
-    # 1000 drives written out, each after 8 constant phase shifts of its
+    # 100 drives written out, each after 8 constant phase shifts of its
     # tone: placing the tone changes of a program none of whose changes
     # waits for a measured value. Made here, as _kept_requests is.
     @pulse.kernel(unroll_threshold=10**6)
     def chains(q):
         d = get_drive_line(q)
-        for _ in range(1000):
+        for _ in range(100):
             for _ in range(8):
                 shift_phase(d.tone, 0.1)
             drive(d, square(16, 0.1))
@@ -1196,10 +1196,13 @@ CASES: tuple[Case, ...] = (
         20,
         sizes=_twin_size,
     ),
-    # Last, so that every case before them runs as it did without them.
+    # Last, so that every case before them runs as it did without them. Both
+    # are small (100 rounds): each runs STEADY_WARMUP times under Valgrind
+    # before it is measured, and at 500 and 1000 rounds the two took the
+    # gate from 5 to 23 minutes.
     Case(
         "compile_kept_requests",
-        "compile 500 rounds kept as a loop of requests on a link of 2 slots (alap)",
+        "compile 100 rounds kept as a loop of requests on a link of 2 slots (alap)",
         _kept_requests,
         1,
         1,
@@ -1207,7 +1210,7 @@ CASES: tuple[Case, ...] = (
     ),
     Case(
         "compile_constant_tone_chains",
-        "compile 1000 drives written out, each after 8 constant phase shifts of its tone",
+        "compile 100 drives written out, each after 8 constant phase shifts of its tone",
         _constant_tone_chains,
         5,
         sizes=_op_count,
