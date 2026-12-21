@@ -142,6 +142,21 @@ void PulseDialect::initialize() {
   addOperations<CallOp>();
   addOperations<LeaveIfOp>();
   attachReadoutMeasurement(*getContext());
+  mlir::MLIRContext *context = getContext();
+  auto name = [&](llvm::StringRef text) {
+    return mlir::StringAttr::get(context, text);
+  };
+  names = {name("pulse.hold_cycles"),    name("classical.variable"),
+           name("pulse.schedule_state"), name("pulse.unconsumed"),
+           name("pulse.carried"),        name("pulse.carried_in"),
+           name("pulse.exit_updates"),   name("pulse.then_updates"),
+           name("pulse.else_updates")};
+}
+
+const PulseDialect::InternedNames *
+PulseDialect::namesIn(mlir::MLIRContext *context) {
+  auto *dialect = context->getLoadedDialect<PulseDialect>();
+  return dialect ? &dialect->names : nullptr;
 }
 
 // PulseDialect::addCouplingLines is in CouplingLinesDialect.cpp: the models

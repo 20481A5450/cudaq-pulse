@@ -678,12 +678,17 @@ readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
   // acquisition, a call or its wrapper, a wait) or a function's argument;
   // one a loop carries or a block is handed is read where it is given. A
   // result's type alone tells, with no test of the op's kind.
-  if (!outside && op->getNumResults() == 0)
+  unsigned results = op->getNumResults();
+  if (!outside && results == 0)
     return false;
-  for (mlir::Value result : op->getResults())
+  // By index: getResult computes each result's place inline, where the
+  // range's iterator calls out for every step.
+  for (unsigned i = 0; i != results; ++i) {
+    mlir::Value result = op->getResult(i);
     if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
         measurementRead(result))
       return true;
+  }
   if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
     return false;
   for (mlir::Value operand : op->getOperands()) {
@@ -2211,9 +2216,15 @@ public:
         callsOnControllers = true;
 #endif
     }
+    // Interned once for the context, when the pulse dialect was loaded.
     mlir::MLIRContext *context = region.getContext();
-    variableName = mlir::StringAttr::get(context, "classical.variable");
-    holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
+    if (const auto *names = pulse::PulseDialect::namesIn(context)) [[likely]] {
+      variableName = names->variable;
+      holdName = names->holdCycles;
+    } else {
+      variableName = mlir::StringAttr::get(context, "classical.variable");
+      holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
+    }
     auto count = static_cast<size_t>(isolated() ? lanesPer->count : 1);
     floors.assign(count, 0);
     ends.assign(count, 0);
@@ -18492,11 +18503,15 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
       return mlir::failure();
     placed |= *copied;
   }
-  function->setAttr(
-      pulse::kScheduleStateAttr,
-      pulse::ScheduleStateAttr::get(function.getContext(),
-                                    placed ? pulse::ScheduleState::Placed
-                                           : pulse::ScheduleState::Timed));
+  mlir::MLIRContext *context = function.getContext();
+  auto state = pulse::ScheduleStateAttr::get(
+      context,
+      placed ? pulse::ScheduleState::Placed : pulse::ScheduleState::Timed);
+  // By the name interned once for the context (InternedNames).
+  if (const auto *names = pulse::PulseDialect::namesIn(context)) [[likely]]
+    function->setAttr(names->scheduleState, state);
+  else
+    function->setAttr(pulse::kScheduleStateAttr, state);
   return mlir::success();
 }
 
