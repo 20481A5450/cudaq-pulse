@@ -4243,6 +4243,9 @@ class _Stepper:
         )
         same = np.zeros(hi - lo, dtype=bool)
         same[1:] = flat[1:] & flat[:-1] & np.all(values[:, 1:, 0] == values[:, :-1, 0], axis=0)
+        if True not in flat.tolist():
+            # No step is flat: one stretch of RK4 steps.
+            return self._stretch(rho, values)
         for first, past, constant in _segments(flat, same):
             if constant:
                 rho = self.constant(rho, past - first, np.ascontiguousarray(values[:, first, 0]))
