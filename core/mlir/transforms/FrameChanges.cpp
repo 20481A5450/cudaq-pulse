@@ -3716,14 +3716,31 @@ private:
     // and each line reaches it its own delay later.
     if (auto sync = mlir::dyn_cast<pulse::SyncOp>(def)) {
       std::optional<Time> latest;
+      // Lines of other periods: the one free later in every iteration of
+      // the loops around the sync, where one is, in a function where a
+      // change waits for its value.
+      llvm::SmallVector<std::optional<int64_t>, 2> trips;
       for (mlir::Value line : sync.getLines()) {
         std::optional<Time> time = freeAt(line);
         if (!time)
           return std::nullopt;
         time->periods.resize(depth, 0);
         time->base -= outcomes.delayOf(line);
-        if (latest && latest->periods != time->periods)
-          return std::nullopt;
+        if (latest && latest->periods != time->periods) {
+          // Only where a change waits for its value: elsewhere as before.
+          if (!anyChosen || !*anyChosen)
+            return std::nullopt;
+          if (trips.empty())
+            for (mlir::scf::ForOp loop : pulse::enclosingLoops(def))
+              trips.push_back(pulse::constantTripCount(loop));
+          if (trips.size() != depth)
+            return std::nullopt;
+          if (notBeforeIn(*time, *latest, trips))
+            latest = std::move(time);
+          else if (!notBeforeIn(*latest, *time, trips))
+            return std::nullopt;
+          continue;
+        }
         if (!latest || time->base > latest->base)
           latest = std::move(time);
       }
