@@ -1088,56 +1088,6 @@ static bool choosesOnly(mlir::scf::IfOp branch) {
               .wasInterrupted();
 }
 
-/// Whether `loop` carries in some place a line made, by ops of its body
-/// without regions, only from what it carried in others the round before:
-/// its lines rebound to each other (a, b = b, a). Their rounds take turns
-/// that no lane picks, and a jump over runs of them does not hold.
-static bool carriedRebound(mlir::scf::ForOp loop) {
-  mlir::Block *body = loop.getBody();
-  llvm::SmallVector<mlir::Value, 8> todo, seen;
-  for (auto [index, yielded] :
-       llvm::enumerate(body->getTerminator()->getOperands())) {
-    if (!isLineType(yielded.getType()))
-      continue;
-    bool own = false, other = false;
-    todo.assign(1, yielded);
-    seen.clear();
-    while (!todo.empty() && !own) {
-      mlir::Value next = todo.pop_back_val();
-      if (llvm::is_contained(seen, next))
-        continue;
-      seen.push_back(next);
-      if (auto arg = mlir::dyn_cast<mlir::BlockArgument>(next)) {
-        // Argument 0 is the loop's index.
-        if (arg.getOwner() == body && arg.getArgNumber() > 0) {
-          if (arg.getArgNumber() == index + 1)
-            own = true;
-          else
-            other = true;
-        }
-        continue;
-      }
-      mlir::Operation *op = next.getDefiningOp();
-      if (!op || op->getBlock() != body)
-        continue;
-      // What a branch or a loop inside yields is not followed: such a value
-      // is taken to be made from what the place carried.
-      if (op->getNumRegions() > 0) {
-        own = true;
-        continue;
-      }
-      // A line is made from lines: the ops on it, and those that join it
-      // with others.
-      for (mlir::Value operand : op->getOperands())
-        if (isLineType(operand.getType()))
-          todo.push_back(operand);
-    }
-    if (other && !own)
-      return true;
-  }
-  return false;
-}
-
 /// Whether an op in `loop`'s body, other than arithmetic, waits for what
 /// it carries at `index`: in this round or, through what it carries, in a
 /// later one. One after the loop does not count, nor does a branch that
@@ -7081,7 +7031,7 @@ private:
     /// where runs are not looked for, kKept where they are (`mask`, set by
     /// the first pace noted: a loop looks for runs from its first round or
     /// never).
-    llvm::SmallVector<RoundPace, 2> ring;
+    llvm::SmallVector<RoundPace, kKept> ring;
     uint64_t mask = 0;
     /// The paces noted since the loop began (the ring's next place, modulo
     /// the ring's size), and since the last reset, up to kKept.
@@ -7158,10 +7108,8 @@ private:
     /// rounds (countRuns): where `most` is 1, it is compared with the
     /// round before's only, as the one pace kept before was.
     void note(RoundPace &&pace, int64_t most) {
-      if (ring.empty()) {
+      if (ring.empty())
         mask = most > 1 ? kKept - 1 : 1;
-        ring.reserve(mask + 1);
-      }
       size_t slot = next & mask;
       if (slot == ring.size())
         ring.push_back(std::move(pace));
@@ -7233,8 +7181,7 @@ private:
   /// there each round's pace is compared with the round before's only.
   int64_t mostRun(mlir::scf::ForOp loop, int64_t count) const {
     return resources.enabled && count >= kFewestRunRounds &&
-                   (!runsUnjumped || !runsUnjumped->contains(loop)) &&
-                   !carriedRebound(loop)
+                   (!runsUnjumped || !runsUnjumped->contains(loop))
                ? kMostRun
                : 1;
   }
@@ -7472,8 +7419,15 @@ private:
       return true;
     };
     const PaceOfLanes &last = run.back()->more();
+    const RoundPace &front = *run.front();
     for (const RoundPace *round : run) {
       bool first = round == run.front();
+      // The rounds of a run take turns in the lanes they pick only: each
+      // moves what the loop carries and the bounds as the others do. Where
+      // they do not (lines rebound to each other, joined, chosen by turns),
+      // what one round moves holds another back in ways no pace shows.
+      if (round->moves != front.moves || round->boundMoves != front.boundMoves)
+        return std::nullopt;
       const PaceOfLanes &its = round->more();
       if (!add(whole.moves, round->moves, first) ||
           !add(whole.boundMoves, round->boundMoves, first) ||
@@ -17548,16 +17502,14 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       if (scheduler.headPeel || scheduler.regroup || scheduler.jumpSplit)
         arithmeticCycles.drop();
       if (scheduler.jumpSplit) [[unlikely]] {
+        ++jumpSplits;
         if (!scheduler.splitAtLockMade)
           ++jumpCheckCounts.redone;
         mlir::scf::ForOp loop = scheduler.jumpSplit->loop;
-        // A loop whose jump over runs failed jumps single rounds from then
-        // on: that ends, one loop at a time, without a split counted.
         if (scheduler.runJumpFailed) {
           runsUnjumped.insert(loop);
           return true;
         }
-        ++jumpSplits;
         int64_t at = scheduler.jumpSplit->iterations;
         if (at <= 0 || at >= *pulse::constantTripCount(loop)) {
           unjumped.insert(loop);

@@ -3616,13 +3616,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of them, each moving every time by the paces of its rounds together.
   A run is jumped over only in a loop of 64 rounds or more, once its
   paces have repeated five times, so lanes that take turns for a few
-  rounds before they settle are walked as before, and not in a loop whose
-  lines are rebound to each other every round (`a, b = b, a`), whose
-  turns no lane picks. Going backward, a jump
-  over runs stops two runs before the loop's first round, since what
-  comes before the loop can hold those rounds back; and where a jump over
-  a run still turns out wrong, that loop's rounds are then jumped over
-  one at a time. Schedules are unchanged.
+  rounds before they settle are walked as before, and only where each
+  round of the run moves the lines the loop carries as the others do:
+  where only the lanes take turns, not the lines (lines rebound to each
+  other or joined every round). Going backward, a jump over runs stops two
+  runs before the loop's first round, since what comes before the loop
+  can hold those rounds back; and where a jump over a run still turns out
+  wrong, that loop's rounds are then jumped over one at a time. Schedules
+  are unchanged.
 - **A refused stated period names a need on the loop's grid, counted per
   round.** Where a loop that states its period came out with rounds more
   than a period apart, the error named what one round needs. Where the

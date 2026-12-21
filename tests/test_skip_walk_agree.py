@@ -809,22 +809,39 @@ def verdict(text: str, policy: str, limits: dict) -> str:
         return next((line.strip() for line in lines if "loc(" in line), str(error))
 
 
-# Lines rebound to each other every round: the loop carries in place 0 the
-# line and tone of place 1 after their drive, and in place 1 those of place
-# 0, so lines 0 and 1 take turns in each place. By line: the drive's and the
-# wait's cycles, and the cycles held before the loop.
+# Loops whose lines 0 and 1 are rebound to each other every round, or joined
+# every round, over lines given by the drive's and the wait's cycles and the
+# cycles held before the loop, driven in `order`, under `policy` with one
+# drive lane fewer than lines (or `lanes`). `via`: "yield" (the loop carries
+# in place 0 the line and tone of place 1 after their drive, and in place 1
+# those of place 0), "if" (a branch swaps them, in either arm) or
+# "sync" (a sync joins lines 0 and 1, kept in their places).
 _REBOUND = {
-    "five": [(20, 2, 100), (40, 3, 0), (24, 5, 0), (8, 2, 100), (16, 2, 400)],
-    "four": [(20, 3, 0), (20, 0, 250), (8, 2, 0), (4, 1, 400)],
+    "five": {"lines": [(20, 2, 100), (40, 3, 0), (24, 5, 0), (8, 2, 100), (16, 2, 400)]},
+    "four": {"lines": [(20, 3, 0), (20, 0, 250), (8, 2, 0), (4, 1, 400)]},
+    "if": {
+        "lines": [(40, 3, 100), (12, 5, 0), (4, 5, 20), (4, 5, 20), (8, 3, 20)],
+        "order": [4, 1, 0, 3, 2],
+        "via": "if",
+        "after": True,
+    },
+    "sync": {
+        "lines": [(16, 0, 100), (8, 3, 0), (4, 3, 20), (4, 1, 400), (8, 1, 100)],
+        "order": [0, 4, 3, 1, 2],
+        "via": "sync",
+        "after": True,
+        "policy": "rcp",
+        "lanes": 3,
+    },
 }
 
 
 def rebound_lines(name: str, trips: int) -> str:
-    """A loop of `trips` rounds over the lines of _REBOUND[name], drives
-    picked from one lane fewer than lines, lines 0 and 1 rebound to each
-    other every round."""
-    lines = _REBOUND[name]
+    """The loop of _REBOUND[name], of `trips` rounds."""
+    spec = _REBOUND[name]
+    lines = spec["lines"]
     k = len(lines)
+    via = spec.get("via", "yield")
     head, start, body = [], [], []
     for i, (cycles, wait, held) in enumerate(lines):
         head += [
@@ -842,13 +859,35 @@ def rebound_lines(name: str, trips: int) -> str:
                 f"%h{i} = pulse.wait %l{i}, %hp{i} : ({_D}, !pulse.duration) -> {_D}",
             ]
         start.append(f"%a{i} = {f'%h{i}' if held else f'%l{i}'}, %b{i} = %t{i}")
+    for i in spec.get("order", range(k)):
         body += [
             f"  %d{i}, %u{i} = pulse.drive %a{i}, %w{i}, %b{i} : {_D}, {_W}, {_T} -> {_D}, {_T}",
             f"  %e{i} = pulse.wait %d{i}, %p{i} : ({_D}, !pulse.duration) -> {_D}",
         ]
-    order = [1, 0, *range(2, k)]
+    places = {i: f"%e{i}, %u{i}" for i in range(k)}
+    pair = f"{_D}, {_T}, {_D}, {_T}"
+    if via == "yield":
+        places[0], places[1] = places[1], places[0]
+    elif via == "if":
+        body += [
+            "  %cc = arith.cmpi sge, %j, %c0 : index",
+            f"  %s:4 = scf.if %cc -> ({pair}) {{",
+            f"    scf.yield %e1, %u1, %e0, %u0 : {pair}",
+            "  } else {",
+            f"    scf.yield %e1, %u1, %e0, %u0 : {pair}",
+            "  }",
+        ]
+        places[0], places[1] = "%s#0, %s#1", "%s#2, %s#3"
+    else:
+        body += [f"  %s:2 = pulse.sync %e0, %e1 : {_D}, {_D} -> {_D}, {_D}"]
+        places[0], places[1] = "%s#0, %u0", "%s#1, %u1"
     types = ", ".join(f"{_D}, {_T}" for _ in range(k))
-    yielded = ", ".join(f"%e{i}, %u{i}" for i in order)
+    yielded = ", ".join(places[i] for i in range(k))
+    after = (
+        [f"%f0, %g0 = pulse.drive %o#0, %w0, %o#1 : {_D}, {_W}, {_T} -> {_D}, {_T}"]
+        if spec.get("after")
+        else []
+    )
     lines_attr = ", ".join(f"#pulse.line<drive, qudits = [{i}], controller = 0>" for i in range(k))
     text = "\n    ".join(
         [
@@ -863,6 +902,7 @@ def rebound_lines(name: str, trips: int) -> str:
             *body,
             f"  scf.yield {yielded} : {types}",
             "}",
+            *after,
             "return",
         ]
     )
@@ -913,8 +953,10 @@ def programs(spec: list) -> list[tuple[str, str, dict]]:
             out += [(text, policy, _RCP if "rcp" in policy else {}) for policy in POLICIES]
         elif kind == "rebound":
             name, trips = args
-            limits = {"max_drives": len(_REBOUND[name]) - 1, "max_readouts": 1}
-            out.append((rebound_lines(name, trips), "alap_rcp", limits))
+            spec = _REBOUND[name]
+            lanes = spec.get("lanes", len(spec["lines"]) - 1)
+            limits = {"max_drives": lanes, "max_readouts": 1}
+            out.append((rebound_lines(name, trips), spec.get("policy", "alap_rcp"), limits))
         elif kind == "lanes":
             lines, lanes, trips = args
             text = many_lanes(lines, lanes, trips)
@@ -1047,14 +1089,21 @@ def _checks_of(text: str, policy: str, limits: dict) -> list[int]:
 
 
 def test_lines_rebound_to_each_other_schedule_alike_without_a_pass_again():
-    """Lines rebound to each other every round take turns in each place, so
-    the loop's paces repeat every two rounds. No lane picks those turns: a
-    jump over runs of two rounds there did not hold, and the pass was gone
-    through again, at up to 1.26 times the cost. Such a loop is not jumped
-    over by runs."""
-    spec = [["rebound", "five", 66], ["rebound", "four", 1003]]
+    """Lines rebound to each other every round, by the loop's yield or by a
+    branch, or joined every round by a sync: the loop's paces repeat every
+    two rounds, but its rounds do not move what it carries alike, and no
+    lane picks those turns. A jump over runs of two rounds there did not
+    hold, and the pass was gone through again, at up to 1.27 times the
+    cost. Such a loop is not jumped over by runs: no jump check fails, as
+    none does where runs are not looked for."""
+    spec = [
+        ["rebound", "five", 66],
+        ["rebound", "four", 1003],
+        ["rebound", "if", 97],
+        ["rebound", "sync", 101],
+    ]
     compare(spec)
-    assert jump_checks(spec) == [[0, 0], [0, 0]]
+    assert jump_checks(spec) == [[0, 0]] * len(spec)
 
 
 def test_cases_built_to_skip_do_skip():
