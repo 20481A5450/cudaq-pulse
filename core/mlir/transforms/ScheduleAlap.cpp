@@ -17048,6 +17048,9 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
         at = index;
       ++index;
     });
+    // Whether the copy scheduled last kept, or refused this loop only for
+    // needing more than the period tried.
+    bool longer = true;
     auto takes = [&](int64_t cycles) {
       mlir::OpBuilder builder(function.getContext());
       auto apart = mlir::ModuleOp::create(function.getLoc());
@@ -17055,10 +17058,13 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
       builder.setInsertionPointToEnd(apart.getBody());
       auto copy = mlir::cast<mlir::func::FuncOp>(builder.clone(*function));
       int64_t seen = 0;
+      mlir::Operation *target = nullptr;
       copy.walk([&](mlir::scf::ForOp loop) {
-        if (seen++ == at)
+        if (seen++ == at) {
+          target = loop;
           loop->setDiscardableAttr(kStatedPeriodAttr,
                                    builder.getI64IntegerAttr(cycles));
+        }
       });
       bool kept;
       {
@@ -17071,6 +17077,10 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
         kept = mlir::succeeded(schedule(copy, resources, isAlap, false));
         searchingPeriods = false;
       }
+      // A longer period helps only a copy that refused this loop for
+      // rounds longer than the period tried.
+      longer = kept || (statedRefusal && statedRefusal->loop == target &&
+                        statedRefusal->need > cycles);
       statedRefusal.reset();
       apart.erase();
       return kept;
@@ -17080,11 +17090,15 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
     constexpr int64_t kLongest = int64_t{1} << 48;
     if (at >= 0 && period <= kLongest && grid <= kLongest &&
         refused.need <= kLongest) {
+      // Doubled while the copies refuse this loop for its rounds alone:
+      // where a copy refused another loop, or this one with rounds that do
+      // not need more than the period tried, a longer period is not tried.
       int64_t high = up(std::max(refused.need, period + grid));
-      for (int tries = 0; tries < 12 && !takes(high); ++tries)
-        high = up(2 * high);
+      bool kept = takes(high);
+      for (int tries = 0; tries < 12 && !kept && longer; ++tries)
+        kept = takes(high = up(2 * high));
       int64_t low = period;
-      if (takes(high)) {
+      if (kept) {
         while (high - low > grid) {
           int64_t mid = up(low + (high - low) / 2);
           if (mid >= high)
@@ -17095,7 +17109,8 @@ refuseStated(mlir::func::FuncOp function, const Resources &resources,
       }
     }
   }
-  int64_t need = least.value_or(refused.need);
+  // On the loop's grid, as every period the search tries.
+  int64_t need = least.value_or(up(refused.need));
   if (need > period)
     return refused.loop.emitError("this loop states a period of ")
            << period << " cycles, and one round of it needs " << need << " ("
