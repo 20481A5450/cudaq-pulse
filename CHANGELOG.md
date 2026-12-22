@@ -3613,8 +3613,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `for _ in range(4): drive(d, square(8, 0.1))` compiled written out to one
   drive of 32 cycles and was refused kept, its drives 8 cycles apart; so
   was a drive before `for _ in range(3): drive(d, square(8, 0.1));
-  wait(d, 40)`. A program the controller refuses for two operations of a
-  line too close together is now compiled again, and each kept loop whose
+  wait(d, 40)`. A program that keeps a loop and that the controller
+  refuses for two operations of a line too close together, also as `rcp`
+  or `alap_rcp` place it, is now compiled again, and each kept loop whose
   drives meet closer than a controller allows fuses them as written out:
   the round whose first drive meets the drive before the loop is written
   out before it, the round whose last drive meets the drive after the loop

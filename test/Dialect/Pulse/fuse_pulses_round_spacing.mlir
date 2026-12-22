@@ -1,15 +1,13 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// RUN: cudaq-pulse-opt --pulse-fuse-rounds %s | FileCheck %s
+// RUN: cudaq-pulse-opt --pulse-fuse-rounds="spacing=24,32" %s | FileCheck %s
 // RUN: cudaq-pulse-opt --pulse-fuse-pulses %s | FileCheck %s --check-prefix=KEPT
 
 // pulse-fuse-rounds fuses drives across a loop's rounds only where they
-// meet closer than a controller of pulse.round_spacing allows: here one
-// that takes two operations exactly 24 cycles apart or at least 32.
+// meet closer than a controller of its spacing allows: here one that takes
+// two operations exactly 24 cycles apart or at least 32.
 // pulse-fuse-pulses leaves every loop as it is.
-
-module attributes {pulse.round_spacing = array<i64: 24, 32>} {
 
 // 8 cycles apart, refused: the rounds meet in one drive of 16.
 // CHECK-LABEL: func.func @refused
@@ -94,6 +92,4 @@ func.func @apart() {
     scf.yield %e, %f : !pulse.drive_line, !pulse.tone
   }
   return
-}
-
 }

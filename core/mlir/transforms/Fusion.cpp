@@ -6,16 +6,15 @@
 //
 // pulse-fuse-rounds also fuses the drives of a loop kept as a loop as its
 // rounds written out fuse, for a loop where two of them meet closer than a
-// controller allows: the module's pulse.round_spacing holds, per controller,
-// the one distance (in program cycles, -1 for none) it allows below its
-// least spacing, and that least spacing, so that a distance d is refused
-// where d != allowed and d < least for any controller. Only compile asks
-// for it, for a program its controller check refuses (compiler.py), so
-// every program pulse-fuse-pulses alone keeps within the limits is left as
-// it is. Where the drive
-// before the loop meets the first drive of its first round, the pass writes
-// that round out before the loop; where the drive after the loop meets the
-// last drive of its last round, it writes that round out after it. Where a
+// controller allows: its option `spacing` holds, per controller, the one
+// distance (in program cycles, -1 for none) it allows below its least
+// spacing, and that least spacing, so that a distance d is refused where
+// d != allowed and d < least for any controller. Only compile runs it, for
+// a program its controller check refuses (compiler.py), so every program
+// pulse-fuse-pulses alone keeps within the limits is left as it is. Where
+// the drive before the loop meets the first drive of its first round, the pass
+// writes that round out before the loop; where the drive after the loop meets
+// the last drive of its last round, it writes that round out after it. Where a
 // round's last drive meets the next round's first drive on the same line,
 // it turns the loop so that each round starts after that first drive: the
 // first round's ops up to it stand before the loop, the last round's ops
@@ -26,12 +25,15 @@
 // most two rounds.
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "mlir/Pass/Pass.h"
+#include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 
 #include "cudaq-pulse/Transforms/Passes.h"
 
@@ -540,7 +542,11 @@ constexpr int64_t kLongestTrain = int64_t(1) << 20;
 /// The fusion of square drives across the rounds of a kept loop, as the
 /// head of this file says.
 struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
-  using OpRewritePattern::OpRewritePattern;
+  FuseAcrossRounds(mlir::MLIRContext *ctx, llvm::ArrayRef<int64_t> spacing)
+      : OpRewritePattern(ctx), spacing(spacing) {}
+
+  /// The pass's `spacing`: pairs of the distance taken and the least one.
+  llvm::SmallVector<int64_t> spacing;
 
   /// A drive line the loop carries whose drives meet across rounds, or
   /// across the loop's start or end.
@@ -552,6 +558,55 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     pulse::DriveOp before, after;
     bool wrap = false;
   };
+
+  /// The first drive on the line `arg` carries into a round, where loops
+  /// nested in the round take the line first: through the first round of
+  /// each, as written out, with nothing before it that keeps drives apart.
+  /// `tone` is the index of the tone the round carries that it plays.
+  static pulse::DriveOp firstThroughLoops(mlir::BlockArgument arg,
+                                          std::optional<unsigned> &tone) {
+    mlir::Block *round = arg.getOwner();
+    mlir::Value line = arg;
+    mlir::Operation *start = &round->front();
+    while (line.hasOneUse()) {
+      mlir::OpOperand &use = *line.use_begin();
+      mlir::Operation *user = use.getOwner();
+      if (barrierBetween(start, user))
+        return {};
+      if (auto drive = mlir::dyn_cast<pulse::DriveOp>(user)) {
+        if (drive.getLine() != line || drive.getStartCycles() ||
+            !fusibleFirst(drive))
+          return {};
+        // Its tone, from the round's through the loops' first rounds.
+        mlir::Value value = drive.getTone();
+        while (auto carried = mlir::dyn_cast<mlir::BlockArgument>(value)) {
+          if (carried.getArgNumber() == 0)
+            return {};
+          if (carried.getOwner() == round) {
+            tone = carried.getArgNumber() - 1;
+            return drive;
+          }
+          auto inner = mlir::dyn_cast<mlir::scf::ForOp>(
+              carried.getOwner()->getParentOp());
+          if (!inner)
+            return {};
+          value = inner.getInitArgs()[carried.getArgNumber() - 1];
+        }
+        return {};
+      }
+      auto inner = mlir::dyn_cast<mlir::scf::ForOp>(user);
+      if (!inner)
+        return {};
+      auto lb = mlir::getConstantIntValue(inner.getLowerBound());
+      auto ub = mlir::getConstantIntValue(inner.getUpperBound());
+      mlir::BlockArgument next = inner.getTiedLoopRegionIterArg(&use);
+      if (!lb || !ub || *ub <= *lb || !next)
+        return {};
+      line = next;
+      start = &inner.getBody()->front();
+    }
+    return {};
+  }
 
   /// The meeting on the line `loop` carries at `index`, if any.
   static std::optional<Meeting> meetingAt(mlir::scf::ForOp loop,
@@ -595,7 +650,19 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
         }
       }
     }
-    if (!meeting.first && !meeting.last)
+    // The drive that starts the line in the first round: the round's first
+    // op, or the first drive of the first rounds of loops that start the
+    // round on the line, nested as deep as they are.
+    pulse::DriveOp entry = meeting.first;
+    if (!entry) {
+      std::optional<unsigned> entryTone;
+      entry = firstThroughLoops(arg, entryTone);
+      if (entry && tone && *tone != *entryTone)
+        entry = {};
+      if (entry && !tone)
+        tone = entryTone;
+    }
+    if (!meeting.first && !meeting.last && !entry)
       return std::nullopt;
     meeting.tone = *tone;
 
@@ -611,13 +678,13 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
                      !barrierBetween(&body->front(), first);
 
     auto before = loop.getInitArgs()[index].getDefiningOp<pulse::DriveOp>();
-    if (meeting.first && before && before->getBlock() == loop->getBlock() &&
+    if (entry && before && before->getBlock() == loop->getBlock() &&
         before.getUpdatedLine().hasOneUse() &&
         loop.getInitArgs()[meeting.tone] == before.getUpdatedTone())
       if (auto beforeWf = fusibleFirst(before);
-          beforeWf && fusible(before, beforeWf, first) &&
+          beforeWf && fusible(before, beforeWf, entry) &&
           !barrierBetween(before->getNextNode(), loop) &&
-          !barrierBetween(&body->front(), first))
+          (!meeting.first || !barrierBetween(&body->front(), first)))
         meeting.before = before;
 
     mlir::Value out = loop.getResult(index);
@@ -768,13 +835,6 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
   mlir::LogicalResult
   matchAndRewrite(mlir::scf::ForOp loop,
                   mlir::PatternRewriter &rewriter) const override {
-    auto module = loop->getParentOfType<mlir::ModuleOp>();
-    auto spacingAttr = module ? module->getAttrOfType<mlir::DenseI64ArrayAttr>(
-                                    "pulse.round_spacing")
-                              : mlir::DenseI64ArrayAttr();
-    if (!spacingAttr)
-      return mlir::failure();
-    llvm::ArrayRef<int64_t> spacing = spacingAttr.asArrayRef();
     // The first line whose drives meet closer than a controller allows: a
     // loop whose drives the controllers take as they meet stays a loop.
     std::optional<Meeting> meeting;
@@ -910,8 +970,8 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
         map.map(args, in);
         copy(all, loop, map, rewriter);
         return {lookup(map, yielded),
-                map.lookup(meeting->last ? meeting->last.getOperation()
-                                         : meeting->first.getOperation())};
+                meeting->last ? map.lookup(meeting->last.getOperation())
+                              : nullptr};
       };
       int64_t from = meeting->before ? 1 : 0;
       int64_t to = meeting->after ? trips - 1 : trips;
@@ -1036,8 +1096,47 @@ void populateFusionPatterns(mlir::RewritePatternSet &patterns) {
   patterns.add<FuseAdjacentSquareDrives>(patterns.getContext());
 }
 
-void populateFuseRoundsPatterns(mlir::RewritePatternSet &patterns) {
-  patterns.add<FuseAdjacentSquareDrives, FuseAcrossRounds>(
-      patterns.getContext());
+} // namespace pulse
+
+namespace {
+struct PulseFuseRoundsPass
+    : public mlir::PassWrapper<PulseFuseRoundsPass,
+                               mlir::OperationPass<mlir::func::FuncOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PulseFuseRoundsPass)
+
+  PulseFuseRoundsPass() = default;
+  PulseFuseRoundsPass(const PulseFuseRoundsPass &other) : PassWrapper(other) {}
+
+  llvm::StringRef getArgument() const override { return "pulse-fuse-rounds"; }
+  llvm::StringRef getDescription() const override {
+    return "Merge back-to-back square-pulse drives of the same amplitude "
+           "into one, also across the rounds of a loop where they meet closer "
+           "than `spacing` allows";
+  }
+
+  void runOnOperation() override {
+    mlir::RewritePatternSet patterns(&getContext());
+    patterns.add<FuseAdjacentSquareDrives>(&getContext());
+    patterns.add<FuseAcrossRounds>(&getContext(), spacing);
+    // As pulse-fuse-pulses: no folding, no region simplification.
+    mlir::GreedyRewriteConfig config;
+    config.enableFolding(false).enableConstantCSE(false);
+    config.setRegionSimplificationLevel(
+        mlir::GreedySimplifyRegionLevel::Disabled);
+    if (mlir::failed(mlir::applyPatternsGreedily(getOperation(),
+                                                 std::move(patterns), config)))
+      signalPassFailure();
+  }
+
+  ListOption<int64_t> spacing{
+      *this, "spacing",
+      llvm::cl::desc("Per controller: the distance below the least spacing "
+                     "it takes (-1: none), then that least spacing")};
+};
+} // namespace
+
+namespace pulse {
+std::unique_ptr<mlir::Pass> createPulseFuseRoundsPass() {
+  return std::make_unique<PulseFuseRoundsPass>();
 }
 } // namespace pulse

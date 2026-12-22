@@ -803,10 +803,6 @@ class CompileOptions:
     unit_warnings = False
     units = False
     max_traced_operations = MAX_TRACED_OPERATIONS
-    # Set on a program built again because its controller refused drives
-    # that meet across a kept loop's rounds (_fuse_rounds): the spacing its
-    # loops fuse for.
-    _round_spacing: ClassVar[tuple[int, ...] | None] = None
 
     def tracer(self, builder: Any, target: QuantumSystem) -> Any:
         """The tracer of a compilation whose ``unit_warnings`` is set: the
@@ -2145,6 +2141,7 @@ def build(
     slots: int = 0,
     role: _Role | None = None,
     max_duration_cycles: int | None = None,
+    round_spacing: tuple[int, ...] | None = None,
 ) -> tuple[ScheduledKernel, Any]:
     """Trace *fn* and build its module on *target*.
 
@@ -2154,7 +2151,9 @@ def build(
     -1 - k). A *role* names the
     symbols of a module with list or qudit parameters, and gets the rest of
     what its calls share. With *max_duration_cycles*, scheduling fails if
-    the program can take longer.
+    the program can take longer. With *round_spacing*, the program is
+    built again for a controller check that refused it (``_fuse_rounds``):
+    ``pulse-fuse-rounds`` runs after ``pulse-fuse-pulses`` with it.
     Returns the module and the builder, whose record of readouts and host
     calls the caller needs. Raises ``SymbolicValueError`` naming the float
     parameters an integer of the program (a cast to int, or a waveform
@@ -2171,7 +2170,17 @@ def build(
     collecting = gc.isenabled()
     try:
         gc.disable()
-        return _build(fn, trace_args, parameters, target, options, slots, role, max_duration_cycles)
+        return _build(
+            fn,
+            trace_args,
+            parameters,
+            target,
+            options,
+            slots,
+            role,
+            max_duration_cycles,
+            round_spacing,
+        )
     finally:
         if collecting:
             gc.enable()
@@ -2215,6 +2224,7 @@ def _build(
     slots: int,
     role: _Role | None,
     max_duration_cycles: int | None,
+    round_spacing: tuple[int, ...] | None,
 ) -> tuple[ScheduledKernel, Any]:
     """``build``, the cyclic collector aside."""
     from .kernel.bytecode_bridge import _trace_kernel_with_builder
@@ -2367,12 +2377,11 @@ def _build(
             [kind for kind in _RUNTIME_KINDS if _can_select_at_runtime(target, kind)]
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
-    round_spacing = options._round_spacing
     if round_spacing is not None:
         # Built again: loops whose drives meet too close fuse (_fuse_rounds).
-        from . import _fuse_rounds
+        from ._fuse_rounds import passes
 
-        cpp_passes = _fuse_rounds.passes(cpp_passes, module, round_spacing)
+        cpp_passes = passes(cpp_passes, round_spacing)
     if clocks is None or clocks.readout_latency_cycles is None:
         schedule_args = options.schedule_args()
     else:
@@ -2590,26 +2599,9 @@ def _build(
             lowered = _check_controller(lowered)
         except CompilationError as error:
             # A try statement costs a bytecode where the check passes.
-            if role is None:
-                # Drives too close where a kept loop's rounds meet: built
-                # again with those loops fused as written out.
-                from ._fuse_rounds import rebuilt
-
-                fused = rebuilt(
-                    error,
-                    fn,
-                    trace_args,
-                    own if builder.definition_calls else parameters,
-                    target,
-                    options,
-                    slots,
-                    max_duration_cycles,
-                    clocks,
-                )
-                if fused is not None:
-                    return fused
-            return _placed_by_limits(
+            return _placed_or_fused(
                 error,
+                lowered,
                 fn,
                 trace_args,
                 own if builder.definition_calls else parameters,
@@ -2618,6 +2610,8 @@ def _build(
                 slots,
                 role,
                 max_duration_cycles,
+                clocks,
+                round_spacing,
             )
         except NotImplementedError as refused:
             # The walks of the check refuse a program that holds a coupling
@@ -2630,8 +2624,9 @@ def _build(
             try:
                 lowered = checked(lowered)
             except CompilationError as error:
-                return _placed_by_limits(
+                return _placed_or_fused(
                     error,
+                    lowered,
                     fn,
                     trace_args,
                     own if builder.definition_calls else parameters,
@@ -2640,6 +2635,8 @@ def _build(
                     slots,
                     role,
                     max_duration_cycles,
+                    clocks,
+                    round_spacing,
                 )
         if scheduled and module is not unspaced and fine_delays is not None and role is None:
             # Kept for a compile with only other line delays.
@@ -2718,6 +2715,61 @@ def _limits_policy(error: CompilationError, options: CompileOptions) -> str:
     return placed
 
 
+# A program the controller check refuses (*error*), as compile gives it:
+# placed by the limits where that keeps to them (_placed_by_limits); else,
+# where two operations of a line in a kept loop's rounds are too close, built
+# again with those loops' drives fused as written out (_fuse_rounds); else
+# the error _placed_by_limits raises. *round_spacing*: the spacing the
+# program was built again for, which is not built again a second time.
+def _placed_or_fused(
+    error: CompilationError,
+    lowered: ScheduledKernel,
+    fn: Any,
+    trace_args: Sequence[Any],
+    parameters: tuple[str, ...],
+    target: QuantumSystem,
+    options: CompileOptions,
+    slots: int,
+    role: _Role | None,
+    max_duration_cycles: int | None,
+    clocks: Any,
+    round_spacing: tuple[int, ...] | None,
+) -> tuple[ScheduledKernel, Any]:
+    try:
+        return _placed_by_limits(
+            error,
+            fn,
+            trace_args,
+            parameters,
+            target,
+            options,
+            slots,
+            role,
+            max_duration_cycles,
+            round_spacing,
+        )
+    except CompilationError:
+        if round_spacing is None:
+            from ._fuse_rounds import rebuilt
+
+            fused = rebuilt(
+                error,
+                lowered,
+                fn,
+                trace_args,
+                parameters,
+                target,
+                options,
+                slots,
+                role,
+                max_duration_cycles,
+                clocks,
+            )
+            if fused is not None:
+                return fused
+        raise
+
+
 # A program asap or alap places past a limit of its control system, built
 # again as the policy ``_limits_policy`` names places it, when that keeps to
 # every limit; else *error*, the limits the program is over. Only a program
@@ -2732,22 +2784,20 @@ def _placed_by_limits(
     slots: int,
     role: _Role | None,
     max_duration_cycles: int | None,
+    round_spacing: tuple[int, ...] | None = None,
 ) -> tuple[ScheduledKernel, Any]:
     placed = _limits_policy(error, options)
-    again = dataclasses.replace(options, schedule=placed)
-    round_spacing = options._round_spacing
-    if round_spacing is not None:
-        object.__setattr__(again, "_round_spacing", round_spacing)
     try:
         return build(
             fn,
             trace_args,
             parameters,
             target,
-            again,
+            dataclasses.replace(options, schedule=placed),
             slots,
             role,
             max_duration_cycles,
+            round_spacing,
         )
     except CompilationError as refused:
         # Placed by the limits, a loop cannot keep the period it states: the

@@ -100,13 +100,14 @@ pulse-fuse-pulses
 pulse-fuse-rounds
    ``pulse-fuse-pulses``, and also fuses the drives of an unscheduled
    ``scf.for`` with constant bounds as its rounds written out fuse, where
-   two of them meet closer than a controller allows. The module attribute
-   ``pulse.round_spacing`` holds, per controller, the one distance in
-   cycles it takes below its least spacing (-1 for none) and that least
-   spacing; without it no loop changes. Compile runs this pass in place of
-   ``pulse-fuse-pulses`` only for a program the controller check refuses
-   for two operations of a line too close together, so a program the
-   controller takes keeps its loops as they are.
+   two of them meet closer than a controller allows. Its option
+   ``spacing`` holds, per controller, the one distance in cycles it takes
+   below its least spacing (-1 for none) and that least spacing; without it
+   no loop changes. Compile runs this pass, after ``pulse-fuse-pulses``,
+   only for a program that keeps a loop and that the controller check
+   refuses for two operations of a line too close together, placed by the
+   limits or not; a program the controller takes keeps its loops as they
+   are.
 
    Where the drive before the loop meets the first drive of the first
    round, that round is written out before the loop; where the drive after
@@ -118,7 +119,9 @@ pulse-fuse-rounds
    the rest of the last round stands after the loop. A round that drives a
    line once and does nothing else on it or its tone gives, over all
    rounds, one drive before the loop, which no longer carries the line,
-   where that drive lasts at most 2**20 cycles. Each keeps the order of the
+   where that drive lasts at most 2**20 cycles. The drive before the loop
+   also meets the first drive of a loop that starts the round on its line,
+   through that loop's first round. Each keeps the order of the
    operations written out, and the program grows by at most two rounds. A
    loop is left as it is when it states its period, when the counter sets
    an amplitude, or when a round holds an operation that cannot be copied

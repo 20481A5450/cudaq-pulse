@@ -26,6 +26,7 @@ from pathlib import Path
 
 import cudaq_pulse as pulse
 import pytest
+from cudaq_pulse import Qudit
 from cudaq_pulse.controller import ControllerLimitError, check
 from cudaq_pulse.ops import (
     drive,
@@ -127,6 +128,17 @@ def _programs(rounds: int, unroll_threshold: int) -> dict:
                 drive(d, square(8, 0.1))
 
     @k
+    def nested_before(a, b):
+        d, e = get_drive_line(a), get_drive_line(b)
+        drive(e, square(8, 0.1))
+        for _ in range(rounds):
+            for _ in range(3):
+                drive(d, square(8, 0.1))
+                drive(e, square(24, 0.1))
+                wait(d, 32)
+            wait(d, 16)
+
+    @k
     def amplitudes(a, b):
         d = get_drive_line(a)
         for _ in range(rounds):
@@ -176,6 +188,7 @@ def _programs(rounds: int, unroll_threshold: int) -> dict:
             two_lines,
             nested,
             nested_train,
+            nested_before,
             amplitudes,
             phase,
             called,
@@ -251,7 +264,17 @@ def walked() -> list:
 
 # The programs whose drives meet closer than the controller allows: kept,
 # they compile as written out.
-MEET = ("train", "before", "boundary", "after", "all_three", "two_lines", "nested_train", "called")
+MEET = (
+    "train",
+    "before",
+    "boundary",
+    "after",
+    "all_three",
+    "two_lines",
+    "nested_train",
+    "nested_before",
+    "called",
+)
 
 
 def test_kept_compiles_as_written_out_and_walking_changes_nothing():
@@ -325,6 +348,104 @@ def test_loops_the_controller_takes_stay_as_they_are():
     # Written out, they fuse.
     assert _drives(_programs(4, WRITTEN)["train"], exact) == [(0, 32)]
     assert _drives(_programs(4, 0)["train"], exact) == [(8 * i, 8) for i in range(4)]
+
+
+# Main's events, (line, start, length), of a loop of 4 rounds of a drive on
+# d and one on e, of these lengths, placed by the limits (one drive at a
+# time): the controller takes them as rcp and alap_rcp place them, so the
+# loop's drives stay apart.
+PLACED = {
+    (8, 16): [(0, 0, 8), (0, 24, 8), (0, 48, 8), (0, 72, 8)]
+    + [(1, 8, 16), (1, 32, 16), (1, 56, 16), (1, 80, 16)],
+    (16, 8): [(0, 0, 16), (0, 24, 16), (0, 48, 16), (0, 72, 16)]
+    + [(1, 16, 8), (1, 40, 8), (1, 64, 8), (1, 88, 8)],
+    (8, 24): [(0, 0, 8), (0, 32, 8), (0, 64, 8), (0, 96, 8)]
+    + [(1, 8, 24), (1, 40, 24), (1, 72, 24), (1, 104, 24)],
+}
+
+
+def _both(first: int, second: int):
+    @pulse.kernel(unroll_threshold=0)
+    def both(a, b):
+        d, e = get_drive_line(a), get_drive_line(b)
+        for _ in range(4):
+            drive(d, square(first, 0.1))
+            drive(e, square(second, 0.1))
+
+    return both
+
+
+def test_a_program_placed_by_the_limits_compiles_as_before():
+    """Refused as asap or alap places it, a program that rcp or alap_rcp
+    places within the limits compiles so, its loop's drives apart."""
+    system = pulse.ControlSystem(controllers=[pulse.Controller(**SPACED)], max_concurrent_drives=1)
+    qpu = ladder_target(2, control_system=system)
+    for (first, second), events in PLACED.items():
+        both = _both(first, second)
+        for policy, placed in (("asap", "rcp"), ("alap", "alap_rcp")):
+            lowered = pulse.compile(both, quantum_system=qpu, schedule=policy).lower(
+                *qpu.qudits[:2]
+            )
+            assert lowered.options.schedule == placed
+            found = sorted(
+                (e["line"], e["start_cycles"], e["duration_cycles"])
+                for e in lowered.export_to_controller()["events"]
+            )
+            assert found == events, (first, second, policy)
+
+
+def test_a_fused_program_binds_its_values_as_written_out():
+    """A kept loop fused for the controller, of a float parameter's
+    amplitude: each call's value gives the events written out give, and the
+    module keeps no trace of the spacing it was fused for."""
+    qpu = _system(1, **SPACED)
+
+    def scaled(unroll_threshold):
+        @pulse.kernel(unroll_threshold=unroll_threshold)
+        def kernel(a, b, amp: float):
+            d = get_drive_line(a)
+            drive(d, square(8, amp))
+            for _ in range(3):
+                drive(d, square(8, amp))
+                wait(d, 40)
+
+        return pulse.compile(kernel, quantum_system=qpu, schedule="asap")
+
+    kept, written = scaled(0), scaled(WRITTEN)
+    for amp in (0.1, 0.2, 0.1):
+        one = kept.lower(*qpu.qudits[:2], amp)
+        other = written.lower(*qpu.qudits[:2], amp)
+        assert one.export_to_controller()["events"] == other.export_to_controller()["events"]
+        assert "round_spacing" not in one.mlir()
+        assert "scf.for" in one.mlir()
+
+
+def test_qudit_and_list_parameters_fuse_as_written_out():
+    qpu = _system(1, **SPACED)
+    k = pulse.kernel(unroll_threshold=0)
+
+    @k
+    def by_qudit(a: Qudit, b: Qudit):
+        d = get_drive_line(a)
+        for _ in range(4):
+            drive(d, square(8, 0.1))
+
+    @k
+    def by_list(a, b, amps: list[float]):
+        d = get_drive_line(a)
+        for _ in range(4):
+            drive(d, square(8, 0.1))
+
+    for kernel, args in ((by_qudit, ()), (by_list, ([0.1, 0.2],))):
+        lowered = pulse.compile(kernel, quantum_system=qpu, schedule="asap").lower(
+            *qpu.qudits[:2], *args
+        )
+        drives = [
+            (e["start_cycles"], e["duration_cycles"])
+            for e in lowered.export_to_controller()["events"]
+            if e["kind"] == "drive"
+        ]
+        assert drives == [(0, 32)], kernel
 
 
 def test_a_billion_rounds_compile_in_bounded_time():

@@ -37,12 +37,13 @@ std::optional<std::vector<std::complex<double>>>
 sampleEnvelope(mlir::Value waveform, int64_t cycles, double clockGHz);
 
 std::unique_ptr<mlir::Pass> createPulseVerifyPass();
+/// pulse-fuse-rounds (transforms/Fusion.cpp).
+std::unique_ptr<mlir::Pass> createPulseFuseRoundsPass();
 
 void populateMergeWaitsPatterns(mlir::RewritePatternSet &patterns);
 void populateSimplifyControlFlowPatterns(mlir::RewritePatternSet &patterns);
 void populateVirtualZPatterns(mlir::RewritePatternSet &patterns);
 void populateFusionPatterns(mlir::RewritePatternSet &patterns);
-void populateFuseRoundsPatterns(mlir::RewritePatternSet &patterns);
 
 /// A pass that is one greedy rewrite of a function with its patterns.
 struct RewriteStage {
@@ -64,8 +65,8 @@ struct RewriteStage {
 };
 
 /// The pattern passes: pulse-fold-constants, pulse-remove-unused,
-/// pulse-merge-waits, pulse-simplify-control-flow, pulse-fold-phases,
-/// pulse-fuse-pulses and pulse-fuse-rounds.
+/// pulse-merge-waits, pulse-simplify-control-flow, pulse-fold-phases and
+/// pulse-fuse-pulses.
 llvm::ArrayRef<RewriteStage> rewriteStages();
 /// The stage registered as `argument`, or null.
 const RewriteStage *findRewriteStage(llvm::StringRef argument);
@@ -206,6 +207,7 @@ inline void registerPulsePasses() {
   for (const RewriteStage &stage : rewriteStages())
     mlir::registerPass([&stage] { return createPulseRewritePass(&stage); });
   mlir::registerPass(createPulseHoistLoopInvariantsPass);
+  mlir::registerPass(createPulseFuseRoundsPass);
   mlir::registerPass(createPulseScheduleAsapOptionsPass);
   mlir::registerPass(createPulseScheduleAlapOptionsPass);
   mlir::registerPass(createPulseInlineScheduleBlocksPass);
