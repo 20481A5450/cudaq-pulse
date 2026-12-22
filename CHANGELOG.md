@@ -3633,6 +3633,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`Pending.result` now has a docstring, so its API reference entry says
+  what it gives with and without `timeout`** (#1172). A new test checks that
+  every member an API page names has a docstring.
+
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in
