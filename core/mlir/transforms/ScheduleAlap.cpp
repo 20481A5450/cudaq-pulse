@@ -755,7 +755,10 @@ static int64_t earliestProbeStart(pulse::ProbeOp probe) {
   return least;
 }
 
-static mlir::Value toneOperand(mlir::Operation *op) {
+// Inlined wherever it is called, as GCC chose on main: its choice for this
+// small function moves with the size of the rest of the file.
+[[gnu::always_inline]] static inline mlir::Value
+toneOperand(mlir::Operation *op) {
   if (pulse::isOneOf<pulse::DriveOp, pulse::ReadoutOp, pulse::ProbeOp>(op))
     return op->getOperand(2);
   return {};
