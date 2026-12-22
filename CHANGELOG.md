@@ -4176,6 +4176,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   failed to trace with "a measurement result is known only when the program
   runs", though the same test written with `^`, or with its operands swapped,
   compiled. They now compile to the condition Python gives.
+- **A program that calls a function declared as `pulse.classical(fn, ...)`
+  pickles.** Its pickle failed on dumping (`cannot pickle 'mappingproxy'
+  object`) or, for a function with a list parameter, on loading
+  (`'ClassicalFunction' object has no attribute 'args'`), as cloudpickle did
+  for any function with a list parameter that it sends by value. The
+  function now pickles without its versions by list length, which are made
+  again where it is unpickled (#1195).
 - **A classical function declared again reads the alias its string type hint
   names as it is bound then.** Under `from __future__ import annotations`, a
   hint's value was cached per module and annotation text for the life of the
