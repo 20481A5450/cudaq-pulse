@@ -997,7 +997,8 @@ and will raise ``CompilationError``:
 - ``try`` / ``except`` and ``with`` blocks
 - ``match`` with sequence, mapping or class patterns (literal and ``|``
   patterns work)
-- Assignments to globals and to attributes (``obj.x = ...``), class
+- Assignments to globals, to ``nonlocal`` variables
+  and to attributes (``obj.x = ...``), class
   definitions, ``async`` code and star imports
 - Ordering comparisons (``<``, ``>``, ``<=``, ``>=``) of measurement
   results or boolean answers, which are known only when the program runs;
