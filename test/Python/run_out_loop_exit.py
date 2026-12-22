@@ -501,14 +501,13 @@ def short_loops(qudit, other):
     d = get_drive_line(qudit)
     r = get_readout_line(qudit)
     e = get_drive_line(other)
-    short, long, flip, ro = square(16, 0.1), square(24, 0.2), square(16, 0.3), square(64, 0.05)
+    # Gaussian pulses, so that the first loop's rounds keep their drives
+    # apart.
+    short, long = gaussian(16, 0.1, 4.0), gaussian(24, 0.2, 6.0)
+    flip, ro = square(16, 0.3), square(64, 0.05)
     for _ in range(3):
         drive(d, short)
         drive(e, long)
-        # Each round's drives stay apart from the next round's, which they
-        # would fuse with.
-        wait(d, 4)
-        wait(e, 4)
     sync(d, e, r)
     for _ in range(2):
         m = readout(r, ro)
