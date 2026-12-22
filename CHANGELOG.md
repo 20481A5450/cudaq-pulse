@@ -3829,6 +3829,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a kernel whose `@pulse.classical(link="estimatr")` names no link of the
   control system now asks "did you mean 'estimator'?" and lists the links.
   A name close to none keeps its message (#1170).
+- `pulse.simulate` reports the first non-finite sweep value with its
+  parameter and member index before lowering the sweep. The error names
+  the kernel when given one, including for a scalar infinity.
+
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in

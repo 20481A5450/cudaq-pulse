@@ -163,6 +163,19 @@ def swept(program: Any, args: tuple[Any, ...]) -> _Sweep | None:
         if isinstance(value, (list, tuple, np.ndarray)):
             array = _swept_array(value, kinds[i], names[i])
             if array is not None:
+                finite = np.isfinite(array)
+                if not finite.all():
+                    index = tuple(
+                        int(axis) for axis in np.unravel_index(finite.argmin(), array.shape)
+                    )
+                    bad = float(array[index])
+                    member = index if kinds[i] == _FLOAT else index[:-1]
+                    kernel = getattr(program, "kernel", program)
+                    name = getattr(kernel, "__name__", "simulate")
+                    raise InvalidValueError(
+                        f"{name}(): the sweep of {names[i]!r} holds {bad!r} at index {member}; "
+                        "a float argument must be a finite number"
+                    )
                 arrays[i] = array
     if not arrays:
         return None

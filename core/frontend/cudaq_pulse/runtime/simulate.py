@@ -1832,6 +1832,9 @@ def simulate(
                     f"got {type(program).__name__}"
                 )
             lowered = program.lower(*args)
+            if math.inf in lowered.arguments or -math.inf in lowered.arguments:
+                kernel = program.kernel if isinstance(program, CompiledKernel) else program
+                lowered._checked_arguments(caller=kernel.__name__)
         result = _simulate_lowered(
             lowered,
             levels=levels,

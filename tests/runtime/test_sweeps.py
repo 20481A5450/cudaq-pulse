@@ -275,6 +275,30 @@ def test_values_a_float_argument_refuses_are_refused_in_a_sweep():
         pulse.simulate(train, q, [[0.05, 0.1], [0.1, 0.05]])
 
 
+@pytest.mark.level0
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+@pytest.mark.parametrize("shape, index", [((4,), (2,)), ((2, 2), (1, 0))])
+def test_a_nonfinite_sweep_value_names_its_kernel_and_index(bad, shape, index):
+    amplitudes = np.full(shape, 0.1)
+    amplitudes[index] = bad
+    with pytest.raises(pulse.InvalidValueError) as error:
+        pulse.simulate(rabi, _qubit(), amplitudes)
+    assert str(error.value) == (
+        f"rabi(): the sweep of 'amplitude' holds {bad!r} at index {index}; "
+        "a float argument must be a finite number"
+    )
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("bad", [math.inf, -math.inf])
+def test_a_scalar_infinity_names_its_kernel(bad):
+    with pytest.raises(pulse.InvalidValueError) as error:
+        pulse.simulate(rabi, _qubit(), bad)
+    assert str(error.value) == (
+        f"rabi(): argument 'amplitude' is {bad!r}; a float argument must be a finite number"
+    )
+
+
 def test_times_sweep_a_float_parameter_in_nanoseconds():
     q = _qubit()
     times = pulse.simulate(wait_then_flip, q, [1 * pulse.us, 2 * pulse.us])
