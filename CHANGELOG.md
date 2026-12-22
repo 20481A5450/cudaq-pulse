@@ -2915,6 +2915,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (three rounds with a latency of 37 cycles: readouts at 40, 140 and 240,
   now 40, 177 and 314, as in place). Any other program that does not
   return a measurement from a call is scheduled as before.
+- **The float-parameter messages name the fix that works on the module.**
+  `export_to_controller()`, `detail()` and `mlir()` of a module whose float
+  parameters are open now say to give their values first, as in
+  `program.bind([0.5])`, or lower the kernel with them; `simulate()` with the
+  wrong number of values names `simulate()`, not `bind()`; and one parameter
+  is counted as "1 float parameter" (#1173).
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
