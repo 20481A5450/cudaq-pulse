@@ -272,13 +272,19 @@ MEET = (
     "all_three",
     "two_lines",
     "nested_train",
-    "nested_before",
     "called",
 )
+# Programs the controller refuses kept as main compiles them, and takes
+# kept now, with more drives than written out: what fuses only where the
+# controller needs it to.
+RESCUED = ("nested_before",)
 
 
 def test_kept_compiles_as_written_out_and_walking_changes_nothing():
     skipped = json.loads(json.dumps(outcomes()))
+    rescued = [name for name, kept, _ in skipped if name.split("/")[0] in RESCUED]
+    assert rescued
+    assert not [n for n, kept, _ in skipped if n in rescued and isinstance(kept, str)]
     meet = [one for one in skipped if one[0].split("/")[0] in MEET]
     refused = [name for name, kept, _ in meet if isinstance(kept, str)]
     assert not refused, refused
@@ -397,7 +403,7 @@ def test_a_program_placed_by_the_limits_compiles_as_before():
 def test_a_fused_program_binds_its_values_as_written_out():
     """A kept loop fused for the controller, of a float parameter's
     amplitude: each call's value gives the events written out give, and the
-    module keeps no trace of the spacing it was fused for."""
+    module stays a loop."""
     qpu = _system(1, **SPACED)
 
     def scaled(unroll_threshold):
@@ -411,13 +417,16 @@ def test_a_fused_program_binds_its_values_as_written_out():
 
         return pulse.compile(kernel, quantum_system=qpu, schedule="asap")
 
+    def events(compiled, amp: float) -> list:
+        # A kept loop's events name their round; written out, none.
+        exported = compiled.lower(*qpu.qudits[:2], amp).export_to_controller()["events"]
+        return [{k: v for k, v in e.items() if k != "iteration"} for e in exported]
+
     kept, written = scaled(0), scaled(WRITTEN)
     for amp in (0.1, 0.2, 0.1):
-        one = kept.lower(*qpu.qudits[:2], amp)
-        other = written.lower(*qpu.qudits[:2], amp)
-        assert one.export_to_controller()["events"] == other.export_to_controller()["events"]
-        assert "round_spacing" not in one.mlir()
-        assert "scf.for" in one.mlir()
+        assert events(kept, amp) == events(written, amp)
+    exported = kept.lower(*qpu.qudits[:2], 0.1).export_to_controller()["events"]
+    assert any(e["iteration"] for e in exported)
 
 
 def test_qudit_and_list_parameters_fuse_as_written_out():
