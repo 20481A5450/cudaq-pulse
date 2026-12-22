@@ -3312,6 +3312,16 @@ class PulseIREmitter:
         lists_carried = True if slot_changes else False
         for n, _ in stale:
             del delta[n]
+        # A name the body first binds to a line it leaves as it was (fetched,
+        # never driven) keeps the value the line entered with: carried, it
+        # would be a second value of the line.
+        first = checkpoint[1]
+        for n in [
+            n
+            for n, v in delta.items()
+            if v.vid < first and v.chan is not None and v.chan.value is v and n not in saved_locals
+        ]:
+            del delta[n]
         qudits = [(n, delta.pop(n)) for n in fixed]
         # Channels the body advanced are carried, unless a name carries the
         # same value; a channel first acquired in the body was hoisted.
@@ -3328,16 +3338,6 @@ class PulseIREmitter:
         for cell, before in entering:
             new = cell.value
             if new is before:
-                # A name the body first binds to a line it leaves as it was
-                # (fetched, never driven) keeps the value the line enters
-                # with: carried, it would be a second value of the line.
-                if delta:
-                    if by_value is None:
-                        by_value = {id(v): n for n, v in delta.items()}
-                    if id(new) in by_value:
-                        for n in [n for n, v in delta.items() if v is new]:
-                            if n not in saved_locals:
-                                del delta[n]
                 continue
             if by_value is None:
                 by_value = {id(v): n for n, v in delta.items()}
