@@ -1172,6 +1172,42 @@ def test_the_launcher_help_lists_the_registered_quantum_systems(tmp_path: Path):
     assert "--quantum-system transmon_lattice:4" in run.stdout
 
 
+def test_the_launcher_runs_a_directory_that_holds_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    monkeypatch.chdir(tmp_path)
+    app = tmp_path / "app"
+    app.mkdir()
+    (app / "helper.py").write_text("GREETING = 'app runs on'\n")
+    (app / "__main__.py").write_text(
+        textwrap.dedent(
+            """
+            import os, sys
+            import cudaq_pulse as pulse
+            os.chdir(os.path.dirname(os.getcwd()))
+            from helper import GREETING
+            print(GREETING, pulse.quantum_system().name, sys.argv[1:])
+            print(sys.path[0])
+            """
+        )
+    )
+    run = _launch_module(tmp_path, "--quantum-system", "transmon_surface17", "app", "--flag")
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.splitlines() == [
+        "app runs on transmon_surface17 ['--flag']",
+        str(app),
+    ]
+
+
+def test_the_launcher_refuses_a_directory_without_main(tmp_path: Path):
+    run = _launch_module(tmp_path, "--quantum-system", "transmon_surface17", str(tmp_path))
+    assert run.returncode == 2
+    assert "Traceback" not in run.stderr
+    assert run.stderr.splitlines()[-1] == (
+        f"python -m cudaq_pulse: error: the directory {tmp_path} has no __main__.py to run"
+    )
+
+
 def test_the_launcher_reports_a_missing_script_or_module_without_a_traceback(tmp_path: Path):
     missing_script = _launch_module(
         tmp_path, "--quantum-system", "transmon_surface17", "missing.py"
