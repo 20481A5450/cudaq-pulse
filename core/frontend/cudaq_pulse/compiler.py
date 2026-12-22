@@ -2644,6 +2644,7 @@ def _least_periods(
     slots: int,
     max_duration_cycles: int | None,
 ) -> CompilationError:
+    from ._fuse_rounds import PLACING
     from ._schedule_errors import with_least_periods
     from .kernel import _round_period
 
@@ -2657,11 +2658,15 @@ def _least_periods(
         # thread's trace of the same kernel line keeps its own. *seen* counts
         # the loops each line states.
         token = _round_period._PERIODS.set({**periods, _round_period.SEEN: seen})
+        # A period tried builds as compile does, fused where it must be
+        # (_fuse_rounds), also when a build placed by the limits asks.
+        placing = PLACING.set(False)
         try:
             build(fn, trace_args, parameters, target, options, slots, None, max_duration_cycles)
         except Exception as refused:  # noqa: BLE001 - any failure refuses the period
             return refused
         finally:
+            PLACING.reset(placing)
             _round_period._PERIODS.reset(token)
         return None
 
@@ -2762,16 +2767,19 @@ def _placed_by_limits(
 
     token = PLACING.set(True)
     try:
-        return build(
-            fn,
-            trace_args,
-            parameters,
-            target,
-            dataclasses.replace(options, schedule=placed),
-            slots,
-            role,
-            max_duration_cycles,
-        )
+        try:
+            return build(
+                fn,
+                trace_args,
+                parameters,
+                target,
+                dataclasses.replace(options, schedule=placed),
+                slots,
+                role,
+                max_duration_cycles,
+            )
+        finally:
+            PLACING.reset(token)
     except CompilationError as refused:
         # Placed by the limits, a loop cannot keep the period it states: the
         # error names the least period the program compiles with under
@@ -2788,8 +2796,6 @@ def _placed_by_limits(
         # limits the program is over, as it always has. (_fuse_rounds.rebuilt
         # catches only CompilationError, so a fault there surfaces.)
         raise error from None
-    finally:
-        PLACING.reset(token)
 
 
 # Set *builder* up for the model's controllers; their clock plan.
