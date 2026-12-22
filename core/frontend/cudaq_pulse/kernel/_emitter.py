@@ -3334,9 +3334,10 @@ class PulseIREmitter:
                 if delta:
                     if by_value is None:
                         by_value = {id(v): n for n, v in delta.items()}
-                    alias = by_value.get(id(new))
-                    if alias is not None and alias not in saved_locals:
-                        del delta[alias]
+                    if id(new) in by_value:
+                        for n in [n for n, v in delta.items() if v is new]:
+                            if n not in saved_locals:
+                                del delta[n]
                 continue
             if by_value is None:
                 by_value = {id(v): n for n, v in delta.items()}

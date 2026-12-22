@@ -91,6 +91,17 @@ def _flat_then_used(qudit, other):
     drive(get_drive_line(other), square(24, 0.3))
 
 
+def _two_names(qudit, other):
+    # Two names for the line left as it was.
+    for _ in range(3):
+        for _ in range(4):
+            d, o = get_drive_line(qudit), get_drive_line(other)
+            p = o
+            _two(d)
+    _two(p)
+    _two(o)
+
+
 def _three_deep(qudit, other):
     # Lines fetched at each depth, driven at some and not at others.
     for _ in range(2):
@@ -114,6 +125,7 @@ KERNELS = {
     "used_after": _used_after,
     "used_in_outer": _used_in_outer,
     "flat_then_used": _flat_then_used,
+    "two_names": _two_names,
     "three_deep": _three_deep,
 }
 POLICIES = ("asap", "alap", "rcp", "alap_rcp")
