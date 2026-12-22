@@ -44,22 +44,30 @@ def flip(outcome: pulse.Bits) -> bool:
     return bool(outcome[0])
 
 
-def _kernel(rounds: int, threshold: int, played: bool = True):
+# The loop and a drive of the tone after it; the loop alone; and the loop
+# in a loop of 3 rounds, the drive after both.
+SHAPES = ("played", "unplayed", "nested")
+
+
+def _kernel(rounds: int, threshold: int, shape: str = "played"):
+    outer = 3 if shape == "nested" else 1
+
     @pulse.kernel(unroll_threshold=threshold)
     def k(qudit):
         d, r = get_drive_line(qudit), get_readout_line(qudit)
-        for _ in range(rounds):
-            answer = flip.submit([readout(r, square(24, 0.05))])
-            if answer.result():
-                shift_phase(d.tone, 0.25)
-        if played:
+        for _ in range(outer):
+            for _ in range(rounds):
+                answer = flip.submit([readout(r, square(24, 0.05))])
+                if answer.result():
+                    shift_phase(d.tone, 0.25)
+        if shape != "unplayed":
             drive(d, square(16, 0.1))
 
     return k
 
 
-def _compiled(rounds: int, policy: str, threshold: int = 0, played: bool = True):
-    return pulse.compile(_kernel(rounds, threshold, played), quantum_system=QS, schedule=policy)
+def _compiled(rounds: int, policy: str, threshold: int = 0, shape: str = "played"):
+    return pulse.compile(_kernel(rounds, threshold, shape), quantum_system=QS, schedule=policy)
 
 
 def _lower(compiled):
@@ -69,19 +77,17 @@ def _lower(compiled):
         return compiled.lower(QS.qudit("X1"))
 
 
-def events(rounds: int, policy: str, threshold: int, played: bool = True) -> list:
+def events(rounds: int, policy: str, threshold: int, shape: str = "played") -> list:
     """The export's events with the phase each plays at, in one order whatever order
     the export lists them in."""
-    exported = _lower(_compiled(rounds, policy, threshold, played)).export_to_controller()
+    exported = _lower(_compiled(rounds, policy, threshold, shape)).export_to_controller()
     keys = ("start_cycles", "line", "kind", "duration_cycles", "phase_rad", "frequency_hz")
     return sorted(([e.get(k) for k in keys] for e in exported["events"]), key=repr)
 
 
 def outcomes() -> list:
-    """Kept and written out, 40 rounds, with and without a drive after the loop."""
-    return [
-        [events(40, p, t, played) for t in (0, 10**6)] for p in POLICIES for played in (True, False)
-    ]
+    """Kept and written out, 40 rounds, each shape under each policy."""
+    return [[events(40, p, t, shape) for t in (0, 10**6)] for p in POLICIES for shape in SHAPES]
 
 
 def walked() -> list:
@@ -107,7 +113,7 @@ def test_a_kept_loop_whose_answer_shifts_a_phase_schedules_as_written_out(policy
 
 def test_kept_written_out_and_walked_agree():
     skipped = json.loads(json.dumps(outcomes()))
-    names = [(p, played) for p in POLICIES for played in (True, False)]
+    names = [(p, shape) for p in POLICIES for shape in SHAPES]
     differ = [name for name, (kept, written) in zip(names, skipped, strict=True) if kept != written]
     assert not differ, f"differ kept and written out: {differ}"
     differ = [
@@ -116,8 +122,9 @@ def test_kept_written_out_and_walked_agree():
     assert not differ, f"differ skipped and walked: {differ}"
 
 
+@pytest.mark.parametrize("shape", ["played", "nested"])
 @pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
-def test_lowering_grows_about_linearly_in_the_rounds(policy):
+def test_lowering_grows_about_linearly_in_the_rounds(policy, shape):
     # Four times the rounds: a walk of every round once takes about four
     # times as long, one that peels a round per pass sixteen to sixty-four.
     # Against asap at the most rounds, which leaves them out.
@@ -125,7 +132,7 @@ def test_lowering_grows_about_linearly_in_the_rounds(policy):
     # Compiled again for each call: a compiled kernel keeps what it lowered.
     runs = {"few": (few, policy), "many": (many, policy), "asap": (many, "asap")}
     seconds = cpu_seconds_each(
-        {name: lambda r=r: _lower(_compiled(*r)) for name, r in runs.items()}
+        {name: lambda r=r: _lower(_compiled(*r, shape=shape)) for name, r in runs.items()}
     )
     floor = 0.002
     assert seconds["many"] < 8 * max(seconds["few"], floor), seconds
