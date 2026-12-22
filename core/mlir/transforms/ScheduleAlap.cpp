@@ -13982,6 +13982,18 @@ private:
     llvm::ArrayRef<mlir::Value> bodyValues = facts.bodyValues;
     bool readsOutside = facts.readsOutside;
     llvm::SmallVector<Carried> kinds(facts.kinds.begin(), facts.kinds.end());
+    // The tone the loop hands on past a line it holds after its rounds
+    // (holdPastLoop) is needed where each round's change is made
+    // (heldLate): it moves with the rounds, as a timed value does, as
+    // forward (timeHeldTone). Kept as a tone, a round that leaves it where
+    // it was while the rest move would be taken as steady, and the rounds
+    // left out would move the changes with the rest.
+    if (!heldPastLoops.empty()) [[unlikely]]
+      if (auto found = heldPastLoops.find(loop.getOperation());
+          found != heldPastLoops.end())
+        for (const HeldPastLoop &held : found->second)
+          if (held.result < kinds.size() && kinds[held.result] == Carried::Tone)
+            kinds[held.result] = Carried::Timed;
     llvm::SmallVector<int64_t> carried;
     // The values carried from a measurement (backwardFactsOf).
     llvm::ArrayRef<unsigned> outcomes = facts.outcomes;

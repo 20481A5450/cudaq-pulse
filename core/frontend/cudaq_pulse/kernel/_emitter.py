@@ -3328,6 +3328,15 @@ class PulseIREmitter:
         for cell, before in entering:
             new = cell.value
             if new is before:
+                # A name the body first binds to a line it leaves as it was
+                # (fetched, never driven) keeps the value the line enters
+                # with: carried, it would be a second value of the line.
+                if delta:
+                    if by_value is None:
+                        by_value = {id(v): n for n, v in delta.items()}
+                    alias = by_value.get(id(new))
+                    if alias is not None and alias not in saved_locals:
+                        del delta[alias]
                 continue
             if by_value is None:
                 by_value = {id(v): n for n, v in delta.items()}
