@@ -426,6 +426,13 @@ static bool sameEachRound(mlir::Value value, mlir::scf::ForOp loop) {
          value.getDefiningOp<mlir::arith::ConstantFloatOp>();
 }
 
+/// The longest drive, in cycles, that the drives of all rounds of a loop
+/// fuse into. A check that samples a pulse holds a value per cycle, so a
+/// loop of more rounds keeps its drives apart, as it did before loops
+/// fused: its rounds written out would make a pulse longer than any check
+/// could hold.
+constexpr int64_t kLongestTrain = int64_t(1) << 20;
+
 /// The fusion of square drives across the rounds of a kept loop, as the
 /// head of this file says.
 struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
@@ -799,7 +806,8 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     auto wf = drive.getPulse().getDefiningOp<pulse::SquarePulseOp>();
     std::optional<int64_t> length = traceConstantI64(wf.getDuration());
     int64_t total = 0;
-    if (!length || __builtin_mul_overflow(*length, trips, &total))
+    if (!length || __builtin_mul_overflow(*length, trips, &total) ||
+        total > kLongestTrain)
       return mlir::failure();
     mlir::Block *body = loop.getBody();
     auto yield = mlir::cast<mlir::scf::YieldOp>(body->getTerminator());

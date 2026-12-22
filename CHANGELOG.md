@@ -3619,9 +3619,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   meet each other is turned, so that each round in it runs from after its
   first drive to the next round's first drive, which it fuses with. A
   round that drives a line once and does nothing else on it fuses, over
-  all rounds, into one drive before the loop. Each keeps the order of the
-  operations written out and adds at most two rounds to the program; a loop
-  of 10**9 rounds compiles as fast as one of three. A loop that states its
+  all rounds, into one drive before the loop, where that drive lasts at
+  most 2**20 cycles. Each keeps the order of the operations written out and
+  adds at most two rounds to the program; a loop of 10**9 rounds compiles as
+  fast as one of three. A loop that states its
   period, whose counter sets an amplitude, or whose round holds a readout,
   an acquisition, a request, a wait for an answer, an `if` or a wait whose
   length a parameter sets is left as it was.

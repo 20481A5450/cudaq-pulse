@@ -255,10 +255,11 @@ func.func @nested() {
   return
 }
 
-// A billion rounds: one drive of all of them.
+// A billion rounds of one drive do not fuse: the pulse would last longer
+// than any check that samples it could hold.
 // CHECK-LABEL: func.func @billion
-// CHECK-NOT: scf.for
-// CHECK: arith.constant 50000000000 : i64
+// CHECK: scf.for
+// CHECK-NOT: fused
 // CHECK: return
 func.func @billion() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit

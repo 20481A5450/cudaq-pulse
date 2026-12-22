@@ -107,7 +107,8 @@ pulse-fuse-pulses
    from after it to the same drive of the next round, where the two fuse,
    and the rest of the last round stands after the loop. A round that
    drives a line once and does nothing else on it or its tone gives, over
-   all rounds, one drive before the loop, which no longer carries the line.
+   all rounds, one drive before the loop, which no longer carries the line,
+   where that drive lasts at most 2**20 cycles.
    Each keeps the order of the operations written out, and the program
    grows by at most two rounds. A loop is left as it is when it states its
    period, when the counter sets an amplitude, or when a round holds an
