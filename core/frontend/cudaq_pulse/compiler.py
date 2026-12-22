@@ -1778,7 +1778,7 @@ class ScheduledKernel:
         (waits drawn on their line's row), each row labelled with its
         line's role and qudits, in line order, in a figure of *figsize*
         inches with *title* (needs matplotlib); see ``viz.plot_schedule``."""
-        from .viz.timeline import plot_schedule
+        from .viz._timeline import plot_schedule
 
         return plot_schedule(self, figsize=figsize, title=title)
 
