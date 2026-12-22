@@ -97,6 +97,24 @@ pulse-fuse-pulses
    drive of the summed duration. A wait for an answer or for a blocking
    classical call between them keeps them apart.
 
+   An unscheduled ``scf.for`` with constant bounds fuses as its rounds
+   written out do. Where the drive before the loop meets the first drive of
+   the first round, that round is written out before the loop; where the
+   drive after the loop meets the last drive of the last round, that round
+   is written out after it. Where the last drive of a round on a line meets
+   the first drive of the next round, the loop is turned: the first round up
+   to that first drive stands before the loop, each round in the loop runs
+   from after it to the same drive of the next round, where the two fuse,
+   and the rest of the last round stands after the loop. A round that
+   drives a line once and does nothing else on it or its tone gives, over
+   all rounds, one drive before the loop, which no longer carries the line.
+   Each keeps the order of the operations written out, and the program
+   grows by at most two rounds. A loop is left as it is when it states its
+   period, when the counter sets an amplitude, or when a round holds an
+   operation that cannot be copied into another round: a readout, an
+   acquisition, a request or a wait for an answer, a call, an ``if``, or
+   a wait whose length a parameter sets.
+
 pulse-hoist-loop-invariants
    Moves waveform construction and other operations that compute the same
    value in every iteration out of ``scf.for`` bodies (MLIR's loop-invariant

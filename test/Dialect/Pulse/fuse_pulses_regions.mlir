@@ -48,14 +48,16 @@ func.func @across_an_if(%bit: i1) {
   return
 }
 
-// Adjacent pulses in a loop body fuse once per iteration; the last pulse of
-// one iteration does not fuse with the first pulse of the next.
+// Adjacent pulses in a loop body fuse, and so do the last pulse of one
+// round and the first of the next, as written out: the four rounds play as
+// one pulse.
 // CHECK-LABEL: func.func @loop_body
-// CHECK: scf.for
-// CHECK: arith.constant 100
+// CHECK-NOT: scf.for
+// CHECK: arith.constant 400
 // CHECK: pulse.drive {{.*}}fused
 // CHECK-NOT: pulse.drive %
-// CHECK: scf.yield
+// CHECK-NOT: scf.for
+// CHECK: return
 func.func @loop_body() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
   %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
@@ -74,10 +76,13 @@ func.func @loop_body() {
   return
 }
 
+// One pulse a round: the rounds' pulses meet and play as one.
 // CHECK-LABEL: func.func @single_pulse_loop
-// CHECK: scf.for
-// CHECK: pulse.drive
-// CHECK-NOT: fused
+// CHECK-NOT: scf.for
+// CHECK: arith.constant 200
+// CHECK: pulse.drive {{.*}}fused
+// CHECK-NOT: scf.for
+// CHECK: return
 func.func @single_pulse_loop() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
   %d0, %t0 = pulse.get_drive_line %q : (!pulse.qudit) -> (!pulse.drive_line, !pulse.tone)
