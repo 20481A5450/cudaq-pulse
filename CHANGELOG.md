@@ -4660,6 +4660,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   name the value, as `Controller.clock_ghz must be a positive number or None,
   got inf`. `None`, every positive finite number and NumPy numbers are still
   accepted.
+- **An `int` answer that is not a whole number is the same error in
+  simulation and emulation.** A classical function declared `-> int` (or
+  `list[int]`) whose body returned `2.7` simulated, a branch on it reading
+  3, and failed in `emulate()` with a bare `struct.error`, as `2.0` did too.
+  Both now raise `InvalidTypeError` naming the function, and take a whole
+  float such as `2.0` as the integer.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".
