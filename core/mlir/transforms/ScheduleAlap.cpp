@@ -9365,6 +9365,10 @@ private:
     /// With lazyOutcomes, in place of initSlots and yieldSlots.
     llvm::SmallVector<mlir::Value> initValues, yieldValues;
     llvm::SmallVector<uint32_t> untimedResults;
+    /// The rounds after which the lines it hands on in other places are
+    /// back in theirs (permutedRounds): 1 where each stays, 0 where such a
+    /// loop is refused.
+    int64_t permuted = 1;
   };
 
   /// Whether a pass goes through `block` once: no loop of the region,
@@ -9487,6 +9491,19 @@ private:
       for (mlir::Value result : loop.getResults())
         if (!isTimedType(result.getType()))
           facts.untimedResults.push_back(slotOf(result));
+    facts.permuted = pulse::permutedRounds(loop);
+  }
+
+  /// A loop whose rounds hand its lines on in other places is run as the
+  /// rounds after which they are back in theirs: regrouped by that many,
+  /// once this round has gone through it.
+  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
+  permutedHere(mlir::scf::ForOp loop, int64_t order) {
+    if (order == 0)
+      return mlir::failure();
+    if (!regroup)
+      regroup = Regroup{loop, order, false, true};
+    return mlir::success();
   }
 
   /// The values `loop` carries (`facts`), as the loop is reached: their
@@ -10350,14 +10367,6 @@ private:
   forwardRoundLoop(mlir::scf::ForOp loop) {
     if (loop->getDiscardableAttr(kStatedPeriodAttr))
       return forwardLoop(loop);
-    // As forwardLoop: run as the rounds after which its lines are back in
-    // their places.
-    if (int64_t order = pulse::permutedRounds(loop); order != 1) {
-      if (order == 0)
-        return mlir::failure();
-      if (!regroup)
-        regroup = Regroup{loop, order, false, true};
-    }
     return forwardLoopOf<false, true>(loop);
   }
 
@@ -11455,15 +11464,6 @@ private:
   }
 
   mlir::LogicalResult forwardLoop(mlir::scf::ForOp loop) {
-    // A loop whose rounds hand its lines on in other places is run as the
-    // rounds after which they are back in theirs: regrouped by that many,
-    // once this round has gone through it.
-    if (int64_t order = pulse::permutedRounds(loop); order != 1) [[unlikely]] {
-      if (order == 0)
-        return mlir::failure();
-      if (!regroup)
-        regroup = Regroup{loop, order, false, true};
-    }
     // A loop that states its period starts each round one period after the
     // one before (forwardStatedLoop); this is the code for one that states
     // none, as it was without them.
@@ -11497,6 +11497,9 @@ private:
     llvm::SmallVector<Outcome> offsets;
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
+    if (loopFacts.permuted != 1) [[unlikely]]
+      if (mlir::failed(permutedHere(loop, loopFacts.permuted)))
+        return mlir::failure();
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
     // Only a held line reads them (timeHeldTone).
     if (tonesWait)
@@ -12184,6 +12187,9 @@ private:
     llvm::SmallVector<Outcome> offsets;
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
+    if (loopFacts.permuted != 1) [[unlikely]]
+      if (mlir::failed(permutedHere(loop, loopFacts.permuted)))
+        return mlir::failure();
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
     // Only a held line reads them (timeHeldTone).
     if (tonesWait)

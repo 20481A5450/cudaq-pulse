@@ -9,11 +9,12 @@
 // (linearPredecessor), so the schedule passes write such a loop as the
 // rounds after which every line is back in its place (the order of the
 // permutation) run as one round, the rounds left over written out after it
-// (ScheduleAlap.cpp, Scheduler::forwardLoop).
+// (ScheduleAlap.cpp, Scheduler::permutedHere).
 //
 // Out of line, in a file of its own, so that the code the schedule passes
 // inline is the code they ran before: a loop whose lines stay in their
-// places pays one call and a walk back from each line it yields.
+// places pays one call and a walk back from each line it yields, once with
+// the other facts the forward pass keeps of the loop (fillForwardFacts).
 //
 // Compiled as the variant that knows the ops of a coupling line (Variant.h),
 // which reads every module.
