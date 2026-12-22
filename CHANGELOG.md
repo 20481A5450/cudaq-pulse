@@ -3649,16 +3649,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   out before it, the round whose last drive meets the drive after the loop
   is written out after it, and a loop whose rounds meet each other is
   turned, so that each round in it runs from after its first drive to the
-  next round's first drive, which it fuses with. A round that drives a line
-  once and does nothing else on it fuses, over all rounds, into one drive
-  before the loop, where that drive lasts at most 2**20 cycles. Each keeps
-  the order of the operations written out and adds at most two rounds to
-  the program, so a loop of 10**9 rounds takes no more time or memory. A
-  loop that states its period, whose counter sets an amplitude, or whose
-  round holds a readout, an acquisition, a request, a wait for an answer,
-  an `if` or a wait whose length a parameter sets is left as it was.
-  Programs the controller takes compile as before, so where both compile
-  a kept loop may still give more drives than its rounds written out.
+  next round's first drive, which it fuses with. The drive before a loop
+  also meets the first drive of a loop nested at the start of its round. A
+  round that drives a line once and does nothing else on it fuses, over all
+  rounds, into one drive before the loop, where that drive lasts at most
+  2**20 cycles. Each keeps the order of the operations written out, and
+  each level of loops adds at most two rounds to the program, so a loop of
+  10**9 rounds takes no more time or memory. A loop whose counter sets an
+  amplitude is not turned, though its first or last round is still written
+  out. A loop that states its period, or whose round holds a readout, an
+  acquisition, a request, a wait for an answer, an `if` or a wait whose
+  length a parameter sets, is left as it was. Programs the controller takes
+  compile as before, so where both compile a kept loop may still give more
+  drives than its rounds written out. Still refused kept where written out
+  they compile: a loop of one round; rounds whose drives meet only through
+  a loop nested in them, at the end of one round and the start of the next;
+  a drive after a loop that meets the last drive of a loop nested at the
+  end of its round; and a round of one drive whose rounds together would
+  last more than 2**20 cycles.
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in

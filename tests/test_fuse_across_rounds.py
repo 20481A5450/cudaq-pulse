@@ -400,6 +400,41 @@ def test_a_program_placed_by_the_limits_compiles_as_before():
             assert found == events, (first, second, policy)
 
 
+def test_the_schedule_asked_for_is_fused_before_one_placed_by_the_limits():
+    """Refused as asked and placed by the limits, a program is fused as
+    asked first, then placed by the limits fused: alap fused takes it, as
+    it takes its rounds written out; asap fused does not, so rcp places it
+    fused, as written out."""
+    system = pulse.ControlSystem(controllers=[pulse.Controller(**SPACED)], max_concurrent_drives=1)
+    qpu = ladder_target(2, control_system=system)
+    fused = [(0, 0, 24), (0, 56, 16), (0, 104, 16)]
+    expected = {"asap": ("rcp", [*fused, (1, 24, 24)]), "alap": ("alap", [*fused, (1, 128, 24)])}
+
+    def program(unroll_threshold):
+        @pulse.kernel(unroll_threshold=unroll_threshold)
+        def stepped(a, b):
+            d, e = get_drive_line(a), get_drive_line(b)
+            drive(d, square(8, 0.1))
+            for _ in range(0, 6, 2):
+                drive(e, square(8, 0.1))
+                drive(d, square(16, 0.1))
+                wait(d, 32)
+
+        return stepped
+
+    for policy, (placed, drives) in expected.items():
+        for unroll_threshold in (0, WRITTEN):
+            lowered = pulse.compile(
+                program(unroll_threshold), quantum_system=qpu, schedule=policy
+            ).lower(*qpu.qudits[:2])
+            found = sorted(
+                (e["line"], e["start_cycles"], e["duration_cycles"])
+                for e in lowered.export_to_controller()["events"]
+                if e["kind"] == "drive"
+            )
+            assert (lowered.options.schedule, found) == (placed, drives), (policy, unroll_threshold)
+
+
 def test_a_fused_program_binds_its_values_as_written_out():
     """A kept loop fused for the controller, of a float parameter's
     amplitude: each call's value gives the events written out give, and the

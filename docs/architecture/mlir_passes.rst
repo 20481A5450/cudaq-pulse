@@ -122,11 +122,15 @@ pulse-fuse-rounds
    where that drive lasts at most 2**20 cycles. The drive before the loop
    also meets the first drive of a loop that starts the round on its line,
    through that loop's first round. Each keeps the order of the
-   operations written out, and the program grows by at most two rounds. A
-   loop is left as it is when it states its period, when the counter sets
-   an amplitude, or when a round holds an operation that cannot be copied
-   into another round: a readout, an acquisition, a request or a wait for
-   an answer, a call, an ``if``, or a wait whose length a parameter sets.
+   operations written out, and each level of loops grows the program by at
+   most two rounds. A loop whose counter sets an amplitude is not turned,
+   though its first or last round is still written out. A loop is left as
+   it is when it runs once, when it states its period, or when a round
+   holds an operation that cannot be copied into another round: a readout,
+   an acquisition, a request or a wait for an answer, a call, an ``if``,
+   or a wait whose length a parameter sets. Rounds whose drives meet only
+   through a loop nested in them are not turned, and a drive after the
+   loop does not meet a nested loop's last drive.
 
 pulse-hoist-loop-invariants
    Moves waveform construction and other operations that compute the same
