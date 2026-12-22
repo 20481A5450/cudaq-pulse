@@ -31,7 +31,7 @@ import time
 import types
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from .._errors import (
     ExecutionError,
@@ -508,6 +508,20 @@ def _check_transport(transport: Any, machine: Any) -> None:
             )
 
 
+def _refuse_service_time(service_time: Any) -> NoReturn:
+    """The error for a *service_time* that ``emulate`` does not take."""
+    from .._errors import _closest
+    from ..runtime.simulate import _check_string
+
+    choices = ("measured", "none")
+    _check_string("service_time", service_time, choices)
+    close = _closest(service_time.lower(), choices)
+    hint = f"did you mean {close!r}? " if close else ""
+    raise InvalidValueError(
+        f"unknown service_time {service_time!r}; {hint}choose 'measured' or 'none'"
+    )
+
+
 def emulate(
     lowered: Any,
     *,
@@ -538,6 +552,8 @@ def emulate(
     try:
         if shots_count.__class__ is not int or shots_count < 1:
             shots_count = _positive_int("shots_count", shots_count)
+        if service_time not in ("measured", "none"):
+            _refuse_service_time(service_time)
         functions = tuple(lowered.classical)
         by_name = {fn.name: fn for fn in functions}
         chosen = _handlers_for(functions, handlers)

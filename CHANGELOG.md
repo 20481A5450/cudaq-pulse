@@ -4667,6 +4667,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   template name, now raises `NotFoundError` naming the key and the functions
   called, with the closest one as a hint, before anything is simulated. A
   program with no classical call still accepts any mapping.
+- **`emulate(service_time=)` refuses a value other than `"measured"` and
+  `"none"`.** Any other value, `"Measured"` among them, left the service's
+  time out of every latency, so late answers counted as in time. It now
+  raises `InvalidValueError` with the closest name as a hint, or
+  `InvalidTypeError` when it is not a string.
 - **First compiles of one kernel from several threads no longer fail with
   `AttributeError` on free-threaded CPython.** When the trace of a kernel
   first asked for the line of a runtime qudit, it added an attribute to the
