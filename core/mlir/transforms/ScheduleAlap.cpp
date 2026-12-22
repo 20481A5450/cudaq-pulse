@@ -120,6 +120,12 @@ bool handsLinesOn(mlir::Operation *op);
 /// The rounds after which they are all back in their places; 1 where
 /// each stays, 0 where such a loop is refused (PermutedRounds.cpp).
 int64_t permutedRounds(mlir::scf::ForOp loop);
+/// Whether such a loop is written out whole rather than as runs of `order`
+/// rounds (PermutedRounds.cpp).
+bool writtenWhole(mlir::scf::ForOp loop, int64_t trips, int64_t order);
+/// Whether a schedule block in a loop holds a loop or branch that hands
+/// lines on in other places (PermutedRounds.cpp).
+bool blockHandsLinesOn(mlir::Operation *op, mlir::Operation *top);
 } // namespace pulse
 
 #if PULSE_COUPLED == 0
@@ -15875,7 +15881,15 @@ static void peelFront(mlir::scf::ForOp loop) {
   for (mlir::Value value : loop.getBody()->getTerminator()->getOperands())
     next.push_back(map.lookupOrDefault(value));
   loop.getInitArgsMutable().assign(next);
-  loop.setLowerBound(indexConstant(builder, loop.getLoc(), lb + step));
+  // The last round peeled, where the bound after it would not fit in 64
+  // bits: the loop goes, as one of no rounds left does.
+  int64_t after;
+  if (__builtin_add_overflow(lb, step, &after)) {
+    loop.replaceAllUsesWith(next);
+    eraseSpent(loop);
+    return;
+  }
+  loop.setLowerBound(indexConstant(builder, loop.getLoc(), after));
   if (pulse::constantTripCount(loop) == 0) {
     loop.replaceAllUsesWith(next);
     eraseSpent(loop);
@@ -16048,7 +16062,7 @@ keepLinesInPlace(mlir::Region &region) {
       return mlir::failure();
     if (order == 1)
       continue;
-    if (*pulse::constantTripCount(loop) < order)
+    if (pulse::writtenWhole(loop, *pulse::constantTripCount(loop), order))
       unrollFully(loop);
     else
       unrollBy(loop, order);
@@ -16221,6 +16235,8 @@ placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead,
       permuted = pulse::handsLinesOn(op);
     if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
       blocks.push_back(block);
+      if (!permuted)
+        permuted = pulse::blockHandsLinesOn(op, region.getParentOp());
       if (!settled)
         block.getBody().walk([&](mlir::Operation *inner) {
           if (!settled && readsReadout(inner, region, outside))

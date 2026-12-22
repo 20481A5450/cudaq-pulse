@@ -26,6 +26,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -226,11 +227,12 @@ def events(text: str, policy: str, limits: dict) -> list:
 
 
 _FILES = ROOT / "tests" / "permuting_lines_cases"
+_BLOCK_CASES = ["block_in_loop", "block_loop_in_loop"]
 
 
 def all_events() -> list:
     texts = [program(name) for name in sorted(CASES)]
-    texts.append((_FILES / "block_in_loop.mlir").read_text())
+    texts += [(_FILES / f"{name}.mlir").read_text() for name in _BLOCK_CASES]
     return [events(text, p, lim) for text in texts for p, lim in POLICIES]
 
 
@@ -292,7 +294,7 @@ def test_rounds_left_out_give_the_events_walked():
         cwd=ROOT,
     )
     walked = json.loads(run.stdout)
-    names = [(name, p, lim) for name in [*sorted(CASES), "block_in_loop"] for p, lim in POLICIES]
+    names = [(name, p, lim) for name in [*sorted(CASES), *_BLOCK_CASES] for p, lim in POLICIES]
     differ = [n for n, a, b in zip(names, all_events(), walked, strict=True) if a != b]
     assert not differ, differ
 
@@ -363,9 +365,100 @@ def test_a_branch_whose_arms_bind_a_line_differently_is_refused():
     assert refused[0] == "refused" and "bind it differently" in refused[1], refused
 
 
-def test_a_swap_whose_trip_count_does_not_fit_in_64_bits_is_refused():
-    refused = events((_FILES / "trips_past_64_bits.mlir").read_text(), "asap", {})
-    assert refused[0] == "refused" and "not a constant" in refused[1], refused
+def test_a_swap_in_a_loop_in_a_block_in_a_kept_loop_gives_the_events_written_out():
+    """A kept loop whose round is a schedule block holding a loop around a
+    loop that swaps two lines an odd number of times."""
+    for policy, limits in POLICIES[:2]:
+        kept = events((_FILES / "block_loop_in_loop.mlir").read_text(), policy, limits)
+        assert kept[0] != "refused", kept
+        written = (_FILES / "block_loop_in_loop_written.mlir").read_text()
+        assert kept == events(written, policy, limits)
+
+
+@pytest.mark.parametrize("name", ["block_branch_swaps_in_one_arm", "branch_block_swaps_in_one_arm"])
+def test_a_swap_in_one_arm_of_a_branch_in_a_kept_loop_is_refused(name):
+    refused = events((_FILES / f"{name}.mlir").read_text(), "asap", {})
+    assert refused[0] == "refused" and "bind it differently" in refused[1], refused
+
+
+def test_a_swap_with_bounds_apart_past_63_bits_schedules():
+    """Its rounds fit in 64 bits though its bounds' distance does not as a
+    signed number: scheduled, as runs of two rounds."""
+    module = native.MLIRPipeline().parse_to_module(
+        (_FILES / "bounds_apart_past_63_bits.mlir").read_text()
+    )
+    module.schedule("asap")
+    module.run_passes(["pulse-verify"])
+
+
+def _nested_branches(depth: int) -> str:
+    """A kept loop of 3 rounds, each a readout and `depth` branches on its
+    bit, each in the first arm of the one before, a drive at the bottom."""
+    ty = f"{_D}, {_T}, {_D}, {_T}, {_R}, {_T}"
+    lines = []
+
+    def level(d: int, carried: list[str], indent: str) -> list[str]:
+        if d == 0:
+            lines.append(
+                f"{indent}%d{d}, %u{d} = pulse.drive {carried[0]}, %w, {carried[1]}"
+                f" : {_D}, {_W}, {_T} -> {_D}, {_T}"
+            )
+            return [f"%d{d}", f"%u{d}", *carried[2:]]
+        lines.append(f"{indent}%f{d}:6 = scf.if %bit -> ({ty}) {{")
+        inner = level(d - 1, carried, indent + "  ")
+        lines.append(f"{indent}  scf.yield {', '.join(inner)} : {ty}")
+        lines.append(f"{indent}}} else {{")
+        lines.append(
+            f"{indent}  %e{d}, %v{d} = pulse.drive {carried[0]}, %w, {carried[1]}"
+            f" : {_D}, {_W}, {_T} -> {_D}, {_T}"
+        )
+        lines.append(f"{indent}  scf.yield %e{d}, %v{d}, {', '.join(carried[2:])} : {ty}")
+        lines.append(f"{indent}}}")
+        return [f"%f{d}#{i}" for i in range(6)]
+
+    out = level(depth, ["%a0", "%a1", "%a2", "%a3", "%r", "%rt"], "      ")
+    body = "\n".join(lines)
+    drive = "#pulse.line<drive, qudits = [{}], controller = 0>"
+    system = ", ".join(
+        [drive.format(0), drive.format(1), "#pulse.line<readout, qudits = [2], controller = 0>"]
+    )
+    return f"""module attributes {{pulse.control_system = #pulse.control_system<
+    clock_period_fs = 1000000, lines = [{system}]>}} {{
+  func.func @kernel() {{
+    %q0 = pulse.qudit_alloc {{qudit = 0 : i64}} : !pulse.qudit
+    %l0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({_D}, {_T})
+    %q1 = pulse.qudit_alloc {{qudit = 1 : i64}} : !pulse.qudit
+    %l1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({_D}, {_T})
+    %q2 = pulse.qudit_alloc {{qudit = 2 : i64}} : !pulse.qudit
+    %l2, %t2 = pulse.get_readout_line %q2 : (!pulse.qudit) -> ({_R}, {_T})
+    %n = arith.constant 4 : i64
+    %amp = arith.constant 0.1 : f64
+    %zero = arith.constant 0.0 : f64
+    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> {_W}
+    %lb = arith.constant 0 : index
+    %ub = arith.constant 3 : index
+    %step = arith.constant 1 : index
+    %o:6 = scf.for %i = %lb to %ub step %step iter_args(%a0 = %l0, %a1 = %t0, %a2 = %l1, %a3 = %t1,
+        %a4 = %l2, %a5 = %t2) -> ({ty}) {{
+      %r, %rt, %m = pulse.readout %a4, %w, %a5, iq
+          : {_R}, {_W}, {_T} -> {_R}, {_T}, !pulse.measurement
+      %bit = pulse.is_set %m : !pulse.measurement -> i1
+{body}
+      scf.yield {", ".join(out)} : {ty}
+    }}
+    return
+  }}
+}}
+"""
+
+
+def test_branches_nested_40_deep_schedule_in_well_under_a_second():
+    """Each branch on the way back from a carried line is walked once."""
+    text = _nested_branches(40)
+    start = time.perf_counter()
+    scheduled = events(text, "asap", {})
+    assert scheduled[0] != "refused", scheduled
+    assert time.perf_counter() - start < 1.0
 
 
 def test_fewer_rounds_than_the_permutation_needs_are_written_out():

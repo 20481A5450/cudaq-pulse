@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
-// A kept loop that swaps two lines, whose trip count does not fit in 64 bits:
-// refused.
+// A kept loop that swaps two lines, from -9223372036854775801 to 9 by 2: the
+// bounds are further apart than a signed 64-bit number holds, its rounds
+// (4611686018427387905) are not.
 module attributes {pulse.control_system =
     #pulse.control_system<clock_period_fs = 1000000, lines = [#pulse.line<drive, qudits = [0], controller = 0>, #pulse.line<drive, qudits = [1], controller = 0>, #pulse.line<drive, qudits = [2], controller = 0>, #pulse.line<drive, qudits = [3], controller = 0>, #pulse.line<drive, qudits = [4], controller = 0>, #pulse.line<drive, qudits = [5], controller = 0>, #pulse.line<drive, qudits = [6], controller = 0>, #pulse.line<drive, qudits = [7], controller = 0>]>} {
   func.func @kernel() {
