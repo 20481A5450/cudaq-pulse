@@ -75,6 +75,8 @@
 // frame changes, loops and branches carry, each change staying where it is
 // written.
 
+#include "llvm/ADT/STLExtras.h"
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <map>
@@ -4459,15 +4461,27 @@ bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency) {
 
 mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module) {
   for (auto function : module.getOps<mlir::func::FuncOp>()) {
-    // Only a change and a pump outside loops have one time to compare.
-    llvm::SmallVector<mlir::Operation *> changes;
+    // A change and a pump outside loops have one time each to compare. The
+    // changes are sorted by start cycle once, and each pump looks up only the
+    // changes strictly inside its window by binary search, so a long
+    // written-out program costs about (changes + pumps) * log(changes), not
+    // changes * pumps.
+    struct Made {
+      int64_t at;
+      mlir::Operation *change;
+    };
+    llvm::SmallVector<Made> changes;
     function.walk([&](mlir::Operation *op) {
-      if (isFrameChange(op) && followedChange(op) &&
-          pulse::enclosingLoops(op).empty())
-        changes.push_back(op);
+      if (!isFrameChange(op) || !followedChange(op) ||
+          !pulse::enclosingLoops(op).empty())
+        return;
+      if (std::optional<int64_t> at = pulse::startCycles(op))
+        changes.push_back({*at, op});
     });
     if (changes.empty())
       continue;
+    llvm::stable_sort(changes,
+                      [](const Made &a, const Made &b) { return a.at < b.at; });
     pulse::ToneRoots roots;
     // The qudits whose drive line `tone` is the tone of.
     auto quditsOf = [&](mlir::Value tone) {
@@ -4497,19 +4511,18 @@ mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module) {
         return mlir::WalkResult::advance();
       const int64_t start = *pumpStart;
       const int64_t end = start + *pumpLength;
-      for (mlir::Operation *change : changes) {
-        std::optional<int64_t> made = pulse::startCycles(change);
-        if (!made)
-          continue;
-        const int64_t at = *made;
-        if (at <= start || at >= end)
-          continue;
-        for (int64_t qudit : quditsOf(change->getOperand(0)))
+      // The changes strictly inside (start, end): from the first one made after
+      // the start, up to the last one made before the end.
+      auto first = std::upper_bound(
+          changes.begin(), changes.end(), start,
+          [](int64_t value, const Made &made) { return value < made.at; });
+      for (; first != changes.end() && first->at < end; ++first)
+        for (int64_t qudit : quditsOf(first->change->getOperand(0)))
           for (unsigned k = 0; k < 2; ++k)
             if (said[2 * k] == qudit && said[2 * k + 1] != 0) {
-              change->emitError()
+              first->change->emitError()
                   << "a phase or frequency change of the drive tone of qudit "
-                  << qudit << " is made at cycle " << at
+                  << qudit << " is made at cycle " << first->at
                   << ", while the drive at cycles " << start << "-" << end
                   << " at the tone of the coupling line of qudits " << said[0]
                   << " and " << said[2]
@@ -4517,7 +4530,6 @@ mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module) {
                      "that drive";
               return mlir::WalkResult::interrupt();
             }
-      }
       return mlir::WalkResult::advance();
     });
     if (result.wasInterrupted())
