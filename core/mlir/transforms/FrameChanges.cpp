@@ -685,15 +685,26 @@ private:
   pulse::AllocationTracer trace;
 };
 
-/// The names of the attributes the pass sets, interned once a run.
+/// The names of the attributes the pass sets: those the pulse dialect
+/// interned once for the context (ToneChangeMarks), else interned here.
 struct Names {
-  explicit Names(mlir::MLIRContext *context)
-      : unconsumed(mlir::StringAttr::get(context, "pulse.unconsumed")),
-        carried(mlir::StringAttr::get(context, "pulse.carried")),
-        carriedIn(mlir::StringAttr::get(context, "pulse.carried_in")),
-        exitUpdates(mlir::StringAttr::get(context, "pulse.exit_updates")),
-        thenUpdates(mlir::StringAttr::get(context, "pulse.then_updates")),
-        elseUpdates(mlir::StringAttr::get(context, "pulse.else_updates")) {}
+  explicit Names(mlir::MLIRContext *context) {
+    if (const auto *marks = pulse::PulseDialect::marksIn(context)) [[likely]] {
+      unconsumed = marks->unconsumed;
+      carried = marks->carried;
+      carriedIn = marks->carriedIn;
+      exitUpdates = marks->exitUpdates;
+      thenUpdates = marks->thenUpdates;
+      elseUpdates = marks->elseUpdates;
+      return;
+    }
+    unconsumed = mlir::StringAttr::get(context, "pulse.unconsumed");
+    carried = mlir::StringAttr::get(context, "pulse.carried");
+    carriedIn = mlir::StringAttr::get(context, "pulse.carried_in");
+    exitUpdates = mlir::StringAttr::get(context, "pulse.exit_updates");
+    thenUpdates = mlir::StringAttr::get(context, "pulse.then_updates");
+    elseUpdates = mlir::StringAttr::get(context, "pulse.else_updates");
+  }
 
   /// The marks, which a run first removes.
   mlir::StringAttr unconsumed, carried, carriedIn, exitUpdates, thenUpdates,

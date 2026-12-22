@@ -681,12 +681,17 @@ readsReadout(mlir::Operation *op, mlir::Region &region, bool outside) {
   // acquisition, a call or its wrapper, a wait) or a function's argument;
   // one a loop carries or a block is handed is read where it is given. A
   // result's type alone tells, with no test of the op's kind.
-  if (!outside && op->getNumResults() == 0)
+  unsigned results = op->getNumResults();
+  if (!outside && results == 0)
     return false;
-  for (mlir::Value result : op->getResults())
+  // By index: getResult computes each result's place inline, where the
+  // range's iterator calls out for every step.
+  for (unsigned i = 0; i != results; ++i) {
+    mlir::Value result = op->getResult(i);
     if (mlir::isa<pulse::MeasurementType>(result.getType()) &&
         measurementRead(result))
       return true;
+  }
   if (!outside || mlir::isa<mlir::func::ReturnOp>(op))
     return false;
   for (mlir::Value operand : op->getOperands()) {
@@ -2214,9 +2219,15 @@ public:
         callsOnControllers = true;
 #endif
     }
+    // Interned once for the context, the first time a compile asks.
     mlir::MLIRContext *context = region.getContext();
-    variableName = mlir::StringAttr::get(context, "classical.variable");
-    holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
+    if (const auto *names = pulse::PulseDialect::namesIn(context)) [[likely]] {
+      variableName = names->variable;
+      holdName = names->holdCycles;
+    } else {
+      variableName = mlir::StringAttr::get(context, "classical.variable");
+      holdName = mlir::StringAttr::get(context, "pulse.hold_cycles");
+    }
     auto count = static_cast<size_t>(isolated() ? lanesPer->count : 1);
     floors.assign(count, 0);
     ends.assign(count, 0);
@@ -6054,8 +6065,10 @@ private:
 
   using GroupShifts = llvm::SmallVector<std::optional<int64_t>, 4>;
 
-  /// slotsHoldSteadyState for a loop whose groups move by `shifts`, the
-  /// way the pass runs (`sign`): each submission by its group's.
+  /// Whether a loop whose groups move by `shifts`, the way the pass runs
+  /// (`sign`), keeps every link's requests within its slots in steady state,
+  /// each submission by its group's: per link, the submissions of one
+  /// iteration stay in flight for ceil(busy / shift) iterations each.
   bool slotsHoldGroups(mlir::scf::ForOp loop, const LoopGroups &groups,
                        const GroupShifts &shifts, int64_t sign) {
     if (!classical)
@@ -7743,22 +7756,29 @@ private:
         return false;
       return out < kNever && out > -kNever;
     };
+    // The rounds jumped over move by their paces as walked: a time they
+    // move past kNever is one the walk reaches too (jumpPastNever). A bound
+    // (±kNever) is no such time: the jump is then only not made.
+    auto pastNever = [this](int64_t time) -> std::optional<Jump> {
+      jumpPastNever = time < kNever && time > -kNever;
+      return std::nullopt;
+    };
     llvm::SmallVector<int64_t> movedCarried(carried.size());
     llvm::SmallVector<int64_t> movedBounds(bounds.size());
     for (auto [time, move, out] : llvm::zip(carried, moves, movedCarried))
       if (!movedOn(time, move, out, copies))
-        return std::nullopt;
+        return pastNever(time);
     for (auto [bound, move, out] : llvm::zip(bounds, boundMoves, movedBounds))
       if (!movedOn(bound, move, out, copies))
-        return std::nullopt;
+        return pastNever(bound);
     llvm::SmallVector<int64_t> movedLanes(lanes.size());
     for (auto [lane, move, out] : llvm::zip(lanes, laneMoves, movedLanes))
       if (!movedOn(lane, move, out, copies))
-        return std::nullopt;
+        return pastNever(lane);
     llvm::SmallVector<int64_t> movedLinks(links.size());
     for (auto [time, move, out] : llvm::zip(links, linkMoves, movedLinks))
       if (!movedOn(time, move, out, copies))
-        return std::nullopt;
+        return pastNever(time);
     // The round jumped to keeps its samples, those of round k moved.
     llvm::SmallVector<std::pair<mlir::Operation *, Sample>> movedSamples;
     for (auto &[op, period] : *periods) {
@@ -7766,8 +7786,8 @@ private:
       auto now = roundRun(list, list.size(), depth, k);
       for (size_t j = now.first; j < now.second; ++j) {
         Sample moved = list[j];
-        if (!movedOn(moved.start, period, moved.start, rounds))
-          return std::nullopt;
+        if (!movedOn(list[j].start, period, moved.start, rounds))
+          return pastNever(list[j].start);
         movedSamples.push_back({op, std::move(moved)});
       }
     }
@@ -8201,6 +8221,17 @@ private:
   static bool reachesNever(int64_t now, int64_t moved) {
     auto far = [](int64_t time) { return time >= kNever || time <= -kNever; };
     return !far(now) && far(moved);
+  }
+
+  /// Whether a round moved a carried time from `carried` to `next` past
+  /// kNever (reachesNever).
+  static bool walkedPastNever(llvm::ArrayRef<int64_t> carried,
+                              llvm::ArrayRef<int64_t> next,
+                              llvm::ArrayRef<Carried> kinds) {
+    for (auto [now, moved, kind] : llvm::zip(carried, next, kinds))
+      if (kind == Carried::Timed && reachesNever(now, moved))
+        return true;
+    return false;
   }
 
   /// Refuses `loop`, whose iterations left out would end past kNever
@@ -9973,36 +10004,6 @@ private:
     return moves;
   }
 
-  /// Whether a loop whose iterations shift by `period` keeps every link's
-  /// requests within its slots in steady state, so that extrapolating it
-  /// cannot exceed them: per link, the submissions of one iteration stay in
-  /// flight for ceil(busy / period) iterations each.
-  bool slotsHoldSteadyState(mlir::scf::ForOp loop, int64_t period) {
-    if (!classical)
-      return true;
-    std::map<LinkKey, std::pair<int64_t, int64_t>> perLink;
-    bool ok = true;
-    loop.getBody()->walk([&](classical::SubmitOp submit) {
-      mlir::Operation *op = submit;
-      std::optional<int64_t> held;
-      if (period > 0)
-        held = inFlight(op, loop, period);
-      auto &[need, slots] = perLink[linkOf(op)];
-      if (!held) {
-        ok = false;
-        return;
-      }
-      if (__builtin_add_overflow(need, *held, &need)) {
-        ok = false;
-        return;
-      }
-      slots = classical::intAttr(op, "classical.slots", 64);
-    });
-    for (auto &[device, entry] : perLink)
-      ok = ok && entry.first <= entry.second;
-    return ok;
-  }
-
   /// `start` of a request on a timestep of every controller (LineGrid::
   /// requests), rounded up (forward) or down (backward): each controller
   /// that issues it starts it at its own timestep, so one on all of theirs
@@ -11600,7 +11601,7 @@ private:
       if (slotRounds == 1 && !links.empty())
         forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
-      if (!links.empty() && !lanesBound)
+      if (!links.empty())
         slotsBefore = heldSlots(links, false);
       int64_t savedEnd = iterationEnd;
       // This iteration's own latest op and tail ends (0: none), apart from
@@ -11662,6 +11663,14 @@ private:
           std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
       readyTimes(yield.getOperands(), next);
+      // A round walked past kNever would wrap the times of the ones after:
+      // the loop is refused, as one whose rounds left out would be. A time
+      // a round sets is an end of one of its ops, or such an end and a
+      // latency: only a round that ends past kNever / 2 can set one there.
+      if (std::max({iterationOpsEnd, iterationTailsEnd, iterationEnd}) >=
+              kNever / 2 &&
+          walkedPastNever(carried, next, kinds)) [[unlikely]]
+        return tooLong(loop);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
         nextOffsets.resize(offsets.size());
@@ -11677,9 +11686,8 @@ private:
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift >= 0 &&
+          repeated && shift >= 0 &&
           (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
-          slotsHoldSteadyState(loop, shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
@@ -11706,9 +11714,8 @@ private:
         }
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
-        bool others = !lanesBound && repeated && shift >= 0 &&
+        bool others = repeated && shift >= 0 &&
                       (!Gridded || onLoopGrid(loop, shift, count - 1 - k)) &&
-                      slotsHoldSteadyState(loop, shift) &&
                       slotsMoved(links, slotsBefore, false,
                                  [&](llvm::ArrayRef<mlir::Operation *>) {
                                    return shift;
@@ -12042,6 +12049,8 @@ private:
               k = jump->check - 1;
               continue;
             }
+            if (std::exchange(jumpPastNever, false)) [[unlikely]]
+              return tooLong(loop);
             // A loop whose jump over runs could not be made no longer looks
             // for runs, and jumps as one that never did; one whose jumps
             // keep failing to be made stops trying.
@@ -12260,7 +12269,7 @@ private:
       if (slotRounds == 1 && !links.empty())
         forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
-      if (!links.empty() && !lanesBound)
+      if (!links.empty())
         slotsBefore = heldSlots(links, false);
       int64_t savedEnd = iterationEnd;
       // This iteration's own latest op and tail ends (0: none), apart from
@@ -12330,6 +12339,14 @@ private:
           std::exchange(tailsEnd, std::max(tailsEndBefore, tailsEnd));
       llvm::SmallVector<int64_t> next;
       readyTimes(yield.getOperands(), next);
+      // A round walked past kNever would wrap the times of the ones after:
+      // the loop is refused, as one whose rounds left out would be. A time
+      // a round sets is an end of one of its ops, or such an end and a
+      // latency: only a round that ends past kNever / 2 can set one there.
+      if (std::max({iterationOpsEnd, iterationTailsEnd, iterationEnd}) >=
+              kNever / 2 &&
+          walkedPastNever(carried, next, kinds)) [[unlikely]]
+        return tooLong(loop);
       llvm::SmallVector<Outcome> nextOffsets;
       if (!outcomes.empty()) {
         nextOffsets.resize(offsets.size());
@@ -12345,10 +12362,9 @@ private:
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift >= 0 &&
+          repeated && shift >= 0 &&
           (!Gridded || (Stated ? shift % stated->grid == 0
                                : onLoopGrid(loop, shift, count - 1 - k))) &&
-          slotsHoldSteadyState(loop, shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, false,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
@@ -12376,10 +12392,9 @@ private:
         if (!cycle)
           cycle.emplace(*this, loop, count, 1);
         bool others =
-            !lanesBound && repeated && shift >= 0 &&
+            repeated && shift >= 0 &&
             (!Gridded || (Stated ? shift % stated->grid == 0
                                  : onLoopGrid(loop, shift, count - 1 - k))) &&
-            slotsHoldSteadyState(loop, shift) &&
             slotsMoved(
                 links, slotsBefore, false,
                 [&](llvm::ArrayRef<mlir::Operation *>) { return shift; }) &&
@@ -14104,7 +14119,7 @@ private:
       if (slotRounds == 1 && !links.empty())
         forgetSlotsTaken(links);
       llvm::SmallVector<HeldSlots, 1> slotsBefore;
-      if (!links.empty() && !lanesBound)
+      if (!links.empty())
         slotsBefore = heldSlots(links, true);
       for (mlir::Value value : bodyValues)
         lateAt.erase(value);
@@ -14221,10 +14236,9 @@ private:
       bool shifted = uniformShift(carried, next, kinds, shift);
       bool repeated = shifted && lastShift == shift;
       bool steady =
-          !lanesBound && repeated && shift <= 0 && offsetsKept &&
+          repeated && shift <= 0 && offsetsKept &&
           (!Gridded ||
            (stated ? shift % stated->grid == 0 : onLoopGrid(loop, shift, k))) &&
-          slotsHoldSteadyState(loop, -shift) &&
           (!resources.enabled || lanesSteady(lanesBefore, shift, laneTries)) &&
           slotsMoved(links, slotsBefore, true,
                      [&](llvm::ArrayRef<mlir::Operation *>) { return shift; });
@@ -14238,10 +14252,9 @@ private:
         }
         if (!cycle)
           cycle.emplace(*this, loop, count, -1);
-        bool others = !lanesBound && repeated && shift <= 0 && offsetsKept &&
+        bool others = repeated && shift <= 0 && offsetsKept &&
                       (!Gridded || (stated ? shift % stated->grid == 0
                                            : onLoopGrid(loop, shift, k))) &&
-                      slotsHoldSteadyState(loop, -shift) &&
                       slotsMoved(links, slotsBefore, true,
                                  [&](llvm::ArrayRef<mlir::Operation *>) {
                                    return shift;
@@ -14654,6 +14667,8 @@ private:
               k = jump->check + 1;
               continue;
             }
+            if (std::exchange(jumpPastNever, false)) [[unlikely]]
+              return tooLong(loop);
             // A loop whose jump over runs could not be made no longer looks
             // for runs, and jumps as one that never did; one whose jumps
             // keep failing to be made stops trying.
@@ -15086,8 +15101,12 @@ private:
   /// note the slots they take (LinkSlots::taken).
   int64_t slotRounds = 0;
   int64_t laneReset = 0;
-  /// A link's slots delayed a request in this pass: loop iterations may
-  /// differ, so they are all simulated.
+  /// jumpRounds found the rounds it would jump over moving a time past
+  /// kNever: the loop is refused (tooLong), not walked.
+  bool jumpPastNever = false;
+  /// A link's slots delayed a request in this pass: the loops' groups and
+  /// lane histories are not compared. A loop's rounds that move as the one
+  /// before, its slots too (slotsMoved), are left out all the same.
   bool lanesBound = false;
   /// groupsOf, forward and backward.
   llvm::DenseMap<mlir::Operation *, std::shared_ptr<const LoopGroups>>
@@ -18528,11 +18547,15 @@ static mlir::LogicalResult scheduleFunction(mlir::func::FuncOp function,
       return mlir::failure();
     placed |= *copied;
   }
-  function->setAttr(
-      pulse::kScheduleStateAttr,
-      pulse::ScheduleStateAttr::get(function.getContext(),
-                                    placed ? pulse::ScheduleState::Placed
-                                           : pulse::ScheduleState::Timed));
+  mlir::MLIRContext *context = function.getContext();
+  auto state = pulse::ScheduleStateAttr::get(
+      context,
+      placed ? pulse::ScheduleState::Placed : pulse::ScheduleState::Timed);
+  // By the name interned once for the context (InternedNames).
+  if (const auto *names = pulse::PulseDialect::namesIn(context)) [[likely]]
+    function->setAttr(names->scheduleState, state);
+  else
+    function->setAttr(pulse::kScheduleStateAttr, state);
   return mlir::success();
 }
 

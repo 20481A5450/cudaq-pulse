@@ -1622,10 +1622,9 @@ class PackedIRBuilder:
     # *value*, a waveform's shape time (sigma or beta) in operand *slot*,
     # in program cycles.
     def _shape_time(self, wf_code: int, slot: int, value: Any) -> Any:
-        from ._durations import cycles
+        from ._durations import shape_time
 
-        what = ("duration", "amplitude", "sigma", "beta")[slot]
-        return cycles(_WF_NAMES[wf_code], what, value, False, "", self.clock_ghz)
+        return shape_time(self, wf_code, slot, value)
 
     # The decoder uses the parameter mask to tell value ids from literals.
     def _emit_wf(self, wf_code: int, rv: int, vals: list[Any], dtypes: list[str]) -> None:
@@ -1646,11 +1645,6 @@ class PackedIRBuilder:
                     if cls is not int:
                         v = self._shape_time(wf_code, i, v)
                     dtype = "f64"
-                    # A sigma floats set: tested here, not for every symbolic value.
-                    if i == 2 and is_symbolic(v):
-                        from .._waits import note_sigma
-
-                        note_sigma(self, _WF_NAMES[wf_code], v)
                 if is_symbolic(v):
                     pvid = self._get_numeric_vid(v, dtype)
                     encoded.append(pvid)
