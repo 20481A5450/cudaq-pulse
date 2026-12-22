@@ -213,6 +213,20 @@ def test_the_chosen_step_is_reused():
     np.testing.assert_array_equal(first, second)
 
 
+def test_maps_only_estimated_with_are_kept_apart():
+    # The runs that estimate a stretch's step go to their own cache, so a
+    # session's estimates never push the maps it applies out of the cache.
+    lowered, _ = _issue_program(2)
+    _propagate.clear_cache()
+    pulse.simulate(lowered, levels=2)
+    estimated, applied = set(_propagate._estimates), set(_propagate._cache)
+    # At least the coarse run's map was only estimated with: it is not in
+    # the cache of applied maps.
+    assert estimated - applied
+    _propagate.clear_cache()
+    assert not _propagate._estimates and not _propagate._choices
+
+
 def test_programs_from_the_simulate_suite_stay_within_the_stated_accuracy():
     cases = [
         (_lower(_shaped), 2),
@@ -301,21 +315,27 @@ def _pair(first, second, amplitude: float):
     drive(get_drive_line(second), gaussian(24 * pulse.ns, 0.5 * amplitude, 6 * pulse.ns))
 
 
-def test_each_member_of_a_sweep_takes_the_step_its_single_call_takes():
-    # Two qubits of 2 levels: dimension 4, so the members run stacked and
-    # each shaped stretch is given the step a single call gives it.
+def test_a_sweep_keeps_the_schedule_step():
+    # Two qubits of 2 levels: dimension 4, where a single call may take a
+    # longer step. The members of a sweep keep the schedule step, as a sweep
+    # with that step passed does, and each is within the stated accuracy of
+    # its single call.
     qs = pulse.quantum_system("transmon_surface17").qudits
     amplitudes = np.linspace(0.05, 0.4, 5)
     account = _reset_stretch_account()
     swept = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2)
-    assert account.estimates > 0
+    assert account.estimates == 0
     schedule = _default_step(_pair.lower(qs[0], qs[1], 0.1), levels=2)
     fixed = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2, dt_ns=schedule)
-    # A longer step than the schedule's was taken.
-    assert np.abs(swept.density_matrix - fixed.density_matrix).max() > 1e-10
+    assert np.abs(swept.density_matrix - fixed.density_matrix).max() <= 1e-14
+    longer = False
     for k, amplitude in enumerate(amplitudes):
+        account = _reset_stretch_account()
         single = pulse.simulate(_pair, qs[0], qs[1], amplitude, levels=2)
-        assert np.abs(swept[k].density_matrix - single.density_matrix).max() <= 1e-12
+        longer = longer or account.step > schedule * (1 + 1e-9)
+        assert np.abs(swept[k].density_matrix - single.density_matrix).max() <= _DEFAULT_ACCURACY
+    # A single call did take a longer step: the comparison is not empty.
+    assert longer
 
 
 def test_no_program_above_takes_more_steps_than_the_schedule():

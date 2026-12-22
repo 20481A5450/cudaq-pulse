@@ -414,7 +414,10 @@ def test_a_custom_system_sweeps_as_a_named_one():
     q = system.qudits[0]
     amplitudes = np.linspace(0, math.pi / 20, 4)
     sweep = pulse.simulate(chevron, q, amplitudes, 1e6, levels=2)
-    _assert_members(sweep, [pulse.simulate(chevron, q, a, 1e6, levels=2) for a in amplitudes])
+    # Two levels without a dt_ns: a single call may take a longer step on the
+    # shaped pulse, which the members do not, within the stated 1e-8.
+    alone = [pulse.simulate(chevron, q, a, 1e6, levels=2) for a in amplitudes]
+    _assert_members(sweep, alone, 1e-8)
 
 
 def test_the_stretches_of_a_range_are_found_from_its_flat_steps():

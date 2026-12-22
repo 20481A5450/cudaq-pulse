@@ -387,7 +387,8 @@ finer step. A larger
 register takes adaptive Dormand-Prince steps instead, where they cost less
 (see ``simulate``'s ``dt_ns``). A wait or a square pulse is propagated
 exactly. The process readers (``gate_error``) keep the schedule step for
-every state, and each member of a sweep takes the steps it takes alone. A
+every state, and so do the members of a sweep: each is within 1e-8 of a
+single call of its values, and a sweep costs what it did at that step. A
 ``dt_ns`` passed to ``simulate`` is a fixed step on either backend. The GPU
 backend keeps the schedule step and integrates with its own schemes
 (``integrator``): it is given that step from the same choice as the CPU, and
@@ -858,7 +859,10 @@ propagator for all of them, and members whose coefficients are equal share
 their work. The members go together up to the program's first measurement
 and then each goes on alone from its own state there, so it branches and
 draws its shots as its own simulation does. Each member's result is its
-simulation alone, to rounding.
+simulation alone, to rounding, at the schedule step: without ``dt_ns``, a
+single call on a register of at most 4 levels in all may take a longer step
+on a shaped stretch (the default step described above), which the members of a
+sweep do not take, so a member is within 1e-8 of that call.
 
 On a Linux x86-64 CI runner, a sweep of the kernel above took about a
 third of the time of a loop of ``pulse.simulate`` calls over 41

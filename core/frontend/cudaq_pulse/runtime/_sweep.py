@@ -392,9 +392,21 @@ def simulated(program: Any, sweep: _Sweep, **options: Any) -> SweepResult:
     """``simulate(program, *args, **options)`` of a call whose arguments
     sweep: every member's result, simulated together where ``simulate``
     can (``simulate._simulate_members``), else one by one."""
+    from .simulate import _SCHEDULE_STEPS
+
+    # Every member keeps the schedule step (simulate.py _SCHEDULE_STEPS).
+    token = _SCHEDULE_STEPS.set(True)
+    try:
+        return _simulated(program, sweep, options, lowered_members(program, sweep))
+    finally:
+        _SCHEDULE_STEPS.reset(token)
+
+
+def _simulated(
+    program: Any, sweep: _Sweep, options: dict[str, Any], lowered: list[Any]
+) -> SweepResult:
     from .simulate import _ORIGIN_OPTIONS, _Members, _Origin, _simulate_lowered, _UnbatchedError
 
-    lowered = lowered_members(program, sweep)
     members = _Members(options["initial_state"], lowered)
     together = {**options, "initial_state": members}
     try:

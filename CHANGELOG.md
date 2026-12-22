@@ -2601,9 +2601,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   the same path and keeps its own integrators; the longer step is chosen
   only when the CPU stepper builds a stretch's RK4 map. A register too
   large for that map (more than 4 levels in all) takes the adaptive
-  Dormand-Prince steps as before. The process readers (`gate_error`) keep
-  the schedule step, and each member of a sweep takes the steps it takes
-  alone (#969).
+  Dormand-Prince steps as before. The process readers (`gate_error`) and
+  the members of a sweep keep the schedule step, so a sweep costs what it
+  did and each member is within 1e-8 of a single call of its values; the
+  maps the step is estimated with are kept apart from those a simulation
+  applies (#969).
 
 - **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
   They replace the one abi3 wheel per platform, so the extension is built
