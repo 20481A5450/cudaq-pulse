@@ -381,14 +381,12 @@ def test_a_swap_in_one_arm_of_a_branch_in_a_kept_loop_is_refused(name):
     assert refused[0] == "refused" and "bind it differently" in refused[1], refused
 
 
-def test_a_swap_with_bounds_apart_past_63_bits_schedules():
+def test_a_swap_with_bounds_apart_past_63_bits_is_refused_for_its_length():
     """Its rounds fit in 64 bits though its bounds' distance does not as a
-    signed number: scheduled, as runs of two rounds."""
-    module = native.MLIRPipeline().parse_to_module(
-        (_FILES / "bounds_apart_past_63_bits.mlir").read_text()
-    )
-    module.schedule("asap")
-    module.run_passes(["pulse-verify"])
+    signed number: counted right, and refused as running past the program
+    clock, not for its trip count or memory."""
+    refused = events((_FILES / "bounds_apart_past_63_bits.mlir").read_text(), "asap", {})
+    assert refused[0] == "refused" and "cycles of the program clock" in refused[1], refused
 
 
 def _nested_branches(depth: int) -> str:
