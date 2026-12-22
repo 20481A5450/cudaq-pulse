@@ -25,7 +25,6 @@ import time
 from pathlib import Path
 
 import cudaq_pulse as pulse
-import pytest
 from cudaq_pulse.controller import ControllerLimitError, check
 from cudaq_pulse.ops import (
     drive,
@@ -309,7 +308,7 @@ def test_drives_apart_stay_apart():
 
 def _kept_loop(kernel, qpu) -> tuple[bool, int]:
     """Whether *kernel* keeps a loop, and how many drives its module has."""
-    text = pulse.compile(kernel, quantum_system=qpu, schedule="asap").mlir()
+    text = pulse.compile(kernel, quantum_system=qpu, schedule="asap").lower(*qpu.qudits[:2]).mlir()
     return "scf.for" in text, text.count("pulse.drive %")
 
 
@@ -331,7 +330,7 @@ def test_a_billion_rounds_compile_in_bounded_time():
     """Kept loops of 10**9 rounds whose drives meet across rounds compile,
     lower and pass the check in bounded time and memory, to a loop of
     10**9 - 1 or - 2 rounds. A round of one drive does not fuse over so many
-    rounds (the pulse would last 8 * 10**9 cycles): refused, as before."""
+    rounds (the pulse would last 8 * 10**9 cycles): it stays a loop."""
     qpu = _system(1, **SPACED)
     programs = _programs(10**9, 0)
     for name in ("before", "boundary", "after", "all_three"):
@@ -343,8 +342,7 @@ def test_a_billion_rounds_compile_in_bounded_time():
         took = time.perf_counter() - start
         assert took < 20, (name, took)
     start = time.perf_counter()
-    with pytest.raises(ControllerLimitError, match="needs exactly 24 or at least 32"):
-        pulse.compile(programs["train"], quantum_system=qpu, schedule="asap")
+    assert _kept_loop(programs["train"], qpu) == (True, 1)
     assert time.perf_counter() - start < 20
 
 

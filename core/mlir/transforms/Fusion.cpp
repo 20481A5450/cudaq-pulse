@@ -215,54 +215,100 @@ struct FuseAdjacentSquareDrives
   mlir::LogicalResult
   matchAndRewrite(pulse::DriveOp firstDrive,
                   mlir::PatternRewriter &rewriter) const override {
-    return mlir::success(fuseWithNext(firstDrive, rewriter) != nullptr);
-  }
-
-  /// `firstDrive` fused with the drive after it on its line, as one drive
-  /// that replaces both; null where the two do not fuse.
-  static pulse::DriveOp fuseWithNext(pulse::DriveOp firstDrive,
-                                     mlir::PatternRewriter &rewriter) {
-    auto firstWf = fusibleFirst(firstDrive);
+    auto firstWf = firstDrive.getPulse().getDefiningOp<pulse::SquarePulseOp>();
     if (!firstWf)
-      return {};
+      return mlir::failure();
+    // A drive at a coupling line's tone follows the changes of its qudits'
+    // drive tones made between two drives, on other lines: one pulse would
+    // play through them.
+    if (mlir::isa<pulse::CouplingLineType>(firstDrive.getLine().getType()))
+      return mlir::failure();
 
     auto updatedLine = firstDrive.getUpdatedLine();
     if (!updatedLine.hasOneUse())
-      return {};
+      return mlir::failure();
 
     auto *user = *updatedLine.getUsers().begin();
     auto secondDrive = mlir::dyn_cast<pulse::DriveOp>(user);
     if (!secondDrive) {
       auto expectation = mlir::dyn_cast<simulation::ExpectationOp>(user);
       if (!expectation)
-        return {};
+        return mlir::failure();
       return fuseAcross(firstDrive, firstWf, expectation, rewriter);
     }
     if (secondDrive.getLine() != updatedLine)
-      return {};
+      return mlir::failure();
+
+    auto secondWf =
+        secondDrive.getPulse().getDefiningOp<pulse::SquarePulseOp>();
+    if (!secondWf)
+      return mlir::failure();
+
+    if (!sameSSAValue(firstWf.getAmpReal(), secondWf.getAmpReal()) ||
+        !sameSSAValue(firstWf.getAmpImag(), secondWf.getAmpImag()))
+      return mlir::failure();
+
     if (secondDrive.getTone() != firstDrive.getUpdatedTone())
-      return {};
+      return mlir::failure();
+
     if (secondDrive->getBlock() != firstDrive->getBlock())
-      return {};
-    std::optional<Fusible> pair = fusible(firstDrive, firstWf, secondDrive);
-    if (!pair)
-      return {};
+      return mlir::failure();
+    // A drive written into an idle window stays apart from the kernel's own.
+    if (firstDrive->hasAttr("pulse.written") !=
+        secondDrive->hasAttr("pulse.written"))
+      return mlir::failure();
     for (mlir::Operation *op = firstDrive->getNextNode(); op != secondDrive;
          op = op->getNextNode())
       if (holdsBarrier(op))
-        return {};
+        return mlir::failure();
 
-    rewriter.setInsertionPoint(firstDrive);
-    auto fusedDrive = makeFused(firstDrive, firstWf, pair->dur1 + pair->dur2,
-                                pair->length, rewriter);
+    // A frame change folded into the second drive (virtual Z) or a different
+    // per-pulse phase would be lost by playing both as one pulse.
+    if (phaseAttr(secondDrive, "frame_phase_offset") != 0.0 ||
+        phaseAttr(firstDrive, "phase_offset") !=
+            phaseAttr(secondDrive, "phase_offset"))
+      return mlir::failure();
+
+    auto dur1 = traceConstantI64(firstWf.getDuration());
+    auto dur2 = traceConstantI64(secondWf.getDuration());
+    if (!dur1 || !dur2)
+      return mlir::failure();
+    int64_t fusedDur = *dur1 + *dur2;
+    // An unscheduled pair makes an unscheduled drive: a length without a
+    // start reads as a scheduled operation that lacks one.
+    auto fusedLength = fusedDurationCycles(firstDrive, secondDrive, fusedDur);
+    if (mlir::failed(fusedLength))
+      return mlir::failure();
+
+    auto loc = firstDrive.getLoc();
+    auto i64Ty = rewriter.getIntegerType(64);
+    auto durConst =
+        mlir::arith::ConstantIntOp::create(rewriter, loc, fusedDur, 64);
+    auto fusedWf = pulse::SquarePulseOp::create(
+        rewriter, loc, firstWf.getType(), durConst.getResult(),
+        firstWf.getAmpReal(), firstWf.getAmpImag());
+
+    auto fusedDrive = pulse::DriveOp::create(
+        rewriter, loc, firstDrive.getUpdatedLine().getType(),
+        firstDrive.getUpdatedTone().getType(), firstDrive.getLine(),
+        fusedWf.getResult(), firstDrive.getTone(), firstDrive.getStartCycles(),
+        *fusedLength, firstDrive.getPeriodCycles());
+
+    for (llvm::StringRef name : {"frame_phase_offset", "phase_offset"})
+      if (auto a = firstDrive->getAttr(name))
+        fusedDrive->setAttr(name, a);
+    fusedDrive->setAttr("fused", rewriter.getUnitAttr());
+    // Two drives written into an idle window make a written drive.
+    if (firstDrive->hasAttr("pulse.written"))
+      fusedDrive->setAttr("pulse.written", rewriter.getUnitAttr());
 
     // A statement after the second drive that reads it part way through
     // now reads the fused drive, the first drive's length further in.
     if (simulation::loaded()) [[unlikely]]
-      shiftOffsets(secondDrive.getUpdatedLine(), pair->dur1, rewriter);
+      shiftOffsets(secondDrive.getUpdatedLine(), *dur1, rewriter);
     rewriter.replaceOp(secondDrive, fusedDrive->getResults());
     rewriter.replaceOp(firstDrive, fusedDrive->getResults());
-    return fusedDrive;
+    return mlir::success();
   }
 
   /// The offset of a statement on `line` (simulation::kLineOffsets) of the
@@ -326,7 +372,7 @@ struct FuseAdjacentSquareDrives
   /// drive that gives its line), unless it already stood part way through
   /// the first drive. So the program plays, is placed and is exported as
   /// without them.
-  [[gnu::cold, gnu::noinline]] static pulse::DriveOp
+  [[gnu::cold, gnu::noinline]] static mlir::LogicalResult
   fuseAcross(pulse::DriveOp firstDrive, pulse::SquarePulseOp firstWf,
              simulation::ExpectationOp expectation,
              mlir::PatternRewriter &rewriter) {
@@ -334,51 +380,101 @@ struct FuseAdjacentSquareDrives
     auto chain = statementsOn(firstDrive.getUpdatedLine());
     mlir::Value through = chain.back().first->getResult(chain.back().second);
     if (!through.hasOneUse())
-      return {};
+      return mlir::failure();
     auto secondDrive = mlir::dyn_cast<pulse::DriveOp>(*through.user_begin());
     if (!secondDrive || secondDrive.getLine() != through)
-      return {};
+      return mlir::failure();
+    auto secondWf =
+        secondDrive.getPulse().getDefiningOp<pulse::SquarePulseOp>();
+    if (!secondWf ||
+        !sameSSAValue(firstWf.getAmpReal(), secondWf.getAmpReal()) ||
+        !sameSSAValue(firstWf.getAmpImag(), secondWf.getAmpImag()))
+      return mlir::failure();
     if (secondDrive.getTone() != firstDrive.getUpdatedTone() ||
         !firstDrive.getUpdatedTone().hasOneUse())
-      return {};
+      return mlir::failure();
     if (secondDrive->getBlock() != firstDrive->getBlock())
-      return {};
+      return mlir::failure();
     for (auto [statement, index] : chain)
       if (statement->getBlock() != firstDrive->getBlock())
-        return {};
-    std::optional<Fusible> pair = fusible(firstDrive, firstWf, secondDrive);
-    if (!pair)
-      return {};
+        return mlir::failure();
+    if (firstDrive->hasAttr("pulse.written") !=
+        secondDrive->hasAttr("pulse.written"))
+      return mlir::failure();
     for (mlir::Operation *op = firstDrive->getNextNode(); op != secondDrive;
          op = op->getNextNode())
       if (holdsBarrier(op))
-        return {};
+        return mlir::failure();
+    if (phaseAttr(secondDrive, "frame_phase_offset") != 0.0 ||
+        phaseAttr(firstDrive, "phase_offset") !=
+            phaseAttr(secondDrive, "phase_offset"))
+      return mlir::failure();
+    auto dur1 = traceConstantI64(firstWf.getDuration());
+    auto dur2 = traceConstantI64(secondWf.getDuration());
+    if (!dur1 || !dur2)
+      return mlir::failure();
+    auto fusedLength =
+        fusedDurationCycles(firstDrive, secondDrive, *dur1 + *dur2);
+    if (mlir::failed(fusedLength))
+      return mlir::failure();
 
     // The fused drive stands where the first did.
     rewriter.setInsertionPoint(firstDrive);
-    auto fusedDrive = makeFused(firstDrive, firstWf, pair->dur1 + pair->dur2,
-                                pair->length, rewriter);
+    auto loc = firstDrive.getLoc();
+    auto durConst =
+        mlir::arith::ConstantIntOp::create(rewriter, loc, *dur1 + *dur2, 64);
+    auto fusedWf = pulse::SquarePulseOp::create(
+        rewriter, loc, firstWf.getType(), durConst.getResult(),
+        firstWf.getAmpReal(), firstWf.getAmpImag());
+    auto fusedDrive = pulse::DriveOp::create(
+        rewriter, loc, firstDrive.getUpdatedLine().getType(),
+        firstDrive.getUpdatedTone().getType(), firstDrive.getLine(),
+        fusedWf.getResult(), firstDrive.getTone(), firstDrive.getStartCycles(),
+        *fusedLength, firstDrive.getPeriodCycles());
+    for (llvm::StringRef name : {"frame_phase_offset", "phase_offset"})
+      if (auto a = firstDrive->getAttr(name))
+        fusedDrive->setAttr(name, a);
+    fusedDrive->setAttr("fused", rewriter.getUnitAttr());
+    if (firstDrive->hasAttr("pulse.written"))
+      fusedDrive->setAttr("pulse.written", rewriter.getUnitAttr());
 
     // Each statement between them reads the fused drive where the first
     // ended, or where it read the first drive already.
     for (auto [statement, index] : chain)
       if (offsetOf(statement, index) == 0)
-        setOffset(statement, index, pair->dur1, rewriter);
+        setOffset(statement, index, *dur1, rewriter);
     auto [first, index] = chain.front();
     rewriter.modifyOpInPlace(first, [&, index = index, first = first] {
       first->setOperand(index, fusedDrive.getUpdatedLine());
     });
     // Statements after the second drive that read it part way through read
     // the fused drive the first drive's length further in.
-    shiftOffsets(secondDrive.getUpdatedLine(), pair->dur1, rewriter);
+    shiftOffsets(secondDrive.getUpdatedLine(), *dur1, rewriter);
     rewriter.replaceAllUsesWith(secondDrive.getUpdatedLine(), through);
     rewriter.replaceAllUsesWith(secondDrive.getUpdatedTone(),
                                 fusedDrive.getUpdatedTone());
     rewriter.eraseOp(secondDrive);
     rewriter.eraseOp(firstDrive);
-    return fusedDrive;
+    return mlir::success();
   }
 };
+
+/// `firstDrive` fused with the drive after it, as FuseAdjacentSquareDrives
+/// fuses them, standing where the first did; null where they do not fuse.
+static pulse::DriveOp fuseWithNext(pulse::DriveOp firstDrive,
+                                   mlir::PatternRewriter &rewriter) {
+  mlir::Block *block = firstDrive->getBlock();
+  mlir::Operation *before = firstDrive->getPrevNode();
+  rewriter.setInsertionPoint(firstDrive);
+  FuseAdjacentSquareDrives pattern(rewriter.getContext());
+  if (mlir::failed(pattern.matchAndRewrite(firstDrive, rewriter)))
+    return {};
+  for (mlir::Operation *op = before ? before->getNextNode() : &block->front();
+       op; op = op->getNextNode())
+    if (auto drive = mlir::dyn_cast<pulse::DriveOp>(op))
+      return drive;
+  return {};
+}
 
 /// Whether `op` holds a barrier between `from` and `to` (exclusive; null:
 /// the end of the block).
@@ -830,7 +926,7 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     }
     rewriter.replaceOp(loop, current);
     for (pulse::DriveOp drive : fuse)
-      (void)FuseAdjacentSquareDrives::fuseWithNext(drive, rewriter);
+      (void)fuseWithNext(drive, rewriter);
     return mlir::success();
   }
 
@@ -843,9 +939,12 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     pulse::DriveOp drive = meeting.first;
     auto wf = drive.getPulse().getDefiningOp<pulse::SquarePulseOp>();
     std::optional<int64_t> length = traceConstantI64(wf.getDuration());
+    if (!length)
+      return mlir::failure();
     int64_t total = 0;
-    if (!length || __builtin_mul_overflow(*length, trips, &total) ||
-        total > kLongestTrain)
+    if (__builtin_mul_overflow(*length, trips, &total))
+      return mlir::failure();
+    if (total > kLongestTrain)
       return mlir::failure();
     mlir::Block *body = loop.getBody();
     auto yield = mlir::cast<mlir::scf::YieldOp>(body->getTerminator());
@@ -922,11 +1021,10 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     // The fused drive meets the drive before the loop and after it as the
     // first and last of the rounds did.
     if (meeting.before)
-      if (pulse::DriveOp both =
-              FuseAdjacentSquareDrives::fuseWithNext(meeting.before, rewriter))
+      if (pulse::DriveOp both = fuseWithNext(meeting.before, rewriter))
         fused = both;
     if (meeting.after)
-      (void)FuseAdjacentSquareDrives::fuseWithNext(fused, rewriter);
+      (void)fuseWithNext(fused, rewriter);
     return mlir::success();
   }
 };

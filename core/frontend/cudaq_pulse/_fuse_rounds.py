@@ -63,12 +63,15 @@ def spacing(options: CompileOptions, clocks: ClockPlan | None) -> tuple[int, ...
 
 def refused_spacing(error: CompilationError) -> bool:
     """Whether the controller check refused two operations of a line for
-    being too close."""
+    being too close: read from its texts, or from the first ten its message
+    shows where a rolled loop's are built only when read."""
     from .controller import ControllerLimitError
 
-    return isinstance(error, ControllerLimitError) and any(
-        entry["limit"] == "min_idle_cycles" for entry in error.exceeded
-    )
+    if not isinstance(error, ControllerLimitError):
+        return False
+    violations = error.violations
+    texts = violations if isinstance(violations, tuple) else (str(error),)
+    return any(" cycles after the " in text and " needs exactly " in text for text in texts)
 
 
 def passes(names: Sequence[str], module: Any, round_spacing: tuple[int, ...]) -> list[str]:
