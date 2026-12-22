@@ -3741,11 +3741,11 @@ class PulseIREmitter:
             self._inline_helper(fn, [*callable_val.args, *call_args], merged or None)
             return
 
-        if callable_val.__class__ is _GenExpr:
-            self._run_genexpr(callable_val.code, call_args)
-            return
         # An object whose class defines __call__ in Python is a method call.
         if callable_val.__class__ not in _NATIVE_CALLABLES:
+            if callable_val.__class__ is _GenExpr:
+                self._run_genexpr(callable_val.code, call_args)
+                return
             if isinstance(callable_val, ClassicalFunction):
                 # A subclass of one's own, called: refused as its parent is.
                 from ._emit_errors import host_call
@@ -3782,6 +3782,11 @@ class PulseIREmitter:
                 if callable_val is bool and call_args[0].__class__ is AnswerValue:
                     self.stack.append(UndecidableComparison(call_args[0], "!=", 0))
                     return
+            # Builtins that may read the names of the function calling them.
+            if fname in {"globals", "locals", "vars", "dir", "eval", "exec"}:
+                from ._emit_errors import check_scope_reader
+
+                check_scope_reader(callable_val, fname, call_args, kwargs)
             if any(is_symbolic(a) for a in call_args) or (
                 kwargs and any(is_symbolic(v) for v in kwargs.values())
             ):
@@ -3859,16 +3864,9 @@ class PulseIREmitter:
                 self._track_slots(owner, len(owner) - 1 if fname == "append" else 0)
             return
 
-        if callable_val.__class__ is IRValue or callable_val.__class__ is _NotMeasurement:
-            called = _describe(callable_val)
-        else:
-            called = f"an object of type {type(callable_val).__name__!r}"
-        raise CompilationError(
-            f"cannot call {called} in a kernel; "
-            "a kernel calls pulse ops, other kernels, Python functions and methods, "
-            "and classical functions' .submit()",
-            code="unsupported_construct",
-        )
+        from ._emit_errors import not_callable
+
+        raise not_callable(callable_val)
 
     # Call *fn* with arguments holding a choice: inline a Python helper,
     # or apply a pure function to each value the choice may take. False

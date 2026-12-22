@@ -4228,6 +4228,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `FileNotFoundError`) was the one the user saw. They now raise the same
   `CompilationError` as `try`, and the expression does not run (#962).
 
+- **`globals()`, `locals()`, `vars()`, `dir()`, `eval(source)` and
+  `exec(source)` in a kernel are refused.** They read the names of the
+  tracer, not the kernel's, so `globals().get("AMP", 0.1)` gave 0.1 with
+  `AMP` defined. They now raise a `CompilationError` at the kernel line.
+  `vars` and `dir` of an object, and `eval` and `exec` with a namespace,
+  work as before (#1198).
+
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
   got a "did you mean" for the closest name in scope, often the kernel
