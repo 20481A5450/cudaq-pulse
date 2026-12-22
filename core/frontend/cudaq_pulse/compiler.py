@@ -834,8 +834,9 @@ class CompileOptions:
                 f"Unknown schedule policy {schedule!r}.{hint} "
                 f"Choose from: {', '.join(sorted(_VALID_SCHEDULES))}"
             )
-        # One test of both on each compile; the loop names the one refused.
-        if not (isinstance(flatten_schedules, bool) and isinstance(unit_warnings, bool)):
+        # Both are False on most compiles, which two identity tests tell; the
+        # loop names the one refused.
+        if flatten_schedules is not False or unit_warnings is not False:
             for option, flag in (
                 ("flatten_schedules", flatten_schedules),
                 ("unit_warnings", unit_warnings),

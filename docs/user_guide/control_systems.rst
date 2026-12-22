@@ -51,7 +51,9 @@ limit is in its own clock cycles.
        ``instruction_cycles + min_idle_cycles`` apart; across a wait whose
        length a run gives, at every length within its bounds. Waits that
        take their length from one answer are checked as if each could take
-       any length in its bounds on its own.
+       any length in its bounds on its own: no program they can break
+       compiles, and one whose shared lengths never break the spacing may be
+       refused.
    * - ``min_idle_cycles``
      - 0
      - The least the controller idles between two operations on one line.
