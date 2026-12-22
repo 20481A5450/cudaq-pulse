@@ -164,8 +164,9 @@ def walked() -> list:
     return json.loads(run.stdout)
 
 
+# The rest, and every policy, at level 1 (test_kept_written_out_and_walked_agree).
 @pytest.mark.level0
-@pytest.mark.parametrize("name", ["nested_unused", "unused_readout", "used_after", "three_deep"])
+@pytest.mark.parametrize("name", ["nested_unused", "used_after"])
 def test_a_line_fetched_and_left_compiles_kept_as_written_out(name):
     written = events(name, "alap", 10**6)
     assert events(name, "alap", 0) == written
