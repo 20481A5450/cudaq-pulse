@@ -3253,7 +3253,7 @@ class PulseIREmitter:
                 )
             if ok:
                 delta = self._ir_delta(snap)
-                stale, crossing = _stale_names(delta, saved_locals)
+                stale, crossing = _stale_names(delta, saved_locals, checkpoint[1])
                 fixed, moved = _qudit_names(delta, saved_locals)
                 assert rebound is not None
                 crossing += moved + rebound
@@ -3311,16 +3311,6 @@ class PulseIREmitter:
         assert slot_changes is not None
         lists_carried = True if slot_changes else False
         for n, _ in stale:
-            del delta[n]
-        # A name the body first binds to a line it leaves as it was (fetched,
-        # never driven) keeps the value the line entered with: carried, it
-        # would be a second value of the line.
-        first = checkpoint[1]
-        for n in [
-            n
-            for n, v in delta.items()
-            if v.vid < first and v.chan is not None and v.chan.value is v and n not in saved_locals
-        ]:
             del delta[n]
         qudits = [(n, delta.pop(n)) for n in fixed]
         # Channels the body advanced are carried, unless a name carries the
@@ -4629,11 +4619,14 @@ def _subclass_slot_changes(obj: list[Any], copy: list[Any], changes: list[Any]) 
 # not rebind; each use of it reads its channel's current value. It is not
 # carried when it entered on the same channel or the body bound it first,
 # so every iteration traces alike; after the loop it names the channel's
-# value, given as (name, channel). A name that entered on another channel
+# value, given as (name, channel). So is a name the body bound to a value
+# of a line made before the loop (*first* on are the body's), which the
+# body left as it was (fetched, never driven): carried, it would be a
+# second value of the line. A name that entered on another channel
 # is returned apart: the loop rolls only if the body does not read it
 # before rebinding it.
 def _stale_names(
-    delta: dict[str, IRValue], before: dict[str, StackVal]
+    delta: dict[str, IRValue], before: dict[str, StackVal], first: int
 ) -> tuple[list[tuple[str, _Chan]], list[str]]:
     stale: list[tuple[str, _Chan]] = []
     crossing: list[str] = []
@@ -4643,7 +4636,7 @@ def _stale_names(
             continue
         old = before.get(n, v)
         if old is v or (old.__class__ is IRValue and old.chan is chan):
-            if chan.value is not v:
+            if chan.value is not v or v.vid < first:
                 stale.append((n, chan))
         elif old.__class__ is IRValue and old.chan is not None:
             crossing.append(n)
