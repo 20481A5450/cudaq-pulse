@@ -774,7 +774,11 @@ class QuantumSystem:
                 f"qudit {label!r} is carrier {carrier} of {self._description.name}, which the "
                 f"layout of quantum system {self.name!r} leaves out"
             )
-        close = _closest(str(label), labels)
+        # A wrong case is a likely slip, and a two-character label then scores too low
+        # for _closest.
+        wanted = str(label).lower()
+        cased = next((other for other in labels if other.lower() == wanted), None)
+        close = cased or _closest(str(label), labels)
         hint = f"did you mean {close!r}? " if close else ""
         known = f"its labels are {', '.join(labels)}" if labels else "its qudits have no labels"
         raise NotFoundError(
