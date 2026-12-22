@@ -58,6 +58,10 @@ constexpr llvm::StringLiteral kStatedPeriodAttr = "pulse.period_cycles";
 /// loop's body times the rounds after which its lines are back in place.
 constexpr int64_t kMostPermutedOps = int64_t(1) << 16;
 
+/// Past this many values a loop carries, each line is walked back without
+/// looking for another of its type first.
+constexpr unsigned kMostComparedPlaces = 16;
+
 /// The index of the argument of `loop` that `value`, a line, tone or link
 /// its body yields, is a later version of; -1 where it is none.
 int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
@@ -162,11 +166,21 @@ bool handsLinesOn(mlir::Operation *op) {
   auto loop = mlir::cast<mlir::scf::ForOp>(op);
   if (loop.getNumRegionIterArgs() < 2)
     return false;
+  // A round hands a value on only to a place of its type: a value no other
+  // of its type is carried beside stays in its place, and is not walked.
   mlir::Operation *yield = loop.getBody()->getTerminator();
-  for (auto [j, value] : llvm::enumerate(yield->getOperands()))
-    if (isLinearPulseType(value.getType()) &&
-        carriedFrom(loop, value) != static_cast<int64_t>(j))
+  mlir::OperandRange values = yield->getOperands();
+  const unsigned size = values.size();
+  for (unsigned j = 0; j < size; ++j) {
+    mlir::Type type = values[j].getType();
+    if (!isLinearPulseType(type))
+      continue;
+    bool shared = size > kMostComparedPlaces;
+    for (unsigned k = 0; k < size && !shared; ++k)
+      shared = k != j && values[k].getType() == type;
+    if (shared && carriedFrom(loop, values[j]) != static_cast<int64_t>(j))
       return true;
+  }
   return false;
 }
 
