@@ -97,24 +97,33 @@ pulse-fuse-pulses
    drive of the summed duration. A wait for an answer or for a blocking
    classical call between them keeps them apart.
 
-   An unscheduled ``scf.for`` with constant bounds fuses as its rounds
-   written out do. Where the drive before the loop meets the first drive of
-   the first round, that round is written out before the loop; where the
-   drive after the loop meets the last drive of the last round, that round
-   is written out after it. Where the last drive of a round on a line meets
-   the first drive of the next round, the loop is turned: the first round up
-   to that first drive stands before the loop, each round in the loop runs
-   from after it to the same drive of the next round, where the two fuse,
-   and the rest of the last round stands after the loop. A round that
-   drives a line once and does nothing else on it or its tone gives, over
-   all rounds, one drive before the loop, which no longer carries the line,
-   where that drive lasts at most 2**20 cycles.
-   Each keeps the order of the operations written out, and the program
-   grows by at most two rounds. A loop is left as it is when it states its
-   period, when the counter sets an amplitude, or when a round holds an
-   operation that cannot be copied into another round: a readout, an
-   acquisition, a request or a wait for an answer, a call, an ``if``, or
-   a wait whose length a parameter sets.
+pulse-fuse-rounds
+   ``pulse-fuse-pulses``, and also fuses the drives of an unscheduled
+   ``scf.for`` with constant bounds as its rounds written out fuse, where
+   two of them meet closer than a controller allows. The module attribute
+   ``pulse.round_spacing`` holds, per controller, the one distance in
+   cycles it takes below its least spacing (-1 for none) and that least
+   spacing; without it no loop changes. Compile runs this pass in place of
+   ``pulse-fuse-pulses`` only for a program the controller check refuses
+   for two operations of a line too close together, so a program the
+   controller takes keeps its loops as they are.
+
+   Where the drive before the loop meets the first drive of the first
+   round, that round is written out before the loop; where the drive after
+   the loop meets the last drive of the last round, that round is written
+   out after it. Where the last drive of a round on a line meets the first
+   drive of the next round, the loop is turned: the first round up to that
+   first drive stands before the loop, each round in the loop runs from
+   after it to the same drive of the next round, where the two fuse, and
+   the rest of the last round stands after the loop. A round that drives a
+   line once and does nothing else on it or its tone gives, over all
+   rounds, one drive before the loop, which no longer carries the line,
+   where that drive lasts at most 2**20 cycles. Each keeps the order of the
+   operations written out, and the program grows by at most two rounds. A
+   loop is left as it is when it states its period, when the counter sets
+   an amplitude, or when a round holds an operation that cannot be copied
+   into another round: a readout, an acquisition, a request or a wait for
+   an answer, a call, an ``if``, or a wait whose length a parameter sets.
 
 pulse-hoist-loop-invariants
    Moves waveform construction and other operations that compute the same

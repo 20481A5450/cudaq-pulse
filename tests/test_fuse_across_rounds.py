@@ -1,14 +1,15 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Square drives that meet across the rounds of a loop kept as a loop fuse
-as they do with the rounds written out: the drive before the loop with the
-first round's first drive, a round's last drive with the next round's
-first, and the last round's last drive with the drive after the loop. So a
-loop compiles kept as it compiles written out, to the same instructions, on
-a controller that issues two operations of a line exactly
+"""A loop kept as a loop whose square drives meet closer than its
+controller allows fuses as its rounds written out do: the drive before the
+loop with the first round's first drive, a round's last drive with the next
+round's first, and the last round's last drive with the drive after the
+loop. On a controller that issues two operations of a line exactly
 ``instruction_cycles`` apart or at least ``instruction_cycles +
-min_idle_cycles`` apart, where eight-cycle drives one after another that
-stay apart are refused.
+min_idle_cycles`` apart, eight-cycle drives one after another that stay
+apart are refused: kept, such a loop compiles as it does written out. A
+loop the controller takes as it is stays as it is, even where written out
+its drives would fuse.
 
 With CUDAQ_PULSE_TEST_WALK_LOOPS set as the library loads, the passes walk
 every round of a kept loop; the walked side runs in a process of its own.
@@ -24,6 +25,7 @@ import time
 from pathlib import Path
 
 import cudaq_pulse as pulse
+import pytest
 from cudaq_pulse.controller import ControllerLimitError, check
 from cudaq_pulse.ops import (
     drive,
@@ -247,15 +249,18 @@ def walked() -> list:
     return json.loads(run.stdout)
 
 
+# The programs whose drives meet closer than the controller allows: kept,
+# they compile as written out.
+MEET = ("train", "before", "boundary", "after", "all_three", "two_lines", "nested_train", "called")
+
+
 def test_kept_compiles_as_written_out_and_walking_changes_nothing():
     skipped = json.loads(json.dumps(outcomes()))
-    differ = [name for name, kept, written in skipped if kept != written]
-    assert not differ, f"{len(differ)} of {len(skipped)} differ kept and written out: {differ}"
-    # The loops whose drives meet compile; those whose drives stay apart may
-    # be refused, kept as written out.
-    meet = ("train", "before", "boundary", "after", "all_three", "called")
-    refused = [name for name, kept, _ in skipped if isinstance(kept, str)]
-    assert not [name for name in refused if name.split("/")[0] in meet], refused
+    meet = [one for one in skipped if one[0].split("/")[0] in MEET]
+    refused = [name for name, kept, _ in meet if isinstance(kept, str)]
+    assert not refused, refused
+    differ = [name for name, kept, written in meet if kept != written]
+    assert not differ, f"{len(differ)} of {len(meet)} differ kept and written out: {differ}"
     walk = walked()
     differ = [one[0] for one, other in zip(skipped, walk, strict=True) if one != other]
     assert not differ, f"{len(differ)} of {len(skipped)} differ skipped and walked: {differ}"
@@ -302,11 +307,31 @@ def test_drives_apart_stay_apart():
         assert _drives(programs["phase"], qpu) == [(32 * i, 32) for i in range(3)]
 
 
+def _kept_loop(kernel, qpu) -> tuple[bool, int]:
+    """Whether *kernel* keeps a loop, and how many drives its module has."""
+    text = pulse.compile(kernel, quantum_system=qpu, schedule="asap").mlir()
+    return "scf.for" in text, text.count("pulse.drive %")
+
+
+def test_loops_the_controller_takes_stay_as_they_are():
+    """Without a controller, or on one that takes drives as they meet, a
+    kept loop's drives stay apart, though written out they fuse."""
+    exact = _system(1, instruction_cycles=8, min_idle_cycles=8)
+    for qpu in (ladder_target(2), exact):
+        programs = _programs(4, 0)
+        assert _kept_loop(programs["train"], qpu) == (True, 1)
+        assert _kept_loop(programs["boundary"], qpu) == (True, 2)
+        assert _kept_loop(programs["before"], qpu) == (True, 2)
+    # Written out, they fuse.
+    assert _drives(_programs(4, WRITTEN)["train"], exact) == [(0, 32)]
+    assert _drives(_programs(4, 0)["train"], exact) == [(8 * i, 8) for i in range(4)]
+
+
 def test_a_billion_rounds_compile_in_bounded_time():
     """Kept loops of 10**9 rounds whose drives meet across rounds compile,
     lower and pass the check in bounded time and memory, to a loop of
     10**9 - 1 or - 2 rounds. A round of one drive does not fuse over so many
-    rounds: the pulse would last 8 * 10**9 cycles."""
+    rounds (the pulse would last 8 * 10**9 cycles): refused, as before."""
     qpu = _system(1, **SPACED)
     programs = _programs(10**9, 0)
     for name in ("before", "boundary", "after", "all_three"):
@@ -318,10 +343,8 @@ def test_a_billion_rounds_compile_in_bounded_time():
         took = time.perf_counter() - start
         assert took < 20, (name, took)
     start = time.perf_counter()
-    lowered = pulse.compile(programs["train"], quantum_system=ladder_target(2)).lower(
-        *ladder_target(2).qudits[:2]
-    )
-    assert "scf.for" in lowered.mlir()
+    with pytest.raises(ControllerLimitError, match="needs exactly 24 or at least 32"):
+        pulse.compile(programs["train"], quantum_system=qpu, schedule="asap")
     assert time.perf_counter() - start < 20
 
 

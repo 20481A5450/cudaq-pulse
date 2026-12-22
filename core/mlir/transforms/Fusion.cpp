@@ -4,7 +4,15 @@
 // Fusion pass: merge adjacent drive ops on the same line with same-amplitude
 // square waveforms into a single drive with summed duration.
 //
-// A loop kept as a loop fuses as its rounds written out do. Where the drive
+// pulse-fuse-rounds also fuses the drives of a loop kept as a loop as its
+// rounds written out fuse, for a loop where two of them meet closer than a
+// controller allows: the module's pulse.round_spacing holds, per controller,
+// the one distance (in program cycles, -1 for none) it allows below its
+// least spacing, and that least spacing, so that a distance d is refused
+// where d != allowed and d < least for any controller. Only compile asks
+// for it, for a program its controller check refuses (compiler.py), so
+// every program pulse-fuse-pulses alone keeps within the limits is left as
+// it is. Where the drive
 // before the loop meets the first drive of its first round, the pass writes
 // that round out before the loop; where the drive after the loop meets the
 // last drive of its last round, it writes that round out after it. Where a
@@ -646,13 +654,43 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     }
   }
 
+  /// Whether a drive of `earlier`'s square pulse and one that starts where
+  /// it ends are closer than a controller of `spacing` allows.
+  static bool tooClose(llvm::ArrayRef<int64_t> spacing,
+                       pulse::DriveOp earlier) {
+    auto wf = earlier.getPulse().getDefiningOp<pulse::SquarePulseOp>();
+    std::optional<int64_t> distance =
+        wf ? traceConstantI64(wf.getDuration()) : std::nullopt;
+    if (!distance)
+      return false;
+    for (size_t at = 0; at + 1 < spacing.size(); at += 2)
+      if (*distance != spacing[at] && *distance < spacing[at + 1])
+        return true;
+    return false;
+  }
+
   mlir::LogicalResult
   matchAndRewrite(mlir::scf::ForOp loop,
                   mlir::PatternRewriter &rewriter) const override {
+    auto module = loop->getParentOfType<mlir::ModuleOp>();
+    auto spacingAttr = module ? module->getAttrOfType<mlir::DenseI64ArrayAttr>(
+                                    "pulse.round_spacing")
+                              : mlir::DenseI64ArrayAttr();
+    if (!spacingAttr)
+      return mlir::failure();
+    llvm::ArrayRef<int64_t> spacing = spacingAttr.asArrayRef();
+    // The first line whose drives meet closer than a controller allows: a
+    // loop whose drives the controllers take as they meet stays a loop.
     std::optional<Meeting> meeting;
     for (unsigned index = 0, count = loop.getNumRegionIterArgs();
-         index < count && !meeting; ++index)
+         index < count && !meeting; ++index) {
       meeting = meetingAt(loop, index);
+      if (meeting &&
+          !((meeting->wrap && tooClose(spacing, meeting->last)) ||
+            (meeting->before && tooClose(spacing, meeting->before)) ||
+            (meeting->after && tooClose(spacing, meeting->last))))
+        meeting.reset();
+    }
     if (!meeting)
       return mlir::failure();
 
@@ -897,6 +935,10 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
 
 namespace pulse {
 void populateFusionPatterns(mlir::RewritePatternSet &patterns) {
+  patterns.add<FuseAdjacentSquareDrives>(patterns.getContext());
+}
+
+void populateFuseRoundsPatterns(mlir::RewritePatternSet &patterns) {
   patterns.add<FuseAdjacentSquareDrives, FuseAcrossRounds>(
       patterns.getContext());
 }

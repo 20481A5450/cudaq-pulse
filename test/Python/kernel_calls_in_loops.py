@@ -222,9 +222,6 @@ def tones_retuned_in_a_list_through_nested_loops():
             for _ in range(3):
                 for d in lines:
                     drive(d, square(16, AMP))
-                    # Kept apart from the next round's drive, which it
-                    # would fuse with.
-                    wait(d, 4)
             for d in lines:
                 wait(d, 8)
 
@@ -519,7 +516,6 @@ def symbolic_kernel_parameters_reach_the_callee():
         d = get_drive_line(q)
         for _ in range(3):
             shaped(d, d.tone, amp, n)
-            wait(d, 8)
 
     @pulse.kernel
     def shaped(d, t, amp, n):

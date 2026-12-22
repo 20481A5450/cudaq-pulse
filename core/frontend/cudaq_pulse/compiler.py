@@ -803,6 +803,10 @@ class CompileOptions:
     unit_warnings = False
     units = False
     max_traced_operations = MAX_TRACED_OPERATIONS
+    # Set on a program built again because its controller refused drives
+    # that meet across a kept loop's rounds (_fuse_rounds): the spacing its
+    # loops fuse for.
+    _round_spacing: ClassVar[tuple[int, ...] | None] = None
 
     def tracer(self, builder: Any, target: QuantumSystem) -> Any:
         """The tracer of a compilation whose ``unit_warnings`` is set: the
@@ -2362,6 +2366,12 @@ def _build(
             [kind for kind in _RUNTIME_KINDS if _can_select_at_runtime(target, kind)]
         )
     cpp_passes = [_PASS_MAP[p] for p in options.passes]
+    round_spacing = options._round_spacing
+    if round_spacing is not None:
+        # Built again: loops whose drives meet too close fuse (_fuse_rounds).
+        from . import _fuse_rounds
+
+        cpp_passes = _fuse_rounds.passes(cpp_passes, module, round_spacing)
     if clocks is None or clocks.readout_latency_cycles is None:
         schedule_args = options.schedule_args()
     else:
@@ -2579,6 +2589,24 @@ def _build(
             lowered = _check_controller(lowered)
         except CompilationError as error:
             # A try statement costs a bytecode where the check passes.
+            if role is None:
+                # Drives too close where a kept loop's rounds meet: built
+                # again with those loops fused as written out.
+                from ._fuse_rounds import rebuilt
+
+                fused = rebuilt(
+                    error,
+                    fn,
+                    trace_args,
+                    own if builder.definition_calls else parameters,
+                    target,
+                    options,
+                    slots,
+                    max_duration_cycles,
+                    clocks,
+                )
+                if fused is not None:
+                    return fused
             return _placed_by_limits(
                 error,
                 fn,
@@ -2705,13 +2733,17 @@ def _placed_by_limits(
     max_duration_cycles: int | None,
 ) -> tuple[ScheduledKernel, Any]:
     placed = _limits_policy(error, options)
+    again = dataclasses.replace(options, schedule=placed)
+    round_spacing = options._round_spacing
+    if round_spacing is not None:
+        object.__setattr__(again, "_round_spacing", round_spacing)
     try:
         return build(
             fn,
             trace_args,
             parameters,
             target,
-            dataclasses.replace(options, schedule=placed),
+            again,
             slots,
             role,
             max_duration_cycles,

@@ -18,7 +18,7 @@ import re
 
 import cudaq_pulse as pulse
 import pytest
-from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square, sync, wait
+from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square, sync
 
 from tests._calls_kept_programs import calls_in_rounds_of_rounds
 from tests.test_load import _calls, _links, events, rounds
@@ -403,10 +403,6 @@ def drives_in_a_loop_after_an_answer_waited_for(a, c):
     for _ in range(6):
         drive(da, square(16, 0.5))
         drive(dc, square(16, 0.5))
-        # Each round's drives stay apart from the next round's, which they
-        # would fuse with.
-        wait(da, 8)
-        wait(dc, 8)
     if late.result()[0]:
         drive(dc, square(16, 0.5))
     if fix[0]:

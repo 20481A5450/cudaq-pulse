@@ -1,12 +1,15 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 // SPDX-License-Identifier: Apache-2.0
 
-// RUN: cudaq-pulse-opt --pulse-fuse-pulses %s | FileCheck %s
-// RUN: cudaq-pulse-opt --pulse-fuse-pulses %s | cudaq-pulse-opt --pulse-schedule-asap --pulse-verify > /dev/null
+// RUN: cudaq-pulse-opt --pulse-fuse-rounds %s | FileCheck %s
+// RUN: cudaq-pulse-opt --pulse-fuse-rounds %s | cudaq-pulse-opt --pulse-schedule-asap --pulse-verify > /dev/null
 
-// A loop kept as a loop fuses as its rounds written out do: drives that
-// meet across the loop's start, its end or the boundary between two rounds
-// fuse into one.
+// With pulse-fuse-rounds, a loop kept as a loop fuses as its rounds written
+// out do where its drives meet closer than pulse.round_spacing allows (here
+// any distance below 100000 cycles): drives that meet across the loop's
+// start, its end or the boundary between two rounds fuse into one.
+
+module attributes {pulse.round_spacing = array<i64: -1, 100000>} {
 
 // Every round drives the line once, at the amplitude of the drive before
 // the loop: written out, the five drives are one.
@@ -329,4 +332,6 @@ func.func @reads_out() {
     scf.yield %a, %b, %r1, %v1 : !pulse.drive_line, !pulse.tone, !pulse.readout_line, !pulse.tone
   }
   return
+}
+
 }

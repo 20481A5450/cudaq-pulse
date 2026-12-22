@@ -45,6 +45,11 @@ constexpr pulse::RewriteStage stages[] = {
     {"pulse-fuse-pulses",
      "Merge back-to-back square-pulse drives of the same amplitude into one",
      pulse::populateFusionPatterns, false, false, /*onBinding=*/true},
+    {"pulse-fuse-rounds",
+     "Merge back-to-back square-pulse drives of the same amplitude into one, "
+     "also across the rounds of a loop where they meet closer than the "
+     "module's pulse.round_spacing allows",
+     pulse::populateFuseRoundsPatterns, false, false, /*onBinding=*/true},
 };
 
 struct PulseRewritePass

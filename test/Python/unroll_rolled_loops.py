@@ -160,10 +160,7 @@ def _loops(n1, n2, n3):
 NAMES = sorted(["sequential", "calls", "readouts", "nested", "answers"])
 
 for name in NAMES:
-    # Without fuse_pulses, which would fuse the drives of some loops into one.
-    compiled = pulse.compile(
-        _loops(3, 4, 5)[name], unroll_threshold=0, control_system=MACHINE, passes=()
-    )
+    compiled = pulse.compile(_loops(3, 4, 5)[name], unroll_threshold=0, control_system=MACHINE)
     case(f"every_loop_{name}", compiled.lower(Q[0], Q[1]).mlir())
 
 for name in NAMES:

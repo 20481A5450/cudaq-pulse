@@ -42,6 +42,7 @@ void populateMergeWaitsPatterns(mlir::RewritePatternSet &patterns);
 void populateSimplifyControlFlowPatterns(mlir::RewritePatternSet &patterns);
 void populateVirtualZPatterns(mlir::RewritePatternSet &patterns);
 void populateFusionPatterns(mlir::RewritePatternSet &patterns);
+void populateFuseRoundsPatterns(mlir::RewritePatternSet &patterns);
 
 /// A pass that is one greedy rewrite of a function with its patterns.
 struct RewriteStage {
@@ -63,8 +64,8 @@ struct RewriteStage {
 };
 
 /// The pattern passes: pulse-fold-constants, pulse-remove-unused,
-/// pulse-merge-waits, pulse-simplify-control-flow, pulse-fold-phases and
-/// pulse-fuse-pulses.
+/// pulse-merge-waits, pulse-simplify-control-flow, pulse-fold-phases,
+/// pulse-fuse-pulses and pulse-fuse-rounds.
 llvm::ArrayRef<RewriteStage> rewriteStages();
 /// The stage registered as `argument`, or null.
 const RewriteStage *findRewriteStage(llvm::StringRef argument);
