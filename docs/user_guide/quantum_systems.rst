@@ -564,7 +564,8 @@ quantum system*:
    python -m cudaq_pulse --quantum-system transmon_lattice:4 --quiet -m package.module --module-args
 
 The launcher sets ``CUDAQ_PULSE_QUANTUM_SYSTEM`` for the script and passes the
-script's own arguments through unparsed. With ``-m MODULE`` it runs a module instead,
+script's own arguments through unparsed. As ``python`` does, it also runs a zip file or
+a directory that holds a ``__main__.py``. With ``-m MODULE`` it runs a module instead,
 as ``python -m`` does, and everything after the module name, dashes included, goes to
 the module; the launcher's own options (``--quantum-system``, ``--quiet``, which drops
 the banner it prints to stderr) come before ``-m``. ``pulse.quantum_system()`` with no

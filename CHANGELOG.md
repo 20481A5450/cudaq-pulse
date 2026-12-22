@@ -3633,6 +3633,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`python -m cudaq_pulse` runs a directory that holds `__main__.py`**, as
+  `python` does. It said it could not find the script; a directory without
+  `__main__.py` now says that is what is missing.
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in
