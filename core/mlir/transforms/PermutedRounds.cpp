@@ -118,10 +118,14 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
       if (op->getBlock() != body && !loop->isProperAncestor(op))
         return -1;
       // linearPredecessor takes a loop's result to be a version of its
-      // init, and a branch's the version its first arm gives.
+      // init, and a branch's the version its first arm gives. A loop in a
+      // schedule block is not met by the walk that finds the region's
+      // blocks (placeableBlocks), which asks every other loop itself.
       if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
-        if (handsLinesOnLoop(inner)) [[unlikely]]
-          return kInnerLoopMoves;
+        if (op->getBlock() != body) [[unlikely]]
+          if (auto block = op->getParentOfType<ScheduleBlockOp>();
+              block && loop->isProperAncestor(block) && handsLinesOnLoop(inner))
+            return kInnerLoopMoves;
       } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
         if (!armsAgree(branch, result.getResultNumber())) [[unlikely]]
           return kArmsDiffer;
@@ -190,8 +194,11 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
     if (lb && ub && step && *step > 0) {
       if (*ub <= *lb)
         trips = 0;
-      else if (!__builtin_sub_overflow(*ub, *lb, &span) &&
-               !__builtin_add_overflow(span, *step - 1, &last))
+      else if (__builtin_sub_overflow(*ub, *lb, &span))
+        trips.reset();
+      else if (__builtin_add_overflow(span, *step - 1, &last))
+        trips.reset();
+      else
         trips = last / *step;
     }
   }

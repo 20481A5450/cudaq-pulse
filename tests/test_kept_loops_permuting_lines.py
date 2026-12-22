@@ -292,7 +292,7 @@ def test_rounds_left_out_give_the_events_walked():
         cwd=ROOT,
     )
     walked = json.loads(run.stdout)
-    names = [(name, p, lim) for name in sorted(CASES) for p, lim in POLICIES]
+    names = [(name, p, lim) for name in [*sorted(CASES), "block_in_loop"] for p, lim in POLICIES]
     differ = [n for n, a, b in zip(names, all_events(), walked, strict=True) if a != b]
     assert not differ, differ
 
