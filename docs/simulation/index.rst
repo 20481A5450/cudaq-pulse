@@ -380,10 +380,14 @@ that bound allows a step at least 8 times the schedule step, each shaped
 stretch may take a longer step, a whole multiple of the schedule step, a
 whole fraction of a clock cycle and no longer than that bound: the longest
 whose error on the state that stretch is given, estimated from two runs of
-the stretch at longer steps, is within 1e-8 of a converged step. The runs
-are kept by the stretch, not the state, so a recurring stretch reuses them.
-A state the schedule step already misses by more than that is not given a
-finer step. A larger
+the stretch at longer steps, is within its share of 1e-8, its length over
+the time the simulation covers, so the whole program stays within 1e-8 of
+a converged step. No step is longer than 1/20 of the period at which the
+stretch's coefficients turn (a tone moved off its qudit turns them at that
+offset). The runs are kept by the stretch, not the state, so a recurring
+stretch reuses them. A stretch too short for the runs to pay for themselves
+(on one two-level qudit, under about 150 ns) keeps the schedule step. A state the schedule step already misses by more
+than 1e-8 is not given a finer step. A larger
 register takes adaptive Dormand-Prince steps instead, where they cost less
 (see ``simulate``'s ``dt_ns``). A wait or a square pulse is propagated
 exactly. The process readers (``gate_error``) keep the schedule step for

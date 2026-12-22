@@ -112,9 +112,11 @@ def keep(key: Any, value: npt.NDArray[np.complex128]) -> None:
         _cache[key] = value
 
 
-def cached_estimate(key: Any) -> npt.NDArray[np.complex128] | None:
+def cached_estimate(key: Any, take: bool = False) -> npt.NDArray[np.complex128] | None:
+    """The map only estimated with under *key*; with *take*, removed from
+    that cache (it moves to the main one)."""
     with _cache_lock:
-        return _estimates.get(key)
+        return _estimates.pop(key, None) if take else _estimates.get(key)
 
 
 def keep_estimate(key: Any, value: npt.NDArray[np.complex128]) -> None:

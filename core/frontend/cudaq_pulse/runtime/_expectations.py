@@ -325,7 +325,7 @@ def _simulated(
     engine = _CpuBackend(module, dims, dt_ns, base, compiled._lock, arguments)
     # A step passed as dt_ns is kept as it is, so nothing is armed.
     if not _FOUND.dt_given:
-        _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns)
+        _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start)
     state = engine.prepare(state)
 
     operators = operators_of(spec, {})

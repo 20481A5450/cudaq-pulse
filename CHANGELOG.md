@@ -2583,19 +2583,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   bound allows a step at least 8 times the schedule step, each shaped
   stretch then takes the longest step, a whole multiple of the schedule
   step and a whole fraction of a clock cycle no longer than that bound,
-  whose error on the state it is given is within 1e-8 of a converged step.
-  The error is estimated from runs of the stretch at two longer steps
-  (step doubling, with RK4's fourth-order scaling for the steps between),
-  and those runs are kept by the stretch's coefficients and step, not the
-  state, so a recurring stretch reuses them from any state; a long
-  stretch whose first part already rejects every longer step skips the
-  runs of the whole. A stretch that keeps the schedule step pays on top
-  the runs of its first eighth, or about 3/16 of a schedule run where
-  that part passes.
-  A state the schedule step already misses by more than that is not given
-  a finer step. A single shaped stretch then stays within 1e-8 of a run at
-  a quarter of the schedule step; several stretches can add. No program
-  takes more steps than the schedule.
+  whose error on the state it is given is within its share of 1e-8: its
+  length over the time the simulation covers, so the errors of all
+  stretches add to no more than 1e-8. The error is estimated from runs of
+  the stretch at two longer steps (step doubling, with RK4's fourth-order
+  scaling for the steps between), and those runs are kept by the
+  stretch's coefficients and step, not the state, so a recurring stretch
+  reuses them from any state. Before any run, RK4's leading error at the
+  coarse step with each coefficient at its largest rejects a stretch no
+  longer step would pay for, and a long stretch whose strongest part
+  already rejects every longer step skips the runs of the whole. A
+  stretch too short for the runs to pay for themselves keeps the schedule
+  step: on one two-level qudit, one of under about 150 ns. A step is also
+  never longer than 1/20 of the period at which the stretch's coefficients
+  turn, as a tone moved off its qudit makes them, so the runs cannot both
+  miss that turn. A state the schedule step already misses by more than
+  1e-8 is not given a finer step. No program takes more steps than the
+  schedule.
   A wait or a square pulse is still propagated exactly. A `dt_ns` passed
   in is that fixed step. The GPU backend is given the schedule step from
   the same path and keeps its own integrators; the longer step is chosen

@@ -74,6 +74,20 @@ def _issue_program(levels: int):
     return lowered, levels
 
 
+def _long_program(levels: int):
+    # Long enough on one qudit to be worth estimating (_WORTH_ESTIMATING):
+    # the 40 ns pulse keeps the schedule step there, where the runs would
+    # cost about what they save.
+    qs = pulse.quantum_system("transmon_surface17")
+
+    @pulse.kernel
+    def slow_x_pulse(qudit):
+        drive(get_drive_line(qudit), gaussian(200 * pulse.ns, 0.02, 50 * pulse.ns))
+
+    lowered = slow_x_pulse.lower(qs.qudits[0])
+    return lowered, levels
+
+
 def _lower(kernel, n=1, system=None):
     dev = system if system is not None else _target(n)
     return on(dev, kernel, *[Q[i] for i in range(n)])
@@ -108,8 +122,8 @@ def _schedule_steps(lowered, levels) -> tuple[float, int]:
     return schedule, steps
 
 
-def test_the_40_ns_gaussian_is_within_tolerance_in_fewer_steps_than_today():
-    lowered, levels = _issue_program(2)
+def test_a_long_gaussian_is_within_tolerance_in_fewer_steps_than_today():
+    lowered, levels = _long_program(2)
     schedule = _default_step(lowered, levels=levels)
     account = _reset_stretch_account()
     default = pulse.simulate(lowered, levels=levels)
@@ -132,6 +146,65 @@ def test_the_40_ns_gaussian_is_within_tolerance_in_fewer_steps_than_today():
     assert per_cycle == pytest.approx(round(per_cycle), abs=1e-6)
     reference = pulse.simulate(lowered, levels=levels, dt_ns=schedule / 4).density_matrix
     assert np.abs(default.density_matrix - reference).max() <= _DEFAULT_ACCURACY
+
+
+def _within_reference(lowered, levels, divisor=8) -> float:
+    """The default result's largest entry off a run at 1/*divisor* of the
+    schedule step, where it is past ``_DEFAULT_ACCURACY`` and past the
+    schedule step's own; 0 otherwise."""
+    schedule = _default_step(lowered, levels=levels)
+    default = pulse.simulate(lowered, levels=levels).density_matrix
+    reference = pulse.simulate(lowered, levels=levels, dt_ns=schedule / divisor).density_matrix
+    today = pulse.simulate(lowered, levels=levels, dt_ns=schedule).density_matrix
+    got = float(np.abs(default - reference).max())
+    today_err = float(np.abs(today - reference).max())
+    return got if got > _DEFAULT_ACCURACY and got > today_err * 1.01 else 0.0
+
+
+@pytest.mark.parametrize("amplitude", [0.02, 0.1, 0.3])
+@pytest.mark.parametrize("offset_ghz", [0.05, 0.25, 0.5, 1.0, 2.0, 4.0])
+def test_a_tone_moved_off_its_qudit_is_resolved(offset_ghz, amplitude):
+    # The tone's offset turns the drive's coefficients, which the frequency
+    # bound does not hold: a longer step's runs would sample that turn too
+    # rarely to see it and agree with each other. The envelope's own rate
+    # keeps such steps out.
+    qs = pulse.quantum_system("transmon_surface17")
+
+    @pulse.kernel
+    def moved(qudit, offset: float, amp: float):
+        d = get_drive_line(qudit)
+        shift_frequency(d.tone, offset)
+        drive(d, gaussian(200 * pulse.ns, amp, 50 * pulse.ns))
+
+    lowered = moved.lower(qs.qudits[0], offset_ghz * 1e9, amplitude / 5)
+    assert _within_reference(lowered, 2) == 0.0
+
+
+def test_the_stated_accuracy_holds_for_the_whole_program():
+    # Fifty pulses with gaps between them: each stretch is held to its share
+    # of the accuracy, by its length, so their errors add to no more than it.
+    qs = pulse.quantum_system("transmon_lattice:3")
+
+    @pulse.kernel
+    def rounds(qudit, count: int, amp: float):
+        d = get_drive_line(qudit)
+        for _ in range(count):
+            drive(d, gaussian(200 * pulse.ns, amp, 50 * pulse.ns))
+            wait(d, 7)
+
+    for amp in (0.004, 0.01, 0.016):
+        lowered = rounds.lower(qs.qudits[0], 50, amp)
+        assert _within_reference(lowered, 2, divisor=4) == 0.0
+
+
+def test_a_short_pulse_on_one_qudit_keeps_the_schedule_step():
+    # 800 schedule steps of a 4 x 4 map: estimating would cost about what a
+    # longer step saves, and more than 1% where it then keeps the schedule.
+    lowered, levels = _issue_program(2)
+    account = _reset_stretch_account()
+    pulse.simulate(lowered, levels=levels)
+    assert account.estimates == 0
+    assert account.step == pytest.approx(_default_step(lowered, levels=levels))
 
 
 def test_a_stretch_whose_longest_step_is_short_keeps_the_schedule_step():
@@ -164,7 +237,7 @@ def test_a_stretch_reuses_its_maps_from_another_state():
     # The maps are kept by the stretch's coefficients and step, not by the
     # state: a run from another state compares the kept maps on it and
     # builds none.
-    lowered, _ = _issue_program(2)
+    lowered, _ = _long_program(2)
     _propagate.clear_cache()
     account = _reset_stretch_account()
     pulse.simulate(lowered, levels=2)
@@ -200,7 +273,7 @@ def test_a_given_dt_ns_is_the_step():
 
 
 def test_the_chosen_step_is_reused():
-    lowered, _ = _issue_program(2)
+    lowered, _ = _long_program(2)
     _propagate.clear_cache()
     account = _reset_stretch_account()
     first = pulse.simulate(lowered, levels=2).density_matrix
@@ -216,7 +289,7 @@ def test_the_chosen_step_is_reused():
 def test_maps_only_estimated_with_are_kept_apart():
     # The runs that estimate a stretch's step go to their own cache, so a
     # session's estimates never push the maps it applies out of the cache.
-    lowered, _ = _issue_program(2)
+    lowered, _ = _long_program(2)
     _propagate.clear_cache()
     pulse.simulate(lowered, levels=2)
     estimated, applied = set(_propagate._estimates), set(_propagate._cache)
