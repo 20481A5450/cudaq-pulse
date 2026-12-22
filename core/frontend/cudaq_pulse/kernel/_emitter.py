@@ -1947,7 +1947,7 @@ class PulseIREmitter:
                     if value is _MISSING:
                         value = closures.get(arg, _MISSING)
                         if value is _MISSING:
-                            value = self._resolve_global(arg)
+                            raise self._undefined(arg)
                         elif value is _EMPTY_CELL:
                             raise CompilationError(
                                 f"closure variable {arg!r} is referenced before assignment",
@@ -3742,7 +3742,9 @@ class PulseIREmitter:
             return
 
         if callable_val.__class__ is _GenExpr:
-            self._run_genexpr(callable_val.code, call_args)
+            from ._genexpr import run
+
+            run(self, callable_val.code, call_args)
             return
         # An object whose class defines __call__ in Python is a method call.
         if callable_val.__class__ not in _NATIVE_CALLABLES:
@@ -4085,26 +4087,6 @@ class PulseIREmitter:
 
                 track_samples(self, fname, op_name, operands, out_types, attrs, results[0].vid)
         return results
-
-    # Run a generator expression to the end, and push an iterator over
-    # what it yields: it is consumed where it is made, so it is evaluated
-    # there, with its pulse ops in order.
-    def _run_genexpr(self, code: types.CodeType, call_args: list[StackVal]) -> None:
-        closures = {}
-        for name in code.co_freevars:
-            value = self.locals.get(name, _MISSING)
-            closures[name] = (
-                self._fn_closures.get(name, _EMPTY_CELL) if value is _MISSING else value
-            )
-        helper = self.__class__(
-            self.b, fn_globals=self._fn_globals, fn_closures=closures, caller=self
-        )
-        yielded: list[Any] = []
-        helper.locals[".0"] = call_args[0]
-        helper.locals[".yielded"] = yielded
-        helper.run(code)
-        self._refresh_lines()
-        self.stack.append(_Unrolled(iter(yielded)))
 
     def _push_range(self, call_args: list[StackVal]) -> None:
         if not 1 <= len(call_args) <= 3:
