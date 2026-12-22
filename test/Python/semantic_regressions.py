@@ -67,7 +67,8 @@ print(compiled.mlir())
 
 # Tones kept in a list and retuned, from constants or from run-time
 # frequencies: one scf.for, two drives and two set_frequency ops; 40 drives
-# scheduled, the last ending at 20 * 20.
+# scheduled, the last ending at 20 * 20. Compiled without fuse_pulses, which
+# would fuse each line's drives into one.
 @pulse.kernel
 def constant(qs):
     lines = [get_drive_line(q) for q in qs]
@@ -90,7 +91,10 @@ def runtime(qs, f0: float, f1: float):
 
 for symbolic in (False, True):
     args = (5.0e9, 5.1e9) if symbolic else ()
-    compiled = pulse.compile(runtime if symbolic else constant).lower(Q[0:2], *args)
+    compiled = pulse.compile(
+        runtime if symbolic else constant,
+        passes=("verify", "fold_constants", "remove_unused", "fold_phases"),
+    ).lower(Q[0:2], *args)
     text = compiled.mlir()
     drives = [e for e in compiled.schedule if e.kind == "drive"]
     print(f"// CASE: retuned tones symbolic={symbolic}")

@@ -505,6 +505,10 @@ def short_loops(qudit, other):
     for _ in range(3):
         drive(d, short)
         drive(e, long)
+        # Each round's drives stay apart from the next round's, which they
+        # would fuse with.
+        wait(d, 4)
+        wait(e, 4)
     sync(d, e, r)
     for _ in range(2):
         m = readout(r, ro)

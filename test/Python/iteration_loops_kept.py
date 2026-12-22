@@ -54,6 +54,8 @@ def reused(q):
     for _ in range(64):
         for i in range(2):
             drive(d, square(DURS[i], 0.2))
+        # Kept apart from the next round's drives, which they would fuse with.
+        wait(d, 16)
 
 
 case("reused_variable", _text(reused))
@@ -70,6 +72,7 @@ def reused_name(qs):
     for _ in range(64):
         for q in drives:
             drive(q, square(16, 0.2))
+            wait(q, 16)
 
 
 case("reused_name", _text(reused_name, qudit_count=2))

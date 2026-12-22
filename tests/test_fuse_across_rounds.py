@@ -1,0 +1,323 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""Square drives that meet across the rounds of a loop kept as a loop fuse
+as they do with the rounds written out: the drive before the loop with the
+first round's first drive, a round's last drive with the next round's
+first, and the last round's last drive with the drive after the loop. So a
+loop compiles kept as it compiles written out, to the same instructions, on
+a controller that issues two operations of a line exactly
+``instruction_cycles`` apart or at least ``instruction_cycles +
+min_idle_cycles`` apart, where eight-cycle drives one after another that
+stay apart are refused.
+
+With CUDAQ_PULSE_TEST_WALK_LOOPS set as the library loads, the passes walk
+every round of a kept loop; the walked side runs in a process of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import cudaq_pulse as pulse
+from cudaq_pulse.controller import ControllerLimitError, check
+from cudaq_pulse.ops import (
+    drive,
+    get_drive_line,
+    get_readout_line,
+    readout,
+    shift_phase,
+    square,
+    sync,
+    wait,
+)
+
+from tests._handles import ladder_target
+from tests.test_spacing_across_run_time_waits import SPACED, _system, gap
+
+# The library reads CUDAQ_PULSE_TEST_WALK_LOOPS once, as it loads: set as
+# this process started, both sides would walk. Only the child of `walked`
+# sets it.
+assert "CUDAQ_PULSE_TEST_WALK_LOOPS" not in os.environ or __name__ == "__main__"
+
+POLICIES = ("asap", "alap", "rcp", "alap_rcp")
+# Fewer rounds than a check walks one by one (64), and more.
+ROUNDS = (3, 70)
+WRITTEN = 10**6
+
+
+@pulse.kernel
+def _pulse_of(d):
+    drive(d, square(8, 0.1))
+
+
+def _programs(rounds: int, unroll_threshold: int) -> dict:
+    """Kernels of two qudits, each with a loop of *rounds* rounds kept
+    (*unroll_threshold* 0) or written out."""
+    k = pulse.kernel(unroll_threshold=unroll_threshold)
+
+    @k
+    def train(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            drive(d, square(8, 0.1))
+
+    @k
+    def before(a, b):
+        d = get_drive_line(a)
+        drive(d, square(8, 0.1))
+        for _ in range(rounds):
+            drive(d, square(8, 0.1))
+            wait(d, 40)
+
+    @k
+    def boundary(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            drive(d, square(8, 0.1))
+            wait(d, 32)
+            drive(d, square(8, 0.1))
+
+    @k
+    def after(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            wait(d, 40)
+            drive(d, square(8, 0.1))
+        drive(d, square(8, 0.1))
+
+    @k
+    def all_three(a, b):
+        d = get_drive_line(a)
+        drive(d, square(8, 0.1))
+        for _ in range(rounds):
+            drive(d, square(16, 0.1))
+            wait(d, 40)
+            drive(d, square(8, 0.1))
+        drive(d, square(8, 0.1))
+
+    @k
+    def two_lines(a, b):
+        d, e = get_drive_line(a), get_drive_line(b)
+        for _ in range(rounds):
+            drive(d, square(8, 0.1))
+            drive(e, square(16, 0.1))
+            wait(e, 32)
+            drive(e, square(8, 0.1))
+
+    @k
+    def nested(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            for _ in range(4):
+                drive(d, square(8, 0.1))
+            wait(d, 32)
+
+    @k
+    def nested_train(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            for _ in range(2):
+                drive(d, square(8, 0.1))
+
+    @k
+    def amplitudes(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            drive(d, square(32, 0.1))
+            drive(d, square(32, 0.2))
+
+    @k
+    def phase(a, b):
+        d = get_drive_line(a)
+        for _ in range(rounds):
+            drive(d, square(32, 0.1))
+            shift_phase(d.tone, 0.5)
+
+    @k
+    def called(a, b):
+        d = get_drive_line(a)
+        _pulse_of(d)
+        for _ in range(rounds):
+            _pulse_of(d)
+
+    @k
+    def other_tone(a, b):
+        d, e = get_drive_line(a), get_drive_line(b)
+        drive(d, square(16, 0.1))
+        for _ in range(rounds):
+            drive(e, square(16, 0.1))
+            shift_phase(d.tone, 0.25)
+        drive(d, square(16, 0.1))
+
+    @k
+    def synced(a, b):
+        d, e = get_drive_line(a), get_drive_line(b)
+        for _ in range(rounds):
+            drive(d, square(8, 0.1))
+            sync(d, e)
+            drive(e, square(32, 0.1))
+            drive(d, square(8, 0.1))
+
+    return {
+        kernel.__name__: kernel
+        for kernel in (
+            train,
+            before,
+            boundary,
+            after,
+            all_three,
+            two_lines,
+            nested,
+            nested_train,
+            amplitudes,
+            phase,
+            called,
+            other_tone,
+            synced,
+        )
+    }
+
+
+def _held(rounds: int, unroll_threshold: int):
+    """A wait of run-time length between the drives of each round."""
+
+    @pulse.kernel(unroll_threshold=unroll_threshold)
+    def held(a, b):
+        d, r = get_drive_line(a), get_readout_line(a)
+        drive(d, square(8, 0.1))
+        for _ in range(rounds):
+            outcome = readout(r, square(40, 0.05))
+            length = gap.submit([outcome]).result()
+            sync(d, r)
+            drive(d, square(8, 0.1))
+            wait(d, length, bounds=(32, 64))
+            drive(d, square(8, 0.1))
+
+    return held
+
+
+def _events(kernel, qpu, policy: str) -> str | list:
+    """The refusal of *kernel* under *policy*, or its drives and waits."""
+    try:
+        lowered = pulse.compile(kernel, quantum_system=qpu, schedule=policy).lower(*qpu.qudits[:2])
+    except ControllerLimitError as refused:
+        return " ".join(str(refused).split())
+    return [
+        [event["kind"], event["line"], event["start_cycles"], event["duration_cycles"]]
+        for event in lowered.export_to_controller()["events"]
+    ]
+
+
+def outcomes() -> list:
+    """Kept and written out, each program under each policy."""
+    qpu = _system(1, **SPACED)
+    found = []
+    for rounds in ROUNDS:
+        kept, written = _programs(rounds, 0), _programs(rounds, WRITTEN)
+        kept["held"], written["held"] = _held(rounds, 0), _held(rounds, WRITTEN)
+        for name in kept:
+            for policy in POLICIES:
+                found.append(
+                    [
+                        f"{name}/{rounds}/{policy}",
+                        _events(kept[name], qpu, policy),
+                        _events(written[name], qpu, policy),
+                    ]
+                )
+    return found
+
+
+def walked() -> list:
+    """outcomes() in a process whose passes walk every round."""
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__],
+        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_WALK_LOOPS="1"),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=Path(__file__).parent.parent,
+    )
+    return json.loads(run.stdout)
+
+
+def test_kept_compiles_as_written_out_and_walking_changes_nothing():
+    skipped = json.loads(json.dumps(outcomes()))
+    differ = [name for name, kept, written in skipped if kept != written]
+    assert not differ, f"{len(differ)} of {len(skipped)} differ kept and written out: {differ}"
+    refused = [name for name, kept, _ in skipped if isinstance(kept, str)]
+    assert not refused, refused
+    walk = walked()
+    differ = [one[0] for one, other in zip(skipped, walk, strict=True) if one != other]
+    assert not differ, f"{len(differ)} of {len(skipped)} differ skipped and walked: {differ}"
+
+
+def _drives(kernel, qpu, policy: str = "asap") -> list:
+    lowered = pulse.compile(kernel, quantum_system=qpu, schedule=policy).lower(*qpu.qudits[:2])
+    return [
+        (event["start_cycles"], event["duration_cycles"])
+        for event in lowered.export_to_controller()["events"]
+        if event["kind"] == "drive"
+    ]
+
+
+def test_the_refused_kept_loops_compile_to_one_drive_and_to_fused_pairs():
+    """The two loops a controller refused kept and took written out."""
+    qpu = _system(1, **SPACED)
+    for unroll_threshold in (0, WRITTEN):
+        programs = _programs(4, unroll_threshold)
+        assert _drives(programs["train"], qpu) == [(0, 32)]
+        # One drive before the loop and the first round's fuse; each
+        # round's wait then stands before a drive of 16 cycles.
+        assert _drives(_programs(3, unroll_threshold)["before"], qpu) == [
+            (0, 16),
+            (56, 8),
+            (104, 8),
+        ]
+        assert _drives(programs["boundary"], qpu) == [
+            (0, 8),
+            (40, 16),
+            (88, 16),
+            (136, 16),
+            (184, 8),
+        ]
+
+
+def test_drives_apart_stay_apart():
+    """A wait between drives, an amplitude or a phase that differs: the
+    drives of a kept loop stay apart, as written out."""
+    qpu = ladder_target(2)
+    for unroll_threshold in (0, WRITTEN):
+        programs = _programs(3, unroll_threshold)
+        assert _drives(programs["amplitudes"], qpu) == [(32 * i, 32) for i in range(6)]
+        assert _drives(programs["phase"], qpu) == [(32 * i, 32) for i in range(3)]
+
+
+def test_a_billion_rounds_compile_in_bounded_time():
+    """Kept loops of 10**9 rounds whose drives meet across rounds compile,
+    lower and pass the check as fast as a few rounds do: the train to one
+    drive, the others to a loop of 10**9 - 1 or - 2 rounds."""
+    qpu = _system(1, **SPACED)
+    rounds = 10**9
+    programs = _programs(rounds, 0)
+    for name in ("train", "before", "boundary", "after", "all_three", "two_lines"):
+        start = time.perf_counter()
+        lowered = pulse.compile(programs[name], quantum_system=qpu, schedule="asap").lower(
+            *qpu.qudits[:2]
+        )
+        assert check(lowered) == [], name
+        took = time.perf_counter() - start
+        assert took < 20, (name, took)
+    lowered = pulse.compile(programs["train"], quantum_system=qpu).lower(*qpu.qudits[:2])
+    assert _drives(programs["train"], qpu) == [(0, 8 * rounds)]
+    del lowered
+
+
+if __name__ == "__main__":
+    print(json.dumps(outcomes()))

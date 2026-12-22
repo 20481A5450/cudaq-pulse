@@ -449,31 +449,46 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     mlir::BlockArgument arg = loop.getRegionIterArgs()[index];
     if (!mlir::isa<pulse::DriveLineType>(arg.getType()) || !arg.hasOneUse())
       return std::nullopt;
-    auto first = mlir::dyn_cast<pulse::DriveOp>(*arg.user_begin());
-    if (!first || first.getLine() != arg || first->getBlock() != body ||
-        first.getStartCycles())
-      return std::nullopt;
-    auto toneArg = mlir::dyn_cast<mlir::BlockArgument>(first.getTone());
-    if (!toneArg || toneArg.getOwner() != body || toneArg.getArgNumber() == 0)
-      return std::nullopt;
-    auto firstWf = first.getPulse().getDefiningOp<pulse::SquarePulseOp>();
-    if (!firstWf)
-      return std::nullopt;
+    auto yield = mlir::cast<mlir::scf::YieldOp>(body->getTerminator());
     Meeting meeting;
     meeting.line = index;
-    meeting.tone = toneArg.getArgNumber() - 1;
-    meeting.first = first;
-    auto yield = mlir::cast<mlir::scf::YieldOp>(body->getTerminator());
+    std::optional<unsigned> tone;
 
-    // The round's last drive on the line, which the line and tone leave the
-    // round from.
-    auto last = yield.getOperand(meeting.line).getDefiningOp<pulse::DriveOp>();
+    // The round's first op on the line, where it is a square drive.
+    auto first = mlir::dyn_cast<pulse::DriveOp>(*arg.user_begin());
+    pulse::SquarePulseOp firstWf;
+    if (first && first.getLine() == arg && first->getBlock() == body &&
+        !first.getStartCycles())
+      if (auto toneArg = mlir::dyn_cast<mlir::BlockArgument>(first.getTone());
+          toneArg && toneArg.getOwner() == body && toneArg.getArgNumber() != 0)
+        if ((firstWf =
+                 first.getPulse().getDefiningOp<pulse::SquarePulseOp>())) {
+          meeting.first = first;
+          tone = toneArg.getArgNumber() - 1;
+        }
+
+    // The round's last op on the line, where it is a square drive, which
+    // the line and tone leave the round from.
+    auto last = yield.getOperand(index).getDefiningOp<pulse::DriveOp>();
     pulse::SquarePulseOp lastWf;
-    if (last && last->getBlock() == body &&
-        yield.getOperand(meeting.tone) == last.getUpdatedTone())
-      lastWf = fusibleFirst(last);
-    if (lastWf) {
-      meeting.last = last;
+    if (last && last->getBlock() == body && !last.getStartCycles()) {
+      std::optional<unsigned> lastTone;
+      for (auto [at, value] : llvm::enumerate(yield.getOperands()))
+        if (value == last.getUpdatedTone())
+          lastTone = at;
+      if (lastTone && (!tone || tone == lastTone)) {
+        lastWf = fusibleFirst(last);
+        if (lastWf) {
+          meeting.last = last;
+          tone = lastTone;
+        }
+      }
+    }
+    if (!meeting.first && !meeting.last)
+      return std::nullopt;
+    meeting.tone = *tone;
+
+    if (meeting.first && meeting.last)
       // Written out, the ops after the last drive of one round and those
       // before the first of the next stand between the two.
       meeting.wrap = sameEachRound(firstWf.getAmpReal(), loop) &&
@@ -483,11 +498,9 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
                      fusible(last, lastWf, first) &&
                      !barrierBetween(last->getNextNode(), nullptr) &&
                      !barrierBetween(&body->front(), first);
-    }
 
-    auto before =
-        loop.getInitArgs()[meeting.line].getDefiningOp<pulse::DriveOp>();
-    if (before && before->getBlock() == loop->getBlock() &&
+    auto before = loop.getInitArgs()[index].getDefiningOp<pulse::DriveOp>();
+    if (meeting.first && before && before->getBlock() == loop->getBlock() &&
         before.getUpdatedLine().hasOneUse() &&
         loop.getInitArgs()[meeting.tone] == before.getUpdatedTone())
       if (auto beforeWf = fusibleFirst(before);
@@ -496,14 +509,14 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
           !barrierBetween(&body->front(), first))
         meeting.before = before;
 
-    mlir::Value out = loop.getResult(meeting.line);
+    mlir::Value out = loop.getResult(index);
     if (meeting.last && out.hasOneUse())
       if (auto after = mlir::dyn_cast<pulse::DriveOp>(*out.user_begin());
           after && after.getLine() == out &&
           after.getTone() == loop.getResult(meeting.tone) &&
           after->getBlock() == loop->getBlock() &&
-          fusible(meeting.last, lastWf, after) &&
-          !barrierBetween(meeting.last->getNextNode(), nullptr) &&
+          fusible(last, lastWf, after) &&
+          !barrierBetween(last->getNextNode(), nullptr) &&
           !barrierBetween(loop->getNextNode(), after))
         meeting.after = after;
 
@@ -585,7 +598,7 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     for (auto [index, value] : llvm::enumerate(state))
       if (yield->getOperand(index) != value || !value.hasOneUse())
         return false;
-    return !cut.empty();
+    return !first || !cut.empty();
   }
 
   /// Copies `ops`, ops of `loop`'s round in order, with `map`, and before
@@ -645,7 +658,8 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
     if (trips < 2 || !loop->getDiscardableAttrDictionary().empty())
       return mlir::failure();
     llvm::SmallVector<mlir::Value> cut;
-    if (!linear(loop, meeting->first, cut))
+    if (!linear(loop, meeting->wrap ? meeting->first.getOperation() : nullptr,
+                cut))
       return mlir::failure();
 
     if (meeting->wrap && meeting->first == meeting->last)

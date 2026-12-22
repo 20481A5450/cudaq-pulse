@@ -15,7 +15,7 @@
 // CHECK: %[[N:.*]] = arith.constant 250 : i64
 // CHECK: %[[W:.*]] = pulse.square %[[N]]
 // CHECK: pulse.drive %{{.*}}, %[[W]], %{{.*}} {fused}
-// CHECK-NOT: pulse.drive
+// CHECK-NOT: pulse.drive %
 // CHECK-NOT: scf.for
 // CHECK: return
 func.func @train() {
@@ -42,10 +42,10 @@ func.func @train() {
 // out before the loop, which runs the other two.
 // CHECK-LABEL: func.func @before_the_loop
 // CHECK: arith.constant 100 : i64
-// CHECK: pulse.drive {{.*}} {fused}
+// CHECK: pulse.drive %{{.*}} {fused}
 // CHECK: pulse.wait
 // CHECK: scf.for
-// CHECK-NEXT: pulse.drive
+// CHECK-NEXT: pulse.drive %
 // CHECK-NOT: fused
 // CHECK-NEXT: pulse.wait
 // CHECK-NEXT: scf.yield
@@ -74,16 +74,16 @@ func.func @before_the_loop() {
 // so that the two stand next to each other in it, the first round's first
 // drive before it and the last round's wait and drive after it.
 // CHECK-LABEL: func.func @round_boundary
-// CHECK: pulse.drive
+// CHECK: pulse.drive %
 // CHECK-NOT: fused
 // CHECK: scf.for
 // CHECK-NEXT: pulse.wait
 // CHECK-NEXT: arith.constant 100 : i64
 // CHECK-NEXT: pulse.square
-// CHECK-NEXT: pulse.drive {{.*}} {fused}
+// CHECK-NEXT: pulse.drive %{{.*}} {fused}
 // CHECK: scf.yield
 // CHECK: pulse.wait
-// CHECK: pulse.drive
+// CHECK: pulse.drive %
 // CHECK-NOT: fused
 // CHECK: return
 func.func @round_boundary() {
@@ -114,8 +114,8 @@ func.func @round_boundary() {
 // CHECK: scf.yield
 // CHECK: pulse.wait
 // CHECK: arith.constant 100 : i64
-// CHECK: pulse.drive {{.*}} {fused}
-// CHECK-NOT: pulse.drive
+// CHECK: pulse.drive %{{.*}} {fused}
+// CHECK-NOT: pulse.drive %
 // CHECK: return
 func.func @after_the_loop() {
   %q = pulse.qudit_alloc {qudit = 0 : i64} : !pulse.qudit
@@ -140,10 +140,10 @@ func.func @after_the_loop() {
 
 // Drives of different amplitudes do not fuse: the loop stays as it is.
 // CHECK-LABEL: func.func @other_amplitude
-// CHECK: pulse.drive
+// CHECK: pulse.drive %
 // CHECK: scf.for
-// CHECK-NEXT: pulse.drive
-// CHECK-NEXT: pulse.drive
+// CHECK-NEXT: pulse.drive %
+// CHECK-NEXT: pulse.drive %
 // CHECK-NEXT: scf.yield
 // CHECK-NOT: fused
 // CHECK: return

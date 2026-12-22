@@ -121,7 +121,8 @@ def idle(q, r):
     e = get_drive_line(r)
     drive(d, square(16, 0.1))
     for _ in range(4):
-        drive(e, square(16, 0.1))
+        # Not a square pulse, so that the rounds' drives stay apart.
+        drive(e, gaussian(16, 0.1, 4.0))
         shift_phase(d.tone, 0.25)
 
 

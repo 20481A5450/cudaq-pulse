@@ -106,6 +106,8 @@ def train(q, n: int):
     d = get_drive_line(q)
     for _ in range(n):
         drive_step(d, d.tone, 0.01)
+        # Kept apart from the next round's drive, which it would fuse with.
+        wait(d, 8)
 
 
 case("range_loop_rolled", train.lower(_device().qudits[0], 64).mlir())
@@ -180,10 +182,18 @@ case("callee_shares_line", pulse.compile(outer, passes=()).lower(_device().qudit
 
 
 # test_a_callee_acquiring_the_line_in_a_rolled_loop_is_hoisted
+@pulse.kernel
+def x90_then_idle(q):
+    d = get_drive_line(q)
+    drive(d, square(16, 0.02))
+    # Kept apart from the next round's drive, which it would fuse with.
+    wait(d, 8)
+
+
 @pulse.kernel(unroll_threshold=0)
 def x90_train(q, n: int):
     for _ in range(n):
-        x90(q)
+        x90_then_idle(q)
 
 
 text = x90_train.lower(_device().qudits[0], 64).mlir()
