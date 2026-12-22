@@ -51,7 +51,7 @@ from ..kernel._kernel import _Sequence
 from ..kernel._returned import chosen
 from ._attributes import _level_attributes, _target_attributes
 from .simulate import (
-    _FOUND,
+    _ACCURACY,
     _NEGLIGIBLE,
     Branch,
     Measurement,
@@ -323,9 +323,12 @@ def _simulated(
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
     engine = _CpuBackend(module, dims, dt_ns, base, compiled._lock, arguments)
-    # A step passed as dt_ns is kept as it is, so nothing is armed.
-    if not _FOUND.dt_given:
-        _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start)
+    # Only when simulate() was given an accuracy (_ACCURACY).
+    accuracy = _ACCURACY.get()
+    if accuracy is not None:
+        _arm_default_step(
+            engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start, accuracy
+        )
     state = engine.prepare(state)
 
     operators = operators_of(spec, {})

@@ -619,6 +619,24 @@ def _check_backend_options(backend: Any, integrator: Any, dephasing: Any) -> Non
 
 # Check the options of ``simulate`` that do not depend on the program, before
 # it is lowered; the number of shots, as an int.
+def _checked_accuracy(accuracy: Any, dt_ns: Any) -> float:
+    """``simulate``'s *accuracy*, a positive finite number, given without a
+    *dt_ns*."""
+    if isinstance(accuracy, bool) or not isinstance(
+        accuracy, (int, float, np.floating, np.integer)
+    ):
+        raise InvalidTypeError(f"accuracy must be a positive number, got {accuracy!r}")
+    value = float(accuracy)
+    if not (math.isfinite(value) and value > 0):
+        raise InvalidValueError(f"accuracy must be a positive finite number, got {accuracy!r}")
+    if dt_ns is not None:
+        raise InvalidValueError(
+            "simulate() got both dt_ns and accuracy: a step passed as dt_ns is the step; "
+            "pass one of them"
+        )
+    return value
+
+
 def _checked_options(
     shots_count: int | None,
     seed: Any,
@@ -738,6 +756,7 @@ def simulate(
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -762,6 +781,7 @@ def simulate[A](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -786,6 +806,7 @@ def simulate[A](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -811,6 +832,7 @@ def simulate[A, B](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -836,6 +858,7 @@ def simulate[A, B](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -862,6 +885,7 @@ def simulate[A, B, C](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -888,6 +912,7 @@ def simulate[A, B, C](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -915,6 +940,7 @@ def simulate[A, B, C, D](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -942,6 +968,7 @@ def simulate[A, B, C, D](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -970,6 +997,7 @@ def simulate[A, B, C, D, E](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -998,6 +1026,7 @@ def simulate[A, B, C, D, E](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1027,6 +1056,7 @@ def simulate[A, B, C, D, E, F](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1056,6 +1086,7 @@ def simulate[A, B, C, D, E, F](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1086,6 +1117,7 @@ def simulate[A, B, C, D, E, F, G](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1116,6 +1148,7 @@ def simulate[A, B, C, D, E, F, G](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1147,6 +1180,7 @@ def simulate[A, B, C, D, E, F, G, H](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1178,6 +1212,7 @@ def simulate[A, B, C, D, E, F, G, H](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1210,6 +1245,7 @@ def simulate[A, B, C, D, E, F, G, H, I](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1242,6 +1278,7 @@ def simulate[A, B, C, D, E, F, G, H, I](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1276,6 +1313,7 @@ def simulate[A, B, C, D, E, F, G, H, I, J](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1310,6 +1348,7 @@ def simulate[A, B, C, D, E, F, G, H, I, J](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1345,6 +1384,7 @@ def simulate[A, B, C, D, E, F, G, H, I, J, K](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1380,6 +1420,7 @@ def simulate[A, B, C, D, E, F, G, H, I, J, K](  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1416,6 +1457,7 @@ def simulate[A, B, C, D, E, F, G, H, I, J, K, M](
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1452,6 +1494,7 @@ def simulate[A, B, C, D, E, F, G, H, I, J, K, M](  # type: ignore[overload-overl
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1475,6 +1518,7 @@ def simulate(  # type: ignore[overload-overlap]
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1496,6 +1540,7 @@ def simulate(
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1517,6 +1562,7 @@ def simulate(
     backend: str = ...,
     t_end: float | Time | None = ...,
     dt_ns: float | Time | None = ...,
+    accuracy: float | None = ...,
     integrator: str = ...,
     dephasing: str = ...,
     handlers: Mapping[str, Callable[..., Any]] | None = ...,
@@ -1539,6 +1585,7 @@ def simulate(
     backend: str = "cpu",
     t_end: float | Time | None = None,
     dt_ns: float | Time | None = None,
+    accuracy: float | None = None,
     integrator: str = "rk4",
     dephasing: str = "t2_star",
     handlers: Mapping[str, Callable[..., Any]] | None = None,
@@ -1625,53 +1672,54 @@ def simulate(
         End of the simulation: a time (``40 * pulse.ns``) or a number of
         ns, 0 or more; the end of the schedule by default.
     dt_ns:
-        Integration step: a time or a number of ns. Passed here, it is that
-        fixed step, on either backend. Left out, the schedule is divided at
-        0.05 ns, or shorter when the simulation holds a faster frequency: a
-        coupling turns at its qudits' detuning, and a qudit's levels at the
-        spread of their energies in its frame (of four or more transmon
-        levels, a multiple of its anharmonicity). That step resolves the
-        frequency with 20 steps per period (0.024 ns at 2.1 GHz), a whole
-        fraction of a clock cycle. On the CPU, on a register of at most 4
-        levels in all, where that bound allows a step at least 8 times the
-        schedule step, each shaped stretch may then take a longer step, a
-        whole multiple of the schedule step and a whole fraction of a clock
-        cycle, no longer than that bound nor than 1/20 of the period at
-        which the stretch's coefficients turn (a tone moved off its qudit
-        turns them at that offset): the longest whose error on the state
-        that stretch is given, estimated from two runs of the stretch at
-        longer steps and RK4's fourth-order scaling, is within its share of
-        1e-8, its length over the time simulated, so the whole result is
-        within 1e-8 of a converged step. Those runs are kept by the
+        Integration step: a time or a number of ns. By default 0.05 ns, or
+        shorter when the simulation holds a faster frequency: a coupling
+        turns at its qudits' detuning, and a qudit's levels at the spread of
+        their energies in its frame (of four or more transmon levels, a
+        multiple of its anharmonicity). The step resolves it with 20 steps
+        per period (0.024 ns at 2.1 GHz), a whole fraction of a clock
+        cycle. A step passed here that takes
+        fewer than 20 steps per period of the fastest frequency the
+        simulation holds, a qudit's anharmonicity with three or more levels
+        or the detuning of coupled qudits, warns with a ``PulseWarning``
+        that names that frequency and a step that resolves it. Without a
+        step passed, the CPU backend steps a register too large to keep
+        its RK4 maps (more than 4 levels in all) adaptively where that
+        costs less than the default step: Dormand-Prince 5(4) steps, each
+        held to an error of at most 1e-12 plus 1e-10 times the state's
+        largest entry, from the default step up, ending on the edges of
+        pulses and of the clock cycles they play in. Its steps follow the
+        state: the process readers (``gate_error``) run their states, in batches or one at a
+        time, on the fixed default step, so a state's column of a map may
+        differ from ``simulate`` of that state alone by about that error;
+        and results that differ by a small change of a parameter may
+        differ by it too, so pass ``dt_ns`` for finite differences. A step so
+        coarse that the integrator diverges raises ``ExecutionError``,
+        naming the same and the line that called ``simulate``, rather
+        than returning a state that is not finite.
+    accuracy:
+        The largest error the CPU backend may add to an entry of the result,
+        a positive number such as ``1e-8``: a shaped stretch may then take a
+        longer step than the default one. Left out, the default step is
+        kept. Given, on a register of at most 4 levels in all, where 20
+        steps per period of its fastest frequency allow a step at least 8
+        times the default one, each shaped stretch takes the longest step,
+        a whole multiple of the default step and a whole fraction of a
+        clock cycle, no longer than that bound nor than 1/20 of the period
+        at which the stretch's coefficients turn (a tone moved off its
+        qudit turns them at that offset), whose error on the state it is
+        given, estimated from two runs of the stretch at longer steps and
+        RK4's fourth-order scaling, is within its share of ``accuracy``:
+        its length over the time simulated, so the whole result is within
+        ``accuracy`` of a converged step. Those runs are kept by the
         stretch's coefficients and step, so a recurring stretch reuses them
         from any state; a stretch too short for them to pay for themselves
-        (on one two-level qudit, under about 150 ns) keeps the schedule
-        step. A state the schedule step already misses by more than that is
-        not given a finer step. A wait or a
-        square pulse is propagated exactly, at a cost that does not depend
-        on the step. A register too large to
-        keep its RK4 maps (more than 4 levels in all) is stepped instead
-        adaptively where that costs less than the schedule step:
-        Dormand-Prince 5(4) steps, each held to an error of at most 1e-12
-        plus 1e-10 times the state's largest entry, from the schedule step
-        up, ending on the edges of pulses and of the clock cycles they play
-        in. Both choices follow the state: the process readers
-        (``gate_error``) run their states, in batches or one at a time, on
-        the fixed schedule step, so a state's column of a map may differ
-        from ``simulate`` of that state alone by about that error; the
-        members of a sweep keep the schedule step too (a register of more
-        than 4 levels in all still adapts its own), so each is within 1e-8
-        of ``simulate`` of its values alone; and results that differ by a
-        small change of a parameter may differ by it too, so pass ``dt_ns``
-        for finite differences. The GPU backend is given the schedule step from
-        this same choice and keeps it: its integrators are its own. A step
-        passed here that takes fewer than 20 steps per period of the
-        fastest frequency the simulation holds, a qudit's anharmonicity
-        with three or more levels or the detuning of coupled qudits, warns
-        with a ``PulseWarning`` that names that frequency and a step that
-        resolves it. A step so coarse that the integrator diverges raises
-        ``ExecutionError``, naming the same and the line that called
-        ``simulate``, rather than returning a state that is not finite.
+        (on one two-level qudit, under about 150 ns) keeps the default
+        step. A state the default step already misses by more than
+        ``accuracy`` is not given a finer step, and no program takes more
+        steps than with the default. The members of a sweep, the process
+        readers (``gate_error``) and the GPU backend keep the default step.
+        Not with ``dt_ns``: a step passed there is the step.
     integrator:
         cuDensityMat integrator for the GPU backend: ``"rk1"``, ``"rk2"``,
         ``"rk4"``, ``"magnus"`` or ``"crank_nicolson"``. The CPU backend
@@ -1777,6 +1825,8 @@ def simulate(
         )
         if iq is not False:
             _check_iq(iq, shots_count)
+        if accuracy is not None:
+            accuracy = _checked_accuracy(accuracy, dt_ns)
         for value in args:
             # A list, a tuple or an array may sweep a float parameter
             # (runtime._sweep); any other argument is one value.
@@ -1830,24 +1880,29 @@ def simulate(
                     f"got {type(program).__name__}"
                 )
             lowered = program.lower(*args)
-        result = _simulate_lowered(
-            lowered,
-            levels=levels,
-            initial_state=initial_state,
-            shots_count=shots_count,
-            seed=seed,
-            backend=backend,
-            t_end=t_end,
-            dt_ns=dt_ns,
-            integrator=integrator,
-            dephasing=dephasing,
-            handlers=handlers,
-            readout=readout,
-            latency_branching=latency_branching,
-            quantum_system=quantum_system,
-            branches=branches,
-            iq=iq,
-        )
+        token = None if accuracy is None else _ACCURACY.set(accuracy)
+        try:
+            result = _simulate_lowered(
+                lowered,
+                levels=levels,
+                initial_state=initial_state,
+                shots_count=shots_count,
+                seed=seed,
+                backend=backend,
+                t_end=t_end,
+                dt_ns=dt_ns,
+                integrator=integrator,
+                dephasing=dephasing,
+                handlers=handlers,
+                readout=readout,
+                latency_branching=latency_branching,
+                quantum_system=quantum_system,
+                branches=branches,
+                iq=iq,
+            )
+        finally:
+            if token is not None:
+                _ACCURACY.reset(token)
         # What the process readers (gate_error, leakage, pauli_error)
         # simulate the program again with, if one is read (_ORIGIN_OPTIONS).
         generic = lowered._generic
@@ -2002,12 +2057,6 @@ def _simulate_lowered(
     # equal to an int.
     if levels is not None and levels.__class__ is not int:
         levels = _check_levels(levels, target, (compiled_for, quantum_system))
-    # fastest_hz is filled by _fastest during the default step, and the
-    # CPU's coarser bound reads it instead of calling the coupling operator
-    # again. A step kept in _STEPS does not call _fastest, so an earlier
-    # call's value must not stand. (dt_given is set below, after the step.)
-    if dt_ns is None:
-        _FOUND.fastest_hz = None
     try:
         step = _STEPS.get(
             (
@@ -2249,11 +2298,10 @@ _FOUND = threading.local()
 # error do not, so its states take the fixed default step (as a batch of
 # them does).
 _FIXED_STEPS: ContextVar[bool] = ContextVar("_FIXED_STEPS", default=False)
-# Set while the members of a sweep run (runtime._sweep): they keep the
-# schedule step (no stretch takes a longer one, _arm_default_step), so a
-# sweep costs what it does with steps chosen for no state, and each member
-# is within _DEFAULT_ACCURACY of its single call.
-_SCHEDULE_STEPS: ContextVar[bool] = ContextVar("_SCHEDULE_STEPS", default=False)
+# The accuracy simulate() was given (its ``accuracy``), while it simulates
+# that one call: None, the schedule step, everywhere else. A sweep's
+# members, the process readers and a GPU run are not given it.
+_ACCURACY: ContextVar[float | None] = ContextVar("_ACCURACY", default=None)
 _STEPS: dict[tuple[Any, ...], float] = {}
 # A weak reference to each target with steps in _STEPS, by id.
 _WATCHED: dict[int, Any] = {}
@@ -2321,10 +2369,6 @@ def _frames_differ(compiled: Any, simulated: Any) -> InvalidValueError:
 
 _DEFAULT_STEP_NS = 0.05
 _STEPS_PER_PERIOD = 20
-# Each entry of a CPU result stays within this of a run at a quarter of the
-# schedule step (_default_step). The only accuracy the default step uses: a
-# looser bound is this constant.
-_DEFAULT_ACCURACY = 1e-8
 # Steps per clock cycle a shaped stretch may be integrated at: whole
 # fractions of a cycle, of which those that are whole multiples of the
 # schedule step are taken.
@@ -2425,7 +2469,7 @@ def _chosen_multiple(
     """The multiple of the schedule step a stretch takes: the longest of
     *allowed* whose error, estimated from *difference* (the largest entry
     by which the runs at *coarse* and *fine* differ, from the same state),
-    is within *tolerance* (the stretch's share of ``_DEFAULT_ACCURACY``);
+    is within *tolerance* (the stretch's share of the accuracy asked for);
     1, the schedule step, where none is.
 
     RK4's error scales as the fourth power of the step, so the coarse run
@@ -2518,9 +2562,9 @@ def _default_step(
     frequency the simulation holds (see ``_fastest``), rounded down to a
     whole fraction of a clock cycle.
 
-    This is the step both backends are given. On the CPU a shaped stretch may
-    take a longer one (``_DEFAULT_ACCURACY``); it is never a shorter one, so
-    no program takes more steps than this schedule. The frequencies are those
+    This is the step both backends are given. On the CPU, given an
+    ``accuracy``, a shaped stretch may take a longer one; it is never a
+    shorter one, so no program takes more steps than this schedule. The frequencies are those
     of the simulated *target* (the compiled quantum system by default), whose
     couplings and levels give the simulation its terms."""
     if target is None:
@@ -2599,7 +2643,6 @@ def _fastest(
                 turns = coupling_hz(c, qudits, target.model, levels)
                 if turns > fastest:
                     fastest, source = turns, ("operator", a, b)
-    _FOUND.fastest_hz = fastest
     return fastest, source
 
 
@@ -2616,13 +2659,8 @@ def _coarsest_step(
     cycle when nothing turns. Never shorter than *schedule_step*.
 
     A schedule already shorter than both 0.05 ns and that bound was shortened
-    by a frequency this does not see, and stays the bound. The frequency is
-    the one ``_fastest`` just found for this call (``_FOUND.fastest_hz``): a
-    coupling's operator is called once per simulation, for the step and the
-    terms together."""
-    fastest = getattr(_FOUND, "fastest_hz", None)
-    if fastest is None:
-        fastest = _fastest(target, qudits, levels)[0]
+    by a frequency this does not see, and stays the bound."""
+    fastest = _fastest(target, qudits, levels)[0]
     rates = []
     for entry in getattr(target, "residual_zz", ()) or ():
         rate = getattr(entry, "rate_hz", None)
@@ -2649,34 +2687,31 @@ def _arm_default_step(
     clock_ghz: float,
     dt_ns: float,
     span_ns: float,
+    accuracy: float,
 ) -> None:
-    """Let a CPU stepper lengthen shaped stretches when *dt_ns* is the default.
+    """Let a CPU stepper lengthen shaped stretches to *accuracy* (``simulate``'s
+    ``accuracy``) from the schedule step *dt_ns*.
 
     *span_ns* is the time the simulation covers: each stretch is held to its
-    share of ``_DEFAULT_ACCURACY``, by its length over that time, so the
-    stretches of the whole program add to no more than it.
+    share of *accuracy*, by its length over that time, so the stretches of
+    the whole program add to no more than it.
 
-    Both backends receive *dt_ns* from ``_step``. The GPU backend never calls
-    this: it integrates at that step with its own schemes. A backend that fixed
-    its step (a coupling line mapped per interval) keeps the step it chose.
-    Only a register of at most 4 levels in all (``MAX_MAPPED_DIM``), whose
-    RK4 maps are kept, is armed: a larger one takes ``_adaptive``'s
-    Dormand-Prince steps. A process reader (``runtime._map``) keeps the
-    fixed schedule step (``_FIXED_STEPS``), as the choice depends on the
-    state, and so do the members of a sweep (``_SCHEDULE_STEPS``), which
-    run stacked at that step."""
+    A backend that fixed its step (a coupling line mapped per interval) keeps
+    the step it chose. Only a register of at most 4 levels in all
+    (``MAX_MAPPED_DIM``), whose RK4 maps are kept, is armed: a larger one
+    keeps the schedule step, or ``_adaptive``'s Dormand-Prince steps where
+    those cost less. A process reader (``runtime._map``) keeps the fixed
+    schedule step (``_FIXED_STEPS``), as the choice depends on the state."""
     if (
         engine.fixed_step
-        or getattr(_FOUND, "dt_given", True)
         or engine.dim > _propagate.MAX_MAPPED_DIM
         or _FIXED_STEPS.get()
-        or _SCHEDULE_STEPS.get()
         or not span_ns > 0
     ):
         return
     engine.adapt = True
     engine.cycle_ns = 1.0 / clock_ghz
-    engine.tolerance_per_ns = _DEFAULT_ACCURACY / span_ns
+    engine.tolerance_per_ns = accuracy / span_ns
     # Kept beside _STEPS, for a target whose steps it keeps: a kept step
     # skips _fastest, which the bound would otherwise call again.
     key = None
@@ -2920,7 +2955,7 @@ class _Backend:
     # Whether evolve_together runs states as one batch; if not, a walk
     # gains nothing by gathering siblings first.
     batches = False
-    # adapt is set by _arm_default_step when dt_ns is the schedule step.
+    # adapt is set by _arm_default_step when simulate() is given an accuracy.
     # fixed_step: a subclass chose the step itself and it must stand. Class
     # attributes, so a backend that was not armed (a GPU stand-in, which
     # calls _CpuBackend.evolve on itself) reads these.
@@ -2976,13 +3011,13 @@ class _CpuBackend(_Backend):
     """RK4 on the density matrix: the reference for the GPU path.
 
     The schedule step is fixed. A shaped stretch may take a longer one when
-    ``adapt`` is set (the default step); a step passed as ``dt_ns`` is not
-    lengthened. The lowering takes the float arguments as values, so a call
+    ``adapt`` is set (``simulate``'s ``accuracy``); otherwise every step
+    is the one it is given. The lowering takes the float arguments as values, so a call
     with new values lowers no differently from the last one.
     """
 
-    # adapt and h_max are set by _arm_default_step when dt_ns is the
-    # schedule step, with cycle_ns (declared below). fixed_step: a subclass
+    # adapt and h_max are set by _arm_default_step when simulate() is given
+    # an accuracy, with cycle_ns (declared below). fixed_step: a subclass
     # chose the step itself and it must stand.
     h_max = 0.0
     tolerance_per_ns = 0.0
@@ -3377,12 +3412,13 @@ def _simulate_compiled(
         ):
             engine.adaptive = True
             engine.cycle_ns = 1.0 / clock_ghz
-        # Same dt_ns the GPU branch below is given. Only this backend may
-        # lengthen a shaped stretch; the GPU integrators keep the schedule step.
-        # A step passed as dt_ns is kept as it is, so nothing is armed; nor is
-        # a register too large for kept maps, which ``adaptive`` steps above.
-        if not _FOUND.dt_given:
-            _arm_default_step(engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start)
+        # Only this backend may lengthen a shaped stretch, and only when
+        # simulate() was given an accuracy (_ACCURACY).
+        accuracy = _ACCURACY.get()
+        if accuracy is not None:
+            _arm_default_step(
+                engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start, accuracy
+            )
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -4440,8 +4476,8 @@ _BATCH_BYTES = 1 << 28
 
 
 class _StretchAccount:
-    """RK4 steps the CPU stepper applied on this thread, for tests of the
-    default step. ``step`` is that length when every stretch agreed, else NaN."""
+    """RK4 steps the CPU stepper applied on this thread, for tests of a
+    step chosen to an accuracy. ``step`` is that length when every stretch agreed, else NaN."""
 
     __slots__ = ("applied_steps", "estimates", "step")
 
@@ -4497,8 +4533,8 @@ class _Stepper:
     exactly where the Lindbladian is constant, else with RK4, reusing kept
     maps on small registers."""
 
-    # adapt: the schedule step is the default, so a shaped stretch may take a
-    # longer one. h_max is the frequency bound; cycle_ns the clock.
+    # adapt: simulate() was given an accuracy, so a shaped stretch may take
+    # a longer step. h_max is the frequency bound; cycle_ns the clock.
     # _CpuBackend.evolve sets them on a stepper it arms.
     adapt = False
     h_max = 0.0
@@ -4722,18 +4758,17 @@ class _Stepper:
     def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
         """RK4 over steps whose coefficients (terms x steps x 3) vary.
 
-        When this stepper adapts (the default step), a stretch may take a
-        longer step, a whole multiple of the schedule step and a whole
+        When this stepper adapts (``simulate``'s ``accuracy``), a stretch
+        may take a longer step, a whole multiple of the schedule step and a whole
         fraction of a clock cycle, never longer than ``h_max`` nor the
         envelope's bound (``_envelope_cap``): the longest whose error on
         *rho*, estimated from two runs of the stretch (``_step_plan``,
-        ``_chosen_multiple``), is within the stretch's share of
-        ``_DEFAULT_ACCURACY`` (``tolerance_per_ns`` times its length). The
-        maps are kept by the stretch's coefficients and step, not the state:
-        a recurring stretch reuses them from any state, and only compares
-        them on it. A register too
-        large for a kept map stays on the schedule step: there is no map to
-        compare or keep."""
+        ``_chosen_multiple``), is within the stretch's share of the accuracy
+        (``tolerance_per_ns`` times its length). The maps are kept by the
+        stretch's coefficients and step, not the state: a recurring stretch
+        reuses them from any state, and only compares them on it. A register
+        too large for a kept map is never armed: there is no map to compare
+        or keep."""
         n = values.shape[1]
         if self._adapts(n):
             rho, covered = self._adaptive(rho, self.static, self.driven, n)
@@ -4745,17 +4780,34 @@ class _Stepper:
         if self.dim > _propagate.MAX_MAPPED_DIM:
             flat = values.reshape(len(self.operators), n * 3).T
             rows = 3 * max(1, _STRETCH_BYTES // (96 * self.dim * self.dim))
-            rho = self._rk4(
+            return self._rk4(
                 rho, (self._hamiltonians(flat[lo : lo + rows]) for lo in range(0, 3 * n, rows))
             )
-            self._note(self.h, n)
-            return rho
         # A digest, not the coefficients: a long pulse train's run to
         # megabytes, and the cache keeps thousands of keys.
         digest = _blake2b(np.round(values, 12).tobytes(), digest_size=16).digest()
         key = (self.key, "rk4", digest)
+        if self.adapt:
+            return self._adapted(rho, values, n, key)
+        propagator = _propagate.cached(key)
+        if propagator is None:
+            if self._dissipator is None:
+                self._dissipator = _propagate.dissipator(self.jumps, self.dim, self.key[3])
+            if self._terms is None:
+                self._terms = _propagate.commutators(self.operators)
+            propagator = _propagate.rk4_map(
+                _propagate.liouvillian(self.static, self._dissipator), self._terms, values, self.h
+            )
+            _keep_map(key, propagator, self.h)
+        return _propagate.apply(propagator, rho)
+
+    def _adapted(
+        self, rho: Any, values: npt.NDArray[np.float64], n: int, key: tuple[Any, ...]
+    ) -> Any:
+        """``_stretch`` of an armed stepper: the stretch of *values*, kept
+        under *key*, at the multiple of the schedule step ``_chosen`` takes."""
         allowed = None
-        if self.adapt and n * self.dim**6 >= _WORTH_ESTIMATING:
+        if n * self.dim**6 >= _WORTH_ESTIMATING:
             allowed = _step_plan(self.h, self.h_max, self.cycle_ns, n)
         multiple = 1
         propagator = None
@@ -4792,7 +4844,7 @@ class _Stepper:
         """The multiple of the schedule step the stretch of *values* takes
         from *state*: the longest of *allowed* under the envelope's bound
         (``_envelope_cap``) whose estimated error is within the stretch's
-        share of ``_DEFAULT_ACCURACY`` (``_chosen_multiple``)."""
+        share of the accuracy (``_chosen_multiple``)."""
         pair = _pair(allowed, n)
         if pair is None:
             return 1

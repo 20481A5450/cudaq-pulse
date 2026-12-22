@@ -40,7 +40,7 @@ MAX_MAPPED_DIM = 4
 _CACHE_ENTRIES = 4096
 
 _cache: dict[Any, npt.NDArray[np.complex128]] = {}
-# The maps the default step only estimates with (simulate.py _step_plan),
+# The maps a step chosen to an accuracy only estimates with (simulate.py _step_plan),
 # kept apart, at most _ESTIMATE_ENTRIES: they never push a map a simulation
 # applies out of _cache.
 _ESTIMATE_ENTRIES = 1024

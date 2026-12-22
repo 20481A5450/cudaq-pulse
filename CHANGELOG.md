@@ -2301,6 +2301,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Rabi oscillation of each photon number. The simulation page says what is
   checked, and what the library does not do for such oscillators. The
   simulator is unchanged.
+- **`simulate(..., accuracy=1e-8)` chooses longer steps on the CPU to a
+  stated accuracy.** Left out, nothing changes: the step is the default
+  one, as before. Given, on a register of at most 4 levels in all, each
+  shaped stretch takes the longest step, a whole multiple of the default
+  step and a whole fraction of a clock cycle, that keeps its error on the
+  state it is given within its share of `accuracy` (its length over the
+  time simulated), so the whole result stays within `accuracy` of a
+  converged step. The error is estimated from runs of the stretch at two
+  longer steps; those runs are kept by the stretch, not the state, so a
+  recurring stretch reuses them. No step is longer than 20 per period of
+  the fastest frequency the simulation holds, nor of the rate at which a
+  stretch's coefficients turn (a tone moved off its qudit). A stretch the
+  runs would not pay for (on one two-level qudit, one of under about
+  150 ns) keeps the default step, and no program takes more steps than
+  with it. A 24 ns gaussian on each of two two-level qubits takes a fifth
+  to a quarter less time; a train of 32 gentle 24 ns pulses on one qubit,
+  about 40% less. `accuracy` is refused with `dt_ns`, and must be a
+  positive finite number. The members of a sweep, the process readers
+  (`gate_error`) and the GPU backend keep the default step (#969).
 
 ### Changed
 
@@ -2575,41 +2594,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   oscillator is now `examples/34_driven_oscillator_with_loss.py`, with the
   same content; the examples page, `examples/README.md` and the API
   reference name the new file (#952).
-
-- **The CPU default step of `simulate` follows a stated accuracy.** Without
-  `dt_ns`, the schedule is still 0.05 ns, or 20 steps per period of the
-  fastest frequency the simulation holds, as a whole fraction of a clock
-  cycle. On the CPU, on a register of at most 4 levels in all, where that
-  bound allows a step at least 8 times the schedule step, each shaped
-  stretch then takes the longest step, a whole multiple of the schedule
-  step and a whole fraction of a clock cycle no longer than that bound,
-  whose error on the state it is given is within its share of 1e-8: its
-  length over the time the simulation covers, so the errors of all
-  stretches add to no more than 1e-8. The error is estimated from runs of
-  the stretch at two longer steps (step doubling, with RK4's fourth-order
-  scaling for the steps between), and those runs are kept by the
-  stretch's coefficients and step, not the state, so a recurring stretch
-  reuses them from any state. Before any run, RK4's leading error at the
-  coarse step with each coefficient at its largest rejects a stretch no
-  longer step would pay for, and a long stretch whose strongest part
-  already rejects every longer step skips the runs of the whole. A
-  stretch too short for the runs to pay for themselves keeps the schedule
-  step: on one two-level qudit, one of under about 150 ns. A step is also
-  never longer than 1/20 of the period at which the stretch's coefficients
-  turn, as a tone moved off its qudit makes them, so the runs cannot both
-  miss that turn. A state the schedule step already misses by more than
-  1e-8 is not given a finer step. No program takes more steps than the
-  schedule.
-  A wait or a square pulse is still propagated exactly. A `dt_ns` passed
-  in is that fixed step. The GPU backend is given the schedule step from
-  the same path and keeps its own integrators; the longer step is chosen
-  only when the CPU stepper builds a stretch's RK4 map. A register too
-  large for that map (more than 4 levels in all) takes the adaptive
-  Dormand-Prince steps as before. The process readers (`gate_error`) and
-  the members of a sweep keep the schedule step, so a sweep costs what it
-  did and each member is within 1e-8 of a single call of its values; the
-  maps the step is estimated with are kept apart from those a simulation
-  applies (#969).
 
 - **One `cudaq-pulse` wheel per CPython version: 3.12, 3.13, 3.14 and 3.15.**
   They replace the one abi3 wheel per platform, so the extension is built

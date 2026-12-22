@@ -1,13 +1,13 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""The default step of ``simulate`` against a stated accuracy.
+"""``simulate``'s ``accuracy``: a step chosen to a stated accuracy.
 
-The schedule step is still ``_default_step`` (0.05 ns, or 20 per period of
-the fastest frequency). On the CPU a shaped stretch may take a longer step.
-Each entry of the default density matrix stays within ``_DEFAULT_ACCURACY``
-of a run at a quarter of that schedule step. A passed ``dt_ns`` is not
-lengthened, a constant stretch stays exact, and a recurring stretch reuses
-the step it kept.
+Without it, ``simulate`` keeps the schedule step, ``_default_step`` (0.05
+ns, or 20 per period of the fastest frequency), exactly as before. Given,
+on the CPU a shaped stretch may take a longer step, and each entry of the
+density matrix stays within it of a run at a quarter of that schedule step.
+It is refused with ``dt_ns``, a constant stretch stays exact, and a
+recurring stretch reuses the step it kept.
 """
 
 from __future__ import annotations
@@ -25,7 +25,6 @@ from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 from cudaq_pulse.runtime import _propagate, _sweep
 from cudaq_pulse.runtime._sweep import SweepResult
 from cudaq_pulse.runtime.simulate import (
-    _DEFAULT_ACCURACY,
     _coarsest_step,
     _default_step,
     _reset_stretch_account,
@@ -61,6 +60,8 @@ _SKIP_EXAMPLES = {
 # A build tree stages the package in build/<dir>/python and cudaq-pulse-opt in
 # build/<dir>/bin; an installation puts the tool on PATH itself.
 _BUILD_BIN = Path(pulse.__file__).parent.parent.parent / "bin"
+# The accuracy these tests ask for.
+ACC = 1e-8
 
 
 def _issue_program(levels: int):
@@ -96,20 +97,19 @@ def _lower(kernel, n=1, system=None):
 def _assert_accurate(lowered, levels, **options) -> float:
     """The default result against a quarter of the schedule step.
 
-    It stays within ``_DEFAULT_ACCURACY``. Where the schedule step itself is
+    It stays within ``ACC``. Where the schedule step itself is
     already farther than that (the step is never made finer), the default is
     no farther than that schedule step."""
     schedule = _default_step(lowered, levels=levels)
-    default = pulse.simulate(lowered, levels=levels, **options).density_matrix
+    default = pulse.simulate(lowered, levels=levels, accuracy=ACC, **options).density_matrix
     reference = pulse.simulate(lowered, levels=levels, dt_ns=schedule / 4, **options).density_matrix
     got = float(np.abs(default - reference).max())
-    if got <= _DEFAULT_ACCURACY:
+    if got <= ACC:
         return got
     today = pulse.simulate(lowered, levels=levels, dt_ns=schedule, **options).density_matrix
     today_err = float(np.abs(today - reference).max())
     assert got <= today_err * (1 + 1e-6) + 1e-15, (
-        f"default {got:.3e} is past both {_DEFAULT_ACCURACY:.0e} and the schedule "
-        f"step's {today_err:.3e}"
+        f"default {got:.3e} is past both {ACC:.0e} and the schedule step's {today_err:.3e}"
     )
     return got
 
@@ -126,7 +126,7 @@ def test_a_long_gaussian_is_within_tolerance_in_fewer_steps_than_today():
     lowered, levels = _long_program(2)
     schedule = _default_step(lowered, levels=levels)
     account = _reset_stretch_account()
-    default = pulse.simulate(lowered, levels=levels)
+    default = pulse.simulate(lowered, levels=levels, accuracy=ACC)
     t0, t1 = default.times_ns
     schedule_steps = max(1, math.ceil((t1 - t0) / schedule - 1e-9))
     assert account.applied_steps < schedule_steps
@@ -145,20 +145,20 @@ def test_a_long_gaussian_is_within_tolerance_in_fewer_steps_than_today():
     per_cycle = cycle / account.step
     assert per_cycle == pytest.approx(round(per_cycle), abs=1e-6)
     reference = pulse.simulate(lowered, levels=levels, dt_ns=schedule / 4).density_matrix
-    assert np.abs(default.density_matrix - reference).max() <= _DEFAULT_ACCURACY
+    assert np.abs(default.density_matrix - reference).max() <= ACC
 
 
 def _within_reference(lowered, levels, divisor=8) -> float:
     """The default result's largest entry off a run at 1/*divisor* of the
-    schedule step, where it is past ``_DEFAULT_ACCURACY`` and past the
+    schedule step, where it is past ``ACC`` and past the
     schedule step's own; 0 otherwise."""
     schedule = _default_step(lowered, levels=levels)
-    default = pulse.simulate(lowered, levels=levels).density_matrix
+    default = pulse.simulate(lowered, levels=levels, accuracy=ACC).density_matrix
     reference = pulse.simulate(lowered, levels=levels, dt_ns=schedule / divisor).density_matrix
     today = pulse.simulate(lowered, levels=levels, dt_ns=schedule).density_matrix
     got = float(np.abs(default - reference).max())
     today_err = float(np.abs(today - reference).max())
-    return got if got > _DEFAULT_ACCURACY and got > today_err * 1.01 else 0.0
+    return got if got > ACC and got > today_err * 1.01 else 0.0
 
 
 @pytest.mark.parametrize("amplitude", [0.02, 0.1, 0.3])
@@ -202,7 +202,7 @@ def test_a_short_pulse_on_one_qudit_keeps_the_schedule_step():
     # longer step saves, and more than 1% where it then keeps the schedule.
     lowered, levels = _issue_program(2)
     account = _reset_stretch_account()
-    pulse.simulate(lowered, levels=levels)
+    pulse.simulate(lowered, levels=levels, accuracy=ACC)
     assert account.estimates == 0
     assert account.step == pytest.approx(_default_step(lowered, levels=levels))
 
@@ -214,7 +214,7 @@ def test_a_stretch_whose_longest_step_is_short_keeps_the_schedule_step():
     lowered, _ = _issue_program(3)
     schedule = _default_step(lowered, levels=3)
     account = _reset_stretch_account()
-    pulse.simulate(lowered, levels=3)
+    pulse.simulate(lowered, levels=3, accuracy=ACC)
     assert account.estimates == 0
     assert account.step == pytest.approx(schedule)
 
@@ -227,7 +227,7 @@ def test_a_coherence_is_not_given_a_step_the_ground_state_allowed():
     psi[0] = psi[2] = 1.0 / math.sqrt(2.0)
     rho = np.outer(psi, psi.conj())
     account = _reset_stretch_account()
-    pulse.simulate(lowered, levels=3, initial_state=rho)
+    pulse.simulate(lowered, levels=3, initial_state=rho, accuracy=ACC)
     schedule = _default_step(lowered, levels=3)
     assert account.step == pytest.approx(schedule)
     _assert_accurate(lowered, 3, initial_state=rho)
@@ -240,11 +240,11 @@ def test_a_stretch_reuses_its_maps_from_another_state():
     lowered, _ = _long_program(2)
     _propagate.clear_cache()
     account = _reset_stretch_account()
-    pulse.simulate(lowered, levels=2)
+    pulse.simulate(lowered, levels=2, accuracy=ACC)
     assert account.estimates > 0
     excited = np.diag([0.0, 1.0]).astype(complex)
     account = _reset_stretch_account()
-    pulse.simulate(lowered, levels=2, initial_state=excited)
+    pulse.simulate(lowered, levels=2, initial_state=excited, accuracy=ACC)
     assert account.estimates == 0
     _assert_accurate(lowered, 2, initial_state=excited)
 
@@ -253,34 +253,58 @@ def test_a_constant_stretch_is_exact_and_not_stepped():
     lowered = _lower(_rabi(math.pi / 20))
     schedule = _default_step(lowered, levels=2)
     account = _reset_stretch_account()
-    default = pulse.simulate(lowered, levels=2).density_matrix
+    default = pulse.simulate(lowered, levels=2, accuracy=ACC).density_matrix
     assert account.applied_steps == 0
     assert account.estimates == 0
     reference = pulse.simulate(lowered, levels=2, dt_ns=schedule / 4).density_matrix
     assert np.abs(default - reference).max() <= 1e-9
 
 
-def test_a_given_dt_ns_is_the_step():
+def test_dt_ns_and_accuracy_together_are_refused():
     lowered, _ = _issue_program(2)
+    with pytest.raises(pulse.InvalidValueError, match="both dt_ns and accuracy"):
+        pulse.simulate(lowered, levels=2, dt_ns=0.2, accuracy=ACC)
+
+
+@pytest.mark.parametrize("accuracy", [0.0, -1e-8, math.inf, math.nan])
+def test_an_accuracy_that_is_not_a_positive_finite_number_is_refused(accuracy):
+    lowered, _ = _issue_program(2)
+    with pytest.raises(pulse.InvalidValueError, match="accuracy must be"):
+        pulse.simulate(lowered, levels=2, accuracy=accuracy)
+
+
+@pytest.mark.parametrize("accuracy", ["1e-8", True, [1e-8], None.__class__])
+def test_an_accuracy_that_is_not_a_number_is_refused(accuracy):
+    lowered, _ = _issue_program(2)
+    with pytest.raises(pulse.InvalidTypeError, match="accuracy must be"):
+        pulse.simulate(lowered, levels=2, accuracy=accuracy)
+
+
+def test_without_accuracy_the_step_is_the_schedule_step():
+    # Left out, accuracy changes nothing: the result is bitwise the one at
+    # the schedule step passed as dt_ns, and no stretch is estimated.
+    lowered, _ = _long_program(2)
+    schedule = _default_step(lowered, levels=2)
+    _propagate.clear_cache()
     account = _reset_stretch_account()
-    result = pulse.simulate(lowered, levels=2, dt_ns=0.2)
+    default = pulse.simulate(lowered, levels=2).density_matrix
     assert account.estimates == 0
-    assert account.step == pytest.approx(0.2)
-    t0, t1 = result.times_ns
-    expected = max(1, math.ceil((t1 - t0) / 0.2 - 1e-9))
-    # The given step, not a longer one: at most as many RK4 steps as the schedule.
-    assert 0 < account.applied_steps <= expected
+    assert not _propagate._estimates and not _propagate._choices
+    fixed = pulse.simulate(lowered, levels=2, dt_ns=schedule).density_matrix
+    np.testing.assert_array_equal(default, fixed)
+    chosen = pulse.simulate(lowered, levels=2, accuracy=ACC).density_matrix
+    assert not np.array_equal(default, chosen)
 
 
 def test_the_chosen_step_is_reused():
     lowered, _ = _long_program(2)
     _propagate.clear_cache()
     account = _reset_stretch_account()
-    first = pulse.simulate(lowered, levels=2).density_matrix
+    first = pulse.simulate(lowered, levels=2, accuracy=ACC).density_matrix
     assert account.estimates > 0
     taken = account.applied_steps
     account = _reset_stretch_account()
-    second = pulse.simulate(lowered, levels=2).density_matrix
+    second = pulse.simulate(lowered, levels=2, accuracy=ACC).density_matrix
     assert account.estimates == 0
     assert account.applied_steps == taken
     np.testing.assert_array_equal(first, second)
@@ -291,7 +315,7 @@ def test_maps_only_estimated_with_are_kept_apart():
     # session's estimates never push the maps it applies out of the cache.
     lowered, _ = _long_program(2)
     _propagate.clear_cache()
-    pulse.simulate(lowered, levels=2)
+    pulse.simulate(lowered, levels=2, accuracy=ACC)
     estimated, applied = set(_propagate._estimates), set(_propagate._cache)
     # At least the coarse run's map was only estimated with: it is not in
     # the cache of applied maps.
@@ -396,7 +420,7 @@ def test_a_sweep_keeps_the_schedule_step():
     qs = pulse.quantum_system("transmon_surface17").qudits
     amplitudes = np.linspace(0.05, 0.4, 5)
     account = _reset_stretch_account()
-    swept = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2)
+    swept = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2, accuracy=ACC)
     assert account.estimates == 0
     schedule = _default_step(_pair.lower(qs[0], qs[1], 0.1), levels=2)
     fixed = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2, dt_ns=schedule)
@@ -404,9 +428,9 @@ def test_a_sweep_keeps_the_schedule_step():
     longer = False
     for k, amplitude in enumerate(amplitudes):
         account = _reset_stretch_account()
-        single = pulse.simulate(_pair, qs[0], qs[1], amplitude, levels=2)
+        single = pulse.simulate(_pair, qs[0], qs[1], amplitude, levels=2, accuracy=ACC)
         longer = longer or account.step > schedule * (1 + 1e-9)
-        assert np.abs(swept[k].density_matrix - single.density_matrix).max() <= _DEFAULT_ACCURACY
+        assert np.abs(swept[k].density_matrix - single.density_matrix).max() <= ACC
     # A single call did take a longer step: the comparison is not empty.
     assert longer
 
@@ -418,7 +442,7 @@ def test_no_program_above_takes_more_steps_than_the_schedule():
         schedule, steps = _schedule_steps(lowered, levels)
         # _schedule_steps itself simulated; count a fresh run.
         account = _reset_stretch_account()
-        pulse.simulate(lowered, levels=levels)
+        pulse.simulate(lowered, levels=levels, accuracy=ACC)
         assert account.applied_steps <= steps
 
 
@@ -427,6 +451,8 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
     real = pulse.simulate
 
     def wrapped(program, *args, **kwargs):
+        if kwargs.get("dt_ns") is None and kwargs.get("backend", "cpu") == "cpu":
+            kwargs = {**kwargs, "accuracy": ACC}
         result = real(program, *args, **kwargs)
         if isinstance(result, SweepResult):
             found = _sweep.swept(program, args)
@@ -440,6 +466,7 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
         return result
 
     def _check(program, args, kwargs, result):
+        kwargs = {k: v for k, v in kwargs.items() if k != "accuracy"}
         # Above 4 levels in all the default step is the adaptive
         # Dormand-Prince one, held to its own tolerance, not this one.
         small = np.shape(result.density_matrix)[0] <= _propagate.MAX_MAPPED_DIM
@@ -450,7 +477,7 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
                 reference = real(program, *args, dt_ns=schedule / 4, **kwargs)
                 diff = float(np.abs(result.density_matrix - reference.density_matrix).max())
                 checked.append(diff)
-                if diff > _DEFAULT_ACCURACY:
+                if diff > ACC:
                     today = real(program, *args, dt_ns=schedule, **kwargs)
                     today_err = float(np.abs(today.density_matrix - reference.density_matrix).max())
                     assert diff <= today_err * (1 + 1e-6) + 1e-15, (

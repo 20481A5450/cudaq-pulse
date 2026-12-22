@@ -91,9 +91,7 @@ def _row(kernel, held: tuple, options: dict, members: int, repeats: int) -> dict
     sweep_s, swept = _best(lambda: pulse.simulate(kernel, *held, amplitudes, **options), repeats)
     each = np.array([r.density_matrix for r in looped])
     difference = float(np.abs(swept.density_matrix - each).max())
-    # Without dt_ns a single call of at most 4 levels may take a longer step
-    # than the sweep's schedule step, within the stated 1e-8 of it.
-    assert difference < 1e-8, f"the sweep differs from the loop by {difference:.1e}"
+    assert difference < 1e-9, f"the sweep differs from the loop by {difference:.1e}"
     return {
         "dimension": int(np.prod(swept.dims)),
         "members": members,

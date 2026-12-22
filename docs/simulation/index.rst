@@ -373,30 +373,22 @@ model declares (three for a transmon); ``levels=2`` simulates qubits, an int
 sets every qudit's levels and a dict by quantum system qudit index sets those it
 names. With three or more levels a transmon includes its anharmonicity.
 
-Without ``dt_ns``, the schedule step is 0.05 ns, or shorter when a frequency
-the simulation holds needs 20 steps per period, and a whole fraction of a
-clock cycle. On the CPU, on a register of at most 4 levels in all, where
-that bound allows a step at least 8 times the schedule step, each shaped
-stretch may take a longer step, a whole multiple of the schedule step, a
-whole fraction of a clock cycle and no longer than that bound: the longest
-whose error on the state that stretch is given, estimated from two runs of
-the stretch at longer steps, is within its share of 1e-8, its length over
-the time the simulation covers, so the whole program stays within 1e-8 of
-a converged step. No step is longer than 1/20 of the period at which the
-stretch's coefficients turn (a tone moved off its qudit turns them at that
-offset). The runs are kept by the stretch, not the state, so a recurring
-stretch reuses them. A stretch too short for the runs to pay for themselves
-(on one two-level qudit, under about 150 ns) keeps the schedule step. A state the schedule step already misses by more
-than 1e-8 is not given a finer step. A larger
-register takes adaptive Dormand-Prince steps instead, where they cost less
-(see ``simulate``'s ``dt_ns``). A wait or a square pulse is propagated
-exactly. The process readers (``gate_error``) keep the schedule step for
-every state, and so do the members of a sweep: each is within 1e-8 of a
-single call of its values, and a sweep costs what it did at that step. A
-``dt_ns`` passed to ``simulate`` is a fixed step on either backend. The GPU
-backend keeps the schedule step and integrates with its own schemes
-(``integrator``): it is given that step from the same choice as the CPU, and
-the longer step is chosen only for the CPU's RK4 maps.
+Given an ``accuracy`` (``simulate(kernel, q, accuracy=1e-8)``), the CPU
+backend may integrate a shaped stretch with a longer step than the default
+one: a whole multiple of it and a whole fraction of a clock cycle, on a
+register of at most 4 levels in all. Each stretch takes the longest such
+step whose error on the state it is given, estimated from two runs of the
+stretch at longer steps, is within its share of ``accuracy``, its length
+over the time simulated, so the whole result stays within ``accuracy`` of a
+converged step. No step resolves the fastest frequency the simulation holds,
+or the rate at which a stretch's coefficients turn (a tone moved off its
+qudit), with fewer than 20 steps per period. The runs are kept by the
+stretch, not the state, so a recurring stretch reuses them. A stretch they
+would not pay for (on one two-level qudit, one of under about 150 ns) keeps
+the default step, and a state the default step already misses by more than
+``accuracy`` is not given a finer step. ``accuracy`` is refused together
+with ``dt_ns``. The members of a sweep, the process readers
+(``gate_error``) and the GPU backend keep the default step.
 
 Expectation values
 ~~~~~~~~~~~~~~~~~~
@@ -863,10 +855,7 @@ propagator for all of them, and members whose coefficients are equal share
 their work. The members go together up to the program's first measurement
 and then each goes on alone from its own state there, so it branches and
 draws its shots as its own simulation does. Each member's result is its
-simulation alone, to rounding, at the schedule step: without ``dt_ns``, a
-single call on a register of at most 4 levels in all may take a longer step
-on a shaped stretch (the default step described above), which the members of a
-sweep do not take, so a member is within 1e-8 of that call.
+simulation alone, to rounding.
 
 On a Linux x86-64 CI runner, a sweep of the kernel above took about a
 third of the time of a loop of ``pulse.simulate`` calls over 41

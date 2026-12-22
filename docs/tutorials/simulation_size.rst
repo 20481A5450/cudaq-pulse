@@ -335,18 +335,15 @@ numbers of 16 bytes.
 How many steps
 --------------
 
-``simulate`` divides the schedule into steps of 0.05 ns, or shorter when the
+``simulate`` integrates the state in steps of 0.05 ns, or shorter when the
 simulation holds a faster frequency (its ``dt_ns`` says when). So a
-program of length ``T`` is laid out in at least ``T / 0.05 ns`` steps, and
-more when that step is shorter. On the CPU, without a ``dt_ns``, a register
-of at most 4 levels in all may integrate a shaped stretch of the schedule
-with a longer step, a whole multiple of it, a whole fraction of a clock
-cycle and no longer than the frequency bound, so the whole simulation
-stays within 1e-8 of a converged step. On a larger register the CPU backend takes longer steps
-where an error estimate allows them and they cost less. The counts below
-are the schedule, an upper bound on those RK4 steps. A ``dt_ns`` passed in
-is used as given, and the GPU backend keeps the schedule step (its
-``dt_ns`` says how):
+program of length ``T`` takes at least ``T / 0.05 ns`` steps where the
+steps are fixed: given a ``dt_ns``, or on a register of at most 4 levels in
+all. On a larger register, without a ``dt_ns``, the CPU backend takes
+longer steps where an error estimate allows them and they cost less (its
+``dt_ns`` says how). Given an ``accuracy``, a register of at most 4 levels
+in all may also take longer steps on its shaped stretches (its
+``accuracy`` says how); the counts below are then an upper bound:
 
 .. tab-set::
    :sync-group: target
@@ -385,8 +382,7 @@ is used as given, and the GPU backend keeps the schedule step (its
       each pair ``r`` apart (``system.model.interaction_hz(r)``), and the
       default step is a twentieth of that period or less when that is
       shorter than 0.05 ns, rounded down to a whole fraction of a clock
-      cycle. The CPU does not take a longer step than that bound. So the
-      steps grow with the atoms even at a fixed length:
+      cycle. So the steps grow with the atoms even at a fixed length:
 
       .. code-block:: python
 
