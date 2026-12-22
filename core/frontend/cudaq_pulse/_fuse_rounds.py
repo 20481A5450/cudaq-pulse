@@ -17,6 +17,8 @@ limits or not, is never built again, so it compiles as before.
 
 from __future__ import annotations
 
+import contextvars
+import dataclasses
 import math
 from collections.abc import Sequence
 from fractions import Fraction
@@ -28,7 +30,48 @@ if TYPE_CHECKING:
     from .compiler import CompileOptions, ScheduledKernel
     from .kernel.ir_builder import CompilationError
 
-FUSE_PULSES = "pulse-fuse-pulses"
+# Set while a build placed by the limits (compiler._placed_by_limits) runs:
+# a program it refuses is not built again fused there, since the caller
+# tries the schedule asked for fused first.
+PLACING: contextvars.ContextVar[bool] = contextvars.ContextVar("placing", default=False)
+
+
+class FusedRounds:
+    """The pass of ``CompileOptions.passes`` that a program built again
+    runs in place of ``Pass.FUSE_PULSES``: ``pulse-fuse-pulses``, then
+    ``pulse-fuse-rounds`` for *spacing* (``spacing()``). One per spacing,
+    so options with it compare and hash as other options do, and pickle."""
+
+    __slots__ = ("spacing",)
+
+    def __init__(self, spacing: tuple[int, ...]) -> None:
+        self.spacing = spacing
+
+    def __repr__(self) -> str:
+        return f"fuse_pulses(rounds_spacing={list(self.spacing)})"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (fused_rounds, (self.spacing,))
+
+
+_MADE: dict[tuple[int, ...], FusedRounds] = {}
+
+
+def fused_rounds(round_spacing: tuple[int, ...]) -> FusedRounds:
+    """The ``FusedRounds`` pass of *round_spacing*, its pipeline in
+    ``compiler._PASS_MAP`` (the pipeline cache's key holds the spacing)."""
+    made = _MADE.get(round_spacing)
+    if made is None:
+        from .compiler import _PASS_MAP
+
+        made = FusedRounds(round_spacing)
+        # Mapped before it is shared, so any thread that finds it finds it
+        # mapped.
+        _PASS_MAP[made] = (  # type: ignore[index]
+            "pulse-fuse-pulses,pulse-fuse-rounds{spacing=" + ",".join(map(str, round_spacing)) + "}"
+        )
+        made = _MADE.setdefault(round_spacing, made)
+    return made
 
 
 def spacing(options: CompileOptions, clocks: ClockPlan | None) -> tuple[int, ...]:
@@ -87,18 +130,6 @@ def keeps_loops(lowered: ScheduledKernel) -> bool:
         return False
 
 
-def passes(names: Sequence[str], round_spacing: tuple[int, ...]) -> list[str]:
-    """*names* with ``pulse-fuse-rounds`` for *round_spacing* after
-    ``pulse-fuse-pulses``."""
-    fuse = "pulse-fuse-rounds{spacing=" + ",".join(map(str, round_spacing)) + "}"
-    found: list[str] = []
-    for name in names:
-        found.append(name)
-        if name == FUSE_PULSES:
-            found.append(fuse)
-    return found
-
-
 def rebuilt(
     error: CompilationError,
     lowered: ScheduledKernel,
@@ -114,13 +145,16 @@ def rebuilt(
 ) -> tuple[ScheduledKernel, Any] | None:
     """The program *error* refuses for operations of a line too close,
     built again with its kept loops' drives fused across rounds where they
-    meet that close; None when it does not fuse pulses, keeps no loop, is
+    meet that close: with options whose ``Pass.FUSE_PULSES`` is the
+    ``FusedRounds`` of the spacing. None when it does not fuse pulses (or
+    is built fused already), is placed by the limits, keeps no loop, is
     refused for other limits, or is refused again."""
     from .compiler import Pass, build
     from .kernel.ir_builder import CompilationError
 
     if (
         Pass.FUSE_PULSES not in options.passes
+        or PLACING.get()
         or not keeps_loops(lowered)
         or not refused_spacing(error)
     ):
@@ -128,18 +162,11 @@ def rebuilt(
     round_spacing = spacing(options, clocks)
     if not round_spacing:
         return None
+    fused = fused_rounds(round_spacing)
+    passes: Any = tuple(fused if p is Pass.FUSE_PULSES else p for p in options.passes)
+    again = dataclasses.replace(options, passes=passes)
     try:
-        return build(
-            fn,
-            trace_args,
-            parameters,
-            target,
-            options,
-            slots,
-            role,
-            max_duration_cycles,
-            round_spacing,
-        )
+        return build(fn, trace_args, parameters, target, again, slots, role, max_duration_cycles)
     except CompilationError:
         # Refused again: the error is the first build's.
         return None

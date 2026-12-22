@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import os
+import pickle
 import subprocess
 import sys
 import time
@@ -462,6 +463,11 @@ def test_a_fused_program_binds_its_values_as_written_out():
         assert events(kept, amp) == events(written, amp)
     exported = kept.lower(*qpu.qudits[:2], 0.1).export_to_controller()["events"]
     assert any(e["iteration"] for e in exported)
+    # Its options name the fused pass; they compare, hash and pickle as any.
+    options = kept.lower(*qpu.qudits[:2], 0.1).options
+    assert options != written.lower(*qpu.qudits[:2], 0.1).options
+    again = pickle.loads(pickle.dumps(options))
+    assert again == options and hash(again) == hash(options)
 
 
 def test_qudit_and_list_parameters_fuse_as_written_out():
