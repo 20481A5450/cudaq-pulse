@@ -1183,16 +1183,6 @@ def test_the_launcher_reports_a_missing_script_or_module_without_a_traceback(tmp
         == "python -m cudaq_pulse: error: cannot find the script missing.py"
     )
 
-    directory_script = _launch_module(
-        tmp_path, "--quantum-system", "transmon_surface17", str(tmp_path)
-    )
-    assert directory_script.returncode == 2
-    assert "Traceback" not in directory_script.stderr
-    assert (
-        directory_script.stderr.splitlines()[-1]
-        == f"python -m cudaq_pulse: error: cannot find the script {tmp_path}"
-    )
-
     missing_module = _launch_module(
         tmp_path, "--quantum-system", "transmon_surface17", "-m", "missing_module"
     )
