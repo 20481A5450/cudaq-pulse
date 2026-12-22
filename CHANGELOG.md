@@ -2579,11 +2579,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **The CPU default step of `simulate` follows a stated accuracy.** Without
   `dt_ns`, the schedule is still 0.05 ns, or 20 steps per period of the
   fastest frequency the simulation holds, as a whole fraction of a clock
-  cycle. On the CPU, on a register of at most 4 levels in all, each shaped
-  stretch then takes the longest step from
-  a short list of those fractions, and no longer than that bound, whose
-  RK4 map leaves the state it is given within 1e-8 of a converged step
-  (the difference from the map at half the step is 15/16 of that error).
+  cycle. On the CPU, on a register of at most 4 levels in all, where that
+  bound allows a step at least 8 times the schedule step, each shaped
+  stretch then takes the longest step, a whole multiple of the schedule
+  step and a whole fraction of a clock cycle no longer than that bound,
+  whose error on the state it is given is within 1e-8 of a converged step.
+  The error is estimated from runs of the stretch at two longer steps
+  (step doubling, with RK4's fourth-order scaling for the steps between),
+  and those runs are kept by the stretch's coefficients and step, not the
+  state, so a recurring stretch reuses them from any state; a long
+  stretch whose first part already rejects every longer step skips the
+  runs of the whole. A stretch that keeps the schedule step pays on top
+  the runs of its first eighth, or about 3/16 of a schedule run where
+  that part passes.
   A state the schedule step already misses by more than that is not given
   a finer step. A single shaped stretch then stays within 1e-8 of a run at
   a quarter of the schedule step; several stretches can add. No program

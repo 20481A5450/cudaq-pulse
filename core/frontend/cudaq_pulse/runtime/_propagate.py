@@ -40,9 +40,7 @@ MAX_MAPPED_DIM = 4
 _CACHE_ENTRIES = 4096
 
 _cache: dict[Any, npt.NDArray[np.complex128]] = {}
-# Re-entrant: a caller that records something beside a map (the step a
-# stretch chose) holds this lock across ``keep`` and its own record.
-_cache_lock = threading.RLock()
+_cache_lock = threading.Lock()
 
 # Coefficients of the degree-13 Pade approximant (Higham 2005).
 _PADE13 = (

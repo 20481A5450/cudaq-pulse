@@ -25,7 +25,6 @@ from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
 from cudaq_pulse.runtime import _propagate, _sweep
 from cudaq_pulse.runtime._sweep import SweepResult
 from cudaq_pulse.runtime.simulate import (
-    _CHOSEN,
     _DEFAULT_ACCURACY,
     _coarsest_step,
     _default_step,
@@ -109,9 +108,8 @@ def _schedule_steps(lowered, levels) -> tuple[float, int]:
     return schedule, steps
 
 
-@pytest.mark.parametrize("levels", [2, 3])
-def test_the_40_ns_gaussian_is_within_tolerance_in_fewer_steps_than_today(levels):
-    lowered, levels = _issue_program(levels)
+def test_the_40_ns_gaussian_is_within_tolerance_in_fewer_steps_than_today():
+    lowered, levels = _issue_program(2)
     schedule = _default_step(lowered, levels=levels)
     account = _reset_stretch_account()
     default = pulse.simulate(lowered, levels=levels)
@@ -136,6 +134,18 @@ def test_the_40_ns_gaussian_is_within_tolerance_in_fewer_steps_than_today(levels
     assert np.abs(default.density_matrix - reference).max() <= _DEFAULT_ACCURACY
 
 
+def test_a_stretch_whose_longest_step_is_short_keeps_the_schedule_step():
+    # Three levels: 20 steps per period of the anharmonicity allow at most
+    # 0.125 ns, under _ESTIMATE_FROM schedule steps, where estimating would
+    # cost more than the longer step saves. Nothing is estimated.
+    lowered, _ = _issue_program(3)
+    schedule = _default_step(lowered, levels=3)
+    account = _reset_stretch_account()
+    pulse.simulate(lowered, levels=3)
+    assert account.estimates == 0
+    assert account.step == pytest.approx(schedule)
+
+
 def test_a_coherence_is_not_given_a_step_the_ground_state_allowed():
     # Levels 0 and 2 of this pulse already disagree with a quarter of the
     # schedule step by about 2e-6 at 0.05 ns, so the step stays there.
@@ -148,6 +158,22 @@ def test_a_coherence_is_not_given_a_step_the_ground_state_allowed():
     schedule = _default_step(lowered, levels=3)
     assert account.step == pytest.approx(schedule)
     _assert_accurate(lowered, 3, initial_state=rho)
+
+
+def test_a_stretch_reuses_its_maps_from_another_state():
+    # The maps are kept by the stretch's coefficients and step, not by the
+    # state: a run from another state compares the kept maps on it and
+    # builds none.
+    lowered, _ = _issue_program(2)
+    _propagate.clear_cache()
+    account = _reset_stretch_account()
+    pulse.simulate(lowered, levels=2)
+    assert account.estimates > 0
+    excited = np.diag([0.0, 1.0]).astype(complex)
+    account = _reset_stretch_account()
+    pulse.simulate(lowered, levels=2, initial_state=excited)
+    assert account.estimates == 0
+    _assert_accurate(lowered, 2, initial_state=excited)
 
 
 def test_a_constant_stretch_is_exact_and_not_stepped():
@@ -176,7 +202,6 @@ def test_a_given_dt_ns_is_the_step():
 def test_the_chosen_step_is_reused():
     lowered, _ = _issue_program(2)
     _propagate.clear_cache()
-    _CHOSEN.clear()
     account = _reset_stretch_account()
     first = pulse.simulate(lowered, levels=2).density_matrix
     assert account.estimates > 0

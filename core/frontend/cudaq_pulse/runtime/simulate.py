@@ -1633,13 +1633,18 @@ def simulate(
         levels, a multiple of its anharmonicity). That step resolves the
         frequency with 20 steps per period (0.024 ns at 2.1 GHz), a whole
         fraction of a clock cycle. On the CPU, on a register of at most 4
-        levels in all, each shaped stretch may then take a longer step from
-        a short list of those fractions, and no longer than that bound: the
-        longest whose RK4 map leaves the state that stretch is given within
-        1e-8 of a converged step. A state the schedule step already misses
-        by more than that is not given a finer step, and several shaped
-        stretches can add. A wait or a square pulse is propagated exactly,
-        at a cost that does not depend on the step. A register too large to
+        levels in all, where that bound allows a step at least 8 times the
+        schedule step, each shaped stretch may then take a longer step, a
+        whole multiple of the schedule step and a whole fraction of a clock
+        cycle, no longer than that bound: the longest whose error on the
+        state that stretch is given, estimated from two runs of the stretch
+        at longer steps and RK4's fourth-order scaling, is within 1e-8 of a
+        converged step. Those runs are kept by the stretch's coefficients
+        and step, so a recurring stretch reuses them from any state. A state
+        the schedule step already misses by more than that is not given a
+        finer step, and several shaped stretches can add. A wait or a
+        square pulse is propagated exactly, at a cost that does not depend
+        on the step. A register too large to
         keep its RK4 maps (more than 4 levels in all) is stepped instead
         adaptively where that costs less than the schedule step:
         Dormand-Prince 5(4) steps, each held to an error of at most 1e-12
@@ -2308,33 +2313,99 @@ _STEPS_PER_PERIOD = 20
 # schedule step (_default_step). The only accuracy the default step uses: a
 # looser bound is this constant.
 _DEFAULT_ACCURACY = 1e-8
-# Steps per clock cycle a shaped stretch may be integrated at, longest step
-# first once the schedule step and the frequency bound have dropped the rest.
+# Steps per clock cycle a shaped stretch may be integrated at: whole
+# fractions of a cycle, of which those that are whole multiples of the
+# schedule step are taken.
 _STEP_DIVISORS = (1, 2, 4, 5, 8, 10, 16, 20, 25, 40, 50, 80, 100)
+# A stretch is estimated only where the longest step it may take is at least
+# this many schedule steps: the two runs of the estimate then cost at most
+# 3/16 of a run at the schedule step, the most a stretch that keeps the
+# schedule step pays on top of it.
+_ESTIMATE_FROM = 8
 
 
-def _candidate_steps(h_floor: float, h_ceil: float, cycle: float) -> list[float]:
-    """Whole fractions of *cycle* from ``_STEP_DIVISORS``, longest first, that
-    lie between *h_floor* and *h_ceil*. *h_floor* is always last, so a stretch
-    can keep the schedule step."""
-    if not cycle > 0 or not h_floor > 0:
-        return [h_floor]
-    ceiling = max(h_ceil, h_floor)
-    found = []
-    for divisor in _STEP_DIVISORS:
-        step = cycle / divisor
-        if step > ceiling * (1.0 + 1e-9) or step < h_floor * (1.0 - 1e-9):
-            continue
-        found.append(step)
-    found.sort(reverse=True)
-    if not found or found[-1] > h_floor * (1.0 + 1e-6):
-        found.append(h_floor)
-    unique: list[float] = []
-    for step in found:
-        if unique and abs(unique[-1] - step) <= 1e-9 * step:
-            continue
-        unique.append(step)
-    return unique
+def _step_plan(h: float, h_max: float, cycle: float, n: int) -> tuple[int, int, list[int]] | None:
+    """How a shaped stretch of *n* schedule steps *h* chooses its step: the
+    multiples of *h* of the coarse and the fine run that estimate its error,
+    and the multiples it may take, longest first. None where it keeps *h*.
+
+    A multiple m may be taken where m h is a whole fraction of *cycle*, at
+    most *h_max*, and m divides *n*. The longest, m0, must be at least
+    ``_ESTIMATE_FROM``. The estimate runs the stretch at 2 m0 and m0 where
+    2 m0 divides *n* (the cheaper pair: it is only compared, never taken),
+    else at m0 and m0 / 2."""
+    if not (cycle > 0 and h > 0) or n < 2:
+        return None
+    per_cycle = cycle / h
+    k = round(per_cycle)
+    if k < 1 or abs(per_cycle - k) > 1e-6 * k:
+        return None
+    multiples = {k // d for d in _STEP_DIVISORS if k % d == 0}
+    allowed = sorted(
+        (m for m in multiples if m > 1 and n % m == 0 and m * h <= h_max * (1.0 + 1e-9)),
+        reverse=True,
+    )
+    if not allowed or allowed[0] < _ESTIMATE_FROM:
+        return None
+    m0 = allowed[0]
+    if n % (2 * m0) == 0:
+        return 2 * m0, m0, allowed
+    if m0 % 2 == 0:
+        return m0, m0 // 2, allowed
+    return None
+
+
+def _chosen_multiple(difference: float, coarse: int, fine: int, allowed: list[int]) -> int:
+    """The multiple of the schedule step a stretch takes: the longest of
+    *allowed* whose error, estimated from *difference* (the largest entry
+    by which the runs at *coarse* and *fine* differ, from the same state),
+    is within ``_DEFAULT_ACCURACY``; 1, the schedule step, where none is.
+
+    RK4's error scales as the fourth power of the step, so the coarse run
+    carries 16/15 of the difference and the fine run 1/15 of it (step
+    doubling). Other steps are judged by that scaling, with half the
+    tolerance as a margin."""
+    error = difference * 16.0 / 15.0
+    for m in allowed:
+        if m == coarse:
+            met = error <= _DEFAULT_ACCURACY
+        elif m == fine:
+            met = difference / 15.0 <= _DEFAULT_ACCURACY
+        else:
+            met = error * (m / coarse) ** 4 <= 0.5 * _DEFAULT_ACCURACY
+        if met:
+            return m
+    return 1
+
+
+def _coarsened(values: npt.NDArray[np.float64], m: int) -> npt.NDArray[np.float64]:
+    """Coefficients (... x terms x steps x 3) of steps *m* schedule steps
+    long, from those of the schedule steps (start, middle and end of each):
+    a long step's start, middle and end are samples the schedule steps
+    already hold, so nothing is evaluated again."""
+    if m == 1:
+        return values
+    *lead, terms, n, _ = values.shape
+    v = values.reshape(*lead, terms, n // m, m, 3)
+    middle = v[..., m // 2, 0] if m % 2 == 0 else v[..., m // 2, 1]
+    return np.stack([v[..., 0, 0], middle, v[..., m - 1, 2]], axis=-1)
+
+
+# The first part of a stretch the estimate runs first, as a fraction of it.
+# Its difference, scaled to the whole stretch by length (an error that grows
+# with the steps taken), already rejecting every longer step keeps the
+# schedule step without the runs of the whole, at about 1/8 of their cost.
+# It only ever rejects: a step it lets through is judged on the whole.
+_PREFIX_PARTS = 8
+
+
+def _prefix_steps(n: int, coarse: int) -> int:
+    """The schedule steps of a stretch of *n* that its estimate runs first: a
+    whole number of *coarse* steps, about ``1 / _PREFIX_PARTS`` of it; 0
+    where the stretch is too short for that part to hold several of them
+    (a short stretch's runs cost less than running a part first)."""
+    length = (n // _PREFIX_PARTS) // coarse * coarse
+    return length if 4 * coarse <= length < n else 0
 
 
 def _default_step(
@@ -3602,13 +3673,7 @@ def _evolve_members(
                         values[m, row, a - lo : b - lo, :] += np.asarray(
                             evaluate_callback(kind, p, times), dtype=float
                         ).reshape(b - a, 3)
-                rho = _play_members(
-                    stepper,
-                    rho,
-                    values,
-                    hermitian,
-                    sample=_member_sampler(stepper, [params[p] for p in positions], t0, lo),
-                )
+                rho = _play_members(stepper, rho, values, hermitian)
                 stepper.done = hi
             rho = stepper.idle(rho, steps - stepper.done)
             out[rows] = rho
@@ -3646,21 +3711,14 @@ def _segments(flat: Any, same: Any) -> tuple[tuple[int, int, bool], ...]:
     return tuple(found)
 
 
-def _play_members(
-    stepper: _Stepper,
-    rho: Any,
-    values: Any,
-    hermitian: bool,
-    sample: Callable[[list[int], int, float, int], Any] | None = None,
-) -> Any:
+def _play_members(stepper: _Stepper, rho: Any, values: Any, hermitian: bool) -> Any:
     """``_Stepper.play`` of each member of *rho* (members x dim x dim) over
     one range of steps, its coefficients *values* (members x terms x steps
     x 3): its stretches of constant coefficients by its exact propagator,
     and the others by RK4 for every member whose stretches are the same at
     once (``_rk4_members``, told whether the members started *hermitian*).
-    Where *stepper* adapts, a shaped stretch takes each member's step as
-    ``_Stepper._stretch`` chooses it (``_members_meeting``, which *sample*
-    gives the members' coefficients at other steps)."""
+    Where *stepper* adapts, each member of a shaped stretch takes the step
+    ``_Stepper._stretch`` gives that member's state (``_members_meeting``)."""
     flat = np.all(values[:, :, :, 0] == values[:, :, :, 1], axis=1) & np.all(
         values[:, :, :, 1] == values[:, :, :, 2], axis=1
     )
@@ -3682,114 +3740,186 @@ def _play_members(
                     part[i] = stepper.constant(
                         part[i], k - j, np.ascontiguousarray(values[m, :, j, 0])
                     )
-            elif stepper.adapt and sample is not None:
-                part = _members_meeting(
-                    stepper, part, members, values[members][:, :, j:k, :], hermitian, sample, j
-                )
+            elif stepper.adapt and stepper.dim <= _propagate.MAX_MAPPED_DIM:
+                part = _members_meeting(stepper, part, values[members][:, :, j:k, :], hermitian)
             else:
                 part = _rk4_members(stepper, part, values[members][:, :, j:k, :], hermitian)
         out[members] = part
     return out
 
 
-def _member_sampler(
-    stepper: _Stepper, params: list[list[Any]], t0: float, lo: int
-) -> Callable[[list[int], int, float, int], Any]:
-    """The coefficients (members x terms x steps x 3) of *count* steps of
-    *step* from step *first* of the range that starts at *stepper*'s step
-    *lo* after *t0*, for the members at *positions* of *params* (each
-    member's drive terms' parameters, in *stepper*'s order): what
-    ``_Stepper._sample`` gives one member, from the start ``_Stepper.play``
-    gives its stretch."""
-    kinds = [kind for kind, _, _ in stepper.driven]
-    rows = list(stepper.row_of)
-
-    h = stepper.h
-
-    def sample(positions: list[int], first: int, step: float, count: int) -> Any:
-        values = np.zeros((len(positions), len(stepper.operators), count, 3))
-        if count < 1:
-            return values
-        times = _step_times(t0 + (lo + first) * h, step, 0, count).tolist()
-        for m, position in enumerate(positions):
-            for kind, row, p in zip(kinds, rows, params[position], strict=True):
-                found = np.asarray(evaluate_callback(kind, p, times), dtype=float)
-                values[m, row] += found.reshape(count, 3)
-        return values
-
-    return sample
-
-
-def _members_meeting(
-    stepper: _Stepper,
-    rho: Any,
-    members: list[int],
-    values: Any,
-    hermitian: bool,
-    sample: Callable[[list[int], int, float, int], Any],
-    first: int,
-) -> Any:
-    """One shaped stretch of *values* (members x terms x n x 3), from step
-    *first* of the range, for each member of *rho*: at the longest step of
-    ``_candidate_steps`` whose RK4 run leaves that member's state within
-    ``_DEFAULT_ACCURACY`` of the run at half that step, as
-    ``_Stepper._map_meeting`` chooses it for one state (the difference of
-    the two maps applied to a state is the difference of the two runs from
-    it), and at the schedule step where none does. The members still
-    looking for a step run together at each candidate."""
+def _members_meeting(stepper: _Stepper, rho: Any, values: Any, hermitian: bool) -> Any:
+    """One shaped stretch of *values* (members x terms x n x 3) for each
+    member of *rho*, at the step ``_Stepper._stretch`` takes from that
+    member's state: the runs of its first part and of the whole at the
+    coarse and the fine step of ``_step_plan``, all members at once, give
+    each member's differences, and ``_chosen_multiple`` its step (the
+    difference of two maps applied to a state is the difference of the two
+    runs from it). The members whose step neither run took then run once,
+    together, each at its own step (``_rk4_mixed``)."""
     h = stepper.h
     n = values.shape[2]
-    duration = n * float(h)
-    out = np.array(rho)
-    pending = list(range(len(members)))
-    account = _stretch_account()
-    try:
-        for step in _candidate_steps(h, stepper.h_max, stepper.cycle_ns):
-            if not pending:
-                break
-            if math.isclose(step, h, rel_tol=1e-9, abs_tol=1e-15):
-                break
-            count = int(round(duration / step))
-            if count < 1 or count >= n:
-                continue
-            if abs(count * step - duration) > 1e-6 * max(duration, 1e-12):
-                continue
-            account.estimates += len(pending)
-            positions = [members[i] for i in pending]
-            coarse_values = sample(positions, first, step, count)
-            half_values = sample(positions, first, step / 2.0, count * 2)
-            start = out[pending]
-            stepper.h = step
+    plan = _step_plan(h, stepper.h_max, stepper.cycle_ns, n)
+    count = len(rho)
+    chosen = [1] * count
+    done: dict[int, Any] = {}
+    if plan is not None:
+        coarse, fine, allowed = plan
+
+        def differences(rows: list[int], steps: int) -> list[float] | None:
+            part = values[rows][:, :, :steps, :]
             try:
-                coarse = _rk4_members(stepper, start, coarse_values, hermitian)
-                stepper.h = step / 2.0
-                half = _rk4_members(stepper, start, half_values, hermitian)
+                runs = (
+                    _rk4_at(stepper, rho[rows], part, hermitian, coarse),
+                    _rk4_at(stepper, rho[rows], part, hermitian, fine),
+                )
             except _DivergedError:
-                # As a map that does not stay bounded (_map_acceptable): this
-                # step is not taken. Here that holds for every member still
-                # looking, where alone only the member that diverges would
-                # skip it; a candidate is never longer than h_max, which
-                # resolves the fastest frequency.
-                continue
-            finally:
-                stepper.h = h
-            size = start.shape[1] * start.shape[2]
-            errors = np.abs((coarse - half).reshape(len(pending), size)).max(axis=1)
-            met = errors / (1.0 - 1.0 / 16.0) <= _DEFAULT_ACCURACY
-            kept = []
-            for i, ok, state in zip(pending, met.tolist(), coarse, strict=True):
-                if ok:
-                    out[i] = state
-                    stepper._note(step, count)
-                else:
-                    kept.append(i)
-            pending = kept
+                # As a longer step's map that is not kept (_map_acceptable).
+                # Here that holds for every member run, where alone only the
+                # member that diverges would keep the schedule step.
+                return None
+            _stretch_account().estimates += 2
+            if steps == n:
+                for row, c, f in zip(rows, runs[0], runs[1], strict=True):
+                    done[row] = {coarse: c, fine: f}
+            found = np.abs((runs[0] - runs[1]).reshape(len(rows), -1)).max(axis=1)
+            return [float(d) for d in found.tolist()]
+
+        pending = list(range(count))
+        length = _prefix_steps(n, coarse)
+        if length:
+            found = differences(pending, length)
+            pending = (
+                []
+                if found is None
+                else [
+                    row
+                    for row, d in zip(pending, found, strict=True)
+                    if _chosen_multiple(d * n / length, coarse, fine, allowed) != 1
+                ]
+            )
+        if pending:
+            found = differences(pending, n)
+            if found is not None:
+                for row, d in zip(pending, found, strict=True):
+                    chosen[row] = _chosen_multiple(d, coarse, fine, allowed)
+    out = np.empty_like(rho)
+    rest = []
+    for row, m in enumerate(chosen):
+        if m in done.get(row, {}):
+            out[row] = done[row][m]
+            stepper._note(m * h, n // m)
+        else:
+            rest.append(row)
+    if rest:
+        multiples = [chosen[row] for row in rest]
+        try:
+            out[rest] = _rk4_chosen(stepper, rho[rest], values[rest], hermitian, multiples)
+        except _DivergedError:
+            if set(multiples) == {1}:
+                raise
+            multiples = [1] * len(rest)
+            out[rest] = _rk4_members(stepper, rho[rest], values[rest], hermitian)
+        for m in multiples:
+            stepper._note(m * h, n // m)
+    return out
+
+
+# What a step of RK4 of stacked members costs beside the members themselves,
+# in members: _rk4_chosen weighs one pass of them all against one per step.
+_STEP_COST_IN_MEMBERS = 64
+
+
+def _rk4_chosen(
+    stepper: _Stepper, rho: Any, values: Any, hermitian: bool, multiples: list[int]
+) -> Any:
+    """Each member of *rho* in steps of its own *multiples* of the schedule
+    step: the members of each multiple together (``_rk4_at``), or all in one
+    pass (``_rk4_mixed``), whichever costs less. The members' results are
+    the same either way."""
+    n = values.shape[2]
+    groups: dict[int, list[int]] = {}
+    for row, m in enumerate(multiples):
+        groups.setdefault(m, []).append(row)
+    if len(groups) == 1:
+        return _rk4_at(stepper, rho, values, hermitian, multiples[0])
+    apart = sum(n // m * (_STEP_COST_IN_MEMBERS + len(rows)) for m, rows in groups.items())
+    together = n // math.gcd(*groups) * (_STEP_COST_IN_MEMBERS + len(multiples))
+    if together < apart:
+        return _rk4_mixed(stepper, rho, values, hermitian, multiples)
+    out = np.empty_like(rho)
+    for m, rows in groups.items():
+        out[rows] = _rk4_at(stepper, rho[rows], values[rows], hermitian, m)
+    return out
+
+
+def _rk4_at(stepper: _Stepper, rho: Any, values: Any, hermitian: bool, m: int) -> Any:
+    """``_rk4_members`` in steps of *m* schedule steps (``_coarsened``)."""
+    if m == 1:
+        return _rk4_members(stepper, rho, values, hermitian)
+    h = stepper.h
+    stepper.h = m * h
+    try:
+        return _rk4_members(stepper, rho, _coarsened(values, m), hermitian)
     finally:
         stepper.h = h
-    if pending:
-        out[pending] = _rk4_members(stepper, out[pending], values[pending], hermitian)
-        for _ in pending:
-            stepper._note(h, n)
+
+
+def _rk4_mixed(
+    stepper: _Stepper, rho: Any, values: Any, hermitian: bool, multiples: list[int]
+) -> Any:
+    """RK4 of each member of *rho* in steps of its own number of schedule
+    steps (*multiples*), all members in one pass: on the grid of the
+    multiples' greatest common divisor, each member takes its step where it
+    starts and a step of length 0 (which leaves it as it is) elsewhere, so
+    the pass costs what one run of them all on that grid does. Each
+    member's steps are those ``_rk4_at`` takes at its multiple."""
+    if len(set(multiples)) == 1:
+        return _rk4_at(stepper, rho, values, hermitian, multiples[0])
+    count, terms, n = values.shape[0], values.shape[1], values.shape[2]
+    dim = stepper.dim
+    grid = math.gcd(*multiples)
+    ticks = n // grid
+    # Coefficients per tick: ticks x 3 (start, middle, end) x members x (1 +
+    # terms), the static part's 1 first; and each member's step per tick.
+    weights = np.zeros((ticks, 3, count, 1 + terms))
+    weights[..., 0] = 1.0
+    lengths = np.zeros((ticks, count, 1))
+    for m in sorted(set(multiples)):
+        rows = np.array([i for i, k in enumerate(multiples) if k == m])
+        at = np.arange(0, ticks, m // grid)
+        weights[np.ix_(at, range(3), rows, range(1, 1 + terms))] = _coarsened(
+            values[rows], m
+        ).transpose(2, 3, 0, 1)
+        lengths[np.ix_(at, rows, [0])] = m * stepper.h
+    weights = weights[:, :, :, None, :]
+    if stepper._dissipator is None:
+        stepper._dissipator = _propagate.dissipator(stepper.jumps, dim, stepper.key[3])
+    if stepper._terms is None:
+        stepper._terms = _propagate.commutators(stepper.operators)
+    size = dim * dim
+    static = _propagate.liouvillian(stepper.static, stepper._dissipator)
+    parts = np.ascontiguousarray(
+        np.concatenate([static[None], stepper._terms]).transpose(2, 0, 1)
+    ).reshape(size, (1 + terms) * size)
+
+    def apply(v: Any, w: Any) -> Any:
+        applied = (v @ parts).reshape(count, 1 + terms, size)
+        return (w @ applied)[:, 0, :]
+
+    start = rho
+    v = rho.reshape(count, size)
+    with np.errstate(over="ignore", invalid="ignore"):
+        for tick in range(ticks):
+            w, h = weights[tick], lengths[tick]
+            k1 = apply(v, w[0])
+            k2 = apply(v + (0.5 * h) * k1, w[1])
+            k3 = apply(v + (0.5 * h) * k2, w[1])
+            k4 = apply(v + h * k3, w[2])
+            v = v + (h / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+    out = v.reshape(count, dim, dim)
+    if not _bounded(out, start):
+        raise _DivergedError(stepper.h)
     return out
 
 
@@ -4409,68 +4539,22 @@ def _reset_stretch_account() -> _StretchAccount:
     return account
 
 
-def _within_accuracy(
-    coarse: npt.NDArray[np.complex128], fine: npt.NDArray[np.complex128], rho: npt.NDArray[Any]
-) -> bool:
-    """Whether *coarse* and *fine*, the stretch's maps at H and H/2, leave
-    *rho* within ``_DEFAULT_ACCURACY`` of a converged step.
+def _keep_map(key: Any, propagator: npt.NDArray[np.complex128], h: float) -> None:
+    """Cache the RK4 map *propagator* of steps of *h*, unless it diverges.
 
-    The entries of the maps themselves are not that error: on a shaped pulse
-    they differ by orders of magnitude more than the density matrix they
-    produce. RK4's error scales as the fourth power of the step, so the map
-    at H/2 carries 1/16 of the coarse step's error and the difference is
-    15/16 of it."""
-    dim = rho.shape[0]
-    state = np.ascontiguousarray(rho, dtype=np.complex128).reshape(-1)
-    evolved = ((coarse - fine) @ state).reshape(dim, dim)
-    extrapolated = float(np.abs(evolved).max()) / (1.0 - 1.0 / 16.0)
-    return extrapolated <= _DEFAULT_ACCURACY
+    A map that evolves states has no entry above 1 (each is a matrix element
+    of the image of a unit-trace-norm operator); one with a larger or
+    non-finite entry amplifies what it maps. Checked once, as it is built:
+    the cache keeps no map that diverges, and a hit is not checked again."""
+    if not np.abs(propagator).max() <= 2.0:
+        raise _DivergedError(h)
+    _propagate.keep(key, propagator)
 
 
 def _map_acceptable(propagator: npt.NDArray[np.complex128]) -> bool:
-    """Whether *propagator* is finite and does not amplify what it maps.
-
-    A map that evolves states has no entry above 1 (each is a matrix element
-    of the image of a unit-trace-norm operator). One with a larger or
-    non-finite entry is not kept, and a hit is not checked again."""
+    """Whether *propagator* is finite and does not amplify what it maps
+    (``_keep_map``), for a map of a longer step, which is not taken if not."""
     return bool(np.isfinite(propagator).all() and np.abs(propagator).max() <= 2.0)
-
-
-# The step and the number of RK4 steps of each kept map, beside the map.
-# ``_propagate`` may drop a map; a missing choice is rebuilt with the map.
-_CHOSEN: dict[Any, tuple[float, int]] = {}
-_CHOSEN_LIMIT = 4096
-
-
-def _keep_choice(key: Any, propagator: npt.NDArray[np.complex128], step: float, taken: int) -> None:
-    """Keep *propagator* and the step it was built at, as one record.
-
-    The tolerance, when the step was chosen, is already part of *key*. The
-    map and the step share ``_propagate``'s lock: a reader does not apply a
-    map whose step was dropped, and a map ``keep`` evicts loses its step."""
-    if not _map_acceptable(propagator):
-        raise _DivergedError(step)
-    with _propagate._cache_lock:
-        # The same half ``keep`` is about to drop, taken while the lock is held.
-        doomed: list[Any] = []
-        if len(_propagate._cache) >= _propagate._CACHE_ENTRIES:
-            doomed = list(_propagate._cache)[: _propagate._CACHE_ENTRIES // 2]
-        _propagate.keep(key, propagator)
-        for old in doomed:
-            _CHOSEN.pop(old, None)
-        if len(_CHOSEN) >= _CHOSEN_LIMIT:
-            for old in list(_CHOSEN)[: _CHOSEN_LIMIT // 2]:
-                del _CHOSEN[old]
-        _CHOSEN[key] = (step, taken)
-
-
-def _recall(key: Any) -> tuple[npt.NDArray[np.complex128], tuple[float, int] | None] | None:
-    """The kept map for *key* and the step it was built at, or None."""
-    with _propagate._cache_lock:
-        propagator = _propagate._cache.get(key)
-        if propagator is None:
-            return None
-        return propagator, _CHOSEN.get(key)
 
 
 class _Stepper:
@@ -4636,7 +4720,7 @@ class _Stepper:
         flags = flat.tolist()
         if True not in flags:
             # No step is flat: one stretch of RK4 steps.
-            return self._stretch(rho, values, t0 + lo * self.h)
+            return self._stretch(rho, values)
         if hi - lo > 1 and False not in flags and False not in same[1:].tolist():
             # Every step flat at one value (a square pulse): one propagator.
             return self.constant(rho, hi - lo, np.ascontiguousarray(values[:, 0, 0]))
@@ -4644,7 +4728,7 @@ class _Stepper:
             if constant:
                 rho = self.constant(rho, past - first, np.ascontiguousarray(values[:, first, 0]))
             else:
-                rho = self._stretch(rho, values[:, first:past, :], t0 + (lo + first) * self.h)
+                rho = self._stretch(rho, values[:, first:past, :])
         return rho
 
     def ranges(self, t0: float, steps: int) -> list[tuple[int, int]]:
@@ -4696,17 +4780,19 @@ class _Stepper:
         self.done = part.done
         return rho
 
-    def _stretch(self, rho: Any, values: npt.NDArray[np.float64], t_start: float) -> Any:
+    def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
         """RK4 over steps whose coefficients (terms x steps x 3) vary.
 
-        When this stepper adapts, the step is the longest whole fraction of a
-        clock cycle, from ``_candidate_steps``, whose RK4 map leaves *rho*
-        within ``_DEFAULT_ACCURACY`` of the map at half that step. The choice
-        is kept with the map; the tolerance and the state are in the key, so
-        a recurring stretch in the same state is estimated once. It is never
-        shorter than the schedule step and never longer than ``h_max``. A
-        register too large for a kept map stays on the schedule step: there
-        is no map to compare or keep."""
+        When this stepper adapts (the default step), a stretch may take a
+        longer step, a whole multiple of the schedule step and a whole
+        fraction of a clock cycle, never longer than ``h_max``: the longest
+        whose error on *rho*, estimated from two runs of the stretch
+        (``_step_plan``, ``_chosen_multiple``), is within
+        ``_DEFAULT_ACCURACY``. The maps are kept by the stretch's
+        coefficients and step, not the state: a recurring stretch reuses
+        them from any state, and only compares them on it. A register too
+        large for a kept map stays on the schedule step: there is no map to
+        compare or keep."""
         n = values.shape[1]
         if self._adapts(n):
             rho, covered = self._adaptive(rho, self.static, self.driven, n)
@@ -4726,34 +4812,80 @@ class _Stepper:
         # A digest, not the coefficients: a long pulse train's run to
         # megabytes, and the cache keeps thousands of keys.
         digest = _blake2b(np.round(values, 12).tobytes(), digest_size=16).digest()
-        if self.adapt:
-            # The step that meets the tolerance depends on the state the
-            # stretch is given: a coherence of a transmon's levels is harder
-            # than its ground state. The state is in the key with the
-            # tolerance, so a recurring stretch in the same state is estimated
-            # once and a different state is not given the other's step.
-            state = _blake2b(np.round(np.asarray(rho), 8).tobytes(), digest_size=16).digest()
-            key: tuple[Any, ...] = (self.key, "rk4", digest, _DEFAULT_ACCURACY, state)
-        else:
-            key = (self.key, "rk4", digest)
-        recalled = _recall(key)
-        if recalled is None:
-            if self._dissipator is None:
-                self._dissipator = _propagate.dissipator(self.jumps, self.dim, self.key[3])
-            if self._terms is None:
-                self._terms = _propagate.commutators(self.operators)
-            generator = _propagate.liouvillian(self.static, self._dissipator)
-            if self.adapt:
-                propagator, step, taken = self._map_meeting(values, t_start, n, generator, rho)
-            else:
-                propagator = _propagate.rk4_map(generator, self._terms, values, self.h)
-                step, taken = self.h, n
-            _keep_choice(key, propagator, step, taken)
-        else:
-            propagator, chosen = recalled
-            step, taken = chosen if chosen is not None else (self.h, n)
-        self._note(step, taken)
+        key = (self.key, "rk4", digest)
+        plan = _step_plan(self.h, self.h_max, self.cycle_ns, n) if self.adapt else None
+        multiple = 1
+        propagator = None
+        if plan is not None and rho.ndim == 2:
+            coarse, fine, allowed = plan
+            state = np.ascontiguousarray(rho, dtype=np.complex128).reshape(-1)
+            # The first part first (_prefix_steps): where it already rejects
+            # every longer step, the whole is not run at them.
+            length = _prefix_steps(n, coarse)
+            maps: tuple[Any, Any] = (None, None)
+            if length:
+                part = values[:, :length, :]
+                part_key = (
+                    self.key,
+                    "rk4",
+                    _blake2b(np.round(part, 12).tobytes(), digest_size=16).digest(),
+                )
+                maps = self._map(part_key, part, coarse), self._map(part_key, part, fine)
+            if not length or (
+                maps[0] is not None
+                and maps[1] is not None
+                and _chosen_multiple(
+                    float(np.abs(maps[0] @ state - maps[1] @ state).max()) * n / length,
+                    coarse,
+                    fine,
+                    allowed,
+                )
+                != 1
+            ):
+                maps = self._map(key, values, coarse), self._map(key, values, fine)
+                if maps[0] is not None and maps[1] is not None:
+                    difference = float(np.abs(maps[0] @ state - maps[1] @ state).max())
+                    multiple = _chosen_multiple(difference, coarse, fine, allowed)
+                    if multiple != 1:
+                        propagator = self._map(key, values, multiple)
+                        if propagator is None:
+                            multiple = 1
+        if propagator is None:
+            propagator = self._map(key, values, 1)
+        assert propagator is not None
+        self._note(multiple * self.h, n // multiple)
         return _propagate.apply(propagator, rho)
+
+    def _map(
+        self, key: tuple[Any, ...], values: npt.NDArray[np.float64], multiple: int
+    ) -> npt.NDArray[np.complex128] | None:
+        """The RK4 map of the stretch of *values* (at the schedule step) in
+        steps of *multiple* schedule steps, kept under *key* and the step.
+        The schedule step's map raises ``_DivergedError`` if it diverges; a
+        longer step's is None, and that step is not taken."""
+        if multiple != 1:
+            key = (*key, multiple)
+        propagator = _propagate.cached(key)
+        if propagator is not None:
+            return propagator
+        if self._dissipator is None:
+            self._dissipator = _propagate.dissipator(self.jumps, self.dim, self.key[3])
+        if self._terms is None:
+            self._terms = _propagate.commutators(self.operators)
+        generator = _propagate.liouvillian(self.static, self._dissipator)
+        if multiple == 1:
+            propagator = _propagate.rk4_map(generator, self._terms, values, self.h)
+            _keep_map(key, propagator, self.h)
+            return propagator
+        _stretch_account().estimates += 1
+        with np.errstate(over="ignore", invalid="ignore"):
+            propagator = _propagate.rk4_map(
+                generator, self._terms, _coarsened(values, multiple), multiple * self.h
+            )
+        if not _map_acceptable(propagator):
+            return None
+        _propagate.keep(key, propagator)
+        return propagator
 
     def _note(self, step: float, taken: int) -> None:
         """Count *taken* RK4 steps of length *step* on this thread's account."""
@@ -4763,59 +4895,6 @@ class _Stepper:
             account.step = step
         elif not math.isclose(account.step, step, rel_tol=1e-9, abs_tol=1e-15):
             account.step = math.nan
-
-    def _sample(self, t0: float, h: float, n: int) -> npt.NDArray[np.float64]:
-        """Drive coefficients (terms x steps x 3) of *n* steps of *h* from *t0*."""
-        values = np.zeros((len(self.operators), n, 3))
-        if n < 1:
-            return values
-        times = _step_times(t0, h, 0, n).tolist()
-        for (kind, params, _), row in zip(self.driven, self.row_of, strict=False):
-            values[row] += np.asarray(evaluate_callback(kind, params, times), dtype=float).reshape(
-                n, 3
-            )
-        return values
-
-    def _map_meeting(
-        self,
-        values: npt.NDArray[np.float64],
-        t_start: float,
-        n: int,
-        generator: npt.NDArray[np.complex128],
-        rho: npt.NDArray[Any],
-    ) -> tuple[npt.NDArray[np.complex128], float, int]:
-        """The RK4 map of this stretch at the longest step within
-        ``_DEFAULT_ACCURACY`` for *rho*, and that step and how many of them
-        cover it.
-
-        Step doubling: one map of the stretch at step H against the map at
-        H/2, both on the stretch's own coefficients, compared on *rho*. The
-        schedule step is always acceptable, and it is not an estimate."""
-        duration = n * float(self.h)
-        account = _stretch_account()
-        terms = self._terms
-        assert terms is not None
-        for step in _candidate_steps(self.h, self.h_max, self.cycle_ns):
-            if math.isclose(step, self.h, rel_tol=1e-9, abs_tol=1e-15):
-                mapped = _propagate.rk4_map(generator, terms, values, self.h)
-                return mapped, self.h, n
-            count = int(round(duration / step))
-            if count < 1 or count >= n:
-                continue
-            if abs(count * step - duration) > 1e-6 * max(duration, 1e-12):
-                continue
-            account.estimates += 1
-            coarse_values = self._sample(t_start, step, count)
-            half_values = self._sample(t_start, step / 2.0, count * 2)
-            with np.errstate(over="ignore", invalid="ignore"):
-                coarse = _propagate.rk4_map(generator, terms, coarse_values, step)
-                if not _map_acceptable(coarse):
-                    continue
-                half = _propagate.rk4_map(generator, terms, half_values, step / 2.0)
-            if _map_acceptable(half) and _within_accuracy(coarse, half, rho):
-                return coarse, step, count
-        mapped = _propagate.rk4_map(generator, terms, values, self.h)
-        return mapped, self.h, n
 
     def _hamiltonians(self, coefficients: npt.NDArray[np.float64]) -> npt.NDArray[np.complex128]:
         """The Hamiltonian at each row of drive coefficients (rows x terms)."""

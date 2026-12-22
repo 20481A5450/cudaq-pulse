@@ -375,11 +375,15 @@ names. With three or more levels a transmon includes its anharmonicity.
 
 Without ``dt_ns``, the schedule step is 0.05 ns, or shorter when a frequency
 the simulation holds needs 20 steps per period, and a whole fraction of a
-clock cycle. On the CPU, on a register of at most 4 levels in all, each
-shaped stretch may take a longer step, still a whole fraction of a clock
-cycle and no longer than that bound: the longest that leaves the state that
-stretch is given within 1e-8 of a converged step. A state the schedule step
-already misses by more than that is not given a finer step. A larger
+clock cycle. On the CPU, on a register of at most 4 levels in all, where
+that bound allows a step at least 8 times the schedule step, each shaped
+stretch may take a longer step, a whole multiple of the schedule step, a
+whole fraction of a clock cycle and no longer than that bound: the longest
+whose error on the state that stretch is given, estimated from two runs of
+the stretch at longer steps, is within 1e-8 of a converged step. The runs
+are kept by the stretch, not the state, so a recurring stretch reuses them.
+A state the schedule step already misses by more than that is not given a
+finer step. A larger
 register takes adaptive Dormand-Prince steps instead, where they cost less
 (see ``simulate``'s ``dt_ns``). A wait or a square pulse is propagated
 exactly. The process readers (``gate_error``) keep the schedule step for
