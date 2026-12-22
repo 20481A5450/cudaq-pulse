@@ -504,3 +504,39 @@ def test_an_answer_between_two_timesteps_waits_until_the_next(answer, waited):
     )
     # The second drive ends 8 cycles after the wait, which starts at 102.
     assert list(run.ends_ns) == [102.0 + waited + 8]
+
+
+@pytest.mark.parametrize("answer", [3, 16, 17, 18, 19, 38, 39, 40, 41])
+def test_the_run_and_the_emulator_round_an_answer_alike(answer):
+    """The length a controller computes from the exported expression, held
+    to the wait's bounds, is the whole timesteps the emulated shot waits:
+    the answer rounded up to a timestep of 2 cycles, then held to them."""
+    from cudaq_pulse.classical import emulation
+    from cudaq_pulse.controller import evaluate_expression
+
+    @pulse.classical(max_latency_ns=50, link="service")
+    def given(outcome: pulse.Bits) -> int:
+        return answer
+
+    @pulse.kernel
+    def two(q):
+        d, r = get_drive_line(q), get_readout_line(q)
+        outcome = readout(r, square(48, 0.05))
+        cycles = given.submit([outcome]).result()
+        sync(d, r)
+        drive(d, square(8, 0.1))
+        wait(d, cycles, bounds=(16, 40))
+        drive(d, square(8, 0.1))
+
+    qpu = _clocked(1.0, 1.0, 0.5, instruction_cycles=24, min_idle_cycles=2)
+    lowered = pulse.compile(two, quantum_system=qpu, schedule="alap").lower(qpu.qudits[0])
+    events = lowered.export_to_controller(controller=0)["events"]
+    [called] = [e["index"] for e in events if e["kind"] == "answer"]
+    [waited] = [e for e in events if e["kind"] == "wait"]
+    length = evaluate_expression(waited["length"], answers={called: [answer]})
+    length = min(max(length, waited["min_cycles"]), waited["max_cycles"])
+    assert length == min(max(-(-answer // 2) * 2, 16), 40)
+    run = emulation.emulate(
+        lowered, shots_count=1, seed=1, transport=emulation.Transport(fixed_ns=1, jitter_ns=0)
+    )
+    assert list(run.ends_ns) == [waited["start_cycles"] + length + 8]

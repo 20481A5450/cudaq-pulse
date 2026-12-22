@@ -22,7 +22,8 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse.quantum_systems import MicrowaveDrive, PhysicalQudit
-from cudaq_pulse.runtime import _propagate
+from cudaq_pulse.runtime import _propagate, _sweep
+from cudaq_pulse.runtime._sweep import SweepResult
 from cudaq_pulse.runtime.simulate import (
     _CHOSEN,
     _DEFAULT_ACCURACY,
@@ -269,6 +270,29 @@ def _one_atom():
     return on(dev, pulse_atom, Q[0])
 
 
+@pulse.kernel
+def _pair(first, second, amplitude: float):
+    drive(get_drive_line(first), gaussian(24 * pulse.ns, amplitude, 6 * pulse.ns))
+    drive(get_drive_line(second), gaussian(24 * pulse.ns, 0.5 * amplitude, 6 * pulse.ns))
+
+
+def test_each_member_of_a_sweep_takes_the_step_its_single_call_takes():
+    # Two qubits of 2 levels: dimension 4, so the members run stacked and
+    # each shaped stretch is given the step a single call gives it.
+    qs = pulse.quantum_system("transmon_surface17").qudits
+    amplitudes = np.linspace(0.05, 0.4, 5)
+    account = _reset_stretch_account()
+    swept = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2)
+    assert account.estimates > 0
+    schedule = _default_step(_pair.lower(qs[0], qs[1], 0.1), levels=2)
+    fixed = pulse.simulate(_pair, qs[0], qs[1], amplitudes, levels=2, dt_ns=schedule)
+    # A longer step than the schedule's was taken.
+    assert np.abs(swept.density_matrix - fixed.density_matrix).max() > 1e-10
+    for k, amplitude in enumerate(amplitudes):
+        single = pulse.simulate(_pair, qs[0], qs[1], amplitude, levels=2)
+        assert np.abs(swept[k].density_matrix - single.density_matrix).max() <= 1e-12
+
+
 def test_no_program_above_takes_more_steps_than_the_schedule():
     lowered = _lower(_shaped)
     for levels in (2, 3, 4):
@@ -286,6 +310,18 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
 
     def wrapped(program, *args, **kwargs):
         result = real(program, *args, **kwargs)
+        if isinstance(result, SweepResult):
+            found = _sweep.swept(program, args)
+            # A sweep: its first, middle and last members, each against a
+            # finer step, as a single call of the member's values is.
+            members = np.asarray(result._members).reshape(-1)
+            for k in sorted({0, len(members) // 2, len(members) - 1}):
+                _check(program, found.members[k], kwargs, members[k])
+            return result
+        _check(program, args, kwargs, result)
+        return result
+
+    def _check(program, args, kwargs, result):
         # Above 4 levels in all the default step is the adaptive
         # Dormand-Prince one, held to its own tolerance, not this one.
         small = np.shape(result.density_matrix)[0] <= _propagate.MAX_MAPPED_DIM
@@ -302,7 +338,6 @@ def test_shipped_examples_that_simulate_stay_within_the_stated_accuracy(monkeypa
                     assert diff <= today_err * (1 + 1e-6) + 1e-15, (
                         f"diff={diff:.3e} schedule={today_err:.3e}"
                     )
-        return result
 
     monkeypatch.setattr(pulse, "simulate", wrapped)
     monkeypatch.setenv("MPLBACKEND", "Agg")
