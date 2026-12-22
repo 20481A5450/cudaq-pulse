@@ -8,13 +8,13 @@
 // loop carries to be a version of the one it starts from
 // (linearPredecessor), so the schedule passes write such a loop as the
 // rounds after which every line is back in its place (the order of the
-// permutation) run as one round, the rounds left over written out after it
-// (ScheduleAlap.cpp, Scheduler::permutedHere).
+// permutation) run as one round, the rounds left over written out after it,
+// before the region is scheduled (ScheduleAlap.cpp, keepLinesInPlace).
 //
 // Out of line, in a file of its own, so that the code the schedule passes
-// inline is the code they ran before: a loop whose lines stay in their
-// places pays one call and a walk back from each line it yields, once with
-// the other facts the forward pass keeps of the loop (fillForwardFacts).
+// inline is the code they ran before: each loop of a region pays one call
+// and a walk back from each line it yields, once per region scheduled, in
+// the walk that finds the region's blocks (placeableBlocks).
 //
 // Compiled as the variant that knows the ops of a coupling line (Variant.h),
 // which reads every module.
@@ -155,22 +155,28 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
 
 } // namespace
 
+/// Whether a round of `loop` hands a line, tone or link it carries on in
+/// another place than it took it: a walk back from each such value the
+/// round yields, no allocation and no diagnostic.
+bool handsLinesOn(mlir::Operation *op) {
+  auto loop = mlir::cast<mlir::scf::ForOp>(op);
+  if (loop.getNumRegionIterArgs() < 2)
+    return false;
+  mlir::Operation *yield = loop.getBody()->getTerminator();
+  for (auto [j, value] : llvm::enumerate(yield->getOperands()))
+    if (isLinearPulseType(value.getType()) &&
+        carriedFrom(loop, value) != static_cast<int64_t>(j))
+      return true;
+  return false;
+}
+
 /// The rounds of `loop` after which every line, tone and link it carries is
 /// back in its place: 1 where each stays in its place, else the order of
 /// the permutation its rounds make of them. 0 where such a loop is refused
 /// (an error is emitted): it states its period, its trip count is not a
 /// constant, or those rounds would hold more than kMostPermutedOps ops.
 int64_t permutedRounds(mlir::scf::ForOp loop) {
-  if (loop.getNumRegionIterArgs() < 2)
-    return 1;
-  // Each value in its place, the loop is left as it is; a walk back from
-  // each line the round yields, and no allocation.
-  mlir::Operation *yield = loop.getBody()->getTerminator();
-  for (auto [j, value] : llvm::enumerate(yield->getOperands()))
-    if (isLinearPulseType(value.getType()) &&
-        carriedFrom(loop, value) != static_cast<int64_t>(j))
-      return orderOf(loop);
-  return 1;
+  return handsLinesOn(loop) ? orderOf(loop) : 1;
 }
 
 } // namespace pulse

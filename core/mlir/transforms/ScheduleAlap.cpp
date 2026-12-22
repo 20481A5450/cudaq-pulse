@@ -114,8 +114,11 @@ using AnswerCrossing =
     std::tuple<mlir::Operation *, int64_t, int64_t, mlir::Operation *>;
 llvm::SmallVector<AnswerCrossing> loopsAnswersCross(mlir::Operation *function,
                                                     int64_t latency);
-/// The rounds of `loop` after which every line it carries is back in its
-/// place: 1 where each stays; 0 where it is refused (PermutedRounds.cpp).
+/// Whether a round of the scf.for `op` hands a line, tone or link it
+/// carries on in another place than it took it (PermutedRounds.cpp).
+bool handsLinesOn(mlir::Operation *op);
+/// The rounds after which they are all back in their places; 1 where
+/// each stays, 0 where such a loop is refused (PermutedRounds.cpp).
 int64_t permutedRounds(mlir::scf::ForOp loop);
 } // namespace pulse
 
@@ -2560,10 +2563,6 @@ public:
     int64_t iterations;
     /// Whether on shifts of the loop's own grids alone (regroupsOwned).
     bool owned = false;
-    /// Whether by the rounds after which the lines the loop hands on in
-    /// other places are back in theirs (permutedRounds): not counted
-    /// against the regroups the loop may have.
-    bool permuted = false;
   };
   std::optional<Regroup> regroup;
   /// How many iterations as written each loop regrouped before runs in each.
@@ -9396,10 +9395,6 @@ private:
     /// With lazyOutcomes, in place of initSlots and yieldSlots.
     llvm::SmallVector<mlir::Value> initValues, yieldValues;
     llvm::SmallVector<uint32_t> untimedResults;
-    /// The rounds after which the lines it hands on in other places are
-    /// back in theirs (permutedRounds): 1 where each stays, 0 where such a
-    /// loop is refused.
-    int64_t permuted = 1;
   };
 
   /// Whether a pass goes through `block` once: no loop of the region,
@@ -9522,19 +9517,6 @@ private:
       for (mlir::Value result : loop.getResults())
         if (!isTimedType(result.getType()))
           facts.untimedResults.push_back(slotOf(result));
-    facts.permuted = pulse::permutedRounds(loop);
-  }
-
-  /// A loop whose rounds hand its lines on in other places is run as the
-  /// rounds after which they are back in theirs: regrouped by that many,
-  /// once this round has gone through it.
-  [[gnu::cold, gnu::noinline]] mlir::LogicalResult
-  permutedHere(mlir::scf::ForOp loop, int64_t order) {
-    if (order == 0)
-      return mlir::failure();
-    if (!regroup)
-      regroup = Regroup{loop, order, false, true};
-    return mlir::success();
   }
 
   /// The values `loop` carries (`facts`), as the loop is reached: their
@@ -11498,9 +11480,6 @@ private:
     llvm::SmallVector<Outcome> offsets;
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
-    if (loopFacts.permuted != 1) [[unlikely]]
-      if (mlir::failed(permutedHere(loop, loopFacts.permuted)))
-        return mlir::failure();
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
     // Only a held line reads them (timeHeldTone).
     if (tonesWait)
@@ -12196,9 +12175,6 @@ private:
     llvm::SmallVector<Outcome> offsets;
     std::optional<ForwardLoopFacts> ownFacts;
     const ForwardLoopFacts &loopFacts = forwardFactsFor(loop, ownFacts);
-    if (loopFacts.permuted != 1) [[unlikely]]
-      if (mlir::failed(permutedHere(loop, loopFacts.permuted)))
-        return mlir::failure();
     startOutcomes(loopFacts, loop, kinds, carried, outcomes, offsets);
     // Only a held line reads them (timeHeldTone).
     if (tonesWait)
@@ -16051,6 +16027,35 @@ static void unrollFully(mlir::scf::ForOp loop) {
   }
 }
 
+/// A loop each of whose rounds hands the lines (tones, links) it carries on
+/// in other places than it took them, `a, b = b, a` in a kernel: a round's
+/// ops play on other lines than the round before's. The schedule passes,
+/// and everything that reads a schedule, take a value a loop carries to be
+/// a version of the one it starts from (linearPredecessor): each such loop
+/// of `region` is written as the rounds after which every line is back in
+/// its place (pulse::permutedRounds), run as one round of a loop of that
+/// many fewer rounds, the rounds left over written out after it (unrollBy).
+/// Every line then stays in its place, and the program is the one written.
+/// The loops in a loop are written first: a loop's lines are then where the
+/// rounds of the loops in it leave them.
+[[gnu::cold, gnu::noinline]] static mlir::LogicalResult
+keepLinesInPlace(mlir::Region &region) {
+  llvm::SmallVector<mlir::scf::ForOp> loops;
+  region.walk([&](mlir::scf::ForOp loop) { loops.push_back(loop); });
+  for (mlir::scf::ForOp loop : loops) {
+    int64_t order = pulse::permutedRounds(loop);
+    if (order == 0)
+      return mlir::failure();
+    if (order == 1)
+      continue;
+    if (*pulse::constantTripCount(loop) < order)
+      unrollFully(loop);
+    else
+      unrollBy(loop, order);
+  }
+  return mlir::success();
+}
+
 /// The loops in which two ops on one physical line move by different
 /// periods per iteration, but none inside another of them. Each op's timing
 /// is affine, but the line's timeline is not one pattern repeated, which
@@ -16189,7 +16194,7 @@ static bool walkPreOrder(mlir::Region &region, Fn &&fn) {
 [[gnu::always_inline]] static inline mlir::FailureOr<
     llvm::SmallVector<pulse::ScheduleBlockOp>>
 placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead,
-                bool &changesWait) {
+                bool &changesWait, bool &permuted) {
   llvm::SmallVector<pulse::ScheduleBlockOp> blocks;
   changesWait = false;
   // A function's body reads nothing from outside it (readsReadout).
@@ -16210,6 +16215,10 @@ placeableBlocks(mlir::Region &region, bool &readsOutcomes, bool mayRead,
       readsOutcomes = settled = true;
     if (!changesWait && isToneChange(op)) [[unlikely]]
       changesWait = toneChangeMayWait(op);
+    // A loop whose rounds hand its lines on in other places
+    // (keepLinesInPlace).
+    if (!permuted && mlir::isa<mlir::scf::ForOp>(op)) [[unlikely]]
+      permuted = pulse::handsLinesOn(op);
     if (auto block = mlir::dyn_cast<pulse::ScheduleBlockOp>(op)) {
       blocks.push_back(block);
       if (!settled)
@@ -17641,21 +17650,15 @@ scheduleRounds(mlir::Region &region, mlir::Operation *root, Resources resources,
       }
       if (!scheduler.regroup)
         return false;
-      auto [loop, factor, owned, permuted] = *scheduler.regroup;
-      // A loop run as the rounds after which its lines are back in their
-      // places permutes no more: those regroups end by themselves and leave
-      // the others their count.
-      if (!permuted)
-        ++regroups;
+      ++regroups;
+      auto [loop, factor, owned] = *scheduler.regroup;
       dropOriginal(loop);
       if (owned) {
         regroupedOwned.insert(loop);
         ownedOriginals[loop] = loop->clone();
       }
-      if (!permuted) {
-        int64_t &by = regroupedBy.try_emplace(loop, 1).first->second;
-        by *= factor;
-      }
+      int64_t &by = regroupedBy.try_emplace(loop, 1).first->second;
+      by *= factor;
       unrollBy(loop, factor);
       return true;
     };
@@ -18149,10 +18152,20 @@ scheduleRegionOf(mlir::Region &region, mlir::Operation *root,
                  Resources resources, bool isAlap, bool classical,
                  const Timelines &timelines, const pulse::LineGrid &grid,
                  const pulse::Controllers &controllers, bool mayRead) {
-  bool readsOutcomes = true, changesWait = true;
-  auto blocks = placeableBlocks(region, readsOutcomes, mayRead, changesWait);
+  bool readsOutcomes = true, changesWait = true, permuted = false;
+  auto blocks =
+      placeableBlocks(region, readsOutcomes, mayRead, changesWait, permuted);
   if (mlir::failed(blocks))
     return mlir::failure();
+  // Its blocks are copied with the loops written out.
+  if (permuted) [[unlikely]] {
+    if (mlir::failed(keepLinesInPlace(region)))
+      return mlir::failure();
+    blocks =
+        placeableBlocks(region, readsOutcomes, mayRead, changesWait, permuted);
+    if (mlir::failed(blocks))
+      return mlir::failure();
+  }
   for (pulse::ScheduleBlockOp block : *blocks) {
     // A call's wrapper states its definition's shape already.
     if (Calls && block->hasAttr(pulse::kCallProxyAttr)) [[unlikely]]
