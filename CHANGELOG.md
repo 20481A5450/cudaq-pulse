@@ -3626,9 +3626,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with their lines in place fail alike (as 60 of 5,350 loops that never
   permuted their lines do). Loops of 10**9 rounds schedule in bounded time
   and memory. A loop whose lines stay in their places is unchanged. Such
-  a loop whose trip count is not a constant, or that states its period, or
-  whose rounds back in place would hold more than 65,536 operations, is
-  refused with an error that says so.
+  a loop whose trip count is not a constant (or does not fit in 64 bits),
+  or that states its period, or whose rounds back in place would hold more
+  than 65,536 operations, is refused with an error that says so. A loop
+  inside a schedule block in a kept loop counts too, and a kept loop with
+  a branch whose arms bind a carried line differently is refused, as the
+  same kernel in Python is, instead of being scheduled as its first arm.
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in

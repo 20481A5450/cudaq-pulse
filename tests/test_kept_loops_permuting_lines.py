@@ -225,8 +225,13 @@ def events(text: str, policy: str, limits: dict) -> list:
         return ["refused", str(error)[:300]]
 
 
+_FILES = ROOT / "tests" / "permuting_lines_cases"
+
+
 def all_events() -> list:
-    return [events(program(name), p, lim) for name in sorted(CASES) for p, lim in POLICIES]
+    texts = [program(name) for name in sorted(CASES)]
+    texts.append((_FILES / "block_in_loop.mlir").read_text())
+    return [events(text, p, lim) for text in texts for p, lim in POLICIES]
 
 
 def _run(code: str, env: dict | None = None, timeout: int = 600) -> str:
@@ -341,6 +346,35 @@ def test_a_loop_back_in_place_past_the_rounds_written_together_is_refused():
     case = dict(lens=[4] * 30, perm=_cycles(3, 4, 5, 7, 11), rounds=10**6)
     refused = events(program(case), "asap", {})
     assert refused[0] == "refused" and "every 4620 rounds" in refused[1], refused
+
+
+@pytest.mark.parametrize(("policy", "limits"), POLICIES[:2])
+def test_a_swap_in_a_block_in_a_kept_loop_gives_the_events_written_out(policy, limits):
+    """The round of a kept loop is a schedule block that holds a kept loop
+    swapping two lines an odd number of times: each round of the outer loop
+    starts on the other line."""
+    kept = events((_FILES / "block_in_loop.mlir").read_text(), policy, limits)
+    assert kept[0] != "refused", kept
+    assert kept == events((_FILES / "block_in_loop_written.mlir").read_text(), policy, limits)
+
+
+def test_a_branch_whose_arms_bind_a_line_differently_is_refused():
+    refused = events((_FILES / "branch_arms_bind_differently.mlir").read_text(), "asap", {})
+    assert refused[0] == "refused" and "bind it differently" in refused[1], refused
+
+
+def test_a_swap_whose_trip_count_does_not_fit_in_64_bits_is_refused():
+    refused = events((_FILES / "trips_past_64_bits.mlir").read_text(), "asap", {})
+    assert refused[0] == "refused" and "not a constant" in refused[1], refused
+
+
+def test_fewer_rounds_than_the_permutation_needs_are_written_out():
+    """Back in place every 4620 rounds, but the loop has 2: those are
+    written out, not refused."""
+    case = dict(lens=[4] * 30, perm=_cycles(3, 4, 5, 7, 11), rounds=2)
+    kept = events(program(case), "asap", {})
+    assert kept[0] != "refused", kept
+    assert kept == events(program(case, written=True), "asap", {})
 
 
 if __name__ == "__main__":

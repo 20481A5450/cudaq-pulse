@@ -62,6 +62,43 @@ constexpr int64_t kMostPermutedOps = int64_t(1) << 16;
 /// looking for another of its type first.
 constexpr unsigned kMostComparedPlaces = 16;
 
+/// carriedFrom where a loop in the body hands its lines on in other places
+/// (its rounds are written first, keepLinesInPlace), and where a branch's
+/// arms bind a line differently.
+constexpr int64_t kInnerLoopMoves = -2;
+constexpr int64_t kArmsDiffer = -3;
+
+bool handsLinesOnLoop(mlir::scf::ForOp loop);
+
+/// Whether both arms of `branch` give result `index` as a later version of
+/// one value from before the branch, as linearPredecessor, which follows
+/// the first arm, takes it to be.
+bool armsAgree(mlir::scf::IfOp branch, unsigned index) {
+  auto before = [&](mlir::Value value) -> std::optional<mlir::Value> {
+    while (value) {
+      mlir::Operation *at =
+          mlir::isa<mlir::BlockArgument>(value)
+              ? mlir::cast<mlir::BlockArgument>(value).getOwner()->getParentOp()
+              : value.getDefiningOp();
+      if (!at || !branch->isAncestor(at))
+        return value;
+      if (auto inner = mlir::dyn_cast<mlir::scf::IfOp>(at))
+        if (inner != branch &&
+            !armsAgree(inner,
+                       mlir::cast<mlir::OpResult>(value).getResultNumber()))
+            [[unlikely]]
+          return std::nullopt;
+      value = linearPredecessor(value);
+    }
+    return std::nullopt;
+  };
+  if (branch.getElseRegion().empty())
+    return true;
+  std::optional<mlir::Value> then =
+      before(branch.thenYield().getOperand(index));
+  return then && then == before(branch.elseYield().getOperand(index));
+}
+
 /// The index of the argument of `loop` that `value`, a line, tone or link
 /// its body yields, is a later version of; -1 where it is none.
 int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
@@ -76,9 +113,19 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
       if (!holder || !loop->isProperAncestor(holder))
         return -1;
     } else {
-      mlir::Operation *op = mlir::cast<mlir::OpResult>(value).getOwner();
+      auto result = mlir::cast<mlir::OpResult>(value);
+      mlir::Operation *op = result.getOwner();
       if (op->getBlock() != body && !loop->isProperAncestor(op))
         return -1;
+      // linearPredecessor takes a loop's result to be a version of its
+      // init, and a branch's the version its first arm gives.
+      if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(op)) {
+        if (handsLinesOnLoop(inner)) [[unlikely]]
+          return kInnerLoopMoves;
+      } else if (auto branch = mlir::dyn_cast<mlir::scf::IfOp>(op)) {
+        if (!armsAgree(branch, result.getResultNumber())) [[unlikely]]
+          return kArmsDiffer;
+      }
     }
     value = linearPredecessor(value);
   }
@@ -99,6 +146,16 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
     if (!isLinearPulseType(value.getType()))
       continue;
     int64_t at = carriedFrom(loop, value);
+    if (at == kArmsDiffer) {
+      loop.emitError("after a branch in this loop a line or tone is one "
+                     "value when the measurement is set and another when it "
+                     "is not (the branch's arms bind it differently, as "
+                     "a, b = b, a in one arm does), so the loop cannot carry "
+                     "it from one round to the next; do in each arm what "
+                     "follows on that arm's line, or bind it to the same "
+                     "line in both arms");
+      return 0;
+    }
     if (at < 0 || loop.getRegionIterArgs()[at].getType() != value.getType())
       return 1;
     from[j] = static_cast<unsigned>(at);
@@ -122,8 +179,24 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
     if (length > 1)
       order = std::lcm(order, length);
   }
+  // The rounds, where the bounds are constants and their count fits in 64
+  // bits as constantTripCount counts it.
+  std::optional<int64_t> trips;
+  {
+    auto lb = constantIndex(loop.getLowerBound());
+    auto ub = constantIndex(loop.getUpperBound());
+    auto step = constantIndex(loop.getStep());
+    int64_t span, last;
+    if (lb && ub && step && *step > 0) {
+      if (*ub <= *lb)
+        trips = 0;
+      else if (!__builtin_sub_overflow(*ub, *lb, &span) &&
+               !__builtin_add_overflow(span, *step - 1, &last))
+        trips = last / *step;
+    }
+  }
   // A loop of no rounds hands nothing on.
-  if (order == 1 || constantTripCount(loop) == std::optional<int64_t>(0))
+  if (order == 1 || trips == std::optional<int64_t>(0))
     return 1;
   auto rounds = [order](mlir::InFlightDiagnostic diagnostic) {
     if (order > kMostPermutedOps)
@@ -137,7 +210,7 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
                    "its place, or state no period");
     return 0;
   }
-  if (!constantTripCount(loop)) {
+  if (!trips) {
     rounds(loop.emitError("the rounds of this loop hand the lines they carry "
                           "on in other places, back in theirs every "))
         << " rounds, and its trip count is not a constant; keep each line "
@@ -146,7 +219,8 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
   }
   int64_t ops = 0;
   loop.getBody()->walk([&](mlir::Operation *) { ++ops; });
-  if (order > kMostPermutedOps / std::max<int64_t>(1, ops)) {
+  // As many rounds as the loop has, where those are fewer (unrollFully).
+  if (std::min(order, *trips) > kMostPermutedOps / std::max<int64_t>(1, ops)) {
     rounds(loop.emitError("the rounds of this loop hand the lines they carry "
                           "on in other places, back in theirs only every "))
         << " rounds, past the " << kMostPermutedOps
@@ -159,11 +233,8 @@ int64_t carriedFrom(mlir::scf::ForOp loop, mlir::Value value) {
 
 } // namespace
 
-/// Whether a round of `loop` hands a line, tone or link it carries on in
-/// another place than it took it: a walk back from each such value the
-/// round yields, no allocation and no diagnostic.
-bool handsLinesOn(mlir::Operation *op) {
-  auto loop = mlir::cast<mlir::scf::ForOp>(op);
+namespace {
+bool handsLinesOnLoop(mlir::scf::ForOp loop) {
   if (loop.getNumRegionIterArgs() < 2)
     return false;
   // A round hands a value on only to a place of its type: a value no other
@@ -182,6 +253,16 @@ bool handsLinesOn(mlir::Operation *op) {
       return true;
   }
   return false;
+}
+} // namespace
+
+/// Whether a round of `loop` hands a line, tone or link it carries on in
+/// another place than it took it, or a loop in it does, or a branch in it
+/// binds one differently in its arms: a walk back from each such value the
+/// round yields beside another of its type, no allocation and no
+/// diagnostic.
+bool handsLinesOn(mlir::Operation *op) {
+  return handsLinesOnLoop(mlir::cast<mlir::scf::ForOp>(op));
 }
 
 /// The rounds of `loop` after which every line, tone and link it carries is
