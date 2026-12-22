@@ -117,6 +117,10 @@ _DIFFERED = {
     # the lanes do (test_requests_taking_turns_on_one_slot_...).
     "requests_take_turns_on_one_slot_97": ("alap_rcp", {"max_drives": 3, "max_readouts": 2}),
     "requests_take_turns_on_one_slot_66": ("alap_rcp", {"max_drives": 4, "max_readouts": 2}),
+    # Not ones that differed: a loop around a kept loop of requests that the
+    # link's slots delay, its rounds left out under each policy.
+    "kept_requests_nested_rounds_7": ("asap", {}),
+    "kept_requests_nested_rounds_16": ("alap", {}),
 }
 _RCP = {"max_drives": 2, "max_readouts": 1, "switch_penalty": 2}
 
