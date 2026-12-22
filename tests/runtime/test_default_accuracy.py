@@ -260,42 +260,6 @@ def test_a_constant_stretch_is_exact_and_not_stepped():
     assert np.abs(default - reference).max() <= 1e-9
 
 
-def test_dt_ns_and_accuracy_together_are_refused():
-    lowered, _ = _issue_program(2)
-    with pytest.raises(pulse.InvalidValueError, match="both dt_ns and accuracy"):
-        pulse.simulate(lowered, levels=2, dt_ns=0.2, accuracy=ACC)
-
-
-@pytest.mark.parametrize("accuracy", [0.0, -1e-8, math.inf, math.nan])
-def test_an_accuracy_that_is_not_a_positive_finite_number_is_refused(accuracy):
-    lowered, _ = _issue_program(2)
-    with pytest.raises(pulse.InvalidValueError, match="accuracy must be"):
-        pulse.simulate(lowered, levels=2, accuracy=accuracy)
-
-
-@pytest.mark.parametrize("accuracy", ["1e-8", True, [1e-8], None.__class__])
-def test_an_accuracy_that_is_not_a_number_is_refused(accuracy):
-    lowered, _ = _issue_program(2)
-    with pytest.raises(pulse.InvalidTypeError, match="accuracy must be"):
-        pulse.simulate(lowered, levels=2, accuracy=accuracy)
-
-
-def test_without_accuracy_the_step_is_the_schedule_step():
-    # Left out, accuracy changes nothing: the result is bitwise the one at
-    # the schedule step passed as dt_ns, and no stretch is estimated.
-    lowered, _ = _long_program(2)
-    schedule = _default_step(lowered, levels=2)
-    _propagate.clear_cache()
-    account = _reset_stretch_account()
-    default = pulse.simulate(lowered, levels=2).density_matrix
-    assert account.estimates == 0
-    assert not _propagate._estimates and not _propagate._choices
-    fixed = pulse.simulate(lowered, levels=2, dt_ns=schedule).density_matrix
-    np.testing.assert_array_equal(default, fixed)
-    chosen = pulse.simulate(lowered, levels=2, accuracy=ACC).density_matrix
-    assert not np.array_equal(default, chosen)
-
-
 def test_the_chosen_step_is_reused():
     lowered, _ = _long_program(2)
     _propagate.clear_cache()

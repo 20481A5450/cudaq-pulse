@@ -2319,7 +2319,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   to a quarter less time; a train of 32 gentle 24 ns pulses on one qubit,
   about 40% less. `accuracy` is refused with `dt_ns`, and must be a
   positive finite number. The members of a sweep, the process readers
-  (`gate_error`) and the GPU backend keep the default step (#969).
+  (`gate_error`), the GPU backend and a model that simulates trajectories
+  keep the default step, and so does a `simulate` a classical handler
+  calls unless it is given one itself (#969).
 
 ### Changed
 

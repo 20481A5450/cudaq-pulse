@@ -388,7 +388,9 @@ would not pay for (on one two-level qudit, one of under about 150 ns) keeps
 the default step, and a state the default step already misses by more than
 ``accuracy`` is not given a finer step. ``accuracy`` is refused together
 with ``dt_ns``. The members of a sweep, the process readers
-(``gate_error``) and the GPU backend keep the default step.
+(``gate_error``), the GPU backend and a model that simulates trajectories
+keep the default step, and so does a ``simulate`` a classical handler calls
+unless it is given an ``accuracy`` itself.
 
 Expectation values
 ~~~~~~~~~~~~~~~~~~

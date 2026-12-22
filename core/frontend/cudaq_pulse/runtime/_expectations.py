@@ -51,7 +51,6 @@ from ..kernel._kernel import _Sequence
 from ..kernel._returned import chosen
 from ._attributes import _level_attributes, _target_attributes
 from .simulate import (
-    _ACCURACY,
     _NEGLIGIBLE,
     Branch,
     Measurement,
@@ -242,6 +241,7 @@ def _simulated(
     handlers: Any,
     readout: Any,
     branches: Any,
+    accuracy: float | None = None,
 ) -> SimulationResult:
     """``simulate()`` of *lowered*, a program that takes expectations, on
     *target*, with the arguments ``_simulate_lowered`` gives its model."""
@@ -323,8 +323,7 @@ def _simulated(
     if initial_state is None:
         state = _thermal_state(target, qudits, dims, state)
     engine = _CpuBackend(module, dims, dt_ns, base, compiled._lock, arguments)
-    # Only when simulate() was given an accuracy (_ACCURACY).
-    accuracy = _ACCURACY.get()
+    # Only when simulate() was given an accuracy.
     if accuracy is not None:
         _arm_default_step(
             engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start, accuracy

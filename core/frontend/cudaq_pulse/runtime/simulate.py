@@ -19,6 +19,7 @@ by the cuDensityMat runtime (``backend="gpu"``), from the projected state.
 
 from __future__ import annotations
 
+import functools
 import math
 import numbers
 import operator
@@ -635,6 +636,18 @@ def _checked_accuracy(accuracy: Any, dt_ns: Any) -> float:
             "pass one of them"
         )
     return value
+
+
+def _armed(model: Callable[..., Any], simulates: Any, accuracy: float) -> Callable[..., Any]:
+    """*model*, a model's ``_simulate``, given *accuracy* where it simulates
+    with ``_simulate_compiled`` alone (``OscillatorModel`` and its
+    subclasses): another model, such as one of trajectories, keeps the
+    default step."""
+    from ..quantum_systems.models import OscillatorModel
+
+    if type(simulates)._simulate is OscillatorModel._simulate:
+        return functools.partial(model, accuracy=accuracy)
+    return model
 
 
 def _checked_options(
@@ -1718,8 +1731,10 @@ def simulate(
         step. A state the default step already misses by more than
         ``accuracy`` is not given a finer step, and no program takes more
         steps than with the default. The members of a sweep, the process
-        readers (``gate_error``) and the GPU backend keep the default step.
-        Not with ``dt_ns``: a step passed there is the step.
+        readers (``gate_error``), the GPU backend and a model that
+        simulates trajectories keep the default step, and so does a
+        ``simulate`` a classical handler calls unless it is given one
+        itself. Not with ``dt_ns``: a step passed there is the step.
     integrator:
         cuDensityMat integrator for the GPU backend: ``"rk1"``, ``"rk2"``,
         ``"rk4"``, ``"magnus"`` or ``"crank_nicolson"``. The CPU backend
@@ -1825,8 +1840,6 @@ def simulate(
         )
         if iq is not False:
             _check_iq(iq, shots_count)
-        if accuracy is not None:
-            accuracy = _checked_accuracy(accuracy, dt_ns)
         for value in args:
             # A list, a tuple or an array may sweep a float parameter
             # (runtime._sweep); any other argument is one value.
@@ -1835,6 +1848,10 @@ def simulate(
 
                 sweep = _sweep.swept(program, args)
                 if sweep is not None:
+                    # A sweep keeps the default step: accuracy is checked
+                    # and not used.
+                    if accuracy is not None:
+                        _checked_accuracy(accuracy, dt_ns)
                     return _sweep.simulated(
                         program,
                         sweep,
@@ -1880,29 +1897,26 @@ def simulate(
                     f"got {type(program).__name__}"
                 )
             lowered = program.lower(*args)
-        token = None if accuracy is None else _ACCURACY.set(accuracy)
-        try:
-            result = _simulate_lowered(
-                lowered,
-                levels=levels,
-                initial_state=initial_state,
-                shots_count=shots_count,
-                seed=seed,
-                backend=backend,
-                t_end=t_end,
-                dt_ns=dt_ns,
-                integrator=integrator,
-                dephasing=dephasing,
-                handlers=handlers,
-                readout=readout,
-                latency_branching=latency_branching,
-                quantum_system=quantum_system,
-                branches=branches,
-                iq=iq,
-            )
-        finally:
-            if token is not None:
-                _ACCURACY.reset(token)
+        # accuracy by position: a 17th keyword would build a dict per call.
+        result = _simulate_lowered(
+            lowered,
+            accuracy,
+            levels=levels,
+            initial_state=initial_state,
+            shots_count=shots_count,
+            seed=seed,
+            backend=backend,
+            t_end=t_end,
+            dt_ns=dt_ns,
+            integrator=integrator,
+            dephasing=dephasing,
+            handlers=handlers,
+            readout=readout,
+            latency_branching=latency_branching,
+            quantum_system=quantum_system,
+            branches=branches,
+            iq=iq,
+        )
         # What the process readers (gate_error, leakage, pauli_error)
         # simulate the program again with, if one is read (_ORIGIN_OPTIONS).
         generic = lowered._generic
@@ -2001,6 +2015,7 @@ class _Origin(tuple[Any, ...]):
 
 def _simulate_lowered(
     lowered: ScheduledKernel,
+    accuracy: float | None = None,
     *,
     levels: int | dict[int, int] | None = None,
     initial_state: npt.ArrayLike | None = None,
@@ -2088,6 +2103,10 @@ def _simulate_lowered(
             clock_ghz=compiled_for.clock_ghz,
         )
     model: Callable[..., SimulationResult] = simulates._simulate
+    if accuracy is not None:
+        # Given to this call alone: a simulate() a handler calls is not.
+        accuracy = _checked_accuracy(accuracy, dt_ns)
+        model = _armed(model, simulates, accuracy)
     if iq and not simulates._keeps_iq(lowered, target, levels):
         raise UnsupportedError(
             f"simulate(iq=True): {type(simulates).__name__} simulates this program without "
@@ -2146,6 +2165,7 @@ def _simulate_lowered(
             handlers=handlers,
             readout=readout,
             branches=branches,
+            accuracy=accuracy,
         )
         if getattr(simulates, "code_states", None) is not None:
             # A model whose qudits encode their qubit in states of its own
@@ -2298,10 +2318,6 @@ _FOUND = threading.local()
 # error do not, so its states take the fixed default step (as a batch of
 # them does).
 _FIXED_STEPS: ContextVar[bool] = ContextVar("_FIXED_STEPS", default=False)
-# The accuracy simulate() was given (its ``accuracy``), while it simulates
-# that one call: None, the schedule step, everywhere else. A sweep's
-# members, the process readers and a GPU run are not given it.
-_ACCURACY: ContextVar[float | None] = ContextVar("_ACCURACY", default=None)
 _STEPS: dict[tuple[Any, ...], float] = {}
 # A weak reference to each target with steps in _STEPS, by id.
 _WATCHED: dict[int, Any] = {}
@@ -2709,21 +2725,23 @@ def _arm_default_step(
         or not span_ns > 0
     ):
         return
-    engine.adapt = True
-    engine.cycle_ns = 1.0 / clock_ghz
-    engine.tolerance_per_ns = accuracy / span_ns
     # Kept beside _STEPS, for a target whose steps it keeps: a kept step
     # skips _fastest, which the bound would otherwise call again.
     key = None
+    h_max = None
     if id(target) in _WATCHED and levels.__class__ is not dict:
         key = ("coarsest", id(target), qudits, levels, clock_ghz, dt_ns)
-        found = _STEPS.get(key)
-        if found is not None:
-            engine.h_max = found
-            return
-    engine.h_max = _coarsest_step(target, qudits, levels, clock_ghz, dt_ns)
-    if key is not None:
-        _remember(key, engine.h_max, target)
+        h_max = _STEPS.get(key)
+    if h_max is None:
+        h_max = _coarsest_step(target, qudits, levels, clock_ghz, dt_ns)
+        if key is not None:
+            _remember(key, h_max, target)
+    engine._stepper = functools.partial(
+        _AdaptingStepper,
+        h_max=h_max,
+        cycle_ns=1.0 / clock_ghz,
+        tolerance_per_ns=accuracy / span_ns,
+    )
 
 
 # The largest frequency (Hz) times step (ns) that keeps 20 steps per period.
@@ -2955,12 +2973,14 @@ class _Backend:
     # Whether evolve_together runs states as one batch; if not, a walk
     # gains nothing by gathering siblings first.
     batches = False
-    # adapt is set by _arm_default_step when simulate() is given an accuracy.
-    # fixed_step: a subclass chose the step itself and it must stand. Class
-    # attributes, so a backend that was not armed (a GPU stand-in, which
-    # calls _CpuBackend.evolve on itself) reads these.
-    adapt = False
+    # fixed_step: a subclass chose the step itself and it must stand
+    # (_arm_default_step). _stepper makes the stepper of an interval:
+    # _Stepper (set below its class), or an _AdaptingStepper that
+    # _arm_default_step puts on a backend it arms. Class attributes, so a
+    # backend that was not armed (a GPU stand-in, which calls
+    # _CpuBackend.evolve on itself) reads these.
     fixed_step = False
+    _stepper: Callable[..., Any]
 
     def __init__(
         self, module: Any, dims: tuple[int, ...], dt_ns: float, base: str, lock: Any
@@ -3010,17 +3030,12 @@ class _Backend:
 class _CpuBackend(_Backend):
     """RK4 on the density matrix: the reference for the GPU path.
 
-    The schedule step is fixed. A shaped stretch may take a longer one when
-    ``adapt`` is set (``simulate``'s ``accuracy``); otherwise every step
-    is the one it is given. The lowering takes the float arguments as values, so a call
-    with new values lowers no differently from the last one.
+    The schedule step is fixed. A shaped stretch may take a longer one on a
+    backend armed for ``simulate``'s ``accuracy`` (``_arm_default_step``);
+    otherwise every step is the one it is given. The lowering takes the
+    float arguments as values, so a call with new values lowers no
+    differently from the last one.
     """
-
-    # adapt and h_max are set by _arm_default_step when simulate() is given
-    # an accuracy, with cycle_ns (declared below). fixed_step: a subclass
-    # chose the step itself and it must stand.
-    h_max = 0.0
-    tolerance_per_ns = 0.0
 
     def __init__(
         self,
@@ -3035,7 +3050,7 @@ class _CpuBackend(_Backend):
         self.arguments = arguments
 
     # Set by _simulate_compiled: the default step, adapted (``_adaptive``),
-    # and the clock cycle in ns (which _arm_default_step sets too).
+    # and the clock cycle in ns.
     adaptive = False
     cycle_ns = 1.0
 
@@ -3064,23 +3079,7 @@ class _CpuBackend(_Backend):
         if t1 <= t0:
             return state
         h = (t1 - t0) / steps
-        # A GPU stand-in calls this on a backend that was not armed: it keeps
-        # the schedule step, as the GPU path does.
-        if self.adapt:
-            stepper = _Stepper(
-                self.dims,
-                static,
-                driven,
-                jumps,
-                decay,
-                h,
-            )
-            stepper.adapt = True
-            stepper.h_max = self.h_max
-            stepper.cycle_ns = self.cycle_ns
-            stepper.tolerance_per_ns = self.tolerance_per_ns
-        else:
-            stepper = _Stepper(self.dims, static, driven, jumps, decay, h)
+        stepper = self._stepper(self.dims, static, driven, jumps, decay, h)
         if getattr(self, "adaptive", False):
             stepper.t0 = t0
             stepper.cycle = self.cycle_ns
@@ -3246,6 +3245,7 @@ def _simulate_compiled(
     cpu_backend: Callable[..., _Backend] = _CpuBackend,
     values_put_in: bool = False,
     iq: bool = False,
+    accuracy: float | None = None,
 ) -> SimulationResult:
     # *cpu_backend* makes the CPU backend: the coupled simulation passes one
     # that maps pulses on coupling lines (runtime/_coupled.py), which reads
@@ -3412,13 +3412,12 @@ def _simulate_compiled(
         ):
             engine.adaptive = True
             engine.cycle_ns = 1.0 / clock_ghz
-        # Only this backend may lengthen a shaped stretch, and only when
-        # simulate() was given an accuracy (_ACCURACY).
-        accuracy = _ACCURACY.get()
-        if accuracy is not None:
-            _arm_default_step(
-                engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start, accuracy
-            )
+            # Only this backend may lengthen a shaped stretch, and only when
+            # simulate() was given an accuracy (_armed), never with dt_ns.
+            if accuracy is not None:
+                _arm_default_step(
+                    engine, target, qudits, levels, clock_ghz, dt_ns, t_end - t_start, accuracy
+                )
     else:
         # A program with classical calls lowers only with their answers
         # bound: the backend lowers its placeholders, as each interval does.
@@ -4533,16 +4532,6 @@ class _Stepper:
     exactly where the Lindbladian is constant, else with RK4, reusing kept
     maps on small registers."""
 
-    # adapt: simulate() was given an accuracy, so a shaped stretch may take
-    # a longer step. h_max is the frequency bound; cycle_ns the clock.
-    # _CpuBackend.evolve sets them on a stepper it arms.
-    adapt = False
-    h_max = 0.0
-    cycle_ns = 0.0
-    # tolerance_per_ns: the error a stretch may add per ns it lasts
-    # (_arm_default_step).
-    tolerance_per_ns = 0.0
-
     def __init__(
         self,
         dims: tuple[int, ...],
@@ -4585,7 +4574,6 @@ class _Stepper:
         )
         self._dissipator: npt.NDArray[np.complex128] | None = None
         self._terms: npt.NDArray[np.complex128] | None = None
-        self._lindbladian: npt.NDArray[np.complex128] | None = None
         # An exact propagator costs about (12 + log2 of its norm) products of
         # (dim^2)^2 matrices; an RK4 step about 4 (4 + 2 jumps) products of
         # dim^2 matrices and its Python overhead.
@@ -4756,19 +4744,7 @@ class _Stepper:
         return rho
 
     def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
-        """RK4 over steps whose coefficients (terms x steps x 3) vary.
-
-        When this stepper adapts (``simulate``'s ``accuracy``), a stretch
-        may take a longer step, a whole multiple of the schedule step and a whole
-        fraction of a clock cycle, never longer than ``h_max`` nor the
-        envelope's bound (``_envelope_cap``): the longest whose error on
-        *rho*, estimated from two runs of the stretch (``_step_plan``,
-        ``_chosen_multiple``), is within the stretch's share of the accuracy
-        (``tolerance_per_ns`` times its length). The maps are kept by the
-        stretch's coefficients and step, not the state: a recurring stretch
-        reuses them from any state, and only compares them on it. A register
-        too large for a kept map is never armed: there is no map to compare
-        or keep."""
+        """RK4 over steps whose coefficients (terms x steps x 3) vary."""
         n = values.shape[1]
         if self._adapts(n):
             rho, covered = self._adaptive(rho, self.static, self.driven, n)
@@ -4787,8 +4763,6 @@ class _Stepper:
         # megabytes, and the cache keeps thousands of keys.
         digest = _blake2b(np.round(values, 12).tobytes(), digest_size=16).digest()
         key = (self.key, "rk4", digest)
-        if self.adapt:
-            return self._adapted(rho, values, n, key)
         propagator = _propagate.cached(key)
         if propagator is None:
             if self._dissipator is None:
@@ -4800,6 +4774,128 @@ class _Stepper:
             )
             _keep_map(key, propagator, self.h)
         return _propagate.apply(propagator, rho)
+
+    def _hamiltonians(self, coefficients: npt.NDArray[np.float64]) -> npt.NDArray[np.complex128]:
+        """The Hamiltonian at each row of drive coefficients (rows x terms)."""
+        hs: npt.NDArray[np.complex128] = np.tensordot(coefficients, self.operators, axes=1)
+        hs += self.static
+        return hs
+
+    def _rk4(self, rho: Any, parts: Iterable[npt.NDArray[np.complex128]]) -> Any:
+        """RK4 steps on *rho*, each under three Hamiltonians (its start,
+        middle and end), from *parts* in order."""
+        h = self.h
+        # The Lindbladian of a Hamiltonian H on r is a r + r b + sum c r c^+,
+        # a = -iH - decay/2 and b = iH - decay/2 (no decay without jumps):
+        # a and b of a block of steps' Hamiltonians at once, and the jumps as
+        # one stack, so that a step costs a few array operations, not a few
+        # per jump (a step of a small register is mostly their overhead).
+        jumps = np.stack(self.jumps) if self.jumps else None
+        adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
+        half_decay = 0.5 * self.decay if jumps is not None else None
+
+        # The Lindbladian chosen once, before the steps: without jumps; with
+        # them on one state, as one stack; on a batch of states
+        # (a process map), one jump at a time, so that no stack of a jump per
+        # state is formed.
+        if jumps is None or adjoints is None:
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                return out
+
+        elif rho.ndim == 2:
+            stacked, stacked_adjoints = jumps, adjoints
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                out += (stacked @ r @ stacked_adjoints).sum(axis=0)
+                return out
+
+        else:
+            pairs = list(zip(jumps, adjoints, strict=True))
+
+            def lindblad(r: Any, a: Any, b: Any) -> Any:
+                out = a @ r
+                out += r @ b
+                for c, cd in pairs:
+                    out += c @ r @ cd
+                return out
+
+        def sides(hs: Any) -> tuple[Any, Any]:
+            if hs.ndim == 3 and hs.strides[0] == 0:
+                # One Hamiltonian for every step (constant): its a and b once.
+                a, b = sides(hs[0])
+                return np.broadcast_to(a, hs.shape), np.broadcast_to(b, hs.shape)
+            a, b = -1j * hs, 1j * hs
+            if half_decay is not None:
+                a -= half_decay
+                b -= half_decay
+            return a, b
+
+        start = rho
+        # A state that diverges raises _DivergedError below, not numpy's warnings.
+        with np.errstate(over="ignore", invalid="ignore"):
+            for hs in parts:
+                count = len(hs) // 3
+                # a and b a block of steps at a time: a part's Hamiltonians
+                # may already take _STRETCH_BYTES.
+                for lo in range(0, count, _RK4_BLOCK):
+                    a, b = sides(hs[3 * lo : 3 * min(count, lo + _RK4_BLOCK)])
+                    for i in range(0, len(a), 3):
+                        k1 = lindblad(rho, a[i], b[i])
+                        k2 = lindblad(rho + 0.5 * h * k1, a[i + 1], b[i + 1])
+                        k3 = lindblad(rho + 0.5 * h * k2, a[i + 1], b[i + 1])
+                        k4 = lindblad(rho + h * k3, a[i + 2], b[i + 2])
+                        rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
+        if not _bounded(rho, start):
+            raise _DivergedError(h)
+        return rho
+
+
+class _AdaptingStepper(_Stepper):
+    """A ``_Stepper`` armed for ``simulate``'s ``accuracy``
+    (``_arm_default_step``): a shaped stretch may take a longer step, a
+    whole multiple of the schedule step and a whole fraction of a clock
+    cycle, never longer than *h_max* nor the envelope's bound
+    (``_envelope_cap``): the longest whose error on the state, estimated
+    from two runs of the stretch (``_step_plan``, ``_chosen_multiple``), is
+    within the stretch's share of the accuracy (*tolerance_per_ns* times
+    its length). The maps are kept by the stretch's coefficients and step,
+    not the state: a recurring stretch reuses them from any state, and only
+    compares them on it. A register too large for a kept map is never
+    armed: there is no map to compare or keep."""
+
+    # The Lindbladian without drive, built once (_generators).
+    _lindbladian: npt.NDArray[np.complex128] | None = None
+
+    def __init__(
+        self,
+        dims: tuple[int, ...],
+        static: npt.NDArray[np.complex128],
+        driven: list[tuple[int, Any, Any]],
+        jumps: list[npt.NDArray[np.complex128]],
+        decay: npt.NDArray[np.complex128],
+        h: float,
+        *,
+        h_max: float,
+        cycle_ns: float,
+        tolerance_per_ns: float,
+    ) -> None:
+        super().__init__(dims, static, driven, jumps, decay, h)
+        self.h_max = h_max
+        self.cycle_ns = cycle_ns
+        self.tolerance_per_ns = tolerance_per_ns
+
+    def _stretch(self, rho: Any, values: npt.NDArray[np.float64]) -> Any:
+        n = values.shape[1]
+        if self.dim > _propagate.MAX_MAPPED_DIM or self._adapts(n):
+            return super()._stretch(rho, values)
+        self.done += n
+        digest = _blake2b(np.round(values, 12).tobytes(), digest_size=16).digest()
+        return self._adapted(rho, values, n, (self.key, "rk4", digest))
 
     def _adapted(
         self, rho: Any, values: npt.NDArray[np.float64], n: int, key: tuple[Any, ...]
@@ -4962,84 +5058,9 @@ class _Stepper:
         elif not math.isclose(account.step, step, rel_tol=1e-9, abs_tol=1e-15):
             account.step = math.nan
 
-    def _hamiltonians(self, coefficients: npt.NDArray[np.float64]) -> npt.NDArray[np.complex128]:
-        """The Hamiltonian at each row of drive coefficients (rows x terms)."""
-        hs: npt.NDArray[np.complex128] = np.tensordot(coefficients, self.operators, axes=1)
-        hs += self.static
-        return hs
 
-    def _rk4(self, rho: Any, parts: Iterable[npt.NDArray[np.complex128]]) -> Any:
-        """RK4 steps on *rho*, each under three Hamiltonians (its start,
-        middle and end), from *parts* in order."""
-        h = self.h
-        # The Lindbladian of a Hamiltonian H on r is a r + r b + sum c r c^+,
-        # a = -iH - decay/2 and b = iH - decay/2 (no decay without jumps):
-        # a and b of a block of steps' Hamiltonians at once, and the jumps as
-        # one stack, so that a step costs a few array operations, not a few
-        # per jump (a step of a small register is mostly their overhead).
-        jumps = np.stack(self.jumps) if self.jumps else None
-        adjoints = jumps.conj().transpose(0, 2, 1) if jumps is not None else None
-        half_decay = 0.5 * self.decay if jumps is not None else None
-
-        # The Lindbladian chosen once, before the steps: without jumps; with
-        # them on one state, as one stack; on a batch of states
-        # (a process map), one jump at a time, so that no stack of a jump per
-        # state is formed.
-        if jumps is None or adjoints is None:
-
-            def lindblad(r: Any, a: Any, b: Any) -> Any:
-                out = a @ r
-                out += r @ b
-                return out
-
-        elif rho.ndim == 2:
-            stacked, stacked_adjoints = jumps, adjoints
-
-            def lindblad(r: Any, a: Any, b: Any) -> Any:
-                out = a @ r
-                out += r @ b
-                out += (stacked @ r @ stacked_adjoints).sum(axis=0)
-                return out
-
-        else:
-            pairs = list(zip(jumps, adjoints, strict=True))
-
-            def lindblad(r: Any, a: Any, b: Any) -> Any:
-                out = a @ r
-                out += r @ b
-                for c, cd in pairs:
-                    out += c @ r @ cd
-                return out
-
-        def sides(hs: Any) -> tuple[Any, Any]:
-            if hs.ndim == 3 and hs.strides[0] == 0:
-                # One Hamiltonian for every step (constant): its a and b once.
-                a, b = sides(hs[0])
-                return np.broadcast_to(a, hs.shape), np.broadcast_to(b, hs.shape)
-            a, b = -1j * hs, 1j * hs
-            if half_decay is not None:
-                a -= half_decay
-                b -= half_decay
-            return a, b
-
-        start = rho
-        # A state that diverges raises _DivergedError below, not numpy's warnings.
-        with np.errstate(over="ignore", invalid="ignore"):
-            for hs in parts:
-                count = len(hs) // 3
-                # a and b a block of steps at a time: a part's Hamiltonians
-                # may already take _STRETCH_BYTES.
-                for lo in range(0, count, _RK4_BLOCK):
-                    a, b = sides(hs[3 * lo : 3 * min(count, lo + _RK4_BLOCK)])
-                    for i in range(0, len(a), 3):
-                        k1 = lindblad(rho, a[i], b[i])
-                        k2 = lindblad(rho + 0.5 * h * k1, a[i + 1], b[i + 1])
-                        k3 = lindblad(rho + 0.5 * h * k2, a[i + 1], b[i + 1])
-                        k4 = lindblad(rho + h * k3, a[i + 2], b[i + 2])
-                        rho = rho + (h / 6.0) * (k1 + 2 * k2 + 2 * k3 + k4)
-        if not _bounded(rho, start):
-            raise _DivergedError(h)
-        return rho
+# Every backend steps with _Stepper unless _arm_default_step arms it.
+_Backend._stepper = _Stepper
 
 
 class _GpuBackend(_Backend):
