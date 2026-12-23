@@ -544,7 +544,14 @@ private:
         },
         [](mlir::OpOperand &use) {
           mlir::Operation *user = use.getOwner();
-          return isFrameChange(user) ? user->getResult(0) : enteredAs(use);
+          if (isFrameChange(user))
+            return user->getResult(0);
+          // Out of a loop or a branch that hands the tone on: the pulse
+          // after it plays with it, as in the loops written out.
+          if (mlir::isa<mlir::scf::YieldOp>(user) &&
+              mlir::isa<mlir::scf::ForOp, mlir::scf::IfOp>(user->getParentOp()))
+            return user->getParentOp()->getResult(use.getOperandNumber());
+          return enteredAs(use);
         });
   }
 
@@ -807,8 +814,9 @@ public:
         by = sourceOf(line);
       }
       // Where its line is reached is no one pattern (a loop carries the
-      // line through a sync): nothing found places it in each round.
-      unanchored = opensRounds || (line && !reached);
+      // line through a sync or plays on it) or it has none: nothing found
+      // places it in each round.
+      unanchored = opensRounds || !reached;
       mlir::Operation *readout = nullptr;
       // A change made once an answer or an outcome is in is compared over
       // the iterations its loops make: in the rounds written out it is made
