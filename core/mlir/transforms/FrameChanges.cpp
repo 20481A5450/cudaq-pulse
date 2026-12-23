@@ -542,7 +542,7 @@ private:
           mlir::Operation *user = use.getOwner();
           return isPulse(user) && toneOf(user) == use.get();
         },
-        [](mlir::OpOperand &use) {
+        [](mlir::OpOperand &use) -> mlir::Value {
           mlir::Operation *user = use.getOwner();
           if (isFrameChange(user))
             return user->getResult(0);
