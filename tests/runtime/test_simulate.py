@@ -133,7 +133,8 @@ def test_simulate_takes_the_kernel_and_its_arguments():
         ([[2, 0], [0, 0]], pulse.InvalidValueError, r"trace.*2"),
         ([[0, 0], [0, 0]], pulse.InvalidValueError, r"trace.*0"),
         ([[0.5, 0.2], [0.0, 0.5]], pulse.InvalidValueError, "Hermitian"),
-        ([[1.1, 0.0], [0.0, -0.1]], pulse.InvalidValueError, "positive semidefinite"),
+        ([[1.01, 0.0], [0.0, -0.01]], pulse.InvalidValueError, r"eigenvalue -0\.01;"),
+        ([[0.5, 0.51], [0.51, 0.5]], pulse.InvalidValueError, r"eigenvalue -0\.01;"),
     ],
 )
 def test_simulate_rejects_an_invalid_initial_state(initial_state, error, message):
@@ -147,6 +148,8 @@ def test_simulate_rejects_an_invalid_initial_state(initial_state, error, message
         np.array([1.0, 1j]) / math.sqrt(2.0),
         np.outer(np.array([1.0, 1j]) / math.sqrt(2.0), np.array([1.0, -1j]) / math.sqrt(2.0)),
         np.diag([0.5, 0.5]),
+        # An eigenvalue above -1e-3, as a simulation's own result can have.
+        np.diag([1.0005, -0.0005]),
     ],
 )
 def test_simulate_preserves_a_normalized_initial_state(initial_state):

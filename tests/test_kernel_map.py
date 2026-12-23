@@ -29,7 +29,7 @@ def test_a_map_validates_its_input_state():
     for state, error, message in [
         ([2, 0], InvalidValueError, "norm"),
         ([[0.5, 0.2], [0.0, 0.5]], InvalidValueError, "Hermitian"),
-        ([[1.1, 0.0], [0.0, -0.1]], InvalidValueError, "positive semidefinite"),
+        ([[1.1, 0.0], [0.0, -0.1]], InvalidValueError, "eigenvalue -0.1;"),
         ([["bad", 0], [0, 1]], InvalidTypeError, "convertible"),
     ]:
         with pytest.raises(error, match=message):
@@ -329,7 +329,7 @@ def test_a_map_says_what_it_cannot_take():
         m.gate_error("x")
     with pytest.raises(InvalidTypeError, match="expects a kernel and its arguments"):
         _map_of("half")
-    with pytest.raises(InvalidValueError, match="acts on states of dimension 2"):
+    with pytest.raises(InvalidValueError, match=r"acts on must have shape \(2,\) or \(2, 2\)"):
         m(np.eye(3))
     assert repr(m) == "<KernelMap of qudits (0,) at levels (2,)>"
 

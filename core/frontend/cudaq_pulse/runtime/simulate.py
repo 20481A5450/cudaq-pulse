@@ -56,7 +56,7 @@ from ._attributes import (
     _level_attributes,
 )
 from ._calls import CallRecord
-from ._state import _checked_state
+from ._state import _checked_state, _SharedStart
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -1619,7 +1619,10 @@ def simulate(
     initial_state:
         A state vector or density matrix over ``lowered.qudits``, the
         qudits the program uses, with the first the least significant
-        digit (the layout of ``SimulationResult.density_matrix``). By default each qudit starts in
+        digit (the layout of ``SimulationResult.density_matrix``). A state
+        vector has norm 1; a density matrix has trace 1, is Hermitian and has
+        no eigenvalue below -1e-3 (a simulation's own result, slightly
+        negative ones included, is taken as it is). By default each qudit starts in
         its thermal mixture: its excited level holds the quantum system's
         ``thermal_population`` p, and higher levels follow the same
         Boltzmann ratio p / (1 - p) per level (``|0...0>`` when every p is
@@ -3331,7 +3334,7 @@ def _simulate_members(
                 boundary,
             )
         for k, rho in zip(group, stack, strict=True):
-            result = alone(lowered[k], rho, boundary)
+            result = alone(lowered[k], _SharedStart.made(rho), boundary)
             result.times_ns = (t_start, result.times_ns[1])
             results[k] = result
     members.results = results
@@ -3393,7 +3396,8 @@ def _evolve_members(
     out = np.array(states)
     # Whether the members start Hermitian, as density matrices are: RK4
     # then keeps them so, and a step may take a r + (a r)^+ for a r + r b
-    # (_rk4_members). An initial_state is checked for its trace only.
+    # (_rk4_members). An initial_state is Hermitian only to 1e-9
+    # (_checked_state), so this compares exactly.
     hermitian = bool(np.array_equal(out, out.conj().transpose(0, 2, 1)))
     for _, group in shapes:
         hamiltonian, collapse = programs[group[0]][1], programs[group[0]][2]
@@ -3946,12 +3950,17 @@ def _simulate_tree(
     return result
 
 
-def _initial_state(state: npt.ArrayLike | None, dim: int) -> npt.NDArray[np.complex128]:
-    """The state a simulation of *dim* levels starts from (``_checked_state``);
-    a ``_Batch`` of states is refused with ``_UnbatchedError``."""
+def _initial_state(
+    state: npt.ArrayLike | _SharedStart | None,
+    dim: int,
+    eigh: list[tuple[npt.NDArray[np.float64], npt.NDArray[np.complex128]]] | None = None,
+) -> npt.NDArray[np.complex128]:
+    """The state a simulation of *dim* levels starts from (``_checked_state``,
+    which appends to *eigh* the decomposition it makes); a ``_Batch`` of
+    states is refused with ``_UnbatchedError``."""
     if isinstance(state, _Batch):
         raise _UnbatchedError
-    return _checked_state(state, dim)
+    return _checked_state(state, dim, eigh=eigh)
 
 
 def _thermal_state(

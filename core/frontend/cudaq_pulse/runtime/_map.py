@@ -161,7 +161,7 @@ class KernelMap:
         """The density matrix after the run, from *state* (a vector or a
         density matrix over every simulated level)."""
         dim = math.prod(self.levels)
-        rho = _checked_state(state, dim, "state")
+        rho = _checked_state(state, dim, "the state the map acts on")
         if rho.ndim == 1:
             rho = np.outer(rho, rho.conj())
         after: npt.NDArray[np.complex128] = (self._superoperator @ rho.reshape(-1)).reshape(
