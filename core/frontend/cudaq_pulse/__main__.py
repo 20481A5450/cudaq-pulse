@@ -6,7 +6,8 @@
 ``QuantumSystem.load`` reads one.
 
 Sets ``CUDAQ_PULSE_QUANTUM_SYSTEM`` for the script and runs it as ``__main__``. The
-script's own arguments follow its path and are passed through unparsed. With
+script's own arguments follow its path and are passed through unparsed. The path
+may also be a zip file or a directory with a ``__main__.py``, as for ``python``. With
 ``-m MODULE`` in place of the path, the launcher runs a module instead, as ``python -m``
 does: everything after the module name, dashes included, is the module's own arguments,
 so the launcher's options (``--quantum-system``, ``--quiet``) come before ``-m``.
@@ -139,8 +140,11 @@ def main(argv: list[str] | None = None) -> int:
         argv_target = [module, *module_args]
     else:
         script = ns.script
-        if script is None or not os.path.isfile(script):
+        if script is None or not (os.path.isfile(script) or os.path.isdir(script)):
             parser.error(f"cannot find the script {script}")
+        is_directory = os.path.isdir(script)
+        if is_directory and not os.path.isfile(os.path.join(script, "__main__.py")):
+            parser.error(f"the directory {script} has no __main__.py to run")
         argv_target = [script, *ns.args]
     if not ns.quiet:
         print(f"cudaq-pulse: quantum system {banner} ({ENV_VAR})", file=sys.stderr)
@@ -149,10 +153,19 @@ def main(argv: list[str] | None = None) -> int:
         runpy.run_module(argv_target[0], run_name="__main__", alter_sys=True)
     else:
         # For a file, run_path leaves the working directory from python -m
-        # first. Match python script.py, including its -P option.
+        # first. Match python script.py, including its -P option. A directory
+        # run_path puts first itself, so only the working directory is dropped.
         if not sys.flags.safe_path:
-            sys.path[0] = os.path.dirname(os.path.realpath(argv_target[0]))
-        runpy.run_path(argv_target[0], run_name="__main__")
+            if is_directory:
+                del sys.path[0]
+            else:
+                sys.path[0] = os.path.dirname(os.path.realpath(argv_target[0]))
+        # run_path puts a directory on sys.path as it is given, python in full, so that
+        # the directory's modules still import after the script changes directory.
+        path = argv_target[0]
+        if is_directory:
+            path = os.path.abspath(path)
+        runpy.run_path(path, run_name="__main__")
     return 0
 
 

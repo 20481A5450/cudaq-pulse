@@ -3809,6 +3809,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   neither repeats schedules that cannot keep nor overflows. Which loops
   keep and what they compile to are unchanged.
 
+- **`python -m cudaq_pulse` runs a directory that holds `__main__.py`**, as
+  `python` does. It said it could not find the script; a directory without
+  `__main__.py` now says that is what is missing.
 - **A kernel that returns its measurements in a NamedTuple, or returns
   `not m`, returns their outcomes.** A call handed back the trace's values
   (`Outcomes(first=%v6:measurement, ...)`, `(not %v6:measurement)`) without
