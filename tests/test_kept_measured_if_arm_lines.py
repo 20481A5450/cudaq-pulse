@@ -8,7 +8,11 @@ After such an if the name holds one line when the measurement is set and
 another when it is not. No use of its line may follow: an operation on it,
 in this round or a later one, or after the loop, is refused. A name that is
 only rebound, or read into another name, a list or a tuple that no
-operation uses, is no error.
+operation uses, is no error. Other values follow the same rule: arms that
+leave a name values the if cannot choose between (a tuple or a list built
+anew in one, a tuple and a number) leave it with no value, and only a read
+of it is refused, naming the if; an if is never refused for what its arms
+leave.
 
 Kept, the loop's body is traced once: a name or list place the if leaves on
 no one line cannot be carried into the next round. When the body binds it
@@ -21,12 +25,7 @@ grow with the rounds.
 Besides the shapes written here, programs are generated from a fixed seed:
 aliases, tuples and lists of the drive lines of two qudits, rebound in the
 arms of measured ifs (on a readout, or on the answer of a classical call),
-before, in and after nested loops. One difference of kept and written out
-is older than these loops and kept (``_apart``): a name an arm binds alone,
-with no value before the if, that the round then binds again. Kept, the one
-round traced has no value before the if; written out, the next round's if
-joins the value the round before left with the arm's, and refuses values it
-cannot choose between (a tuple or a list built anew) at the if.
+before, in and after nested loops.
 
 With CUDAQ_PULSE_TEST_WALK_LOOPS set as the library loads, the passes walk
 every round of a kept loop; the walked side runs in a process of its own.
@@ -99,6 +98,25 @@ def k(q, o):
             e = e
         d = e
     _two(p)
+    _two(get_drive_line(q))
+""",
+        None,
+    ),
+    # A tuple built anew in one arm, with no value before the loop: the
+    # second round's if joins it with the first round's.
+    "tuple_rebuilt_in_one_arm": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    p = get_drive_line(q)
+    for _ in range(2):
+        if {_FLIP}:
+            tp = (p, p)
+        p = p
+        for _ in range(2):
+            tp = (p, p)
+    for _ in range(3):
+        e = p
     _two(get_drive_line(q))
 """,
         None,
@@ -328,6 +346,83 @@ def k(q, o):
 """,
         "after this if, ls[0] holds one line when the measurement is set",
     ),
+    # Bound in one arm, with no value before the loop, then again: the next
+    # round's if leaves a list built anew in one arm and the other's.
+    "one_arm_list_then_bound": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(o)
+    for _ in range(3):
+        if {_FLIP}:
+            ls = [d]
+        for _ in range(2):
+            _two(d)
+            ls = [d]
+    _two(get_drive_line(q))
+""",
+        None,
+    ),
+    "one_arm_tuple_then_bound": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    for _ in range(3):
+        if {_READ}:
+            tp = (e, d)
+        tp = (d, e)
+    _two(d)
+""",
+        None,
+    ),
+    # Two ifs bind tp in one arm each, then the round binds it.
+    "two_one_arm_ifs": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    for _ in range(3):
+        _two(d)
+        if {_READ}:
+            tp = (d, d)
+        if {_READ}:
+            tp = 0.7
+        tp = 0.2
+""",
+        None,
+    ),
+    # Read after the second round's if, before the round binds it again.
+    "one_arm_tuple_read": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    for _ in range(3):
+        _two(d)
+        if {_READ}:
+            tp = (d, d)
+        x = tp
+        tp = 0.2
+""",
+        "'tp' is assigned in only one arm",
+    ),
+    # A number and a tuple: read in the next round.
+    "number_or_tuple_read_next_round": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    x = 0.1
+    for _ in range(3):
+        y = x
+        _two(d)
+        if {_READ}:
+            x = (d, d)
+""",
+        "'x' would depend on a measurement result",
+    ),
 }
 
 _DN = ("d", "e", "p")
@@ -488,25 +583,13 @@ def test_generated_programs_rebind_lines_in_measured_arms():
         assert text in source
 
 
-# A name an arm binds alone and the round binds again, with no value before
-# the loop: kept, it compiles; written out, the second round's if refuses the
-# values it cannot choose between (the module's docstring).
-def _apart(kept: list | str, default: list | str, written: list | str) -> bool:
-    return (
-        not isinstance(kept, str)
-        and isinstance(written, str)
-        and " would depend on a " in written
-        and default in (kept, written)
-    )
-
-
 def test_kept_written_out_and_walked_agree():
     skipped = json.loads(json.dumps(outcomes()))
     names = [(n, p) for n in NAMES for p in POLICIES]
     differ = [
         name
         for name, (kept, default, written) in zip(names, skipped, strict=True)
-        if not kept == default == written and not _apart(kept, default, written)
+        if not kept == default == written
     ]
     assert not differ, f"{len(differ)} of {len(names)} differ kept and written out: {differ}"
     for (name, policy), (_, _, written) in zip(names, skipped, strict=True):
@@ -574,8 +657,18 @@ _CARRY = "so the loop cannot carry it from one iteration to the next"
         # A number an arm sets alone, never read: one loop.
         (f"        _two(d)\n        if {_FLIP}:\n            n = 1", None),
         (f"        _two(d)\n        if {_READ}:\n            n = 1", None),
+        # A tuple in one arm over a number: n has no value after the if.
+        (f"        _two(d)\n        if {_READ}:\n            n = (d, d)", None),
     ],
-    ids=["one_arm", "one_arm_classical", "read_unused", "list_place", "number", "number_read"],
+    ids=[
+        "one_arm",
+        "one_arm_classical",
+        "read_unused",
+        "list_place",
+        "number",
+        "number_read",
+        "tuple_over_number",
+    ],
 )
 def test_a_long_loop_is_not_written_out_for_a_name_on_two_lines(body, verdict):
     # A million rounds: kept and at the default threshold, the loop is one

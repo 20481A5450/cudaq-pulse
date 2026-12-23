@@ -52,6 +52,13 @@ def rounds_alike(
     if crossed == "carried":
         return True
     now = tracer.locals
+    one_arm = getattr(tracer, "_one_arm", None)
+    if one_arm:
+        for n in entering:
+            if n not in now and n not in crossing and _left_apart(one_arm, n):
+                # A line or other pulse value an if of the body left
+                # without a value: the next round enters without it.
+                crossing.append(n)
     if unbound and crossed.__class__ is set:
         for n in crossed:
             if n in unbound and n not in now:
@@ -81,6 +88,26 @@ def rounds_alike(
                 state[loop] = mixed
             mixed.add(n)
     return True
+
+
+def left_apart(tracer: PulseIREmitter, entering: dict[str, StackVal]) -> list[str]:
+    """The names bound entering a loop whose body left them without a value
+    because an if's arms left values it cannot choose between: the next
+    round enters without them. Empty unless every name the body left
+    without a value is one."""
+    one_arm = getattr(tracer, "_one_arm", None)
+    now = tracer.locals
+    gone = [n for n in entering if n not in now]
+    if one_arm and gone and all(_left_apart(one_arm, n) for n in gone):
+        return gone
+    return []
+
+
+def _left_apart(one_arm: dict[str, Any], name: str) -> bool:
+    from ._settled import _Apart
+
+    where = one_arm.get(name)
+    return where is not None and where[0].__class__ is _Apart
 
 
 def read_first(tracer: PulseIREmitter, loop: _Loop, name: str) -> None:

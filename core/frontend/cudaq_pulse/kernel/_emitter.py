@@ -2779,7 +2779,14 @@ class PulseIREmitter:
                         from ._conditions import bits_chosen
 
                         if not bits_chosen(value, a, b):
-                            self._check_choosable(name, a, b, prog, index, first, value)
+                            try:
+                                self._check_choosable(name, a, b, prog, index, first, value)
+                            except CompilationError:
+                                # Refused where the name is read.
+                                from ._settled import apart
+
+                                apart(self, name, (prog, index, a, b, first, value), saved_locals)
+                                continue
                         chosen.append((name, a, b))
                 elif a is _MISSING or b is _MISSING:
                     # Bound in one arm only: unbound after the if.
@@ -2801,14 +2808,17 @@ class PulseIREmitter:
                         try:
                             self._check_choosable(name, a, b, prog, index, first, value)
                         except CompilationError:
+                            where = (prog, index, a, b, first, value)
                             if lines.entering is None:
-                                raise
+                                # Refused where the name is read.
+                                from ._settled import apart
+
+                                apart(self, name, where, saved_locals)
+                                continue
                             # An arm of this trace was left untraced.
                             from ._settled import left_by_both
 
-                            a = left_by_both(
-                                self, name, a, b, (prog, index, a, b, first, value), saved_locals
-                            )
+                            a = left_by_both(self, name, a, b, where, saved_locals)
                             if a is not _MISSING:
                                 merged[name] = a
                             continue
@@ -3216,6 +3226,12 @@ class PulseIREmitter:
         if unbound:
             for n in unbound:
                 del self.locals[n]
+            one_arm = getattr(self, "_one_arm", None)
+            if one_arm:
+                # Why an if of the earlier trace left one without a value
+                # is not why this trace finds none.
+                for n in unbound:
+                    one_arm.pop(n, None)
         saved_locals = dict(self.locals)
         containers = [
             (v, list(v) if isinstance(v, list) else dict(v))
@@ -3289,6 +3305,13 @@ class PulseIREmitter:
                     # Traced again with them unbound, to learn whether the
                     # body reads them before rebinding them.
                     ok = False
+            elif rebound is None and lines.differ:
+                # Names an if of the body left without a value (its arms
+                # left values it cannot choose between) are traced again
+                # unbound, as the next round enters with them.
+                from cudaq_pulse.kernel._round_joins import left_apart
+
+                crossing = left_apart(self, saved_locals)
         except _NotRollableError:
             ok = False
         except _UndefinedLocalError as e:

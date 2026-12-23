@@ -562,7 +562,13 @@ def test_a_name_bound_differently_in_a_loop_and_read_is_an_error_either_way(body
     [
         (["assert False, a"], "assertion failed in kernel"),
         (
-            ["m2 = readout(r, square(40, 0.05))", "pair = (a, r)", "if m2:", "    pair = (r, a)"],
+            [
+                "m2 = readout(r, square(40, 0.05))",
+                "pair = (a, r)",
+                "if m2:",
+                "    pair = (r, a)",
+                "x = pair",
+            ],
             "'pair' would depend on a measurement result",
         ),
         (["drive(a)"], "drive()"),

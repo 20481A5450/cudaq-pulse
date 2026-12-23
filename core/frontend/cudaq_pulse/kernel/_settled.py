@@ -640,6 +640,31 @@ def left_by_both(
             return a
     except RecursionError:
         pass
+    return _apart(emitter, name, where)
+
+
+def apart(emitter: Any, name: str, where: tuple[Any, ...], entered: dict[str, Any]) -> Any:
+    """What an if does with *a* and *b* (in *where*), which its arms leave
+    on *name* and which it cannot choose between (the error for that is
+    being handled): ``_MISSING``, after noting why the name has no value,
+    for a read of it (``PulseIREmitter._undefined``). A name nothing reads
+    after the if is no error; a read of it raises that one.
+
+    The error is raised at once where a generator expression made before
+    the if is still to be read (*entered* holds the names bound then)."""
+    if name == "return":
+        # What the arms return (_returned_arms.RETURNED), read as the
+        # function returns.
+        raise  # noqa: PLE0704
+    for value in entered.values():
+        if value.__class__ is _Unrolled:
+            raise  # noqa: PLE0704
+    # A loop kept as one body looks at the names it leaves (_round_joins).
+    emitter._lines.differ = True
+    return _apart(emitter, name, where)
+
+
+def _apart(emitter: Any, name: str, where: tuple[Any, ...]) -> Any:
     # As a name only one arm binds, with a place whose line is asked for
     # the text of that refusal: asking raises this one.
     apart = (_Apart(emitter, name, where), where[1])
