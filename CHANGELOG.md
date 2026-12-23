@@ -3636,7 +3636,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **`Pending.result` now has a docstring, so its API reference entry says
   what it gives with and without `timeout`** (#1172). A new test checks that
   every member an API page names has a docstring.
-
 - **A kept loop whose rounds hand its lines to each other is scheduled as
   written.** A loop that carries lines, tones or links and yields them in
   other places than it took them (`a, b = b, a` on two lines, a rotation
