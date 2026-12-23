@@ -3333,7 +3333,10 @@ const mlir::PassInfo *lookupPass(llvm::StringRef name) {
   // it, and no thread's lookup meets a registration.
   if (name == "pulse-fuse-rounds") {
     static const mlir::PassInfo fuseRounds(
-        "pulse-fuse-rounds", "pulse-fuse-pulses, also across a loop's rounds",
+        "pulse-fuse-rounds",
+        "Merge back-to-back square-pulse drives of the same amplitude into "
+        "one, also across the rounds of a loop where they meet closer than "
+        "`spacing` allows",
         pulse::createPulseFuseRoundsPass);
     return &fuseRounds;
   }

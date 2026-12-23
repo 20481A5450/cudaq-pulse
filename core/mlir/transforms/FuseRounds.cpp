@@ -111,7 +111,7 @@ static double phaseAttr(pulse::DriveOp drive, llvm::StringRef name) {
 /// long, in its properties: none when neither is scheduled, `fused` when the
 /// second starts where the first ends in every iteration, and failure
 /// otherwise (one scheduled and not the other, or a gap between them that
-/// one pulse would play through).
+/// one pulse would run through).
 static mlir::FailureOr<std::optional<int64_t>>
 fusedDurationCycles(pulse::DriveOp first, pulse::DriveOp second,
                     int64_t fused) {
@@ -128,7 +128,7 @@ fusedDurationCycles(pulse::DriveOp first, pulse::DriveOp second,
   return std::optional<int64_t>(fused);
 }
 
-/// What fusing `first` (playing `firstWf`) with `second` takes, besides
+/// What fusing `first` (driving `firstWf`) with `second` takes, besides
 /// the two being next to each other on one line and tone: the second's
 /// square pulse, both lengths and the fused drive's scheduled length. None
 /// when they cannot fuse: not both square pulses of one amplitude, the
@@ -155,8 +155,8 @@ static std::optional<Fusible> fusible(pulse::DriveOp firstDrive,
   if (firstDrive->hasAttr("pulse.written") !=
       secondDrive->hasAttr("pulse.written"))
     return std::nullopt;
-  // A frame change folded into the second drive (virtual Z) or a different
-  // per-pulse phase would be lost by playing both as one pulse.
+  // A tone's phase change folded into the second drive (virtual Z) or a
+  // different per-pulse phase would be lost by driving both as one pulse.
   if (phaseAttr(secondDrive, "frame_phase_offset") != 0.0 ||
       phaseAttr(firstDrive, "phase_offset") !=
           phaseAttr(secondDrive, "phase_offset"))
@@ -174,10 +174,10 @@ static std::optional<Fusible> fusible(pulse::DriveOp firstDrive,
   return Fusible{secondWf, *dur1, *dur2, *fusedLength};
 }
 
-/// The square pulse `first` plays, where it is a drive that may fuse with
+/// The square pulse `first` drives, where it is a drive that may fuse with
 /// the next one: not on a coupling line, whose drive follows the changes of
 /// its qudits' drive tones made between two drives, on other lines (one
-/// pulse would play through them).
+/// pulse would run through them).
 static pulse::SquarePulseOp fusibleFirst(pulse::DriveOp first) {
   if (mlir::isa<pulse::CouplingLineType>(first.getLine().getType()))
     return {};
@@ -315,7 +315,7 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
   /// The first drive on the line `arg` carries into a round, where loops
   /// nested in the round take the line first: through the first round of
   /// each, as written out, with nothing before it that keeps drives apart.
-  /// `tone` is the index of the tone the round carries that it plays.
+  /// `tone` is the index of the tone the round carries that it drives.
   static pulse::DriveOp firstThroughLoops(mlir::BlockArgument arg,
                                           std::optional<unsigned> &tone) {
     mlir::Block *round = arg.getOwner();
@@ -429,6 +429,14 @@ struct FuseAcrossRounds : public mlir::OpRewritePattern<mlir::scf::ForOp> {
                      fusible(last, lastWf, first) &&
                      !barrierBetween(last->getNextNode(), nullptr) &&
                      !barrierBetween(&body->front(), first);
+
+    // A round whose last drive meets the next round's first, where the loop
+    // is not turned for it (that drive reached through a nested loop, say),
+    // would meet the drive before or after the loop again with each round
+    // written out, one round at a time: such a loop keeps its drives apart,
+    // and the program stays refused.
+    if (meeting.last && entry && !meeting.wrap && fusible(last, lastWf, entry))
+      return std::nullopt;
 
     auto before = loop.getInitArgs()[index].getDefiningOp<pulse::DriveOp>();
     if (entry && before && before->getBlock() == loop->getBlock() &&

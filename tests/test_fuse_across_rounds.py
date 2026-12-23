@@ -519,5 +519,50 @@ def test_a_billion_rounds_compile_in_bounded_time():
     assert time.perf_counter() - start < 20
 
 
+def _meets_only_through_a_nested_loop(rounds: int):
+    """Rounds whose drives meet only through a loop nested in them: a
+    nested loop that starts each round, after a drive before the loop and
+    up to a drive that ends the round; and one that ends each round, up to
+    a drive after the loop."""
+
+    @pulse.kernel
+    def at_the_start(a, b):
+        d = get_drive_line(a)
+        drive(d, square(8, 0.1))
+        for _ in range(rounds):
+            for _ in range(2):
+                drive(d, square(8, 0.1))
+                wait(d, 32)
+            drive(d, square(8, 0.1))
+
+    @pulse.kernel
+    def at_the_end(a, b):
+        d = get_drive_line(a)
+        drive(d, square(8, 0.1))
+        for _ in range(rounds):
+            drive(d, square(8, 0.1))
+            for _ in range(2):
+                wait(d, 32)
+                drive(d, square(8, 0.1))
+        drive(d, square(8, 0.1))
+
+    return at_the_start, at_the_end
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_rounds_meeting_through_a_nested_loop_stay_refused(policy):
+    """Kept, such a loop is refused as before, at once: its rounds are not
+    written out one at a time, each round's last drive meeting the next
+    one's first drive through the nested loop."""
+    qpu = _system(1, **SPACED)
+    names = ("at_the_start", "at_the_end")
+    for name, kernel in zip(names, _meets_only_through_a_nested_loop(10**4), strict=True):
+        start = time.perf_counter()
+        with pytest.raises(ControllerLimitError, match="needs exactly 24 or at least 32"):
+            pulse.compile(kernel, quantum_system=qpu, schedule=policy).lower(*qpu.qudits[:2])
+        took = time.perf_counter() - start
+        assert took < 5, (name, policy, took)
+
+
 if __name__ == "__main__":
     print(json.dumps(outcomes()))
