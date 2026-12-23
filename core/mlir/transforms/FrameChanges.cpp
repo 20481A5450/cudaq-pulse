@@ -35,9 +35,10 @@
 // no phase, a phase shift in a loop whose iterations do not play its tone is
 // at the start of each iteration, or, where it depends on readouts, once they
 // are in: it does the same whenever it is made. So is a change nothing places
-// (a loop carries its tone through a branch, and no readout or pulse places
-// it). A change takes no time: no drive, readout, loop or program starts, ends
-// or lasts otherwise for it.
+// (a loop carries its tone through a branch or its line through a sync, and
+// no readout or pulse places it), and so is a change spacing for an update bus
+// holds back. A change takes no time: no drive, readout, loop or program
+// starts, ends or lasts otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -123,8 +124,10 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <array>
+#include <cstdlib>
 #include <optional>
 
 #if PULSE_COUPLED == 0
@@ -782,6 +785,9 @@ public:
         reached->periods.resize(depth, 0);
         by = sourceOf(line);
       }
+      // Where its line is reached is no one pattern (a loop carries the
+      // line through a sync): nothing found places it in each round.
+      unanchored = line && !reached;
       mlir::Operation *readout = nullptr;
       // A change made once an answer or an outcome is in is compared over
       // the iterations its loops make: in the rounds written out it is made
@@ -935,7 +941,8 @@ private:
   /// that place (no op of the loop on its line or tone), an `unanchored`
   /// change, which nothing places, is made at the start of each round; and
   /// so is a phase shift, which does the same whenever it is made, in a
-  /// function that changes no frequency and sets no phase. Any other change
+  /// function that changes no frequency and sets no phase, and a change that
+  /// spacing for an update bus holds back. Any other change
   /// keeps its place in every round, as the rounds written out make it: at
   /// one time in each round. A frequency change or a phase set moved to the
   /// start of each round would be made later than written in later rounds,
@@ -948,8 +955,13 @@ private:
               bool unanchored = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
-    if (depth && (unanchored || (mlir::isa<pulse::ShiftPhaseOp>(change) &&
-                                 !retunesIn(change)))) {
+    // A change spacing for an update bus holds back (below) is held in
+    // every iteration: at one time in each, its iterations would clash with
+    // each other on the bus however far it is held.
+    if (depth && (unanchored ||
+                  (mlir::isa<pulse::ShiftPhaseOp>(change) &&
+                   !retunesIn(change)) ||
+                  change->hasAttr("pulse.hold_cycles"))) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
         // Not one placed after its value: the start of an iteration can be
@@ -4478,6 +4490,13 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
     held.emplace_back(op, op->getAttrDictionary());
     placement.place(op, lines.at(op), lines.opener(op));
   });
+  // TEMPORARY debug output, removed before review.
+  if (std::getenv("CUDAQ_PULSE_DEBUG_CROSS")) {
+    llvm::errs() << "=== loopsAnswersCross\n" << function << "\n";
+    for (auto &[loop, front, back, change] : loops)
+      llvm::errs() << "crossing front=" << front << " back=" << back
+                   << " change=" << *change << "\n";
+  }
   for (auto &[op, attributes] : held)
     op->setAttrs(attributes);
   return loops;
