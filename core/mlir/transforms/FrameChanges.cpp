@@ -126,10 +126,8 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/Support/raw_ostream.h"
 
 #include <array>
-#include <cstdlib>
 #include <optional>
 
 #if PULSE_COUPLED == 0
@@ -561,10 +559,19 @@ private:
 };
 
 /// Whether iteration arg `index` of `loop` reaches the yield through frame
-/// changes alone: no pulse in the body plays on that tone.
+/// changes and loops that pass it through alone: no pulse in the body plays
+/// on that tone.
 bool passesThrough(mlir::scf::ForOp loop, unsigned index) {
   mlir::Value value = loop.getBody()->getTerminator()->getOperand(index);
   while (mlir::Operation *def = value.getDefiningOp()) {
+    // Through a loop inside that hands it on as it came in, changed only.
+    if (auto inner = mlir::dyn_cast<mlir::scf::ForOp>(def)) {
+      unsigned at = mlir::cast<mlir::OpResult>(value).getResultNumber();
+      if (!passesThrough(inner, at))
+        return false;
+      value = inner.getInitArgs()[at];
+      continue;
+    }
     if (!isFrameChange(def))
       return false;
     value = def->getOperand(0);
@@ -960,11 +967,6 @@ public:
         unanchored = true;
       }
     }
-    // TEMPORARY debug output, removed before review.
-    if (std::getenv("CUDAQ_PULSE_DEBUG_PLACE"))
-      llvm::errs() << "line " << (line ? "yes" : "none")
-                   << " lineFree=" << (line && freeAt(line) ? "yes" : "none")
-                   << "\n";
     finish(change, std::move(*time), source, opener, depth, afterValue,
            unanchored);
   }
@@ -989,14 +991,6 @@ private:
               bool unanchored = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
-    // TEMPORARY debug output, removed before review.
-    if (std::getenv("CUDAQ_PULSE_DEBUG_PLACE")) {
-      llvm::errs() << "place " << *change << " base=" << time->base
-                   << " unanchored=" << unanchored
-                   << " afterValue=" << afterValue << " source="
-                   << (source ? source->getName().getStringRef() : "none")
-                   << "\n";
-    }
     // A change spacing for an update bus holds back (below) is held in
     // every iteration: at one time in each, its iterations would clash with
     // each other on the bus however far it is held.
@@ -4534,13 +4528,6 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
     placement.place(op, lines.at(op), lines.opener(op),
                     lines.inOpeningLoop(op));
   });
-  // TEMPORARY debug output, removed before review.
-  if (std::getenv("CUDAQ_PULSE_DEBUG_CROSS")) {
-    llvm::errs() << "=== loopsAnswersCross\n" << function << "\n";
-    for (auto &[loop, front, back, change] : loops)
-      llvm::errs() << "crossing front=" << front << " back=" << back
-                   << " change=" << *change << "\n";
-  }
   for (auto &[op, attributes] : held)
     op->setAttrs(attributes);
   return loops;
