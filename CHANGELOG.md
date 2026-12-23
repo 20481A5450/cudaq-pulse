@@ -13,6 +13,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
+  of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
+  runs the script on that system, its layout, calibration and control system
+  included. `CUDAQ_PULSE_QUANTUM_SYSTEM` takes the path too, so a process the
+  script starts gets the same system. A file that is missing or has problems
+  is a launcher error that says so (#1179).
 - **`pulse.simulate` sweeps: an array for a `float` parameter simulates the
   program once per value, in one call.** `pulse.simulate(rabi, qubit,
   np.linspace(0, 0.4, 41))` compiles the kernel once, binds each member's
