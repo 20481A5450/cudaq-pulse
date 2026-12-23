@@ -2407,6 +2407,11 @@ def _build(
     try:
         module.schedule(*schedule_args)
     except Exception as e:
+        # A followed change made while a pump that follows it plays, refused
+        # by name, with any values.
+        pumped = pump_refusal(str(e))
+        if pumped is not None:
+            raise pumped from None
         # A module with a waveform length a float sets is scheduled only with
         # each call's values: what its schedule without them says is not read.
         text = "" if vars(builder).get("waveform_lengths") else str(e)
