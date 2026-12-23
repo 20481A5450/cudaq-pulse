@@ -2447,6 +2447,7 @@ class PulseIREmitter:
     def _runtime_branch(
         self, prog: bc.DecodedCode, index: int, cond: Any, jump_if_true: bool
     ) -> int:
+        global _ROUNDS_MAY_DIFFER
         negated = cond.__class__ is _NotMeasurement
         value = cond.value if negated else cond
         if value.vtype not in ("measurement", "i1"):
@@ -2762,6 +2763,9 @@ class PulseIREmitter:
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         results.append((name, a, b))
+                        if a.vtype in LINEAR_TYPES:
+                            # Rolled loops look at their rounds (_rounds_alike).
+                            _ROUNDS_MAY_DIFFER = True
                     else:
                         from ._conditions import bits_chosen
 
@@ -2774,6 +2778,7 @@ class PulseIREmitter:
                         self._one_arm[name] = (prog, index)
                     except AttributeError:
                         self._one_arm = {name: (prog, index)}
+                    _ROUNDS_MAY_DIFFER = True
                 elif type(a) is type(b) and isinstance(a, _SCALARS) and same_number(a, b):
                     merged[name] = a
                 else:
@@ -2859,6 +2864,7 @@ class PulseIREmitter:
                         listed.append((obj, key[1], a, b, None))
                     elif a.chan is None or a.chan is not b.chan:
                         slot_results.append((obj, key[1], a, b))
+                        _ROUNDS_MAY_DIFFER = True
                     else:
                         # Two values of one line or tone that neither its
                         # channel nor a name carries: one is an old value (from
@@ -3257,6 +3263,15 @@ class PulseIREmitter:
                 fixed, moved = _qudit_names(delta, saved_locals)
                 assert rebound is not None
                 crossing += moved + rebound
+                if _ROUNDS_MAY_DIFFER and not _rounds_alike(
+                    self, prog, for_idx, exit_idx, delta, saved_locals, unbound,
+                    slot_changes, containers, crossing,
+                ):  # fmt: skip
+                    # This process traced an if that left names on lines of
+                    # different channels, or bound a name in one arm only,
+                    # and a later round would trace otherwise: written out.
+                    ok = False
+                    crossing = []
                 if crossing:
                     # Traced again with them unbound, to learn whether the
                     # body reads them before rebinding them.
@@ -4625,6 +4640,65 @@ def _stale_names(
         elif old.__class__ is IRValue and old.chan is not None:
             crossing.append(n)
     return stale, crossing
+
+
+# Whether an if, in this process, left a name or a list place on lines of
+# different channels (or on no one line), or bound a name in one arm only.
+# Until one does, a rolled loop's rounds are alike by what the tracer
+# already asks (``_rounds_alike``).
+_ROUNDS_MAY_DIFFER = False
+
+
+# Whether every round of a rolled loop traces as the first did, by what an
+# if in the body or before the loop left: False when a later round would
+# trace otherwise, and the loop is written out, where each round's ifs and
+# operations are checked as the program writes them. A name or list place
+# on a line or tone of no channel (a measured if bound it to different
+# lines in its arms) cannot be carried into the next round: a name that
+# enters or leaves on one is put in *crossing*, and the loop rolls only if
+# the body binds it before reading it; a list place written out. A name
+# traced unbound for that (*unbound*) that the body binds in one arm of an
+# if only, and a name with no value before the loop that the body binds in
+# one arm only and then binds again: the next round's if joins the value
+# from before with the arm's, which the first did not.
+def _rounds_alike(
+    tracer: PulseIREmitter,
+    prog: bc.DecodedCode,
+    for_idx: int,
+    exit_idx: int,
+    delta: dict[str, IRValue],
+    entering: dict[str, StackVal],
+    unbound: dict[str, StackVal] | None,
+    slot_changes: list[tuple[Any, int, IRValue]] | None,
+    containers: list[tuple[Any, Any]],
+    crossing: list[str],
+) -> bool:
+    now = tracer.locals
+    if unbound and not all(map(now.__contains__, unbound)):
+        return False
+    one_arm = getattr(tracer, "_one_arm", None)
+    if one_arm:
+        for name, (where, at) in one_arm.items():
+            if where is prog and for_idx < at < exit_idx and name in now and name not in entering:
+                return False
+    if slot_changes:
+        copies = {id(obj): copy for obj, copy in containers}
+        for obj, i, new in slot_changes:
+            for v in (new, copies[id(obj)][i]):
+                if v.__class__ is IRValue and v.chan is None and v.vtype in LINEAR_TYPES:
+                    return False
+    for n, v in delta.items():
+        old = entering.get(n, v)
+        if (
+            old is not v
+            and old.__class__ is IRValue
+            and (v.chan is None or old.chan is None)
+            and v.vtype in LINEAR_TYPES
+            and old.vtype in LINEAR_TYPES
+            and n not in crossing
+        ):
+            crossing.append(n)
+    return True
 
 
 # The names a rolled loop body left on a qudit, and the names it moved

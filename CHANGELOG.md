@@ -3662,6 +3662,23 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A loop around a measured if whose arms leave a name on different
+  lines compiles kept as it compiles written out.** After such an if the
+  name (or a place of a list) holds one line when the measurement is set
+  and another when it is not, and only an operation written on it is an
+  error. Kept, the loop refused such a name whenever it was bound before
+  the loop, even when no round operated on it (`d = e` after
+  `if ...: e = p`, a tuple holding `d` in the next round), while written
+  out it compiled; kept now compiles it to the same schedule, writing the
+  rounds out where the next round reads the name before rebinding it. A
+  loop whose body binds a name in one arm only, with no value before the
+  loop, and then binds it again compiled kept while written out it was
+  refused at the second round's if (a tuple or a list built anew in one
+  arm); kept now refuses it with the same error. The refusal of an
+  operation on such a name in a kept loop now names it, where it said "a
+  name or a place of a list" when the library ran in a virtual
+  environment.
+
 - **A line a kept loop fetches and never drives no longer breaks the
   loops around it.** Nested loops whose inner body fetched a line it did
   not use (`d, o = get_drive_line(q), get_drive_line(other)`, then only

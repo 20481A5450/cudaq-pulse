@@ -642,7 +642,16 @@ the program schedules and simulates the same. A name assigned in only one branch
 before the ``if``, has none after it: reading it raises a
 ``CompilationError`` that names it and the line of the ``if``. Other Python
 values, qudits, and lines of different kinds must not differ between the
-branches. Compiling keeps the
+branches: a tuple or a list one branch builds anew differs from the one the
+other leaves, whatever it holds. A name, or a place of a list, that the
+branches leave on different lines of one kind holds one line when the
+measurement is set and another when it is not: an operation written on it
+after the ``if`` (later in the round, in a later round of a loop, or after
+the loop) raises a ``CompilationError`` that names it; rebinding it, or
+reading it into a name, a list or a tuple no operation uses, does not.
+Compiled as a loop or written out, a loop around such an ``if`` is the same
+program: a loop whose next round would read such a name before rebinding
+it compiles to its rounds written out. Compiling keeps the
 branch as an ``scf.if`` on ``pulse.is_set`` (whether the readout
 observed a nonzero level), whose arms yield the lines and tones they
 advance; both arms start once the measurement completes, and the code after
