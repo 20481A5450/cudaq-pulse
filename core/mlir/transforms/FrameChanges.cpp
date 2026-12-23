@@ -4483,8 +4483,11 @@ mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module) {
     };
     llvm::SmallVector<Made> changes;
     function.walk([&](mlir::Operation *op) {
+      // A change marked unplaced has no one time (its start_cycles is not
+      // where the rounds written out make it): simulate refuses it by that.
       if (!isFrameChange(op) || !followedChange(op) ||
-          !pulse::enclosingLoops(op).empty())
+          !pulse::enclosingLoops(op).empty() ||
+          op->hasAttr(pulse::kUnplacedAttr))
         return;
       if (std::optional<int64_t> at = pulse::startCycles(op))
         changes.push_back({*at, op});
