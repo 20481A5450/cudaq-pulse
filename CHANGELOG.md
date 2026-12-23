@@ -3728,6 +3728,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refused, as the same kernel in Python is, instead of being scheduled as
   its first arm. A loop whose constant bounds lie further apart than a
   signed 64-bit number holds now counts its rounds right.
+- **A misspelled link name gets the close one as a suggestion.** Compiling
+  a kernel whose `@pulse.classical(link="estimatr")` names no link of the
+  control system now asks "did you mean 'estimator'?" and lists the links.
+  A name close to none keeps its message (#1170).
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in

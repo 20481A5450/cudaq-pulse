@@ -617,6 +617,14 @@ class _MachineModel:
                         code="control_system",
                     )
                 known = ", ".join(repr(n) for n in self.link_names) or "none"
+                close = _closest(link, self.link_names)
+                if close:
+                    raise CompilationError(
+                        f"no link named {link!r} in the control system; did you mean {close!r}? "
+                        f"Its links: {known}. Add a link to ControlSystem(links={{...}}) or name "
+                        "one of these.",
+                        code="control_system",
+                    )
                 raise CompilationError(
                     f"no link named {link!r} in the control system (its links: {known}); "
                     "add it to ControlSystem(links={...})",
