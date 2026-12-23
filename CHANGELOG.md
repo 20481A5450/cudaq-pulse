@@ -2728,6 +2728,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   qudit is not simulated" could not tell the two apart. A qudit or level of
   the right type that the result does not have stays an `InvalidValueError`,
   and every message still names the result's qudits or levels (#886).
+- **`simulate` suggests the name you likely meant for its string options.**
+  An unknown `backend`, `integrator`, `dephasing`, `readout` or `branches`
+  close to one it takes now says "did you mean 'rk4'?", as
+  `compile(schedule=)` does; the integrator's message is in the package's
+  lower-case style (#1175).
 - **`register_quantum_system` refuses a factory that cannot take the text
   after the colon, with `pulse.InvalidTypeError`.** A factory of no arguments
   was accepted and failed only when the system was first asked for, with
