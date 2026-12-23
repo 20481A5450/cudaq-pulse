@@ -333,9 +333,8 @@ def walked() -> list:
     return json.loads(run.stdout)
 
 
-# One case at level 0; the rest, and every policy, at level 1
-# (test_kept_written_out_and_walked_agree).
-@pytest.mark.level0
+# Level 1 with the rest, and every policy, in
+# test_kept_written_out_and_walked_agree (level 0 is at its cap).
 @pytest.mark.parametrize(
     "name",
     [
