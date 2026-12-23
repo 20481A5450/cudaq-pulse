@@ -3662,6 +3662,40 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop whose drives meet closer than the controller allows
+  fuses them, as written out.** The default `fuse_pulses` pass merged
+  back-to-back square drives of one amplitude only within straight-line
+  code, so a kept loop kept them apart where its rounds written out fused
+  them. With `Controller(instruction_cycles=24, min_idle_cycles=8)`,
+  `for _ in range(4): drive(d, square(8, 0.1))` compiled written out to one
+  drive of 32 cycles and was refused kept, its drives 8 cycles apart; so
+  was a drive before `for _ in range(3): drive(d, square(8, 0.1));
+  wait(d, 40)`. A program that keeps a loop and that the controller
+  refuses for two operations of a line too close together, also as `rcp`
+  or `alap_rcp` place it, is now compiled again, and each kept loop whose
+  drives meet closer than a controller allows fuses them as written out:
+  the round whose first drive meets the drive before the loop is written
+  out before it, the round whose last drive meets the drive after the loop
+  is written out after it, and a loop whose rounds meet each other is
+  turned, so that each round in it runs from after its first drive to the
+  next round's first drive, which it fuses with. The drive before a loop
+  also meets the first drive of a loop nested at the start of its round. A
+  round that drives a line once and does nothing else on it fuses, over all
+  rounds, into one drive before the loop, where that drive lasts at most
+  2**20 cycles. Each keeps the order of the operations written out, and
+  each level of loops adds at most two rounds to the program, so a loop of
+  10**9 rounds takes no more time or memory. A loop whose counter sets an
+  amplitude is not turned, though its first or last round is still written
+  out. A loop that states its period, or whose round holds a readout, an
+  acquisition, a request, a wait for an answer, an `if` or a wait whose
+  length a parameter sets, is left as it was. Programs the controller takes
+  compile as before, so where both compile a kept loop may still give more
+  drives than its rounds written out. Still refused kept where written out
+  they compile: a loop of one round; rounds whose drives meet only through
+  a loop nested in them, at the end of one round and the start of the next;
+  a drive after a loop that meets the last drive of a loop nested at the
+  end of its round; and a round of one drive whose rounds together would
+  last more than 2**20 cycles.
 - **A line a kept loop fetches and never drives no longer breaks the
   loops around it.** Nested loops whose inner body fetched a line it did
   not use (`d, o = get_drive_line(q), get_drive_line(other)`, then only
