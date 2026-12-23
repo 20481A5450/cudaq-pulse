@@ -299,7 +299,6 @@ def test_members_whose_values_set_a_length_are_simulated_one_by_one(monkeypatch)
     assert len({member.times_ns for member in sweep}) == 3
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize("dt_ns", [None, 0.05], ids=["adapted-steps", "dt_ns"])
 def test_members_of_5_levels_run_together_only_with_dt_ns(monkeypatch, dt_ns):
     q = _qubit()
