@@ -268,6 +268,30 @@ def test_times_sweep_a_float_parameter_in_nanoseconds():
         pulse.simulate(wait_then_flip, q, 1 * pulse.us)
 
 
+@pytest.mark.level0
+@pytest.mark.filterwarnings("ignore:pulse kernel excite_both")
+def test_a_member_on_more_qudits_is_simulated_with_their_interaction():
+    # The first member drives one atom. The others drive its neighbour too,
+    # which the interaction of the two keeps in its ground level.
+    system = pulse.quantum_system("atom_array:2")
+    atom, neighbour = system.qudits[0], system.qudits[1]
+
+    @pulse.kernel
+    def excite_both(atom, length_ns: float):
+        line = get_drive_line(atom)
+        drive(line, square(250 * pulse.ns, 1.0))
+        if length_ns > 0:
+            other = get_drive_line(neighbour)
+            sync(line, other)
+            drive(other, square(length_ns * pulse.ns, 1.0))
+
+    lengths = [0.0, 125.0, 250.0]
+    sweep = pulse.simulate(excite_both, atom, lengths)
+    assert [member.qudits for member in sweep] == [(0,), (0, 1), (0, 1)]
+    _assert_members(sweep, [pulse.simulate(excite_both, atom, x) for x in lengths])
+    assert sweep[2].level_population(1, neighbour) < 0.05
+
+
 def test_members_a_readout_model_simulates_one_by_one(monkeypatch):
     q = _qubit()
     amplitudes = [0.1, 0.16]

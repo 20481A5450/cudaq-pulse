@@ -3633,6 +3633,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Every member of a sweep is simulated with the terms of its own
+  qudits.** A kernel may take a qudit from outside its arguments for some
+  values of a swept parameter only, as with `if length_ns > 0:` around a
+  pulse on another atom. The members that hold it were simulated with the
+  terms and the default step of the first member's qudits. On `atom_array`
+  that left out the interaction of the two atoms, and an atom that its
+  neighbour blockades was excited all the same. Such members now run one by
+  one, each as its simulation alone.
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in

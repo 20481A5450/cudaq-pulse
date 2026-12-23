@@ -3208,9 +3208,9 @@ def _simulate_members(
     draws its shots from its own seed. A member whose module is its own (a
     call whose values are put into a copy of the module, or set lengths) is
     simulated alone. The GPU backend, a program that calls functions or
-    takes expectations, a readout model and a backend of its own (a coupled
-    program's) refuse the members with ``_UnbatchedError``: each is then
-    simulated alone by ``simulate``."""
+    takes expectations, a readout model, a backend of its own (a coupled
+    program's) and programs on different qudits refuse the members with
+    ``_UnbatchedError``: each is then simulated alone by ``simulate``."""
     lowered = members.lowered
     if (
         tree
@@ -3218,7 +3218,8 @@ def _simulate_members(
         or cpu_backend is not _CpuBackend
         or compiled is not lowered[0]
         or members.results is not None
-        or any(getattr(c, "classical", ()) for c in lowered)
+        # *target* and *dt_ns* are those of the first member's qudits.
+        or any(c.qudits != compiled.qudits or getattr(c, "classical", ()) for c in lowered)
     ):
         raise _UnbatchedError
     options: dict[str, Any] = {
