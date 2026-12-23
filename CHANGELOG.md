@@ -3662,8 +3662,8 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **A kept loop that changes a tone it does not play no longer gives a
-  later drive a different phase than the loop written out.** A frequency
+- **A kept loop that changes a tone it does not play gives a later drive
+  the phase of the loop written out in more programs.** A frequency
   change or a phase set in a kept loop whose rounds play nothing on its
   tone or line was made at the start of each round, later in every round
   past the first than in the same loop written out. A tone the loop
@@ -3672,16 +3672,21 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   gave the drive 1.66 rad kept and 0 written out under `asap` (−2.51 and
   2.11 rad under `alap`). Such a change now has the place it has in the
   loop written out, at one time in every round (`period_cycles` 0 for
-  that loop), and every drive and readout gets the start, frequency and
-  phase it gets written out. The export lists these changes at that
-  place: a `frame_update` event, or an entry of a drive's
-  `frame_updates`, can now name another `start_cycles` than before, the
-  same in every round. A phase shift in a program that
+  that loop), and the drives and readouts after it get the start,
+  frequency and phase they get written out. The export lists these
+  changes at that place: a `frame_update` event, or an entry of a
+  drive's `frame_updates`, can now name another `start_cycles` than
+  before, the same in every round. A phase shift in a program that
   changes no frequency and sets no phase stays at the start of each
   round, where it does the same, and so do a change whose line the loop
   moves without playing its tone (a sync, or a branch that waits on it),
   one in a loop whose rounds each open a segment, and one spacing for an
-  update bus holds back.
+  update bus holds back. Kept and written out still differ, as before,
+  for a frequency set after a `sync` of the tone's line in the loop, for
+  a change before a `wait` on its line under `alap` and `alap_rcp`, for
+  a change in a loop whose rounds each open a segment and wait a time
+  computed at run time, for a change a branch carries out of the loop,
+  and for some first rounds of a loop under `alap`.
 
 - **A line a kept loop fetches and never drives no longer breaks the
   loops around it.** Nested loops whose inner body fetched a line it did
