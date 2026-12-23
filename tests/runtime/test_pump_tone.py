@@ -494,8 +494,9 @@ def waited_during_pump(s, b):
 
 
 def test_the_refusal_names_the_time_the_change_is_placed_at(rwa):
-    # Placed after the wait, at 30 ns, not where the storage is free (20 ns).
-    with pytest.raises(pulse.CompilationError, match=r"qudit 0 is made at 30 ns"):
+    # Placed after the wait, at cycle 60 (30 ns), not where the storage is free
+    # (cycle 40).
+    with pytest.raises(pulse.CompilationError, match=r"qudit 0 is made at cycle 60"):
         _run(waited_during_pump, _system(), psi0=_fock(2, 0), schedule="asap")
 
 
