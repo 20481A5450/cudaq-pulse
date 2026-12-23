@@ -1191,7 +1191,6 @@ def test_the_launcher_runs_a_script_on_a_system_file(tmp_path: Path):
     assert f"quantum system transmon_lattice:3 from {os.path.realpath(path)}" in run.stderr
 
 
-@pytest.mark.level0
 def test_the_launcher_reports_a_system_file_it_cannot_load(tmp_path: Path):
     missing = _launch_module(
         tmp_path, "--quantum-system", str(tmp_path / "missing.json"), "-m", "launcher_probe"
