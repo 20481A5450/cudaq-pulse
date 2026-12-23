@@ -3633,6 +3633,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **An unknown `transmon_lattice` topology is refused in the registry's
+  words.** `pulse.quantum_system("transmon_lattice:4:loop")` and
+  `python -m cudaq_pulse --quantum-system transmon_lattice:4:loop` now name
+  the quantum system and the names to write, as `atom_array` does, and
+  suggest a close topology (`'Ring'`: did you mean `'ring'`?) (#1164).
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in

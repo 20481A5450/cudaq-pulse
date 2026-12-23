@@ -83,6 +83,14 @@ def _lattice(name: str, factory: Callable[..., Any]) -> QuantumSystemFactory:
                 f"quantum system {name!r} has an empty topology after the second colon; "
                 "use 'linear', 'ring', or 'grid'"
             )
+        topologies = ("linear", "ring", "grid")
+        if colon and topology not in topologies:
+            close = _closest(topology.lower(), topologies)
+            hint = f"; did you mean {close!r}?" if close else ""
+            raise InvalidValueError(
+                f"quantum system {name!r} is a line, a ring or a grid ('{name}:{count}', "
+                f"'{name}:{count}:ring' or '{name}:{count}:grid'); got {topology!r}{hint}"
+            )
         return factory(int(count), topology=topology) if colon else factory(int(count))
 
     return make
