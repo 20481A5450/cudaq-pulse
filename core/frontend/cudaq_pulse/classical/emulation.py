@@ -212,7 +212,8 @@ def serve_udp(
     A request goes to the function at its dispatch key (*dispatch_keys* by
     compiled name, else the hash of the name). Built-in functions that share
     a key, such as QEC decoders, are told apart by their payload: its length,
-    then its first argument (the decoder id)."""
+    then the numbers each one always sends (the decoder id, how many bits). A
+    request that none of them sends is answered BAD_REQUEST."""
     import socket
 
     by_key = _by_dispatch_key(functions, dispatch_keys or {})
@@ -304,13 +305,14 @@ def _served(
     there = by_key.get(key, {}).get(length)
     if not there:
         raise NotFoundError(f"no function served at dispatch key {key:#x} takes {length} bytes")
-    if len(there) == 1:
-        return there[0]
-    route = wire.decode_request(there[0], data, key)[2][0]
     for fn in there:
-        if fn._key_route == route:
+        if fn._key_route is None:
             return fn
-    raise NotFoundError(f"no function served at dispatch key {key:#x} for decoder {route}")
+        from . import _cudaqx
+
+        if _cudaqx._sends(fn.name, data[wire.HEADER_BYTES :]):
+            return fn
+    raise NotFoundError(f"no function served at dispatch key {key:#x} sends this request")
 
 
 class RealtimeChannel:
