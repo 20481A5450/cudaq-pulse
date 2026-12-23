@@ -3,6 +3,8 @@
 """``pulse.load``: a scheduled function another compiler built."""
 
 import re
+import subprocess
+import sys
 
 import cudaq_pulse as pulse
 import pytest
@@ -2480,6 +2482,94 @@ def test_regions_nested_too_deep_are_refused_after_parsing(system):
     assert pulse.load(bytecode(254), entry="deep", qudits=system.qudits[:1]) is not None
     with pytest.raises(pulse.CompilationError, match="nests regions deeper than 256"):
         pulse.load(bytecode(255), entry="deep", qudits=system.qudits[:1])
+
+
+# Loads a module nested `depth` deep, given as text or bytecode, in a process
+# of its own: a crash is an exit code, not the end of pytest. The bytecode is
+# written on a thread with a deep stack, since writing it parses the text; the
+# child leaves with os._exit, so no deep module is torn down after it.
+_DEEP_LOAD = r"""
+import os, sys, threading, time
+import cudaq_pulse as pulse
+from cudaq_pulse._native import _cudaq_pulse_native as native
+kind, depth = sys.argv[1], int(sys.argv[2])
+text = "\n".join(
+    ["module {",
+     "  func.func @deep(%q: !pulse.qudit) attributes "
+     "{pulse.schedule_state = #pulse.schedule_state<timed>} {",
+     "    %c = arith.constant true"]
+    + ["    scf.if %c {"] * depth + ["    }"] * depth + ["    return", "  }", "}"])
+module = [text]
+if kind == "bytecode":
+    module = []
+    threading.stack_size(1 << 30)
+    writer = threading.Thread(
+        target=lambda: module.append(native.MLIRPipeline().parse_to_module(text).serialize()[0]))
+    writer.start()
+    writer.join()
+qudits = pulse.quantum_system("transmon_surface17").qudits[:1]
+start = time.monotonic()
+try:
+    pulse.load(module[0], entry="deep", qudits=qudits)
+    print("loaded")
+except pulse.CompilationError as refused:
+    print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0])
+sys.stdout.flush()
+os._exit(0)
+"""
+
+
+def _load_deep(kind, depth):
+    done = subprocess.run(
+        [sys.executable, "-c", _DEEP_LOAD, kind, str(depth)],
+        capture_output=True,
+        text=True,
+        timeout=600,
+        check=False,
+    )
+    assert done.returncode == 0, (done.returncode, done.stderr[-2000:])
+    took, message = done.stdout.strip().split(" ", 1)
+    return float(took), message
+
+
+@pytest.mark.parametrize("depth", [5_000, 100_000])
+def test_text_nested_past_the_parser_is_refused_before_it_is_parsed(depth):
+    # Before, MLIR's parser ran out of stack from 5,000 levels and the process
+    # ended with a segmentation fault.
+    _, message = _load_deep("text", depth)
+    assert message == (
+        "load: the module's text nests brackets deeper than 512 (regions, and "
+        "the attributes in them); write it with less nesting"
+    )
+
+
+@pytest.mark.parametrize("depth", [5_000, pytest.param(20_000, marks=pytest.mark.level2)])
+def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
+    # Bytecode is read without recursion; the verifier, whose dominance check
+    # costs the square of the depth, took 12 seconds at 20,000 levels.
+    took, message = _load_deep("bytecode", depth)
+    assert message == "load: the module nests regions deeper than 256; write it with less nesting"
+    assert took < 5
+
+
+def test_text_between_the_scan_and_the_region_bound_is_refused_after_parsing(system):
+    with pytest.raises(pulse.CompilationError, match="nests regions deeper than 256"):
+        pulse.load(_nested_ifs(300), entry="deep", qudits=system.qudits[:1])
+
+
+def test_brackets_in_strings_and_comments_do_not_count(system):
+    text = (
+        _nested_ifs(3)
+        .replace(
+            "    return",
+            "    // " + "{[(" * 600 + "\n    return",
+        )
+        .replace(
+            TIMED,
+            TIMED[:-1] + ', note = "' + "{" * 600 + '\\"' + "(" * 600 + '"}',
+        )
+    )
+    assert pulse.load(text, entry="deep", qudits=system.qudits[:1]) is not None
 
 
 def test_a_module_inside_the_module_is_refused(system):

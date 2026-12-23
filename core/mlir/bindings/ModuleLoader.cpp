@@ -14,7 +14,9 @@
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringMap.h"
 #include "llvm/ADT/StringSet.h"
+#include "llvm/Support/MemoryBufferRef.h"
 #include "llvm/Support/SHA256.h"
+#include "mlir/Bytecode/BytecodeReader.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
@@ -131,14 +133,20 @@ private:
 };
 
 /// Parse `text`, verified unless `verify` is false, raising with the
-/// parser's and the verifier's diagnostics on failure.
-mlir::OwningOpRef<mlir::ModuleOp> parseModule(const std::string &text,
-                                              mlir::MLIRContext *ctx,
-                                              const std::string &what,
-                                              bool verify = true) {
+/// parser's and the verifier's diagnostics on failure. `bound`, if given, sees
+/// the module before anything verifies or walks it, and may refuse it.
+mlir::OwningOpRef<mlir::ModuleOp>
+parseModule(const std::string &text, mlir::MLIRContext *ctx,
+            const std::string &what, bool verify = true,
+            llvm::function_ref<void(mlir::ModuleOp)> bound = nullptr) {
   DiagnosticCollector diagnostics(ctx);
-  mlir::ParserConfig config(ctx, verify);
+  mlir::ParserConfig config(ctx, verify && !bound);
   auto module = mlir::parseSourceString<mlir::ModuleOp>(text, config);
+  if (module && bound) {
+    bound(*module);
+    if (verify && mlir::failed(mlir::verify(*module)))
+      module = nullptr;
+  }
   if (!module) {
     // A module that takes an expectation, read again by the caller in a
     // context with the simulation dialect; one that names a probe, say, in
@@ -160,42 +168,110 @@ public:
   /// qudits as slots, in argument order: what place_carriers() binds. The
   /// function's results and its attributes other than its schedule state are
   /// dropped.
-  /// A module another compiler wrote, parsed and verified by MLIR as it is
-  /// given: nothing here bounds the depth of that parse, text or bytecode.
+  /// A module another compiler wrote, as text or bytecode. MLIR's text
+  /// parser recurses once per level of nesting, so text whose brackets nest
+  /// deeper than kMostTextNesting is refused before MLIR reads it. Bytecode is
+  /// read without recursion and bounded after reading, before the verifier
+  /// (whose dominance check costs the square of the depth) or anything else
+  /// walks it.
   ///
   /// After parsing, the module's regions are measured without recursion,
   /// the module's own body counting as the first: one nested deeper than
-  /// kMostNesting is refused before anything walks or copies it (254
-  /// branches or loops nested in a function are the most that load), and
-  /// so is any operation with a symbol table of its own below the module,
-  /// so every symbol is one of the module's own table.
+  /// kMostNesting is refused (254 branches or loops nested in a function are
+  /// the most that load), and so is any operation with a symbol table of its
+  /// own below the module, so every symbol is one of the module's own table.
+  /// A refused module is taken apart without recursion too.
   static constexpr int kMostNesting = 256;
+  /// The deepest the brackets of a module's text may nest: twice the regions,
+  /// so that attributes and types inside the deepest region still load.
+  static constexpr int kMostTextNesting = 2 * kMostNesting;
   static mlir::OwningOpRef<mlir::ModuleOp> parseForeign(const std::string &text,
                                                         mlir::MLIRContext *ctx,
                                                         bool verify = true) {
-    auto source =
-        parseModule(text, ctx, "load: cannot read the module", verify);
+    if (!mlir::isBytecode(llvm::MemoryBufferRef(text, "")))
+      refuseDeepText(text);
+    return parseModule(text, ctx, "load: cannot read the module", verify,
+                       [](mlir::ModuleOp module) { refuseDeep(module); });
+  }
+
+  /// Refuses text whose brackets ({, [ and ( outside strings and comments)
+  /// nest deeper than kMostTextNesting, without parsing it.
+  static void refuseDeepText(llvm::StringRef text) {
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+      char c = text[i];
+      if (c == '"') { // a string, to its closing quote past escapes
+        for (++i; i < text.size() && text[i] != '"'; ++i)
+          if (text[i] == '\\')
+            ++i;
+      } else if (c == '/' && text.substr(i, 2) == "//") {
+        i = text.find('\n', i);
+        if (i == llvm::StringRef::npos)
+          return;
+      } else if (c == '{' || c == '[' || c == '(') {
+        if (++depth > kMostTextNesting)
+          throw std::invalid_argument(
+              "load: the module's text nests brackets deeper than " +
+              std::to_string(kMostTextNesting) +
+              " (regions, and the attributes in them); write it with less "
+              "nesting");
+      } else if (c == '}' || c == ']' || c == ')') {
+        --depth;
+      }
+    }
+  }
+
+  static void refuseDeep(mlir::ModuleOp module) {
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
-    for (mlir::Operation &op : *source->getBody())
+    for (mlir::Operation &op : *module.getBody())
       open.emplace_back(&op, 1);
     while (!open.empty()) {
       auto [op, depth] = open.pop_back_val();
-      if (op->hasTrait<mlir::OpTrait::SymbolTable>())
+      if (op->hasTrait<mlir::OpTrait::SymbolTable>()) {
+        std::string name = op->getName().getStringRef().str();
+        takeApart(module);
         throw std::invalid_argument(
-            "load: the module holds '" + op->getName().getStringRef().str() +
+            "load: the module holds '" + name +
             "', which has symbols of its own (a module inside the module); "
             "a loaded module is one module of functions");
-      if (op->getNumRegions() && depth >= kMostNesting)
+      }
+      if (op->getNumRegions() && depth >= kMostNesting) {
+        takeApart(module);
         throw std::invalid_argument(
             "load: the module nests regions deeper than " +
             std::to_string(kMostNesting) + "; write it with less nesting");
+      }
       for (mlir::Region &region : op->getRegions())
         for (mlir::Block &block : region)
           for (mlir::Operation &inner : block)
             open.emplace_back(&inner, depth + 1);
     }
-    return source;
+  }
+
+  /// Erases the operations of `module`'s body without recursion: every
+  /// operand is dropped, then the operations are erased innermost first, so
+  /// none has an operation left inside it to destroy.
+  static void takeApart(mlir::ModuleOp module) {
+    llvm::SmallVector<mlir::Operation *> order, open;
+    for (mlir::Operation &op : *module.getBody())
+      open.push_back(&op);
+    while (!open.empty()) { // each operation before those inside it
+      mlir::Operation *op = open.pop_back_val();
+      order.push_back(op);
+      for (mlir::Region &region : op->getRegions())
+        for (mlir::Block &block : region)
+          for (mlir::Operation &inner : block)
+            open.push_back(&inner);
+    }
+    for (mlir::Operation *op : order) {
+      for (mlir::OpOperand &operand : op->getOpOperands())
+        operand.drop();
+      for (mlir::BlockOperand &successor : op->getBlockOperands())
+        successor.drop();
+    }
+    for (mlir::Operation *op : llvm::reverse(order))
+      op->erase();
   }
   /// The most operations the calls of a loaded function may write in place,
   /// and the deepest its calls may nest.

@@ -3633,6 +3633,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.load` refuses a module nested too deep instead of crashing.**
+  Text nested 5,000 levels deep ended the process with a segmentation
+  fault, since MLIR's parser recurses once per level. Text whose brackets
+  (`{`, `[` and `(` outside strings and comments) nest deeper than 512 is
+  now refused with `CompilationError` before MLIR parses it. Bytecode,
+  which MLIR reads without recursion, is measured before it is verified:
+  the verifier's dominance check cost the square of the depth, 12 s at
+  20,000 levels, and the refusal now takes no time at any depth. A refused
+  module is taken apart without recursion. Modules within the bounds load
+  as before.
+
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in
