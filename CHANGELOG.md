@@ -13,6 +13,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
+  of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
+  runs the script on that system, its layout, calibration and control system
+  included. `CUDAQ_PULSE_QUANTUM_SYSTEM` takes the path too, so a process the
+  script starts gets the same system. A file that is missing or has problems
+  is a launcher error that says so (#1179).
 - **`pulse.simulate` sweeps: an array for a `float` parameter simulates the
   program once per value, in one call.** `pulse.simulate(rabi, qubit,
   np.linspace(0, 0.4, 41))` compiles the kernel once, binds each member's
@@ -2304,6 +2310,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`qs.qudit()` suggests a label that differs only in case.** `qs.qudit("d1")`
+  now says "did you mean 'D1'?". Labels stay case-sensitive: the call still
+  raises.
 - **A driven range of a simulation finds its stretches of constant
   coefficients without a Python step per time step.** The CPU stepper
   looked at every step of a driven range in turn for the start of a
@@ -2728,6 +2737,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   qudit is not simulated" could not tell the two apart. A qudit or level of
   the right type that the result does not have stays an `InvalidValueError`,
   and every message still names the result's qudits or levels (#886).
+- **`simulate` suggests the name you likely meant for its string options.**
+  An unknown `backend`, `integrator`, `dephasing`, `readout` or `branches`
+  close to one it takes now says "did you mean 'rk4'?", as
+  `compile(schedule=)` does; the integrator's message is in the package's
+  lower-case style (#1175).
 - **`register_quantum_system` refuses a factory that cannot take the text
   after the colon, with `pulse.InvalidTypeError`.** A factory of no arguments
   was accepted and failed only when the system was first asked for, with
@@ -2915,6 +2929,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   (three rounds with a latency of 37 cycles: readouts at 40, 140 and 240,
   now 40, 177 and 314, as in place). Any other program that does not
   return a measurement from a call is scheduled as before.
+- **The float-parameter messages name the fix that works on the module.**
+  `export_to_controller()`, `detail()` and `mlir()` of a module whose float
+  parameters are open now say to give their values first, as in
+  `program.bind([0.5])`, or lower the kernel with them; `simulate()` with the
+  wrong number of values names `simulate()`, not `bind()`; and one parameter
+  is counted as "1 float parameter" (#1173).
 - **A shared line names its controller's model, as the controller's own
   violations do.** In a control system of several controllers, the texts
   that name a line several qudits share named its controller by its place
@@ -3260,6 +3280,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   most of its compile there. The `if` keeps one record of each list and
   puts it back once, and a further name of a list of lines costs it what a
   further name of any other list does. Programs and errors are as before.
+- **`QuantumSystem.replace(qudits=...)` with only some qudits names the
+  mistake.** When `qudits=` lists a strict subset of the system's qudits
+  without `couplings=`, the error now starts with "takes every qudit, and got
+  1 of 17 (4); to change some, pass qudits={**qs.physical_qudits, 4: ...}",
+  before the problem list (#1181).
 - **`alap` and `alap_rcp` end a program at its last operation.** They placed
   every line as late as the forward schedule's end, and that end could come
   after the last operation: under `rcp` a readout holds its line for the
@@ -3630,6 +3655,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a shot from `detail()` alone. Each line now has the frequency of its tone, as
   the plain kernel on that qudit gives it. `export_to_controller()` is
   unchanged: it still names the frequency as a symbol (#959).
+- **`examples/24_pipelined_calibration.py` finds the best setting of its grid
+  with one sweep.** It simulated the 625 settings with one `pulse.simulate`
+  call each; it now gives one call the arrays of amplitudes and detunings. What
+  it prints is the same (#1167).
 
 ### Fixed
 
@@ -3645,11 +3674,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with "argument 3 must be a tone". A name the body binds to a line it
   leaves as it was now keeps the line's value, and these kernels compile
   to the written-out program's schedule.
-- **An unknown `transmon_lattice` topology is refused in the registry's
-  words.** `pulse.quantum_system("transmon_lattice:4:loop")` and
-  `python -m cudaq_pulse --quantum-system transmon_lattice:4:loop` now name
-  the quantum system and the names to write, as `atom_array` does, and
-  suggest a close topology (`'Ring'`: did you mean `'ring'`?) (#1164).
+- **Two names for one line compile in kept loops.** A kept loop whose
+  body left two names on the same line, by an alias (`p = d`), a second
+  fetch (`d = get_drive_line(q)`, then `p = get_drive_line(q)`) or a
+  name rebound from another line, carried the line once for each name:
+  the program held two values of one line, and failed with "linear pulse
+  value is consumed more than once" from the MLIR pass pipeline, or with
+  "argument 3 must be a tone" at a drive after the loop. A name fetched
+  in an outer loop's body before an inner loop drove the line failed the
+  same way, as did an alias in a loop body of a name bound before it,
+  and two names for one tone (`t = d.tone`, `u = d.tone`). Every name of
+  a line or tone now names its current value: the loop carries it once,
+  and these kernels compile to the written-out program's schedule, with
+  kept loops and with the default `unroll_threshold`.
 - **A kept loop whose answer changes a tone's phase lowers in about the
   same time whatever its rounds under `alap` and `alap_rcp`.** A loop of requests
   whose answer shifts the phase of a tone that no pulse in the loop plays
@@ -3862,6 +3899,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first rounds out, so a loop with a run-time wait in each round, still
   walked, costs what it did.
 
+- **An unknown `transmon_lattice` topology is refused in the registry's
+  words.** `pulse.quantum_system("transmon_lattice:4:loop")` and
+  `python -m cudaq_pulse --quantum-system transmon_lattice:4:loop` now name
+  the quantum system and the names to write, as `atom_array` does, and
+  suggest a close topology (`'Ring'`: did you mean `'ring'`?) (#1164).
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
   few rounds one by one and moves the rest. Two things the rounds it moved
@@ -4292,6 +4334,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tracing, so its side effects ran and its own error (such as
   `FileNotFoundError`) was the one the user saw. They now raise the same
   `CompilationError` as `try`, and the expression does not run (#962).
+- **Assigning a `nonlocal` variable in a kernel, or in a helper it inlines, is
+  refused.** The assignment used to be dropped, and the enclosing variable kept
+  its old value. It now raises the same `CompilationError` as an assignment to
+  a global (#1200).
+
+- **`globals()`, `locals()`, `vars()`, `dir()`, `eval(source)` and
+  `exec(source)` in a kernel are refused.** They read the names of the
+  tracer, not the kernel's, so `globals().get("AMP", 0.1)` gave 0.1 with
+  `AMP` defined. They now raise a `CompilationError` at the kernel line.
+  `vars` and `dir` of an object, and `eval` and `exec` with a namespace,
+  work as before (#1198).
 
 - **`play`, `delay`, `barrier` and `measure` in a kernel name the kernel
   operation to use.** These names from other pulse-programming tools
@@ -4746,6 +4799,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   template name, now raises `NotFoundError` naming the key and the functions
   called, with the closest one as a hint, before anything is simulated. A
   program with no classical call still accepts any mapping.
+- **`emulate(service_time=)` refuses a value other than `"measured"` and
+  `"none"`.** Any other value, `"Measured"` among them, left the service's
+  time out of every latency, so late answers counted as in time. It now
+  raises `InvalidValueError` with the closest name as a hint, or
+  `InvalidTypeError` when it is not a string.
 - **First compiles of one kernel from several threads no longer fail with
   `AttributeError` on free-threaded CPython.** When the trace of a kernel
   first asked for the line of a runtime qudit, it added an attribute to the
