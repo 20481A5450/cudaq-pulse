@@ -26,9 +26,13 @@
 // the wait. Where that time is not one pattern over the iterations of a loop (a
 // change before the first pulse of an iteration on a tone the previous
 // iteration played), the change is placed at the start of the next drive or
-// readout that plays with it. In a loop whose iterations do not play its tone,
-// a change is at the start of each iteration, or, where it depends on readouts,
-// once they are in. A change takes no time: no drive, readout, loop or program
+// readout that plays with it. In a kept loop a change keeps that place in
+// every round, as the rounds written out make it: where no op of the loop
+// moves its tone or line, it is at one time in each round (period 0), so a
+// tone detuned by it gains the same phase by the next drive or readout,
+// kept or written out. Only a change nothing places (a loop carries its tone
+// through a branch, and no readout or pulse places it) is at the start of
+// each iteration. A change takes no time: no drive, readout, loop or program
 // starts, ends or lasts otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
@@ -756,6 +760,9 @@ public:
     mlir::Operation *source = nullptr;
     // Placed once an answer or an outcome is in, in each iteration.
     bool afterValue = false;
+    // Placed by nothing in the program: neither where its tone or line is
+    // free, nor at a pulse, nor once a value is in (finish).
+    bool unanchored = false;
     std::optional<Time> time = freeAt(change->getOperand(0));
     if (time) {
       source = sourceOf(change->getOperand(0));
@@ -911,19 +918,30 @@ public:
         }
       } else {
         time = Time{};
+        unanchored = true;
       }
     }
-    finish(change, std::move(*time), source, opener, depth, afterValue);
+    finish(change, std::move(*time), source, opener, depth, afterValue,
+           unanchored);
   }
 
 private:
   /// Sets the time of `change`, placed at `placed` from `source`, in each
-  /// iteration of the `depth` loops around it.
+  /// iteration of the `depth` loops around it. A change placed where its
+  /// tone or line is free, at a pulse or once a value is in keeps that
+  /// place in every round, as the rounds written out make it: where the
+  /// loop does not move it (no op of the loop on its line or tone), at one
+  /// time in each round. Moved to the start of each round, it would be made
+  /// later than written in later rounds, and a tone detuned there would
+  /// gain another phase by the next drive or readout; or earlier than the
+  /// pulse before it on its tone ends. Only an `unanchored` change, which
+  /// nothing places, is made at the start of each round.
   void finish(mlir::Operation *change, Time placed, mlir::Operation *source,
-              mlir::Operation *opener, size_t depth, bool afterValue = false) {
+              mlir::Operation *opener, size_t depth, bool afterValue = false,
+              bool unanchored = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
-    if (depth) {
+    if (depth && unanchored) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
         // Not one placed after its value: the start of an iteration can be
@@ -932,8 +950,7 @@ private:
             (source && loops[l]->isAncestor(source)))
           continue;
         if (std::optional<Time> first = firstIteration(loops[l])) {
-          // At the start of each iteration: when the tone is free can be
-          // later, and a change there could end after the loop.
+          // At the start of each iteration: nothing else places it.
           time->base = first->base;
           std::copy_n(first->periods.begin(), l + 1, time->periods.begin());
           std::fill(time->periods.begin() + l + 1, time->periods.end(), 0);
@@ -1357,7 +1374,10 @@ private:
     } else if (change->hasAttr(pulse::kUnplacedAttr)) {
       change->removeAttr(pulse::kUnplacedAttr);
     }
-    finish(change, std::move(*time), source, opener, depth);
+    // Followed by a pump, a change in a round of its own: one at one time
+    // in every round is refused above.
+    finish(change, std::move(*time), source, opener, depth,
+           /*afterValue=*/false, /*unanchored=*/true);
   }
 
 public:
