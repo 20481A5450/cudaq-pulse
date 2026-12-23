@@ -573,6 +573,96 @@ def test_generator_expressions_emit_pulses_in_order_and_collect_readouts():
     _compiles(rounds, Q[0])
 
 
+@pytest.mark.parametrize("inlined", [False, True])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "n = 5; sum((n := i) for i in (1, 2)); return n",
+        "sum((n := i) for i in (1, 2)); return n",
+        "n = 5; sum((n := i) for i in ()); return n",
+        "n = 1; t = sum((n := n + i) for i in (1, 2, 3)); return n + t",
+        "return n if any((n := i) > 1 for i in (1, 2, 5)) else 9",
+        "any((n := i) > 9 for i in (1, 2, 5)); return n",
+        "all((n := i) < 2 for i in (1, 2, 5)); return n",
+        "list(i for i in (1, 5, 2, 1) if (n := i) > 1); return n",
+        "sum(sum((n := i * j) for i in (1, 2)) for j in (3, 4)); return n",
+        "n = 1; t = sum(sum((n := i) for i in (1, 2)) + n for j in (3, 4)); return n + t",
+        "g = ((n := i) for i in (1, 2)); n = 5; t = n; sum(g); return 4 * t + n",
+        "i = 7; sum((n := i) for i in (1, 2)); return i",
+        "i = 7; sum(sum((n := i) for j in (1, 2)) for i in (1, 2)); return i + n",
+    ],
+)
+def test_a_walrus_in_a_generator_expression_assigns_the_kernels_name(body, inlined):
+    namespace: dict = {}
+    exec(
+        f"def width(d):\n    {body}\n"
+        "def inlines(q):\n    d = get_drive_line(q)\n    drive(d, square(width(d), 0.1))\n"
+        f"def k(q):\n    d = None\n    {body.replace('return', 'width =')}\n"
+        "    drive(get_drive_line(q), square(width, 0.1))\n",
+        namespace,
+    )
+    kernel = pulse.kernel(namespace["inlines" if inlined else "k"])
+    (played,) = kernel.lower(Q[0]).schedule
+    assert played.duration_cycles == namespace["width"](None)
+
+
+def test_a_loop_kept_rolled_carries_what_a_generator_expression_assigns():
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        n = 5
+        for _ in range(20):
+            wait(d, 8 * n)
+            sum((n := i) for i in (1, 2))
+        drive(d, square(8, 0.1))
+
+    played = k.lower(Q[0]).schedule[-1]
+    assert played.start_cycles == 8 * 5 + 19 * 8 * 2
+
+
+def test_an_arm_assigns_a_name_in_a_generator_expression():
+    @pulse.kernel
+    def around(q):
+        d = get_drive_line(q)
+        m = readout(get_readout_line(q), square(100, 0.05))
+        n = 5
+        if m:
+            sum((n := i) for i in (1, 2))
+        drive(d, square(8, 0.1 * n))
+
+    @pulse.kernel
+    def inside(q):
+        d = get_drive_line(q)
+        m = readout(get_readout_line(q), square(100, 0.05))
+        n = 5
+        list((n := i) if m else 0 for i in (1, 2))
+        drive(d, square(8, 0.1 * n))
+
+    for k in (around, inside):
+        ops = python_ir(k, Q[0]).ops
+        drives = [op.attrs["amplitude"] for op in ops if op.attrs.get("duration") == 8]
+        assert drives == [0.2, 0.5]
+        _compiles(k, Q[0])
+
+
+@pytest.mark.parametrize("settled", ["pass", "if m: drive(d, square(4, 0.1))"])
+def test_a_loop_sees_a_result_assigned_in_a_generator_expression_as_any_other(settled):
+    def ops(assignment):
+        namespace: dict = {}
+        exec(
+            "def k(q):\n    d = get_drive_line(q)\n    r = get_readout_line(q)\n"
+            "    w = square(100, 0.05)\n    first = m = readout(r, w)\n"
+            f"    if m:\n        {settled}\n"
+            "    for _ in range(20):\n        if first: drive(d, square(8, 0.1))\n"
+            f"        if m: drive(d, square(16, 0.1))\n        {assignment}\n",
+            namespace,
+        )
+        ir = python_ir(pulse.kernel(namespace["k"]), Q[0])
+        return [(op.kind, [v.vid for v in op.operands], op.attrs) for op in ir.ops]
+
+    assert ops("list((m := readout(r, w)) for _ in (0,))") == ops("m = readout(r, w)")
+
+
 def test_lambdas_and_nested_functions_say_what_to_write_instead():
     @pulse.kernel
     def lam(q):
