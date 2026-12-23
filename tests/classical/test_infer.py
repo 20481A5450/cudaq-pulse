@@ -277,6 +277,15 @@ def test_a_condition_on_the_values_is_rejected_with_the_comprehension():
     _rejected(_filter, r"`filter\(None, x\)` keeps only some items", x=4)
 
 
+def test_a_number_a_generator_expression_assigns_is_not_followed():
+    def f(x: pulse.Bits) -> pulse.Bits:
+        n = 5
+        sum((n := i) for i in range(1, 3))
+        return [0] * n
+
+    _rejected(f, "`n` is assigned in a generator expression", x=3)
+
+
 # ── Counting set bits ───────────────────────────────────────────────────────
 
 
