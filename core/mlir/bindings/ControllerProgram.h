@@ -33,7 +33,6 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -52,11 +51,6 @@
 #include "llvm/ADT/SmallPtrSet.h"
 
 #include "ControllerExpressions.h"
-#define PULSE_PROBE(tag)                                                       \
-  do {                                                                         \
-    if (std::getenv("CUDAQ_PULSE_PROBE_HELD"))                                 \
-      std::fprintf(stderr, "PULSE_PROBE %s\n", tag);                           \
-  } while (0)
 
 // Record kinds are compared byte by byte, not with std::strcmp: its cost
 // depends on where the two strings sit relative to a page end (its vector
@@ -3648,8 +3642,6 @@ struct ControllerWalk : ControllerExpressions {
         // A group of a split loop: its rounds, bounded with the whole
         // loop's (groupIterations).
         static constexpr size_t none = 0;
-        if (until)
-          PULSE_PROBE("until_group");
         if (!until)
           return groupIterations(loop, trips, base,
                                  boundsWriteOut(trips) ? &fewest : nullptr);
@@ -3664,7 +3656,6 @@ struct ControllerWalk : ControllerExpressions {
           return writeOut(loop, trips, fewest, base);
         return walkOut(loop, trips, base);
       }
-      PULSE_PROBE("until");
       --**splitsLeft;
       walkOut(loop, *until, base);
       *next = *until;
@@ -3683,7 +3674,6 @@ struct ControllerWalk : ControllerExpressions {
     if (more > 0 && !everyRoundWalked && heldBackTones.size() > heldBackMark)
         [[unlikely]] {
       markTimedTones(heldBackMark, loop);
-      PULSE_PROBE("held");
       size_t movedBefore = movedCount(heldBackMark);
       heldBackMoved(heldBackMark, depth, base + first, more);
       // A round whose change is held back otherwise than in the rounds
@@ -3710,7 +3700,6 @@ struct ControllerWalk : ControllerExpressions {
                      **splitsLeft > 0 &&
                      (!walk || *changes - base <= kWalkHeldTrips);
         if (split || trips <= kWalkHeldTrips) {
-          PULSE_PROBE(split ? "split" : "walkheld");
           iteration.pop_back();
           restore(entry);
           heldBackTones.resize(heldBackMark);

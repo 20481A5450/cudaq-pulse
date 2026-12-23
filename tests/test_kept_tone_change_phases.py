@@ -31,8 +31,10 @@ from __future__ import annotations
 import hashlib
 import json
 import linecache
+import math
 import os
 import random
+import resource
 import subprocess
 import sys
 import warnings
@@ -320,5 +322,115 @@ def test_rounds_left_out_give_the_events_walked():
     assert not differ, differ
 
 
+# ── Many rounds ─────────────────────────────────────────────────────────
+
+# Loops that change a tone they do not play, the tone not driven before:
+# each change is made at one time in every round (period 0).
+_MANY = {
+    "set": ["    for _ in range({rounds}):", "        set_phase(d0.tone, 0.3)"],
+    "detuned_set": [
+        "    shift_frequency(d0.tone, 1e5)",
+        "    for _ in range({rounds}):",
+        "        set_phase(d0.tone, 0.3)",
+    ],
+    "shift": ["    for _ in range({rounds}):", "        shift_phase(d0.tone, 0.3)"],
+}
+
+
+def _many(name: str, rounds: int):
+    source = "\n".join(
+        [
+            "def k(q0, q1):",
+            "    d0, d1 = get_drive_line(q0), get_drive_line(q1)",
+            *(line.format(rounds=rounds) for line in _MANY[name]),
+            "        drive(d1, square(24, 0.05))",
+            "    drive(d0, square(16, 0.2))",
+        ]
+    )
+    scope = dict(_SCOPE)
+    exec(compile(source + "\n", f"<{name} {rounds}>", "exec"), scope)  # noqa: S102
+    return scope["k"]
+
+
+def _lowered(fn, policy: str):
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return pulse.compile(
+            pulse.kernel(unroll_threshold=KEPT)(fn), quantum_system=QS, schedule=policy
+        ).lower(*QS.qudits[:2])
+
+
+def _last_drive(fn, policy: str, threshold: int) -> tuple[int, float]:
+    """The start and phase of the drive on line 0 written out (version 1)."""
+    (row,) = [json.loads(e) for e in events(fn, policy, threshold) if json.loads(e)[1] == 0]
+    return row[2], row[5]
+
+
+@pytest.mark.parametrize("policy", ["asap", "alap"])
+@pytest.mark.parametrize("name", sorted(_MANY))
+def test_1e8_rounds_of_a_change_of_a_tone_not_played_export_the_phase_written_out(name, policy):
+    # Written out at 7 and 8 rounds, the drive after the loop moves on by a
+    # step per round; kept, 1e8 rounds export it where those steps take it.
+    (s7, p7), (s8, p8) = (_last_drive(_many(name, n), policy, WRITTEN) for n in (7, 8))
+    assert _last_drive(_many(name, 7), policy, KEPT) == (s7, p7)
+    rounds = 10**8
+    exported = _lowered(_many(name, rounds), policy).export_to_controller(version=2)
+    assert len(exported["events"]) == 2
+    (play,) = [e for e in exported["events"] if e.get("line") == 0]
+    assert play["start_cycles"] == s7 + (rounds - 7) * (s8 - s7)
+    phase = play["tones"][0]["phase_rad"]
+    expected = p7 + (rounds - 7) * math.remainder(p8 - p7, 2 * math.pi)
+    assert abs(math.remainder(phase - expected, 2 * math.pi)) < 1e-6
+
+
+def _retuned(q0, q1):
+    d0, r0 = get_drive_line(q0), get_readout_line(q0)
+    for _ in range(10**8):
+        shift_frequency(d0.tone, -2e6)
+        readout(r0, square(24, 0.05))
+    drive(d0, square(16, 0.2))
+
+
+@pytest.mark.parametrize("policy", ["asap", "alap"])
+def test_1e8_rounds_that_retune_a_tone_not_played_are_refused_before_they_are_written_out(
+    policy,
+):
+    # Each round retunes the tone the readouts do not play: the rounds do
+    # not repeat, and the export refuses to write out 1e8 of them before it
+    # walks them.
+    with pytest.raises(ValueError, match="format /2 writes out a loop"):
+        _lowered(_retuned, policy).export_to_controller(version=2)
+
+
+def _export_growth(name: str, rounds: int) -> int:
+    """How far export_to_controller(version=2) of `rounds` rounds of `name`
+    raises the process's peak memory, in kB."""
+    lowered = _lowered(_many(name, rounds), "asap")
+    scale = 1024 if sys.platform == "darwin" else 1
+    before = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // scale
+    lowered.export_to_controller(version=2)
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // scale - before
+
+
+@pytest.mark.parametrize("name", sorted(_MANY))
+def test_the_export_of_a_change_of_a_tone_not_played_holds_no_memory_per_round(name):
+    # In a process of its own, so that its peak memory is this export's. A
+    # walk of every round held about 95 bytes a round: 190 MB at 2e6.
+    path = os.pathsep.join(p for p in sys.path if p)
+    run = subprocess.run(
+        [sys.executable, __file__, "growth", name, str(2 * 10**6)],
+        env=dict(os.environ, PYTHONPATH=path),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=600,
+        cwd=ROOT,
+    )
+    assert int(run.stdout) < 20_000, run.stdout
+
+
 if __name__ == "__main__":
-    print(json.dumps(all_events(int(sys.argv[1]), int(sys.argv[2]), KEPT)))
+    if sys.argv[1] == "growth":
+        print(_export_growth(sys.argv[2], int(sys.argv[3])))
+    else:
+        print(json.dumps(all_events(int(sys.argv[1]), int(sys.argv[2]), KEPT)))
