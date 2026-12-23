@@ -2169,7 +2169,6 @@ def test_the_detail_records_are_importable_from_compiler():
     assert inspect.signature(pulse.ScheduledKernel.detail).return_annotation == "Detail"
 
 
-@pytest.mark.level0
 def test_a_module_with_float_parameters_names_bind_where_it_cannot_go_on():
     # The export, detail and mlir of the module with its float parameters
     # open name the fix that works on the module itself: bind its values.

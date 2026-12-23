@@ -481,7 +481,6 @@ def test_members_from_a_matrix_that_is_not_hermitian_are_their_simulations():
     _assert_members(sweep, [pulse.simulate(chevron, q, a, 0.0, **options) for a in amplitudes])
 
 
-@pytest.mark.level0
 def test_simulate_names_itself_when_a_module_gets_the_wrong_number_of_values():
     generic = rabi.lower(_qubit(), 0.1).generic
     a = np.linspace(0, 0.2, 3)
