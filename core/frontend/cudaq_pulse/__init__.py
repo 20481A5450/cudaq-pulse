@@ -127,8 +127,7 @@ if TYPE_CHECKING:
     from .classical import Link as Link
     from .controller import Event as Event
     from .kernel._unit_warnings import UnitWarning as UnitWarning
-    from .runtime._map import KernelMap as KernelMap
-    from .runtime._map import simulate_map as simulate_map
+    from .runtime._sweep import SweepResult as SweepResult
     from .runtime.gpu import GpuRuntimeError as GpuRuntimeError
     from .runtime.simulate import BranchCoverage as BranchCoverage
     from .runtime.simulate import SimulationResult as SimulationResult
@@ -138,8 +137,7 @@ _LAZY_EXPORTS = {
     "SimulationResult": ".runtime.simulate",
     "BranchCoverage": ".runtime.simulate",
     "simulate": ".runtime.simulate",
-    "simulate_map": ".runtime._map",
-    "KernelMap": ".runtime._map",
+    "SweepResult": ".runtime._sweep",
     "GpuRuntimeError": ".runtime.gpu",
     "Event": ".controller",
     # Times with units load exact arithmetic (fractions), which a program in
@@ -183,9 +181,8 @@ __all__ = [
     "ScheduledKernel",
     "Pass",
     "simulate",
-    "simulate_map",
-    "KernelMap",
     "SimulationResult",
+    "SweepResult",
     "BranchCoverage",
     "quantum_system",
     "QuantumSystem",
