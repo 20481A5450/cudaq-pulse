@@ -820,8 +820,12 @@ _FIRST_COMPILE = {
     # (fetched, never driven), is not carried through the loop
     # (_stale_names): carried, it was a second value of the line, and the
     # loops around used the one from before them. The test is one compare
-    # more for such a name only.
-    "cudaq_pulse.kernel._emitter": 31_117,
+    # more for such a name only. And 25 nodes (31,117 -> 31,142): where two
+    # names a kept loop's body left hold one value of a line (``p = d``),
+    # the loop carries the line once (kernel/_line_names.py, loaded there):
+    # carried for each name, the line had two values in the loop. The test
+    # is one compare of two lengths a kept loop, after the names.
+    "cudaq_pulse.kernel._emitter": 31_142,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
