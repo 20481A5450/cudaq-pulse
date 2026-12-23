@@ -24,6 +24,7 @@ accordingly.
 from __future__ import annotations
 
 import math
+import numbers
 import struct
 import sys
 import threading
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._errors import (
     ExecutionError,
+    InvalidTypeError,
     InvalidValueError,
     NotFoundError,
     PulseError,
@@ -45,6 +47,7 @@ from .._errors import (
     _positive_int,
     _short_traceback,
 )
+from .._units import Time
 from ..compiler import _dispatch_keys
 from ..runtime._calls import IQModel, ReadoutSignal, _answer_values, _call_inputs, takes_iq
 from . import (
@@ -89,11 +92,26 @@ __all__ = [
 class Transport:
     """The delay of one direction of a link: ``fixed_ns + bytes /
     bytes_per_ns`` plus a jitter drawn from an exponential with mean
-    ``jitter_ns`` (0 for none)."""
+    ``jitter_ns`` (0 for none).
+    A ``bytes_per_ns`` of 0 is unlimited.
+    ``fixed_ns`` and ``jitter_ns`` are times (``100 * pulse.ns``) or numbers of ns."""
 
-    fixed_ns: float = 0.0
+    fixed_ns: float | Time = 0.0
     bytes_per_ns: float = 0.0
-    jitter_ns: float = 0.0
+    jitter_ns: float | Time = 0.0
+
+    def __post_init__(self) -> None:
+        for name in ("fixed_ns", "jitter_ns"):
+            value = getattr(self, name)
+            if isinstance(value, Time):
+                object.__setattr__(self, name, float(value))
+        for name in ("fixed_ns", "bytes_per_ns", "jitter_ns"):
+            value = getattr(self, name)
+            message = f"Transport.{name} must be a finite number >= 0, got {value!r}"
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise InvalidTypeError(message)
+            if not (isinstance(value, (int, float)) and math.isfinite(value) and value >= 0):
+                raise InvalidValueError(message)
 
     def delay_ns(self, byte_count: int, rng: np.random.Generator) -> float:
         """The delay in ns of *byte_count* bytes in this direction: ``fixed_ns``,
@@ -212,7 +230,8 @@ def serve_udp(
     A request goes to the function at its dispatch key (*dispatch_keys* by
     compiled name, else the hash of the name). Built-in functions that share
     a key, such as QEC decoders, are told apart by their payload: its length,
-    then its first argument (the decoder id)."""
+    then the numbers each one always sends (the decoder id, how many bits). A
+    request that none of them sends is answered BAD_REQUEST."""
     import socket
 
     by_key = _by_dispatch_key(functions, dispatch_keys or {})
@@ -304,13 +323,14 @@ def _served(
     there = by_key.get(key, {}).get(length)
     if not there:
         raise NotFoundError(f"no function served at dispatch key {key:#x} takes {length} bytes")
-    if len(there) == 1:
-        return there[0]
-    route = wire.decode_request(there[0], data, key)[2][0]
     for fn in there:
-        if fn._key_route == route:
+        if fn._key_route is None:
             return fn
-    raise NotFoundError(f"no function served at dispatch key {key:#x} for decoder {route}")
+        from . import _cudaqx
+
+        if _cudaqx._sends(fn.name, data[wire.HEADER_BYTES :]):
+            return fn
+    raise NotFoundError(f"no function served at dispatch key {key:#x} sends this request")
 
 
 class RealtimeChannel:
