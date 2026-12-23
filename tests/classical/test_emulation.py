@@ -580,6 +580,20 @@ def test_an_answer_of_the_wrong_length_is_an_error():
         channel.call(version, wire.encode_request(version, [[1, 0]]))
 
 
+def test_a_list_int_answer_holds_whole_numbers():
+    @pulse.classical(max_latency_ns=0)
+    def pair(x: float) -> tuple[float, pulse.Length[list[int], 2]]:
+        return x, [1, 2]
+
+    answer = wire.encode_answer(pair, (0.5, [1.0, True]))
+    assert answer == wire.encode_answer(pair, (0.5, [1, 1]))
+    message = (
+        "pair returned a list with 2.5 in it as result 1; its result is pulse.Length[list[int], 2]"
+    )
+    with pytest.raises(pulse.InvalidTypeError, match=re.escape(message)):
+        wire.encode_answer(pair, (0.5, [1, 2.5]))
+
+
 class _Replayed:
     """A channel that answers each request with an answer it gave before:
     the one *back* requests earlier, once there is one."""
