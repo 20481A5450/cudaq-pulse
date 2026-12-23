@@ -3654,6 +3654,36 @@ private:
     return loop && !passesThrough(loop, argument.getArgNumber() - 1);
   }
 
+  /// Where the tone or line a round of `loop` is given (its iteration arg
+  /// `index`) is free, as the rounds written out make it: where the round
+  /// before left it, the end of its last op there (or of the loop or branch
+  /// that holds it) one period back, when the first round is given it free
+  /// at that same time. None where a round ends with a change of the tone
+  /// after its last pulse, which is placed after this, or where the first
+  /// round is given it free at another time.
+  std::optional<Time> roundGiven(mlir::scf::ForOp loop, unsigned index) {
+    mlir::Value tone = loop.getRegionIterArg(index);
+    mlir::Value left = loop.getBody()->getTerminator()->getOperand(index);
+    if (left == tone || !left.getDefiningOp() ||
+        isFrameChange(left.getDefiningOp()))
+      return std::nullopt;
+    // A value that reads this one is asked for as this is found: it finds
+    // none for it, as before.
+    free[tone] = std::nullopt;
+    size_t level = pulse::enclosingLoops(loop).size();
+    std::optional<Time> before = freeAt(left);
+    std::optional<Time> first = freeAt(loop.getInitArgs()[index]);
+    if (!before || !first || before->periods.size() != level + 1)
+      return std::nullopt;
+    before->base -= before->periods[level];
+    first->periods.resize(level + 1, 0);
+    first->periods[level] = before->periods[level];
+    if (first->base != before->base || first->periods != before->periods)
+      return std::nullopt;
+    free[tone] = before;
+    return before;
+  }
+
   /// The values findFree(`tone`) asks freeAt for.
   static void readsOf(mlir::Value tone,
                       llvm::SmallVectorImpl<mlir::Value> &reads) {
@@ -3702,7 +3732,7 @@ private:
         return std::nullopt;
       unsigned index = argument.getArgNumber() - 1;
       if (!passesThrough(loop, index))
-        return std::nullopt;
+        return roundGiven(loop, index);
       std::optional<Time> outside = freeAt(loop.getInitArgs()[index]);
       if (outside)
         outside->periods.resize(pulse::enclosingLoops(loop).size() + 1, 0);
