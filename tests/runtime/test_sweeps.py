@@ -244,6 +244,29 @@ def test_which_arguments_sweep():
     assert pulse.simulate(generic, np.array([0.1, 0.2])).shape == (2,)
 
 
+def test_an_array_for_an_int_parameter_is_refused_before_tracing():
+    @pulse.kernel
+    def ramsey(qudit, idle_cycles: int, amplitude: float):
+        drive_line = get_drive_line(qudit)
+        drive(drive_line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+        wait(drive_line, idle_cycles)
+        drive(drive_line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+
+    q = _qubit()
+    for waits in (np.array([40, 80]), [40, 80], (40, 80)):
+        with pytest.raises(
+            pulse.InvalidTypeError, match="'idle_cycles' is an int parameter.*sweep"
+        ):
+            pulse.simulate(ramsey, q, waits, 0.08)
+    # Also refused alongside a swept float parameter and via pulse.compile().
+    with pytest.raises(pulse.InvalidTypeError, match="'idle_cycles' is an int parameter"):
+        pulse.simulate(ramsey, q, [40, 80], np.array([0.04, 0.08]))
+    with pytest.raises(pulse.InvalidTypeError, match="'idle_cycles' is an int parameter"):
+        pulse.simulate(pulse.compile(ramsey), q, np.array([40, 80]), 0.08)
+    # A single int still runs.
+    assert isinstance(pulse.simulate(ramsey, q, 40, 0.08), pulse.SimulationResult)
+
+
 def test_shapes_that_do_not_broadcast_are_refused():
     q = _qubit()
     with pytest.raises(pulse.InvalidValueError, match="do not broadcast together: amplitude"):
