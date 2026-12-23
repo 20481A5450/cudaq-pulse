@@ -3630,6 +3630,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a shot from `detail()` alone. Each line now has the frequency of its tone, as
   the plain kernel on that qudit gives it. `export_to_controller()` is
   unchanged: it still names the frequency as a symbol (#959).
+- **`examples/24_pipelined_calibration.py` finds the best setting of its grid
+  with one sweep.** It simulated the 625 settings with one `pulse.simulate`
+  call each; it now gives one call the arrays of amplitudes and detunings. What
+  it prints is the same (#1167).
 
 ### Fixed
 
