@@ -1,14 +1,21 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Whether the rounds of a loop kept as one body trace alike, by what a
-measured if left: a name or list place on lines of different channels, or a
-name bound in one arm only.
+measured if left: a name or a list place on lines of different channels.
 
-The tracer traces a kept loop's body once, as its first round. An if in the
-body, or before the loop, may leave a later round a value the first did not
-see; the loop is then written out, where every round's ifs and operations
-are checked as the program writes them. Nothing here is imported until an if
-of the process leaves such a value (``_emitter._ROUNDS_MAY_DIFFER``).
+After such an if the name holds one line when the measurement is set and
+another when it is not; no operation may be written on it. The tracer
+traces a kept loop's body once, as its first round, and a round cannot
+carry such a value into the next. A name that enters or leaves the loop on
+one is traced again unbound (``PulseIREmitter._roll``): when the body binds
+it before reading it, in both arms of its ifs, the loop is kept and the
+name is not carried. Otherwise the next round would trace otherwise than
+the first, and a loop of at most ``_MOST_WRITTEN_OUT`` rounds is written
+out round by round, where each round's operations are checked as the
+program writes them. A longer loop is kept with the name carried, which is
+refused as an if that leaves it so in a loop always was: its cost does not
+grow with the rounds. Nothing here is imported until an if of the trace
+leaves such a value (``_Lines.differ``).
 """
 
 from __future__ import annotations
@@ -18,27 +25,16 @@ from typing import TYPE_CHECKING, Any
 from .ir_builder import LINEAR_TYPES, IRValue
 
 if TYPE_CHECKING:
-    from . import _bytecode_normalize as bc
-    from ._emitter import PulseIREmitter, StackVal
+    from ._emitter import PulseIREmitter, StackVal, _Loop
+
+# The most rounds of a loop written out for a name or place left on lines
+# of different channels.
+_MOST_WRITTEN_OUT = 1024
 
 
-# Whether every round of a rolled loop traces as the first did, by what an
-# if in the body or before the loop left: False when a later round would
-# trace otherwise, and the loop is written out, where each round's ifs and
-# operations are checked as the program writes them. A name or list place
-# on a line or tone of no channel (a measured if bound it to different
-# lines in its arms) cannot be carried into the next round: a name that
-# enters or leaves on one is put in *crossing*, and the loop rolls only if
-# the body binds it before reading it; a list place written out. A name
-# traced unbound for that (*unbound*) that the body binds in one arm of an
-# if only, and a name with no value before the loop that the body binds in
-# one arm only and then binds again: the next round's if joins the value
-# from before with the arm's, which the first did not.
 def rounds_alike(
     tracer: PulseIREmitter,
-    prog: bc.DecodedCode,
-    for_idx: int,
-    exit_idx: int,
+    loop: _Loop,
     delta: dict[str, IRValue],
     entering: dict[str, StackVal],
     unbound: dict[str, StackVal] | None,
@@ -46,26 +42,29 @@ def rounds_alike(
     containers: list[tuple[Any, Any]],
     crossing: list[str],
 ) -> bool:
+    """False when a later round of *loop*, whose body was traced once,
+    would trace otherwise than the first, by a name or a list place an if
+    left on lines of different channels. A name that enters or leaves on
+    such lines is put in *crossing*: the body is traced again with it
+    unbound."""
+    state = _state(tracer)
+    crossed = state.get(loop)
+    if crossed == "carried":
+        return True
     now = tracer.locals
-    if unbound and not all(map(now.__contains__, unbound)):
-        return False
-    one_arm = getattr(tracer, "_one_arm", None)
-    if one_arm:
-        for name, where in one_arm.items():
-            if (
-                where[0] is prog
-                and for_idx < where[1] < exit_idx
-                and name in now
-                and name not in entering
-                and not _joined_alike(where[2], now[name])
-            ):
-                return False
+    if unbound and crossed.__class__ is set:
+        for n in crossed:
+            if n in unbound and n not in now:
+                # Bound in one arm of an if only: the next round's if
+                # would join it with what this round left.
+                return _written_out(state, loop)
     if slot_changes:
         copies = {id(obj): copy for obj, copy in containers}
         for obj, i, new in slot_changes:
             for v in (new, copies[id(obj)][i]):
                 if v.__class__ is IRValue and v.chan is None and v.vtype in LINEAR_TYPES:
-                    return False
+                    return _written_out(state, loop)
+    mixed = None
     for n, v in delta.items():
         old = entering.get(n, v)
         if (
@@ -77,24 +76,47 @@ def rounds_alike(
             and n not in crossing
         ):
             crossing.append(n)
+            if mixed is None:
+                mixed = crossed if crossed.__class__ is set else set()
+                state[loop] = mixed
+            mixed.add(n)
     return True
 
 
-# Whether the next round's if joins *arm*, what an arm left on a name, with
-# *other*, what the round before left on it, as it joins any two such
-# values: two numbers, two values of one kind of pulse value (lines of one
-# kind, measurement results). Any other pair it may refuse.
-def _joined_alike(arm: Any, other: Any) -> bool:
-    return _join_kind(arm) is not None and _join_kind(arm) == _join_kind(other)
+def read_first(tracer: PulseIREmitter, loop: _Loop, name: str) -> None:
+    """The body of *loop*, traced with *name* unbound, read it before
+    binding it."""
+    state = _state(tracer)
+    crossed = state.get(loop)
+    if crossed.__class__ is set and name in crossed:
+        _written_out(state, loop)
 
 
-def _join_kind(value: Any) -> str | None:
-    cls = value.__class__
-    if cls is bool or cls is int or cls is float:
-        return "number"
-    if cls is IRValue:
-        vtype = value.vtype
-        if vtype in ("f64", "i64"):
-            return "number"
-        return None if vtype in ("qref", "waveform") else vtype
-    return None
+def as_carried(
+    tracer: PulseIREmitter, loop: _Loop, unbound: dict[str, StackVal] | None
+) -> dict[str, StackVal] | None:
+    """For a loop too long to write out whose rounds would differ: the
+    names to leave unbound when it is traced again, with the names and
+    places this module looked at carried; else None."""
+    state = _state(tracer)
+    if state.get(loop) != "long":
+        return None
+    crossed = state.get((loop,), ())
+    state[loop] = "carried"
+    return {n: v for n, v in (unbound or {}).items() if n not in crossed}
+
+
+def _written_out(state: dict[Any, Any], loop: _Loop) -> bool:
+    if len(loop.rng) > _MOST_WRITTEN_OUT:
+        state[(loop,)] = state.get(loop) or ()
+        state[loop] = "long"
+    return False
+
+
+def _state(tracer: PulseIREmitter) -> dict[Any, Any]:
+    try:
+        return tracer._round_joins
+    except AttributeError:
+        state: dict[Any, Any] = {}
+        tracer._round_joins = state
+        return state

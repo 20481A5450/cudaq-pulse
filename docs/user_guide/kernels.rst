@@ -645,13 +645,16 @@ values, qudits, and lines of different kinds must not differ between the
 branches: a tuple or a list one branch builds anew differs from the one the
 other leaves, whatever it holds. A name, or a place of a list, that the
 branches leave on different lines of one kind holds one line when the
-measurement is set and another when it is not: an operation written on it
-after the ``if`` (later in the round, in a later round of a loop, or after
-the loop) raises a ``CompilationError`` that names it; rebinding it, or
-reading it into a name, a list or a tuple no operation uses, does not.
-Compiled as a loop or written out, a loop around such an ``if`` is the same
-program: a loop whose next round would read such a name before rebinding
-it compiles to its rounds written out. Compiling keeps the
+measurement is set and another when it is not. A use of its line after the
+``if`` (a drive or readout on it, reading its ``.tone``, a ``sync`` with
+another line), later in the round, in a later round of a loop, or after the
+loop, raises a ``CompilationError`` that names it. Rebinding it, reading it
+into a name, a list or a tuple that nothing uses so, or a ``sync`` of it
+alone (which does nothing) does not. A loop around such an ``if`` whose body
+binds the name before any round reads it compiles as one loop. One whose
+next round would read the name before rebinding it, or that binds it in one
+branch only, is written out round by round when it has at most 1,024
+rounds, and refused otherwise. Compiling keeps the
 branch as an ``scf.if`` on ``pulse.is_set`` (whether the readout
 observed a nonzero level), whose arms yield the lines and tones they
 advance; both arms start once the measurement completes, and the code after

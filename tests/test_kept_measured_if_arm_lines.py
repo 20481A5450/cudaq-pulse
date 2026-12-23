@@ -5,24 +5,28 @@ different lines compiles kept as it compiles written out: both compile to
 the same schedule, or both refuse with the same error.
 
 After such an if the name holds one line when the measurement is set and
-another when it is not. Nothing may be written on it then: an operation on
-it, in this round or a later one, or after the loop, is refused. A name
-that is only rebound, or read into another name, a list or a tuple that no
-operation uses, is no error. Any other value an arm rebinds (a tuple, a
-list) must be the value the other arm leaves: a tuple or a list built anew
-in one arm is refused at the if, whatever it holds.
+another when it is not. No use of its line may follow: an operation on it,
+in this round or a later one, or after the loop, is refused. A name that is
+only rebound, or read into another name, a list or a tuple that no
+operation uses, is no error.
 
 Kept, the loop's body is traced once: a name or list place the if leaves on
-no one line cannot be carried into the next round. When the next round reads
-it before rebinding it, the loop is written out, round by round; so is a
-loop whose body binds a name in one arm of an if only, with no value before
-the loop, and binds it again before the round ends (the next round's if
-joins the two, which the first did not).
+no one line cannot be carried into the next round. When the body binds it
+before reading it, the loop is kept and the name is not carried. When the
+next round would read it before rebinding it, or an arm binds it alone, a
+loop of at most 1,024 rounds is written out round by round, and a longer
+one is refused as such an if in a kept loop always was: the cost does not
+grow with the rounds.
 
 Besides the shapes written here, programs are generated from a fixed seed:
 aliases, tuples and lists of the drive lines of two qudits, rebound in the
 arms of measured ifs (on a readout, or on the answer of a classical call),
-before, in and after nested loops.
+before, in and after nested loops. One difference of kept and written out
+is older than these loops and kept (``_apart``): a name an arm binds alone,
+with no value before the if, that the round then binds again. Kept, the one
+round traced has no value before the if; written out, the next round's if
+joins the value the round before left with the arm's, and refuses values it
+cannot choose between (a tuple or a list built anew) at the if.
 
 With CUDAQ_PULSE_TEST_WALK_LOOPS set as the library loads, the passes walk
 every round of a kept loop; the walked side runs in a process of its own.
@@ -35,9 +39,12 @@ import os
 import random
 import subprocess
 import sys
+import time
 from pathlib import Path
+from typing import Any
 
 import cudaq_pulse as pulse
+import pytest
 from cudaq_pulse.ops import drive, get_drive_line, get_readout_line, readout, square
 
 # The library reads CUDAQ_PULSE_TEST_WALK_LOOPS once, as it loads: set as
@@ -95,25 +102,6 @@ def k(q, o):
     _two(get_drive_line(q))
 """,
         None,
-    ),
-    # A tuple built anew in one arm, with no value before the loop: the
-    # second round's if joins it with the first round's.
-    "tuple_rebuilt_in_one_arm": (
-        f"""
-def k(q, o):
-    r = get_readout_line(q)
-    p = get_drive_line(q)
-    for _ in range(2):
-        if {_FLIP}:
-            tp = (p, p)
-        p = p
-        for _ in range(2):
-            tp = (p, p)
-    for _ in range(3):
-        e = p
-    _two(get_drive_line(q))
-""",
-        "'tp' would depend on a runtime condition",
     ),
     "tuple_rebuilt_alike_driven": (
         f"""
@@ -340,37 +328,6 @@ def k(q, o):
 """,
         "after this if, ls[0] holds one line when the measurement is set",
     ),
-    # Bound in one arm, with no value before the loop, then again: the next
-    # round's if leaves a list built anew in one arm and the other's.
-    "one_arm_list_then_bound": (
-        f"""
-def k(q, o):
-    r = get_readout_line(q)
-    d = get_drive_line(o)
-    for _ in range(3):
-        if {_FLIP}:
-            ls = [d]
-        for _ in range(2):
-            _two(d)
-            ls = [d]
-    _two(get_drive_line(q))
-""",
-        "'ls' would depend on a runtime condition",
-    ),
-    "one_arm_tuple_then_bound": (
-        f"""
-def k(q, o):
-    r = get_readout_line(q)
-    d = get_drive_line(q)
-    e = get_drive_line(o)
-    for _ in range(3):
-        if {_READ}:
-            tp = (e, d)
-        tp = (d, e)
-    _two(d)
-""",
-        "'tp' would depend on a measurement result",
-    ),
 }
 
 _DN = ("d", "e", "p")
@@ -507,10 +464,15 @@ def outcomes() -> list:
 
 def walked() -> list:
     """outcomes() in a process whose passes walk every round."""
+    return _child("walked")
+
+
+def _child(what: str) -> Any:
     path = os.pathsep.join(p for p in sys.path if p)
+    walk = {"CUDAQ_PULSE_TEST_WALK_LOOPS": "1"} if what == "walked" else {}
     run = subprocess.run(
-        [sys.executable, __file__],
-        env=dict(os.environ, PYTHONPATH=path, CUDAQ_PULSE_TEST_WALK_LOOPS="1"),
+        [sys.executable, __file__, what],
+        env=dict(os.environ, PYTHONPATH=path, **walk),
         capture_output=True,
         text=True,
         check=True,
@@ -526,13 +488,25 @@ def test_generated_programs_rebind_lines_in_measured_arms():
         assert text in source
 
 
+# A name an arm binds alone and the round binds again, with no value before
+# the loop: kept, it compiles; written out, the second round's if refuses the
+# values it cannot choose between (the module's docstring).
+def _apart(kept: list | str, default: list | str, written: list | str) -> bool:
+    return (
+        not isinstance(kept, str)
+        and isinstance(written, str)
+        and " would depend on a " in written
+        and default in (kept, written)
+    )
+
+
 def test_kept_written_out_and_walked_agree():
     skipped = json.loads(json.dumps(outcomes()))
     names = [(n, p) for n in NAMES for p in POLICIES]
     differ = [
         name
         for name, (kept, default, written) in zip(names, skipped, strict=True)
-        if not kept == default == written
+        if not kept == default == written and not _apart(kept, default, written)
     ]
     assert not differ, f"{len(differ)} of {len(names)} differ kept and written out: {differ}"
     for (name, policy), (_, _, written) in zip(names, skipped, strict=True):
@@ -552,5 +526,115 @@ def test_kept_written_out_and_walked_agree():
     assert not differ, f"{len(differ)} of {len(names)} differ skipped and walked: {differ}"
 
 
+def _long(body: str, rounds: int, threshold: int | None) -> tuple[list | str, float]:
+    source = f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    z = d
+    ls = [d]
+    n = 0
+    for _ in range({rounds}):
+{body}
+"""
+    namespace = dict(_NAMESPACE)
+    exec(compile(source, "long", "exec"), namespace)
+    fn = namespace["k"]
+    kernel = pulse.kernel(fn) if threshold is None else pulse.kernel(unroll_threshold=threshold)(fn)
+    start = time.perf_counter()
+    try:
+        lowered = pulse.compile(kernel, quantum_system=QS).lower(*QS.qudits[:2])
+        found: list | str = [lowered.mlir().count("scf.for")]
+    except pulse.CompilationError as e:
+        found = str(e).splitlines()[0]
+    return found, time.perf_counter() - start
+
+
+_CARRY = "so the loop cannot carry it from one iteration to the next"
+
+
+@pytest.mark.parametrize(
+    ("body", "verdict"),
+    [
+        # An arm binds z alone: z = d before the loop, never read.
+        (f"        _two(d)\n        if {_READ}:\n            z = e", "z holds"),
+        (f"        _two(d)\n        if {_FLIP}:\n            z = e", "z holds"),
+        # A tuple of the next round reads z before it is bound.
+        (
+            f"        tp = (z, d)\n        z = d\n        _two(z)\n        if {_READ}:\n"
+            "            z = e",
+            "z holds",
+        ),
+        # A list place.
+        (
+            f"        ls[0] = d\n        _two(ls[0])\n        if {_READ}:\n            ls[0] = e",
+            "ls[0] holds",
+        ),
+        # A number an arm sets alone, never read: one loop.
+        (f"        _two(d)\n        if {_FLIP}:\n            n = 1", None),
+        (f"        _two(d)\n        if {_READ}:\n            n = 1", None),
+    ],
+    ids=["one_arm", "one_arm_classical", "read_unused", "list_place", "number", "number_read"],
+)
+def test_a_long_loop_is_not_written_out_for_a_name_on_two_lines(body, verdict):
+    # A million rounds: kept and at the default threshold, the loop is one
+    # body or refused as one, never written out round by round.
+    for threshold in (0, None):
+        found, seconds = _long(body, 10**6, threshold)
+        assert seconds < 5, (threshold, seconds)
+        if verdict is None:
+            assert found == [1], (threshold, found)
+        else:
+            assert isinstance(found, str) and verdict in found and _CARRY in found, found
+
+
+def test_a_short_loop_is_written_out_for_a_name_on_two_lines():
+    body = f"        _two(d)\n        if {_READ}:\n            z = e"
+    assert _long(body, 1024, 0)[0] == [0]
+    assert _CARRY in _long(body, 1025, 0)[0]
+
+
+_NESTED = """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [e, e]
+    for _ in range(3):
+        for _ in range(2):
+            ls[0] = d
+        e = get_drive_line(o)
+    _two(ls[0])
+"""
+
+_LINES_IN_ARMS = f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    if {_READ}:
+        z = d
+    else:
+        z = e
+    _two(d)
+"""
+
+
+def _compiled(source: str) -> list | str:
+    SHAPES["_source"] = (source, None)
+    try:
+        return events("_source", "asap", 0)
+    finally:
+        del SHAPES["_source"]
+
+
+def test_an_if_of_another_kernel_changes_no_loop_of_this_one():
+    # An if that leaves a name on two lines, in a kernel compiled before,
+    # changes nothing in the loops of the next: as compiled by a process
+    # that compiled nothing before it.
+    assert not isinstance(_compiled(_LINES_IN_ARMS), str)
+    assert json.loads(json.dumps(_compiled(_NESTED))) == _child("nested")
+
+
 if __name__ == "__main__":
-    print(json.dumps(outcomes()))
+    print(json.dumps(outcomes() if sys.argv[1] == "walked" else _compiled(_NESTED)))
