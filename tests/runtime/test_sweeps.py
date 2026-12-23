@@ -268,7 +268,6 @@ def test_times_sweep_a_float_parameter_in_nanoseconds():
         pulse.simulate(wait_then_flip, q, 1 * pulse.us)
 
 
-@pytest.mark.level0
 @pytest.mark.filterwarnings("ignore:pulse kernel excite_both")
 def test_a_member_on_more_qudits_is_simulated_with_their_interaction():
     # The first member drives one atom. The others drive its neighbour too,
