@@ -4478,6 +4478,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   readout model read the acquisition's offset as its pulse and refused the
   call; it now takes the probe's pulse and the acquisition's window and
   weights. A readout of `custom_samples` gives IQ points too.
+
+- **`simulate` refuses an initial density matrix that is not a state.** An
+  `initial_state` matrix that is not Hermitian, or has an eigenvalue below
+  -1e-3, raises `InvalidValueError`, as one whose trace is not 1 already
+  did. A simulation's own result, whose eigenvalues can be slightly
+  negative at a coarse `dt_ns`, is still taken back as a start. The error
+  for an ideal gate of the wrong size given to `gate_error` or
+  `pauli_error` counts the qudits in words ("1 qudit", "2 qudits").
+
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
   arguments, use the API's words.** They said "play" for the drive and
