@@ -3887,6 +3887,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before it is scheduled. `@pulse.classical` refuses an infinite
   `timeout_ns` or `deadline_ns`, as it does an infinite latency (#1102).
 
+- A misspelled reader on a `SweepResult` now raises an `AttributeError`
+  that names the sweep and points Python's spelling suggestions at its
+  readers. Previously the error named the first member's `SimulationResult`.
 - **A kept loop after a run-time wait on two controllers skips its rounds
   under asap and alap.** Lines moving apart by periods of their own were
   left out only where no wait gave lines timelines of their own, so under
