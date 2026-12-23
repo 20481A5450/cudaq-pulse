@@ -216,6 +216,33 @@ def test_latency_includes_both_transfers_and_the_measured_service_time():
     assert measured.late_fraction == 1.0 and skipped.late_fraction == 0.0
 
 
+def test_a_transport_takes_times():
+    transport = emulation.Transport(fixed_ns=1.5 * pulse.us, jitter_ns=300 * pulse.ns)
+    assert transport == emulation.Transport(fixed_ns=1500.0, jitter_ns=300.0)
+    low = pulse.compile(feedback).lower(Q[0])
+    timed = emulation.Transport(fixed_ns=200 * pulse.ns)
+    result = emulation.emulate(low, transport=timed, service_time="none", seed=1)
+    assert result.calls[0][0].latency_ns == 400
+
+
+@pytest.mark.parametrize("name", ["fixed_ns", "bytes_per_ns", "jitter_ns"])
+@pytest.mark.parametrize(
+    ("value", "error"),
+    [
+        (-1, pulse.InvalidValueError),
+        (math.nan, pulse.InvalidValueError),
+        (math.inf, pulse.InvalidValueError),
+        (True, pulse.InvalidTypeError),
+        ("5", pulse.InvalidTypeError),
+        (None, pulse.InvalidTypeError),
+    ],
+)
+def test_a_transport_refuses_what_is_not_a_finite_number(name, value, error):
+    with pytest.raises(error) as raised:
+        emulation.Transport(**{name: value})
+    assert str(raised.value) == f"Transport.{name} must be a finite number >= 0, got {value!r}"
+
+
 def test_a_transport_for_a_link_the_control_system_lacks_is_refused():
     system = ControlSystem(links={"decoder": Link(fixed_ns=100)})
     low = pulse.compile(feedback, control_system=system).lower(Q[0])
@@ -551,6 +578,20 @@ def test_an_answer_of_the_wrong_length_is_an_error():
     channel = emulation.InProcess([version], {"flip": lambda o: [0]})
     with pytest.raises(ValueError, match="flip__2 returned 1 bit; its result"):
         channel.call(version, wire.encode_request(version, [[1, 0]]))
+
+
+def test_a_list_int_answer_holds_whole_numbers():
+    @pulse.classical(max_latency_ns=0)
+    def pair(x: float) -> tuple[float, pulse.Length[list[int], 2]]:
+        return x, [1, 2]
+
+    answer = wire.encode_answer(pair, (0.5, [1.0, True]))
+    assert answer == wire.encode_answer(pair, (0.5, [1, 1]))
+    message = (
+        "pair returned a list with 2.5 in it as result 1; its result is pulse.Length[list[int], 2]"
+    )
+    with pytest.raises(pulse.InvalidTypeError, match=re.escape(message)):
+        wire.encode_answer(pair, (0.5, [1, 2.5]))
 
 
 class _Replayed:

@@ -105,12 +105,11 @@ def walked() -> list:
     return json.loads(run.stdout)
 
 
-# The policies that peeled it; every policy and shape at level 1
+# alap peeled it; every policy and shape at level 1
 # (test_kept_written_out_and_walked_agree).
 @pytest.mark.level0
-@pytest.mark.parametrize("policy", ["alap", "alap_rcp"])
-def test_a_kept_loop_whose_answer_shifts_a_phase_schedules_as_written_out(policy):
-    assert events(40, policy, 0) == events(40, policy, 10**6)
+def test_a_kept_loop_whose_answer_shifts_a_phase_schedules_as_written_out():
+    assert events(40, "alap", 0) == events(40, "alap", 10**6)
 
 
 def test_kept_written_out_and_walked_agree():

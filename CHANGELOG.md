@@ -3669,6 +3669,36 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tone the loop hands on now moves with the rounds in that test, as it
   does forward: 800 rounds, and 10,000, lower in under a millisecond, and
   the loop stays one loop. Every operation starts where it did before.
+- **A kept loop whose rounds hand its lines to each other is scheduled as
+  written.** A loop that carries lines, tones or links and yields them in
+  other places than it took them (`a, b = b, a` on two lines, a rotation
+  of three) plays each round on other lines than the round before. The
+  schedule passes, the checks after them and `events()` took each value a
+  loop carries to be the line it started from in every round: such loops
+  were refused for overlaps that the same rounds written out do not have,
+  listed later rounds' pulses on the first round's lines, and could give
+  one schedule where repeated rounds were left out and another where every
+  round was walked. A loop whose lines are back in their places after
+  some number of rounds (the order of the permutation) is now scheduled
+  as one round of that many rounds, in a loop of that many times fewer
+  rounds, the rounds left over written out after it: every line stays in
+  its place. Of 4,174 random programs of such loops, 1,834 were refused
+  that compile written out, 869 gave other events than written out, and
+  956 differed left out and walked; now none gives other events than
+  written out, and 53 refused and 177 that differ are left, all under rcp
+  or alap_rcp with fewer lanes than lines, where the same loops written
+  with their lines in place fail alike (as 60 of 5,350 loops that never
+  permuted their lines do). Loops of 10**9 rounds schedule in bounded time
+  and memory. A loop whose lines stay in their places is unchanged. Such
+  a loop whose trip count is not a constant (or whose rounds do not fit in
+  64 bits),
+  or that states its period, or whose rounds back in place would hold more
+  than 65,536 operations, is refused with an error that says so. Loops
+  inside a schedule block in a kept loop count too, at any depth, and a
+  kept loop with a branch whose arms bind a carried line differently is
+  refused, as the same kernel in Python is, instead of being scheduled as
+  its first arm. A loop whose constant bounds lie further apart than a
+  signed 64-bit number holds now counts its rounds right.
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in
@@ -4373,6 +4403,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
   on. A function without a handler is served by its body, as `emulate`
   does, and one with neither is refused when the server starts.
+- **`serve_udp` serves each CUDA-Q QEC request with its own version.** Two
+  versions of a decoder message for one decoder whose requests have as many
+  bytes, such as `enqueue_syndromes` of 2 and of 8 syndromes or any two
+  sizes of `get_corrections`, were both served by the first one given: 8
+  syndromes reached the handler as 2, and the corrections came back cut
+  short and filled with zeros. An `enqueue_syndromes_mapped` request could
+  be served by `enqueue_syndromes`, without its mapping id. A request that
+  no served version sends is answered with `BAD_REQUEST`.
 - **`controller.sample_waveform` raises `InvalidValueError`** (a `ValueError`
   and a `PulseError`) for a waveform whose parameters are not numbers, as for
   its other value errors; it raised a bare `ValueError`, which
@@ -4696,6 +4734,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   name the value, as `Controller.clock_ghz must be a positive number or None,
   got inf`. `None`, every positive finite number and NumPy numbers are still
   accepted.
+- **An `int` answer that is not a whole number is the same error in
+  simulation and emulation.** A classical function declared `-> int` (or
+  `list[int]`) whose body returned `2.7` simulated, a branch on it reading
+  3, and failed in `emulate()` with a bare `struct.error`, as `2.0` did too.
+  Both now raise `InvalidTypeError` naming the function, and take a whole
+  float such as `2.0` as the integer.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".
@@ -4713,6 +4757,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and its dispatchers now have from the start every attribute set on them
   later (lines asked, `loop_exit=` twins, pickling, line tables), so those
   writes only replace values. Calls are unchanged.
+- **`emulation.Transport` takes times, and refuses a delay that is not a finite
+  number of 0 or more.** `Transport(fixed_ns=200 * pulse.ns)` failed inside
+  `emulate` with a `UnitError`, a negative or NaN delay skewed `late_fraction`,
+  and a negative `bytes_per_ns` was ignored. `fixed_ns` and `jitter_ns` now take
+  a time or a number of ns, and all three fields are checked as those of
+  `Link` are: `InvalidValueError`, or `InvalidTypeError` when the value is not
+  a number.
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already
