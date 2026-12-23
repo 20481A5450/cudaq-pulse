@@ -75,6 +75,8 @@
 // frame changes, loops and branches carry, each change staying where it is
 // written.
 
+#include "llvm/ADT/STLExtras.h"
+#include <algorithm>
 #include <functional>
 #include <limits>
 #include <map>
@@ -128,6 +130,11 @@ namespace coupled {
 /// its place, an outcome usable `latency` cycles after its readout ends;
 /// either way the marks are set again from the code.
 bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency);
+/// Refuses a followed change made strictly inside a pump that follows it
+/// (the refusal `simulate` makes), so that a compiled program is never one
+/// that `simulate` refuses for it. Failure, with the error emitted on the
+/// change.
+mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module);
 } // namespace coupled
 } // namespace pulse
 #endif
@@ -4328,7 +4335,11 @@ struct PulseFrameChangesPass
         return;
     }
     // An unchanged module needs no verifying again.
-    if (!placeAndMark<true>(module, readoutLatency))
+    bool placed = placeAndMark<true>(module, readoutLatency);
+    if (pulse::saysCouplingLines(module) &&
+        mlir::failed(pulse::coupled::refuseFollowedInsidePump(module)))
+      return signalPassFailure();
+    if (!placed)
       markAllAnalysesPreserved();
   }
 
@@ -4457,6 +4468,88 @@ inline namespace coupled {
 bool placeToneChanges(mlir::ModuleOp module, bool place, int64_t latency) {
   return place ? ::placeAndMark<true>(module, latency)
                : ::placeAndMark<false>(module, latency);
+}
+
+mlir::LogicalResult refuseFollowedInsidePump(mlir::ModuleOp module) {
+  for (auto function : module.getOps<mlir::func::FuncOp>()) {
+    // A change and a pump outside loops have one time each to compare. The
+    // changes are sorted by start cycle once, and each pump looks up only the
+    // changes strictly inside its window by binary search, so a long
+    // written-out program costs about (changes + pumps) * log(changes), not
+    // changes * pumps.
+    struct Made {
+      int64_t at;
+      mlir::Operation *change;
+    };
+    llvm::SmallVector<Made> changes;
+    function.walk([&](mlir::Operation *op) {
+      // A change marked unplaced has no one time (its start_cycles is not
+      // where the rounds written out make it): simulate refuses it by that.
+      if (!isFrameChange(op) || !followedChange(op) ||
+          !pulse::enclosingLoops(op).empty() ||
+          op->hasAttr(pulse::kUnplacedAttr))
+        return;
+      if (std::optional<int64_t> at = pulse::startCycles(op))
+        changes.push_back({*at, op});
+    });
+    if (changes.empty())
+      continue;
+    llvm::stable_sort(changes,
+                      [](const Made &a, const Made &b) { return a.at < b.at; });
+    pulse::ToneRoots roots;
+    // The qudits whose drive line `tone` is the tone of.
+    auto quditsOf = [&](mlir::Value tone) {
+      llvm::SmallVector<int64_t, 2> qudits;
+      if (auto line =
+              llvm::dyn_cast_or_null<pulse::GetDriveLineOp>(roots(tone)))
+        for (mlir::Value operand : line->getOperands())
+          if (auto alloc = operand.getDefiningOp<pulse::QuditAllocOp>())
+            qudits.push_back(alloc.getQuditAttr().getInt());
+      return qudits;
+    };
+    mlir::WalkResult result = function.walk([&](pulse::DriveOp pump) {
+      if (!mlir::isa<pulse::CouplingLineType>(pump.getLine().getType()) ||
+          !pulse::enclosingLoops(pump).empty())
+        return mlir::WalkResult::advance();
+      auto tone =
+          llvm::dyn_cast_or_null<pulse::ToneOp>(roots(pump->getOperand(2)));
+      if (!tone)
+        return mlir::WalkResult::advance();
+      auto said = tone->getAttrOfType<mlir::DenseI64ArrayAttr>(
+          pulse::kCouplingToneAttr);
+      if (!said || said.size() != 4)
+        return mlir::WalkResult::advance();
+      std::optional<int64_t> pumpStart = pulse::startCycles(pump);
+      std::optional<int64_t> pumpLength = pulse::durationCycles(pump);
+      if (!pumpStart || !pumpLength)
+        return mlir::WalkResult::advance();
+      const int64_t start = *pumpStart;
+      const int64_t end = start + *pumpLength;
+      // The changes strictly inside (start, end): from the first one made after
+      // the start, up to the last one made before the end.
+      auto first = std::upper_bound(
+          changes.begin(), changes.end(), start,
+          [](int64_t value, const Made &made) { return value < made.at; });
+      for (; first != changes.end() && first->at < end; ++first)
+        for (int64_t qudit : quditsOf(first->change->getOperand(0)))
+          for (unsigned k = 0; k < 2; ++k)
+            if (said[2 * k] == qudit && said[2 * k + 1] != 0) {
+              first->change->emitError()
+                  << "a phase or frequency change of the drive tone of qudit "
+                  << qudit << " is made at cycle " << first->at
+                  << ", while the drive at cycles " << start << "-" << end
+                  << " at the tone of the coupling line of qudits " << said[0]
+                  << " and " << said[2]
+                  << ", which follows it, plays; make it before or after "
+                     "that drive";
+              return mlir::WalkResult::interrupt();
+            }
+      return mlir::WalkResult::advance();
+    });
+    if (result.wasInterrupted())
+      return mlir::failure();
+  }
+  return mlir::success();
 }
 } // namespace coupled
 } // namespace pulse

@@ -3662,6 +3662,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`compile` refuses a followed change made inside a pump.** A phase or frequency
+  change of a drive tone that a coupling line's tone follows, made while its pump
+  plays, was placed by `compile` and then refused by `simulate`. `compile` now refuses
+  it with the same message (in cycles), so no compiled program is one `simulate`
+  refuses for it. A change at the pump's start or end is still accepted. (#698)
+
 - **A kept loop whose drives meet closer than the controller allows
   fuses them, as written out.** The default `fuse_pulses` pass merged
   back-to-back square drives of one amplitude only within straight-line
