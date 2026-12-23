@@ -6085,6 +6085,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Plain assignment unpacks iterables known while tracing.**
   A kernel can split a range, a zip or a generator expression into
   individual names, as in `i, j = range(2)` (#1065).
+- **`:=` in a generator expression assigns the kernel's variable.** The kernel
+  kept the old value, as after `if any((hit := v) > 1 for v in values):`. The
+  name now has the value Python gives it, also where `any()` or `all()` stops
+  early, and a classical function whose result length depends on such a name
+  is refused instead of getting a wrong length (#1202).
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a
