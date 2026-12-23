@@ -216,6 +216,33 @@ def test_latency_includes_both_transfers_and_the_measured_service_time():
     assert measured.late_fraction == 1.0 and skipped.late_fraction == 0.0
 
 
+@pytest.mark.parametrize(
+    ("service_time", "error", "message"),
+    [
+        (
+            "Measured",
+            pulse.InvalidValueError,
+            "unknown service_time 'Measured'; did you mean 'measured'? choose 'measured' or 'none'",
+        ),
+        (
+            "wall",
+            pulse.InvalidValueError,
+            "unknown service_time 'wall'; choose 'measured' or 'none'",
+        ),
+        (
+            None,
+            pulse.InvalidTypeError,
+            "service_time must be 'measured' or 'none', got None",
+        ),
+    ],
+)
+def test_an_unknown_service_time_is_refused(service_time, error, message):
+    low = pulse.compile(feedback).lower(Q[0])
+    with pytest.raises(error) as raised:
+        emulation.emulate(low, service_time=service_time)
+    assert str(raised.value) == message
+
+
 def test_a_transport_takes_times():
     transport = emulation.Transport(fixed_ns=1.5 * pulse.us, jitter_ns=300 * pulse.ns)
     assert transport == emulation.Transport(fixed_ns=1500.0, jitter_ns=300.0)
