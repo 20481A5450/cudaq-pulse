@@ -5,10 +5,15 @@ map is applied to."""
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 import numpy as np
-import numpy.typing as npt
 
 from .._errors import InvalidTypeError, InvalidValueError, _hide
+
+if TYPE_CHECKING:
+    # Loaded for type checking only: simulating loads no numpy.typing.
+    import numpy.typing as npt
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide

@@ -579,16 +579,15 @@ def test_array_subclasses_are_taken_as_their_arrays(tmp_path):
     assert isinstance(pulse.simulate(rabi, q, np.ma.masked_array(0.1)), pulse.SimulationResult)
 
 
-def test_members_from_a_matrix_that_is_not_hermitian_are_their_simulations():
-    # initial_state is checked for its trace only: a step that takes the
-    # members as Hermitian would be wrong here.
+def test_a_sweep_refuses_a_matrix_that_is_not_hermitian_as_one_simulation_does():
     q = _qubit()
     start = np.zeros((5, 5), dtype=complex)
     start[0, 0], start[0, 1] = 1.0, 0.3
     options = {"levels": 5, "dt_ns": 0.04, "initial_state": start}
-    amplitudes = [0.05, 0.1]
-    sweep = pulse.simulate(chevron, q, amplitudes, 0.0, **options)
-    _assert_members(sweep, [pulse.simulate(chevron, q, a, 0.0, **options) for a in amplitudes])
+    with pytest.raises(pulse.InvalidValueError, match="must be Hermitian"):
+        pulse.simulate(chevron, q, 0.05, 0.0, **options)
+    with pytest.raises(pulse.InvalidValueError, match="must be Hermitian"):
+        pulse.simulate(chevron, q, [0.05, 0.1], 0.0, **options)
 
 
 def test_simulate_names_itself_when_a_module_gets_the_wrong_number_of_values():
