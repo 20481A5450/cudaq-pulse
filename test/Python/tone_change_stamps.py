@@ -188,14 +188,12 @@ for outcome in (0, 1):
 # CHECK-LABEL: // CASE: branched_loop_1{{$}}
 # CHECK:       pulse.unconsumed
 
-# A change in a loop on a tone it does not drive keeps the loop rolled, and
-# is made where its tone is free, at one time in every round (period 0), as
-# the rounds written out make it.
+# A change in a loop on a tone it does not drive keeps the loop rolled.
 text = pulse.compile(idle, quantum_system=_DEV, unroll_threshold=0).lower(Q[0], Q[1]).mlir()
 case("idle_shift_phase", repr(re.findall(r"pulse\.shift_phase [^<]*(<\{.*?\}> \{.*?\})", text)))
 
 # CHECK-LABEL: // CASE: idle_shift_phase{{$}}
-# CHECK-NEXT:  {{^}}['<{duration_cycles = 0 : i64, period_cycles = array<i64: 0>, start_cycles = 64 : i64}> {pulse.unconsumed}']{{$}}
+# CHECK-NEXT:  {{^}}['<{duration_cycles = 0 : i64, period_cycles = array<i64: 16>, start_cycles = 0 : i64}> {pulse.unconsumed}']{{$}}
 
 # With tones that persist, the last changes stay in the program.
 text = pulse.compile(trailing, quantum_system=_DEV, control_system=_PERSISTENT).lower(Q[0]).mlir()

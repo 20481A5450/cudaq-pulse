@@ -26,14 +26,18 @@
 // the wait. Where that time is not one pattern over the iterations of a loop (a
 // change before the first pulse of an iteration on a tone the previous
 // iteration played), the change is placed at the start of the next drive or
-// readout that plays with it. In a kept loop a change keeps that place in
-// every round, as the rounds written out make it: where no op of the loop
-// moves its tone or line, it is at one time in each round (period 0), so a
-// tone detuned by it gains the same phase by the next drive or readout,
-// kept or written out. Only a change nothing places (a loop carries its tone
-// through a branch, and no readout or pulse places it) is at the start of
-// each iteration. A change takes no time: no drive, readout, loop or program
-// starts, ends or lasts otherwise for it.
+// readout that plays with it. In a loop whose iterations do not play its tone,
+// a phase shift is at the start of each iteration, or, where it depends on
+// readouts, once they are in: it does the same whenever it is made. A
+// frequency change or a phase set there keeps the place the iterations
+// written out give it, at one time in each iteration where no op of the loop
+// moves its tone or line (period 0): made at the start of each iteration, it
+// would be made later than written out, and the tone, detuned from there,
+// would gain another phase by its next drive or readout. Only a change nothing
+// places (a loop carries its tone through a branch, and no readout or pulse
+// places it) is at the start of each iteration whatever it is. A change takes
+// no time: no drive, readout, loop or program starts, ends or lasts otherwise
+// for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -927,21 +931,21 @@ public:
 
 private:
   /// Sets the time of `change`, placed at `placed` from `source`, in each
-  /// iteration of the `depth` loops around it. A change placed where its
-  /// tone or line is free, at a pulse or once a value is in keeps that
-  /// place in every round, as the rounds written out make it: where the
-  /// loop does not move it (no op of the loop on its line or tone), at one
-  /// time in each round. Moved to the start of each round, it would be made
-  /// later than written in later rounds, and a tone detuned there would
-  /// gain another phase by the next drive or readout; or earlier than the
-  /// pulse before it on its tone ends. Only an `unanchored` change, which
-  /// nothing places, is made at the start of each round.
+  /// iteration of the `depth` loops around it. Where the loop does not move
+  /// that place (no op of the loop on its line or tone), a phase shift, which
+  /// does the same whenever it is made, is made at the start of each round,
+  /// and so is an `unanchored` change, which nothing places. Any other
+  /// change keeps its place in every round, as the rounds written out make
+  /// it: at one time in each round. A frequency change or a phase set moved
+  /// to the start of each round would be made later than written in later
+  /// rounds, and its tone, detuned there, would gain another phase by its
+  /// next drive or readout.
   void finish(mlir::Operation *change, Time placed, mlir::Operation *source,
               mlir::Operation *opener, size_t depth, bool afterValue = false,
               bool unanchored = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
-    if (depth && unanchored) {
+    if (depth && (unanchored || mlir::isa<pulse::ShiftPhaseOp>(change))) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
         // Not one placed after its value: the start of an iteration can be
@@ -3654,36 +3658,6 @@ private:
     return loop && !passesThrough(loop, argument.getArgNumber() - 1);
   }
 
-  /// Where the tone or line a round of `loop` is given (its iteration arg
-  /// `index`) is free, as the rounds written out make it: where the round
-  /// before left it, the end of its last op there (or of the loop or branch
-  /// that holds it) one period back, when the first round is given it free
-  /// at that same time. None where a round ends with a change of the tone
-  /// after its last pulse, which is placed after this, or where the first
-  /// round is given it free at another time.
-  std::optional<Time> roundGiven(mlir::scf::ForOp loop, unsigned index) {
-    mlir::Value tone = loop.getRegionIterArg(index);
-    mlir::Value left = loop.getBody()->getTerminator()->getOperand(index);
-    if (left == tone || !left.getDefiningOp() ||
-        isFrameChange(left.getDefiningOp()))
-      return std::nullopt;
-    // A value that reads this one is asked for as this is found: it finds
-    // none for it, as before.
-    free[tone] = std::nullopt;
-    size_t level = pulse::enclosingLoops(loop).size();
-    std::optional<Time> before = freeAt(left);
-    std::optional<Time> first = freeAt(loop.getInitArgs()[index]);
-    if (!before || !first || before->periods.size() != level + 1)
-      return std::nullopt;
-    before->base -= before->periods[level];
-    first->periods.resize(level + 1, 0);
-    first->periods[level] = before->periods[level];
-    if (first->base != before->base || first->periods != before->periods)
-      return std::nullopt;
-    free[tone] = before;
-    return before;
-  }
-
   /// The values findFree(`tone`) asks freeAt for.
   static void readsOf(mlir::Value tone,
                       llvm::SmallVectorImpl<mlir::Value> &reads) {
@@ -3732,7 +3706,7 @@ private:
         return std::nullopt;
       unsigned index = argument.getArgNumber() - 1;
       if (!passesThrough(loop, index))
-        return roundGiven(loop, index);
+        return std::nullopt;
       std::optional<Time> outside = freeAt(loop.getInitArgs()[index]);
       if (outside)
         outside->periods.resize(pulse::enclosingLoops(loop).size() + 1, 0);
