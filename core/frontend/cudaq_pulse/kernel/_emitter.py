@@ -3331,6 +3331,11 @@ class PulseIREmitter:
                 continue
             if by_value is None:
                 by_value = {id(v): n for n, v in delta.items()}
+                if len(by_value) != len(delta):
+                    # Two names on one value (``p = d``): a line is carried once.
+                    from cudaq_pulse.kernel._line_names import one_name_per_line
+
+                    one_name_per_line(delta, by_value, stale)
             alias = by_value.get(id(new))
             if alias is None:
                 h = cell.held
