@@ -3637,7 +3637,6 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   is not an `int` or the wrong number of sites.** Previously only a run-time
   value in `to=` named them; a `float`, `bool`, string, or mismatched site
   count omitted both, making kernels with several moves harder to debug (#953).
-
 - **A kept loop whose rounds hand its lines to each other is scheduled as
   written.** A loop that carries lines, tones or links and yields them in
   other places than it took them (`a, b = b, a` on two lines, a rotation
