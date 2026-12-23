@@ -3769,6 +3769,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   rounds written out; results are the same. Each test an arm settles now
   costs a look-up where it cost a scan to the end of the function: 512
   tests of `m` in the arm of `if m:` compile in 47 ms, not 159 ms.
+- **Every member of a sweep is simulated with the terms of its own
+  qudits.** A kernel may take a qudit from outside its arguments for some
+  values of a swept parameter only, as with `if length_ns > 0:` around a
+  pulse on another atom. The members that hold it were simulated with the
+  terms and the default step of the first member's qudits. On `atom_array`
+  that left out the interaction of the two atoms, and an atom that its
+  neighbour blockades was excited all the same. Such members now run one by
+  one, each as its simulation alone.
 - **A loop whose lanes take turns round by round skips its rounds under
   alap_rcp again.** Since lanes are picked best fit, two lanes of a kind
   can take turns: one round moves them by 72 and 96 cycles, the next by
