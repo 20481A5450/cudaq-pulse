@@ -46,7 +46,7 @@ from .._errors import (
 )
 from .._native._cudaq_pulse_native import evaluate_callback
 from .._units import Time, as_nanoseconds
-from ..compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel
+from ..compiler import _LISTED_EVENTS, ScheduledEvent, ScheduledKernel, _bind_count_error
 from . import _propagate
 from ._attributes import (
     _VALID_INTEGRATORS,
@@ -1755,6 +1755,15 @@ def simulate(
         )
         if iq is not False:
             _check_iq(iq, shots_count)
+        if (
+            args
+            and isinstance(program, ScheduledKernel)
+            and program.parameters
+            and len(args) != len(program.parameters)
+        ):
+            # Named for simulate(), which the user called, not the bind()
+            # it calls (a sweep's members bind too).
+            raise _bind_count_error(program.parameters, args, caller="simulate()")
         for value in args:
             # A list, a tuple or an array may sweep a float parameter
             # (runtime._sweep); any other argument is one value.
