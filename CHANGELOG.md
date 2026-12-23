@@ -3924,6 +3924,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first rounds out, so a loop with a run-time wait in each round, still
   walked, costs what it did.
 
+- **An unknown `transmon_lattice` topology is refused in the registry's
+  words.** `pulse.quantum_system("transmon_lattice:4:loop")` and
+  `python -m cudaq_pulse --quantum-system transmon_lattice:4:loop` now name
+  the quantum system and the names to write, as `atom_array` does, and
+  suggest a close topology (`'Ring'`: did you mean `'ring'`?) (#1164).
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
   few rounds one by one and moves the rest. Two things the rounds it moved
