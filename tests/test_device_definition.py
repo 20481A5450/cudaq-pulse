@@ -434,7 +434,6 @@ def test_replace_makes_a_variant_of_a_quantum_system():
         qs.replace(calibration=None)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     "keys, listed",
     [
@@ -464,7 +463,6 @@ def test_replace_with_some_of_the_qudits_says_that_qudits_takes_every_one(keys, 
     assert raised.value.problems
 
 
-@pytest.mark.level0
 def test_replace_with_every_qudit_or_a_smaller_system_with_its_couplings_builds():
     qs = pulse.quantum_system(TRANSMON_SURFACE17)
     d4 = qs.physical_qudits[4]
