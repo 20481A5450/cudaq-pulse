@@ -6706,6 +6706,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `timeline(figsize="big")` with an error about units. They now raise
   `pulse.InvalidValueError` that says what `figsize` takes, before
   matplotlib is imported. A valid `figsize` plots as before.
+- **`viz.timeline` says what draws a program.** The name was the module that
+  holds `viz.plot_schedule` and `viz.save_schedule`, so `viz.timeline(program)`
+  failed with "'module' object is not callable". The module is now private, and
+  `viz.timeline` raises an `AttributeError` that names `program.timeline()` and
+  `viz.plot_schedule(program)` (#1171).
 - **Compiling a loop with very many classical calls in its body no longer
   slows with the square of the calls.** To count the requests a link
   holds at once, the classical check compared each call of the loop with
