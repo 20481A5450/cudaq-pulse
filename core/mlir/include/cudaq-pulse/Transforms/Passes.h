@@ -37,7 +37,8 @@ std::optional<std::vector<std::complex<double>>>
 sampleEnvelope(mlir::Value waveform, int64_t cycles, double clockGHz);
 
 std::unique_ptr<mlir::Pass> createPulseVerifyPass();
-/// pulse-fuse-rounds (transforms/Fusion.cpp).
+/// pulse-fuse-rounds (transforms/FuseRounds.cpp). Not in registerPulsePasses:
+/// cudaq-pulse-opt registers it; the bindings make it on its first use.
 std::unique_ptr<mlir::Pass> createPulseFuseRoundsPass();
 
 void populateMergeWaitsPatterns(mlir::RewritePatternSet &patterns);
@@ -207,7 +208,6 @@ inline void registerPulsePasses() {
   for (const RewriteStage &stage : rewriteStages())
     mlir::registerPass([&stage] { return createPulseRewritePass(&stage); });
   mlir::registerPass(createPulseHoistLoopInvariantsPass);
-  mlir::registerPass(createPulseFuseRoundsPass);
   mlir::registerPass(createPulseScheduleAsapOptionsPass);
   mlir::registerPass(createPulseScheduleAlapOptionsPass);
   mlir::registerPass(createPulseInlineScheduleBlocksPass);
