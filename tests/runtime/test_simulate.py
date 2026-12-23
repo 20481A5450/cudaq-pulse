@@ -1072,7 +1072,7 @@ def _x_pulse(qudit):
         pytest.param("branches", "sample", "sampled", "some", "'all' or 'sampled'", id="branches"),
         pytest.param(
             "readout",
-            "modell",
+            "modell",  # codespell:ignore modell
             "model",
             "zzz",
             "'ideal', 'model' or 'model_with_decay', or give",
