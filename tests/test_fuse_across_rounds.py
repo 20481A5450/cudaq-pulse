@@ -523,9 +523,10 @@ def _meets_only_through_a_nested_loop(rounds: int):
     """Rounds whose drives meet only through a loop nested in them: a
     nested loop that starts each round, after a drive before the loop and
     up to a drive that ends the round; and one that ends each round, up to
-    a drive after the loop."""
+    a drive after the loop. Kept, not written
+    out, as the nested loops of so few rounds would be."""
 
-    @pulse.kernel
+    @pulse.kernel(unroll_threshold=0)
     def at_the_start(a, b):
         d = get_drive_line(a)
         drive(d, square(8, 0.1))
@@ -535,7 +536,7 @@ def _meets_only_through_a_nested_loop(rounds: int):
                 wait(d, 32)
             drive(d, square(8, 0.1))
 
-    @pulse.kernel
+    @pulse.kernel(unroll_threshold=0)
     def at_the_end(a, b):
         d = get_drive_line(a)
         drive(d, square(8, 0.1))
