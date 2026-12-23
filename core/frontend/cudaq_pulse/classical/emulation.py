@@ -24,6 +24,7 @@ accordingly.
 from __future__ import annotations
 
 import math
+import numbers
 import struct
 import sys
 import threading
@@ -35,6 +36,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._errors import (
     ExecutionError,
+    InvalidTypeError,
     InvalidValueError,
     NotFoundError,
     PulseError,
@@ -45,6 +47,7 @@ from .._errors import (
     _positive_int,
     _short_traceback,
 )
+from .._units import Time
 from ..compiler import _dispatch_keys
 from ..runtime._calls import IQModel, ReadoutSignal, _answer_values, _call_inputs, takes_iq
 from . import (
@@ -89,11 +92,26 @@ __all__ = [
 class Transport:
     """The delay of one direction of a link: ``fixed_ns + bytes /
     bytes_per_ns`` plus a jitter drawn from an exponential with mean
-    ``jitter_ns`` (0 for none)."""
+    ``jitter_ns`` (0 for none).
+    A ``bytes_per_ns`` of 0 is unlimited.
+    ``fixed_ns`` and ``jitter_ns`` are times (``100 * pulse.ns``) or numbers of ns."""
 
-    fixed_ns: float = 0.0
+    fixed_ns: float | Time = 0.0
     bytes_per_ns: float = 0.0
-    jitter_ns: float = 0.0
+    jitter_ns: float | Time = 0.0
+
+    def __post_init__(self) -> None:
+        for name in ("fixed_ns", "jitter_ns"):
+            value = getattr(self, name)
+            if isinstance(value, Time):
+                object.__setattr__(self, name, float(value))
+        for name in ("fixed_ns", "bytes_per_ns", "jitter_ns"):
+            value = getattr(self, name)
+            message = f"Transport.{name} must be a finite number >= 0, got {value!r}"
+            if isinstance(value, bool) or not isinstance(value, numbers.Real):
+                raise InvalidTypeError(message)
+            if not (isinstance(value, (int, float)) and math.isfinite(value) and value >= 0):
+                raise InvalidValueError(message)
 
     def delay_ns(self, byte_count: int, rng: np.random.Generator) -> float:
         """The delay in ns of *byte_count* bytes in this direction: ``fixed_ns``,

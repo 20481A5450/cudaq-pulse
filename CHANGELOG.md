@@ -4738,6 +4738,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and its dispatchers now have from the start every attribute set on them
   later (lines asked, `loop_exit=` twins, pickling, line tables), so those
   writes only replace values. Calls are unchanged.
+- **`emulation.Transport` takes times, and refuses a delay that is not a finite
+  number of 0 or more.** `Transport(fixed_ns=200 * pulse.ns)` failed inside
+  `emulate` with a `UnitError`, a negative or NaN delay skewed `late_fraction`,
+  and a negative `bytes_per_ns` was ignored. `fixed_ns` and `jitter_ns` now take
+  a time or a number of ns, and all three fields are checked as those of
+  `Link` are: `InvalidValueError`, or `InvalidTypeError` when the value is not
+  a number.
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already
