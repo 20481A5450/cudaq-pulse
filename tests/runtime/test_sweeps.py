@@ -288,7 +288,6 @@ def test_members_a_readout_model_simulates_one_by_one(monkeypatch):
         assert np.abs(member.density_matrix - alone.density_matrix).max() <= _ROUNDING
 
 
-@pytest.mark.level0
 def test_members_whose_values_set_a_length_are_simulated_one_by_one(monkeypatch):
     q = _qubit()
     waits = [0.0, 100.0, 300.0]
