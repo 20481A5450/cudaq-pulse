@@ -3678,8 +3678,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `frame_updates`, can now name another `start_cycles` than before, the
   same in every round. A phase shift in a program that
   changes no frequency and sets no phase stays at the start of each
-  round, where it does the same, and so do a change spacing for an update
-  bus holds back and one whose line the loop carries through a sync.
+  round, where it does the same, and so do a change whose line the loop
+  moves without playing its tone (a sync, or a branch that waits on it),
+  one in a loop whose rounds each open a segment, and one spacing for an
+  update bus holds back.
 
 - **A line a kept loop fetches and never drives no longer breaks the
   loops around it.** Nested loops whose inner body fetched a line it did

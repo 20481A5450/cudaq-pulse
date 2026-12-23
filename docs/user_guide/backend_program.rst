@@ -294,7 +294,9 @@ readout, the loop kept or written out. In a program that changes no
 frequency and sets no phase, a phase shift in a loop whose iterations do
 not play its tone is at the start of each iteration instead, or, where it
 depends on readouts, once they complete: it does the same whenever it is
-made. A
+made. So is a change whose line the loop moves without a pulse on its tone
+(a sync, or a branch that waits on it), one in a loop whose iterations
+each open a segment, and one held back to space an update bus. A
 change written after a wait whose length
 is an answer, or after an answer waited for as long as it takes, is no
 earlier than the segment that point opens starts, however early its tone

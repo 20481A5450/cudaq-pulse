@@ -290,11 +290,10 @@ def _differ(seed: int, count: int) -> list:
     return [key for key in kept if not isinstance(written[key], str) and kept[key] != written[key]]
 
 
-# Programs kept loops still give other drives than written out: a change
-# after a loop that carries its tone's line through a branch it waits in
-# (p7_18), and a phase the controller is left to find at run time where the
-# loop written out knows it (p7_19). Each is checked to differ still.
-_STILL_DIFFER = {"p7_18", "p7_19"}
+# A program a kept loop still gives other drives than written out: a phase
+# the controller is left to find at run time, where the loop written out
+# knows it (p7_19, a call that drives in a branch). Checked to differ still.
+_STILL_DIFFER = {"p7_19"}
 
 
 @pytest.mark.parametrize("seed", range(8))
