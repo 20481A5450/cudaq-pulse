@@ -283,7 +283,6 @@ def test_the_public_names_of_viz_are_its_two_functions(lowered, tmp_path):
     assert (tmp_path / "schedule.png").is_file()
 
 
-@pytest.mark.level0
 def test_viz_timeline_names_what_draws_a_program():
     with pytest.raises(AttributeError, match="has no attribute 'timeline'") as raised:
         viz.timeline  # noqa: B018
