@@ -285,15 +285,16 @@ plays on another line earlier, where its previous drive or readout ends. A frequ
 after it so runs shifted through the wait, and the drives after it have
 the phase gained. The next drive or readout on
 its tone takes it in its ``frequency_hz`` and ``phase_rad``; in a loop, the
-next iteration's do. In a loop whose iterations do not play its tone, a
-phase shift is at the start of each iteration, or, where it depends on
-readouts, once they complete: it does the same whenever it is made. A
-frequency change or a phase set there has the place it has in the loop
-written out: where its tone and line are free or its readouts complete, at
-one time in every iteration where the loop plays nothing on its tone or
-line (``period_cycles`` 0 for that loop). So a tone whose frequency such a
-loop shifts gains the same phase by its next drive or readout, the loop
-kept or written out. A
+next iteration's do. A change in a kept loop has the place it has in the
+loop written out: where its tone and line are free or its readouts
+complete, at one time in every iteration where the loop plays nothing on
+its tone or line (``period_cycles`` 0 for that loop). So a tone whose
+frequency such a loop shifts gains the same phase by its next drive or
+readout, the loop kept or written out. In a program that changes no
+frequency and sets no phase, a phase shift in a loop whose iterations do
+not play its tone is at the start of each iteration instead, or, where it
+depends on readouts, once they complete: it does the same whenever it is
+made. A
 change written after a wait whose length
 is an answer, or after an answer waited for as long as it takes, is no
 earlier than the segment that point opens starts, however early its tone

@@ -26,18 +26,18 @@
 // the wait. Where that time is not one pattern over the iterations of a loop (a
 // change before the first pulse of an iteration on a tone the previous
 // iteration played), the change is placed at the start of the next drive or
-// readout that plays with it. In a loop whose iterations do not play its tone,
-// a phase shift is at the start of each iteration, or, where it depends on
-// readouts, once they are in: it does the same whenever it is made. A
-// frequency change or a phase set there keeps the place the iterations
-// written out give it, at one time in each iteration where no op of the loop
-// moves its tone or line (period 0): made at the start of each iteration, it
-// would be made later than written out, and the tone, detuned from there,
-// would gain another phase by its next drive or readout. Only a change nothing
-// places (a loop carries its tone through a branch, and no readout or pulse
-// places it) is at the start of each iteration whatever it is. A change takes
-// no time: no drive, readout, loop or program starts, ends or lasts otherwise
-// for it.
+// readout that plays with it. In a kept loop a change keeps the place the
+// iterations written out give it, at one time in each iteration where no op
+// of the loop moves its tone or line (period 0): made at the start of each
+// iteration, a frequency change or a phase set would be made later than
+// written out, and the tone, detuned from there, would gain another phase by
+// its next drive or readout. In a function that changes no frequency and sets
+// no phase, a phase shift in a loop whose iterations do not play its tone is
+// at the start of each iteration, or, where it depends on readouts, once they
+// are in: it does the same whenever it is made. So is a change nothing places
+// (a loop carries its tone through a branch, and no readout or pulse places
+// it). A change takes no time: no drive, readout, loop or program starts, ends
+// or lasts otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -932,20 +932,24 @@ public:
 private:
   /// Sets the time of `change`, placed at `placed` from `source`, in each
   /// iteration of the `depth` loops around it. Where the loop does not move
-  /// that place (no op of the loop on its line or tone), a phase shift, which
-  /// does the same whenever it is made, is made at the start of each round,
-  /// and so is an `unanchored` change, which nothing places. Any other
-  /// change keeps its place in every round, as the rounds written out make
-  /// it: at one time in each round. A frequency change or a phase set moved
-  /// to the start of each round would be made later than written in later
-  /// rounds, and its tone, detuned there, would gain another phase by its
-  /// next drive or readout.
+  /// that place (no op of the loop on its line or tone), an `unanchored`
+  /// change, which nothing places, is made at the start of each round; and
+  /// so is a phase shift, which does the same whenever it is made, in a
+  /// function that changes no frequency and sets no phase. Any other change
+  /// keeps its place in every round, as the rounds written out make it: at
+  /// one time in each round. A frequency change or a phase set moved to the
+  /// start of each round would be made later than written in later rounds,
+  /// and its tone, detuned there, would gain another phase by its next drive
+  /// or readout; and a phase shift moved there would be made after a
+  /// frequency change or a phase set that follows it, which would then take
+  /// effect only there.
   void finish(mlir::Operation *change, Time placed, mlir::Operation *source,
               mlir::Operation *opener, size_t depth, bool afterValue = false,
               bool unanchored = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
-    if (depth && (unanchored || mlir::isa<pulse::ShiftPhaseOp>(change))) {
+    if (depth && (unanchored || (mlir::isa<pulse::ShiftPhaseOp>(change) &&
+                                 !retunesIn(change)))) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
         // Not one placed after its value: the start of an iteration can be
@@ -2955,6 +2959,28 @@ private:
     return *anyChosen;
   }
 
+  /// Whether the function of `change` changes a frequency or sets a phase
+  /// anywhere: then no phase shift of it is moved to the start of a round
+  /// (finish). A function without does none of that work.
+  bool retunesIn(mlir::Operation *change) {
+    if (!anyRetune) {
+      mlir::Operation *function = change;
+      while (function->getParentOp() &&
+             !mlir::isa<mlir::ModuleOp>(function->getParentOp()))
+        function = function->getParentOp();
+      anyRetune = function
+                      ->walk([](mlir::Operation *op) {
+                        if (mlir::isa<pulse::ShiftFrequencyOp,
+                                      pulse::SetFrequencyOp, pulse::SetPhaseOp>(
+                                op))
+                          return mlir::WalkResult::interrupt();
+                        return mlir::WalkResult::advance();
+                      })
+                      .wasInterrupted();
+    }
+    return *anyRetune;
+  }
+
   /// Where `line`, which a loop carries from round to round (so freeAt
   /// finds no one pattern), bounds a change made once its value is in at
   /// `known`: none where the value is in once the line is free in every
@@ -3883,6 +3909,8 @@ private:
   /// chosenIn's answer: whether a change of the function has a run-time
   /// value, found once.
   std::optional<bool> anyChosen;
+  /// retunesIn's answer, found once.
+  std::optional<bool> anyRetune;
   struct ReadoutNode {
     mlir::Operation *readout;
     llvm::SmallVector<unsigned, 2> from;
