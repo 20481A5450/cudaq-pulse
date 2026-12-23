@@ -3633,10 +3633,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
-- **`move()` names the qudits and the move line when `to=` holds a value that
-  is not an `int` or the wrong number of sites.** Previously only a run-time
-  value in `to=` named them; a `float`, `bool`, string, or mismatched site
-  count omitted both, making kernels with several moves harder to debug (#953).
+- **A line a kept loop fetches and never drives no longer breaks the
+  loops around it.** Nested loops whose inner body fetched a line it did
+  not use (`d, o = get_drive_line(q), get_drive_line(other)`, then only
+  `drive(d, ...)`) failed with a bare `RuntimeError: MLIR pass pipeline
+  failed`, with kept loops and with the default `unroll_threshold`. The
+  loop carried the unused line under its name while the line itself
+  stayed as it entered, so the program held two values of one line: the
+  loop around then used the one from before it. A line driven after such
+  a loop, even a single one, by the name or fetched again, was refused
+  with "argument 3 must be a tone". A name the body binds to a line it
+  leaves as it was now keeps the line's value, and these kernels compile
+  to the written-out program's schedule.
+- **A kept loop whose answer changes a tone's phase lowers in about the
+  same time whatever its rounds under `alap` and `alap_rcp`.** A loop of requests
+  whose answer shifts the phase of a tone that no pulse in the loop plays
+  grew with the cube of its rounds: 800 rounds took 12.5 s, against
+  0.01 s under `asap`. Going backward, the scheduler took a round that
+  left the tone where it was while every other value moved as steady,
+  and moved each phase change in the rounds it left out with the rest; the
+  rounds those changes then differed in were peeled off one per pass. The
+  tone the loop hands on now moves with the rounds in that test, as it
+  does forward: 800 rounds, and 10,000, lower in under a millisecond, and
+  the loop stays one loop. Every operation starts where it did before.
 - **A kept loop whose rounds hand its lines to each other is scheduled as
   written.** A loop that carries lines, tones or links and yields them in
   other places than it took them (`a, b = b, a` on two lines, a rotation
@@ -3804,6 +3823,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of 0 or 1 (which issue every longer distance), and programs whose every
   such wait moves only its own line and lasts at least `instruction_cycles`
   are checked as before.
+- **`move()` names the qudits and the move line when `to=` holds a value that
+  is not an `int` or the wrong number of sites.** Previously only a run-time
+  value in `to=` named them; a `float`, `bool`, string, or mismatched site
+  count omitted both, making kernels with several moves harder to debug (#953).
 - **A kept loop in an arm of a branch skips its rounds under alap_rcp
   again.** Since lanes are picked best fit, a loop whose lines move apart
   compared its lanes over runs of rounds only where no branch of the
@@ -4210,6 +4233,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   failed to trace with "a measurement result is known only when the program
   runs", though the same test written with `^`, or with its operands swapped,
   compiled. They now compile to the condition Python gives.
+- **A program that calls a function declared as `pulse.classical(fn, ...)`
+  pickles.** Its pickle failed on dumping (`cannot pickle 'mappingproxy'
+  object`) or, for a function with a list parameter, on loading
+  (`'ClassicalFunction' object has no attribute 'args'`), as cloudpickle did
+  for any function with a list parameter that it sends by value. The
+  function now pickles without its versions by list length, which are made
+  again where it is unpickled (#1195).
 - **A classical function declared again reads the alias its string type hint
   names as it is bound then.** Under `from __future__ import annotations`, a
   hint's value was cached per module and annotation text for the life of the
@@ -4371,6 +4401,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `BAD_REQUEST`), which `emulate` reports as the call's failure, and serves
   on. A function without a handler is served by its body, as `emulate`
   does, and one with neither is refused when the server starts.
+- **`serve_udp` serves each CUDA-Q QEC request with its own version.** Two
+  versions of a decoder message for one decoder whose requests have as many
+  bytes, such as `enqueue_syndromes` of 2 and of 8 syndromes or any two
+  sizes of `get_corrections`, were both served by the first one given: 8
+  syndromes reached the handler as 2, and the corrections came back cut
+  short and filled with zeros. An `enqueue_syndromes_mapped` request could
+  be served by `enqueue_syndromes`, without its mapping id. A request that
+  no served version sends is answered with `BAD_REQUEST`.
 - **`controller.sample_waveform` raises `InvalidValueError`** (a `ValueError`
   and a `PulseError`) for a waveform whose parameters are not numbers, as for
   its other value errors; it raised a bare `ValueError`, which
@@ -4694,6 +4732,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   name the value, as `Controller.clock_ghz must be a positive number or None,
   got inf`. `None`, every positive finite number and NumPy numbers are still
   accepted.
+- **An `int` answer that is not a whole number is the same error in
+  simulation and emulation.** A classical function declared `-> int` (or
+  `list[int]`) whose body returned `2.7` simulated, a branch on it reading
+  3, and failed in `emulate()` with a bare `struct.error`, as `2.0` did too.
+  Both now raise `InvalidTypeError` naming the function, and take a whole
+  float such as `2.0` as the integer.
 - **`simulate(handlers=)` and `emulate(handlers=)` refuse a key the program does not
   call.** A misspelled handler name was kept and never read, so the function's
   body answered instead, or the later error said the function "has no handler".
@@ -4711,6 +4755,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   and its dispatchers now have from the start every attribute set on them
   later (lines asked, `loop_exit=` twins, pickling, line tables), so those
   writes only replace values. Calls are unchanged.
+- **`emulation.Transport` takes times, and refuses a delay that is not a finite
+  number of 0 or more.** `Transport(fixed_ns=200 * pulse.ns)` failed inside
+  `emulate` with a `UnitError`, a negative or NaN delay skewed `late_fraction`,
+  and a negative `bytes_per_ns` was ignored. `fixed_ns` and `jitter_ns` now take
+  a time or a number of ns, and all three fields are checked as those of
+  `Link` are: `InvalidValueError`, or `InvalidTypeError` when the value is not
+  a number.
 - **`export_to_controller()` (format `/1`) and `mlir("qop" | "cudm" | "llvm")` raise
   `InvalidValueError` for unresolved float parameters.** They raised a bare
   `ValueError`, while `export_to_controller(version=2)` and `simulate` already
@@ -6045,6 +6096,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **Plain assignment unpacks iterables known while tracing.**
   A kernel can split a range, a zip or a generator expression into
   individual names, as in `i, j = range(2)` (#1065).
+- **`:=` in a generator expression assigns the kernel's variable.** The kernel
+  kept the old value, as after `if any((hit := v) > 1 for v in values):`. The
+  name now has the value Python gives it, also where `any()` or `all()` stops
+  early, and a classical function whose result length depends on such a name
+  is refused instead of getting a wrong length (#1202).
 - **A `return` after a measurement-conditioned `if`/`else` traces.** Python
   compiles a short `return` that follows an `if`/`else` into each arm, so
   `if m: ... else: ...` followed by `return m` was refused with `a
