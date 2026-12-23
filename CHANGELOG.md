@@ -4287,6 +4287,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   tracing, so its side effects ran and its own error (such as
   `FileNotFoundError`) was the one the user saw. They now raise the same
   `CompilationError` as `try`, and the expression does not run (#962).
+- **Assigning a `nonlocal` variable in a kernel, or in a helper it inlines, is
+  refused.** The assignment used to be dropped, and the enclosing variable kept
+  its old value. It now raises the same `CompilationError` as an assignment to
+  a global (#1200).
 
 - **`globals()`, `locals()`, `vars()`, `dir()`, `eval(source)` and
   `exec(source)` in a kernel are refused.** They read the names of the

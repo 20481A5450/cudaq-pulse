@@ -192,7 +192,6 @@ _SIMPLE = {
     "LOAD_NAME": LOAD_GLOBAL,
     "LOAD_DEREF": LOAD_DEREF,
     "LOAD_CLOSURE": LOAD_DEREF,
-    "STORE_DEREF": STORE_DEREF,
     "LOAD_ATTR": LOAD_ATTR,
     "CALL": CALL,
     "CALL_KW": CALL_KW,
@@ -310,10 +309,9 @@ _MATCH = (
     _not_supported("match statements with sequence, mapping or class patterns")
     + "; match literals and | alternatives, or use if/elif with ==, len() and isinstance()"
 )
-_GLOBAL = (
-    _not_supported("assignments to globals")
-    + "; keep the value in a local, or compute it before calling the kernel"
-)
+_KEEP_IN_A_LOCAL = "; keep the value in a local, or compute it before calling the kernel"
+_GLOBAL = _not_supported("assignments to globals") + _KEEP_IN_A_LOCAL
+_NONLOCAL = _not_supported("assignments to nonlocal variables") + _KEEP_IN_A_LOCAL
 # What each opcode the tracer does not run stands for, with what to write instead.
 _UNSUPPORTED = {
     "BEFORE_WITH": _TRY_MESSAGE,
@@ -895,6 +893,18 @@ def _decode(code: CodeType) -> DecodedCode:
             message = _NESTED_MESSAGES.get(getattr(made, "co_name", ""), _NESTED_MESSAGE)
             notes[len(out)] = (name, iarg)
             out.append([UNSUPPORTED, message])
+        elif (
+            name in ("STORE_DEREF", "DELETE_DEREF")
+            and not in_genexpr
+            and ins.argval not in code.co_cellvars
+        ):
+            # A variable of the scope the function was defined in. The scope a
+            # generator expression is in is the kernel's own, and a list
+            # comprehension's variable that shares its name is a cell as well.
+            notes[len(out)] = (name, iarg)
+            out.append([UNSUPPORTED, _NONLOCAL])
+        elif name == "STORE_DEREF":
+            out.append([STORE_DEREF, ins.argval])
         elif name in _UNSUPPORTED:
             notes[len(out)] = (name, iarg)
             out.append([UNSUPPORTED, _UNSUPPORTED[name]])
