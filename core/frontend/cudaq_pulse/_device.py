@@ -1564,7 +1564,8 @@ def quantum_system(
     one. A string is always a name: ``QuantumSystem.load(path)`` reads
     a system file, and ``QuantumSystem.from_dict(data)`` its data. ``quantum_system()`` is
     the process quantum system, named by ``CUDAQ_PULSE_QUANTUM_SYSTEM`` (``python -m
-    cudaq_pulse --quantum-system NAME`` sets it); without one it raises
+    cudaq_pulse --quantum-system NAME`` sets it), which may also be the path of
+    a system file; without one it raises
     ``NoProcessQuantumSystemError``.
 
     Example::
@@ -1727,11 +1728,21 @@ def quantum_system(
                 from .quantum_systems._registry import current_quantum_system
 
                 return current_quantum_system()
-            from .quantum_systems._registry import ENV_VAR, _no_quantum_system_message
+            from .quantum_systems._registry import (
+                ENV_VAR,
+                _no_quantum_system_message,
+                names_system_file,
+            )
 
             name = os.environ.get(ENV_VAR)
             if not name:
                 raise NoProcessQuantumSystemError(_no_quantum_system_message())
+            if names_system_file(name):
+                raise InvalidValueError(
+                    f"the process quantum system is the system file {name!r}, which gives its own "
+                    "layout, calibration, control system and clock; "
+                    "pulse.quantum_system().replace(...) makes a variant of it"
+                )
             if name.partition(":")[0] not in _registry():
                 _unknown_target(name)
         elif isinstance(name, str):
