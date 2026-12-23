@@ -28,7 +28,6 @@ def test_a_qudit_by_its_label():
         generic.qudit("D1")
 
 
-@pytest.mark.level0
 def test_a_label_in_the_wrong_case_is_suggested():
     dev = pulse.quantum_system(TRANSMON_SURFACE17)
     for typed, label in (("d1", "D1"), ("x2", "X2")):
