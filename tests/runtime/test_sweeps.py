@@ -299,7 +299,7 @@ def test_members_whose_values_set_a_length_are_simulated_one_by_one(monkeypatch)
     assert len({member.times_ns for member in sweep}) == 3
 
 
-@pytest.mark.parametrize("dt_ns", [None, 0.05], ids=["adapted-steps", "dt_ns"])
+@pytest.mark.parametrize("dt_ns", [None, 0.025], ids=["adapted-steps", "dt_ns"])
 def test_members_of_5_levels_run_together_only_with_dt_ns(monkeypatch, dt_ns):
     q = _qubit()
     amplitudes = np.linspace(0.0, 0.32, 3)
@@ -312,20 +312,21 @@ def test_members_of_5_levels_run_together_only_with_dt_ns(monkeypatch, dt_ns):
 
 
 @pulse.kernel
-def drive_beside_a_flux_pulse(a, b, amplitude: float):
+def drive_beside_a_coupling_pulse(a, b, amplitude: float):
     drive(get_coupling_line(a), square(60, 0.31))
     drive(get_drive_line(b), gaussian(40, amplitude, 10.0))
 
 
-@pytest.mark.level0
 def test_members_that_hold_a_coupling_line_are_simulated_one_by_one(monkeypatch):
     # Two levels each: a register of 4 is not one whose steps adapt.
     qudits = _tunable_pair(_box(CouplingLine(0))).qudits
     amplitudes = [0.0, 0.05, 0.1]
     counts = _together(monkeypatch)
-    sweep = pulse.simulate(drive_beside_a_flux_pulse, *qudits, amplitudes, levels=2)
+    sweep = pulse.simulate(drive_beside_a_coupling_pulse, *qudits, amplitudes, levels=2)
     assert counts == []
-    alone = [pulse.simulate(drive_beside_a_flux_pulse, *qudits, a, levels=2) for a in amplitudes]
+    alone = [
+        pulse.simulate(drive_beside_a_coupling_pulse, *qudits, a, levels=2) for a in amplitudes
+    ]
     _assert_members(sweep, alone)
 
 
