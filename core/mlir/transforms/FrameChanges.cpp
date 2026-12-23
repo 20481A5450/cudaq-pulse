@@ -36,9 +36,10 @@
 // at the start of each iteration, or, where it depends on readouts, once they
 // are in: it does the same whenever it is made. So is a change nothing places
 // (a loop carries its tone through a branch or its line through a sync, and
-// no readout or pulse places it), and so is a change spacing for an update bus
-// holds back. A change takes no time: no drive, readout, loop or program
-// starts, ends or lasts otherwise for it.
+// no readout or pulse places it), a change in a loop whose rounds open
+// segments (each round past the first is in a segment of its own), and a
+// change spacing for an update bus holds back. A change takes no time: no
+// drive, readout, loop or program starts, ends or lasts otherwise for it.
 //
 // Where the program's timing can move while it runs (a wait whose length is
 // an answer of a classical call, an answer waited for as long as it takes),
@@ -124,6 +125,7 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <array>
@@ -361,6 +363,18 @@ public:
     return openers.lookup(change);
   }
 
+  /// Whether a loop around `change` opens a segment: its rounds past the
+  /// first make the change in another segment than the first.
+  bool inOpeningLoop(mlir::Operation *change) const {
+    if (opening.empty())
+      return false;
+    for (mlir::Operation *op = change->getParentOp();
+         op && !mlir::isa<mlir::func::FuncOp>(op); op = op->getParentOp())
+      if (opening.contains(op))
+        return true;
+    return false;
+  }
+
   /// Whether `change` is in another segment than the branch `site`, whose
   /// arms would list it at their start.
   bool crosses(mlir::Operation *change, mlir::Operation *site) {
@@ -384,6 +398,8 @@ private:
   /// order, and the one before each change.
   llvm::SmallDenseMap<int64_t, mlir::Operation *, 2> opened;
   llvm::DenseMap<mlir::Operation *, mlir::Operation *> openers;
+  /// The loops that hold an op that opens a segment.
+  llvm::SmallPtrSet<mlir::Operation *, 4> opening;
   /// What `opened` held where a branch starts, once a segment was opened.
   llvm::DenseMap<mlir::Operation *,
                  llvm::SmallDenseMap<int64_t, mlir::Operation *, 2>>
@@ -440,9 +456,12 @@ private:
       // One question at an op of a module without a classical function, as
       // before a branch could be in another segment than a change.
       if (segments) {
-        if (opens(&op))
+        if (opens(&op)) {
           opened[timelineOf(&op)] = &op;
-        else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
+          for (mlir::Operation *loop = op.getParentOfType<mlir::scf::ForOp>();
+               loop; loop = loop->getParentOfType<mlir::scf::ForOp>())
+            opening.insert(loop);
+        } else if (!opened.empty() && mlir::isa<mlir::scf::IfOp>(op))
           listed[&op] = opened;
       }
       if (chosen && !anyChosen && mlir::isa<mlir::scf::IfOp>(op))
@@ -757,8 +776,8 @@ public:
 
   /// Places `change`, made where `line` (null if none) is the version of
   /// its tone's line, in the segment `opener` (null in the first) opens.
-  void place(mlir::Operation *change, mlir::Value line,
-             mlir::Operation *opener) {
+  void place(mlir::Operation *change, mlir::Value line, mlir::Operation *opener,
+             bool opensRounds = false) {
     size_t depth = pulse::enclosingLoops(change).size();
 #if PULSE_COUPLED
     if (pulse::kCoupled && pumped && followedChange(change))
@@ -768,8 +787,10 @@ public:
     // Placed once an answer or an outcome is in, in each iteration.
     bool afterValue = false;
     // Placed by nothing in the program: neither where its tone or line is
-    // free, nor at a pulse, nor once a value is in (finish).
-    bool unanchored = false;
+    // free, nor at a pulse, nor once a value is in (finish). So is one in a
+    // loop that opens a segment: its rounds past the first are in later
+    // segments, which start where the program gets there.
+    bool unanchored = opensRounds;
     std::optional<Time> time = freeAt(change->getOperand(0));
     if (time) {
       source = sourceOf(change->getOperand(0));
@@ -787,7 +808,7 @@ public:
       }
       // Where its line is reached is no one pattern (a loop carries the
       // line through a sync): nothing found places it in each round.
-      unanchored = line && !reached;
+      unanchored = opensRounds || (line && !reached);
       mlir::Operation *readout = nullptr;
       // A change made once an answer or an outcome is in is compared over
       // the iterations its loops make: in the rounds written out it is made
@@ -931,6 +952,11 @@ public:
         unanchored = true;
       }
     }
+    // TEMPORARY debug output, removed before review.
+    if (std::getenv("CUDAQ_PULSE_DEBUG_PLACE"))
+      llvm::errs() << "line " << (line ? "yes" : "none")
+                   << " lineFree=" << (line && freeAt(line) ? "yes" : "none")
+                   << "\n";
     finish(change, std::move(*time), source, opener, depth, afterValue,
            unanchored);
   }
@@ -955,13 +981,21 @@ private:
               bool unanchored = false) {
     std::optional<Time> time = std::move(placed);
     time->periods.resize(depth, 0);
+    // TEMPORARY debug output, removed before review.
+    if (std::getenv("CUDAQ_PULSE_DEBUG_PLACE")) {
+      llvm::errs() << "place " << *change << " base=" << time->base
+                   << " unanchored=" << unanchored
+                   << " afterValue=" << afterValue << " source="
+                   << (source ? source->getName().getStringRef() : "none")
+                   << "\n";
+    }
     // A change spacing for an update bus holds back (below) is held in
     // every iteration: at one time in each, its iterations would clash with
     // each other on the bus however far it is held.
-    if (depth && (unanchored ||
-                  (mlir::isa<pulse::ShiftPhaseOp>(change) &&
-                   !retunesIn(change)) ||
-                  change->hasAttr("pulse.hold_cycles"))) {
+    if (depth &&
+        (unanchored ||
+         (mlir::isa<pulse::ShiftPhaseOp>(change) && !retunesIn(change)) ||
+         change->hasAttr("pulse.hold_cycles"))) {
       llvm::SmallVector<mlir::scf::ForOp> loops = pulse::enclosingLoops(change);
       for (size_t l = 0; l < depth; ++l) {
         // Not one placed after its value: the start of an iteration can be
@@ -2980,15 +3014,15 @@ private:
       while (function->getParentOp() &&
              !mlir::isa<mlir::ModuleOp>(function->getParentOp()))
         function = function->getParentOp();
-      anyRetune = function
-                      ->walk([](mlir::Operation *op) {
-                        if (mlir::isa<pulse::ShiftFrequencyOp,
-                                      pulse::SetFrequencyOp, pulse::SetPhaseOp>(
-                                op))
-                          return mlir::WalkResult::interrupt();
-                        return mlir::WalkResult::advance();
-                      })
-                      .wasInterrupted();
+      anyRetune =
+          function
+              ->walk([](mlir::Operation *op) {
+                if (mlir::isa<pulse::ShiftFrequencyOp, pulse::SetFrequencyOp,
+                              pulse::SetPhaseOp>(op))
+                  return mlir::WalkResult::interrupt();
+                return mlir::WalkResult::advance();
+              })
+              .wasInterrupted();
     }
     return *anyRetune;
   }
@@ -4290,7 +4324,8 @@ bool placeAndMark(mlir::ModuleOp module, int64_t latency) {
             lines.emplace(function, *segments, &FramePlacement::hasChosenValue);
             placement.knowChosen(lines->anyChosen);
           }
-          placement.place(op, lines->at(op), lines->opener(op));
+          placement.place(op, lines->at(op), lines->opener(op),
+                          lines->inOpeningLoop(op));
         }
         changes = true;
       }
@@ -4488,7 +4523,8 @@ pulse::loopsAnswersCross(mlir::Operation *op, int64_t latency) {
     if (!isFrameChange(op))
       return;
     held.emplace_back(op, op->getAttrDictionary());
-    placement.place(op, lines.at(op), lines.opener(op));
+    placement.place(op, lines.at(op), lines.opener(op),
+                    lines.inOpeningLoop(op));
   });
   // TEMPORARY debug output, removed before review.
   if (std::getenv("CUDAQ_PULSE_DEBUG_CROSS")) {
