@@ -3653,11 +3653,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   value is consumed more than once" from the MLIR pass pipeline, or with
   "argument 3 must be a tone" at a drive after the loop. A name fetched
   in an outer loop's body before an inner loop drove the line failed the
-  same way, as did an alias in a loop body of a name bound before it.
-  Every name of a line now names the line's current value: the loop
-  carries the line once, and these kernels compile to the written-out
-  program's schedule, with kept loops and with the default
-  `unroll_threshold`.
+  same way, as did an alias in a loop body of a name bound before it,
+  and two names for one tone (`t = d.tone`, `u = d.tone`). Every name of
+  a line or tone now names its current value: the loop carries it once,
+  and these kernels compile to the written-out program's schedule, with
+  kept loops and with the default `unroll_threshold`.
 - **A kept loop whose answer changes a tone's phase lowers in about the
   same time whatever its rounds under `alap` and `alap_rcp`.** A loop of requests
   whose answer shifts the phase of a tone that no pulse in the loop plays

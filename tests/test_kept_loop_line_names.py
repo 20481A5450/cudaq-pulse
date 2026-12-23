@@ -131,6 +131,18 @@ def _alias_of_name_bound_before(q, o):
     _two(e)
 
 
+def _two_names_for_a_tone(q, o):
+    for _ in range(3):
+        for _ in range(4):
+            d = get_drive_line(q)
+            t = d.tone
+            u = d.tone
+            shift_phase(t, 0.25)
+            _two(d)
+    shift_phase(u, 0.5)
+    _two(d)
+
+
 @pulse.classical(max_latency_ns=20)
 def _flip(outcome: pulse.Bits) -> bool:
     return bool(outcome[0])
@@ -185,6 +197,7 @@ SHAPES = {
     "alias_in_measured_arm": _alias_in_measured_arm,
     "two_names_one_driven_in_measured_arm": _two_names_one_driven_in_measured_arm,
     "two_names_for_a_readout_line": _two_names_for_a_readout_line,
+    "two_names_for_a_tone": _two_names_for_a_tone,
 }
 
 # Drive names and their lines; one readout name and its line. A name keeps
