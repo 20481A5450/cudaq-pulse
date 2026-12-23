@@ -69,7 +69,6 @@ def test_the_function_arguments_are_checked_as_the_name_s_are():
         pulse.systems.transmon_lattice(4, topology="star")
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(("topology", "hint"), [("loop", ""), ("Ring", "; did you mean 'ring'?")])
 def test_an_unknown_lattice_topology_names_the_forms_and_a_close_name(topology, hint):
     with pytest.raises(pulse.InvalidValueError) as caught:
