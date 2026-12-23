@@ -273,7 +273,6 @@ def test_timeline_takes_the_keywords_of_plot_schedule(lowered):
         compiled.timeline(dpi=100)  # type: ignore[call-arg]
 
 
-@pytest.mark.level0
 def test_the_public_names_of_viz_are_its_two_functions(lowered, tmp_path):
     public = ["plot_schedule", "save_schedule"]
     assert [name for name in dir(viz) if not name.startswith("_")] == public
