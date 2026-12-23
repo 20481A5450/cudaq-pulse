@@ -2304,6 +2304,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`qs.qudit()` suggests a label that differs only in case.** `qs.qudit("d1")`
+  now says "did you mean 'D1'?". Labels stay case-sensitive: the call still
+  raises.
 - **A driven range of a simulation finds its stretches of constant
   coefficients without a Python step per time step.** The CPU stepper
   looked at every step of a driven range in turn for the start of a
