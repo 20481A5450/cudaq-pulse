@@ -475,8 +475,8 @@ def z_during_pump(s, b):
 def test_a_change_made_while_the_pump_plays_is_refused_by_name(rwa):
     with pytest.raises(
         pulse.CompilationError,
-        match=r"drive tone of qudit 0 is made at 20 ns, while the drive at 0-200 ns at the "
-        r"tone of the coupling line of qudits 0 and 1",
+        match=r"drive tone of qudit 0 is made at cycle 40, while the drive at cycles 0-400 at "
+        r"the tone of the coupling line of qudits 0 and 1",
     ):
         _run(z_during_pump, _system(), psi0=_fock(2, 0), schedule="asap")
 
