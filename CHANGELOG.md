@@ -3883,6 +3883,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   of 0 or 1 (which issue every longer distance), and programs whose every
   such wait moves only its own line and lasts at least `instruction_cycles`
   are checked as before.
+- **`move()` names the qudits and the move line when `to=` holds a value that
+  is not an `int` or the wrong number of sites.** Previously only a run-time
+  value in `to=` named them; a `float`, `bool`, string, or mismatched site
+  count omitted both, making kernels with several moves harder to debug (#953).
 - **A kept loop in an arm of a branch skips its rounds under alap_rcp
   again.** Since lanes are picked best fit, a loop whose lines move apart
   compared its lanes over runs of rounds only where no branch of the
