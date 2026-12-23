@@ -1327,14 +1327,7 @@ def _handlers_for(
 
 class Pending[R](Protocol):
     """What ``fn.submit(...)`` returns: a future while a kernel is traced, an
-    answer already taken when called outside a kernel.
-
-    ``.result()`` gives the declared results; with ``timeout`` (a time, or a
-    number of nanoseconds, of whole program cycles) it gives
-    ``(in_time, *results)``.
-    A function declared with ``latency_mode="timeout"`` gives
-    ``(in_time, *results)`` without one too.
-    """
+    answer already taken when called outside a kernel."""
 
     @overload
     def result(self, timeout: None = None) -> R: ...
@@ -1342,7 +1335,12 @@ class Pending[R](Protocol):
     def result[*Ts](self: Pending[tuple[*Ts]], timeout: float | Time) -> tuple[bool, *Ts]: ...
     @overload
     def result(self, timeout: float | Time) -> tuple[bool, R]: ...
-    def result(self, timeout: float | Time | None = None) -> Any: ...
+    def result(self, timeout: float | Time | None = None) -> Any:
+        """The declared results; with ``timeout`` (a time, or a number of
+        nanoseconds, of whole program cycles) ``(in_time, *results)``. A
+        function declared with ``latency_mode="timeout"`` gives
+        ``(in_time, *results)`` without one too."""
+        ...
 
 
 class Answer:

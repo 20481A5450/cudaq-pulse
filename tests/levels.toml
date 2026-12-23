@@ -193,6 +193,7 @@
 "tests/classical/test_wire_format.py::test_a_native_handler_*" = "builds a handler with a C compiler and loads it"
 "tests/test_namespace.py::test_viz_loads_on_first_use" = "an import-cost promise, checked in a child process"
 "tests/test_api_docs.py::test_every_public_name_is_documented" = "a new public name without a reference entry is found before merge"
+"tests/test_api_docs.py::test_every_named_member_has_a_docstring" = "a member an API page names without a docstring is found before merge"
 "tests/classical/test_calibration_protocol.py::test_the_example_compiles_for_a_controller_of_coarser_timesteps" = "the calibration example compiles for coarser timesteps; nothing is simulated"
 "tests/classical/test_calibration_protocol.py::test_the_*_says_so" = "what the examples' kernels wait and hand back, from the export; nothing is simulated"
 "tests/classical/test_calibration_protocol.py::test_the_chains_decay_estimator_is_given_the_spacing_driven" = "what the example's kernel waits and hands back, from the export; nothing is simulated"

@@ -3824,6 +3824,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module too, compiled once for each length of a list or register, as
   `Kernel.runtime_parameters` and the compilation guide say (#1120).
 
+- **`Pending.result` now has a docstring, so its API reference entry says
+  what it gives with and without `timeout`** (#1172). A new test checks that
+  every member an API page names has a docstring.
 - **The perf gate warns only of Callgrind dump summaries the marks do not
   explain.** Under `--cache-sim=yes` a dump's summary differs from its
   totals by case in several events, such as `D1mw -3` or `-2` and
