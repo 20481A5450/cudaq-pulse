@@ -3633,6 +3633,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A misspelled link name gets the close one as a suggestion.** Compiling
+  a kernel whose `@pulse.classical(link="estimatr")` names no link of the
+  control system now asks "did you mean 'estimator'?" and lists the links.
+  A name close to none keeps its message (#1170).
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in
