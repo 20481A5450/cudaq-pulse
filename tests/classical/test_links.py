@@ -85,7 +85,6 @@ def test_unknown_names_and_bad_keys_are_errors():
         ControlSystem(links={-1: DECODER})  # type: ignore[dict-item]
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     ("link", "message"),
     [
