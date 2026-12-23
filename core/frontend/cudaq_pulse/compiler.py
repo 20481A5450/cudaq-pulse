@@ -30,6 +30,7 @@ from ._errors import (
     InvalidValueError,
     PulseError,
     _closest,
+    _count,
     _hide,
     _short_traceback,
 )
@@ -616,6 +617,14 @@ class _MachineModel:
                         code="control_system",
                     )
                 known = ", ".join(repr(n) for n in self.link_names) or "none"
+                close = _closest(link, self.link_names)
+                if close:
+                    raise CompilationError(
+                        f"no link named {link!r} in the control system; did you mean {close!r}? "
+                        f"Its links: {known}. Add a link to ControlSystem(links={{...}}) or name "
+                        "one of these.",
+                        code="control_system",
+                    )
                 raise CompilationError(
                     f"no link named {link!r} in the control system (its links: {known}); "
                     "add it to ControlSystem(links={...})",
@@ -904,8 +913,11 @@ class CompileOptions:
         return self.schedule_args()
 
 
-# The error for ``bind(values)`` with the wrong number of *values*.
-def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeError:
+# The error for ``bind(values)`` with the wrong number of *values*; *caller*
+# names the call the user made (``simulate()`` binds a module's values too).
+def _bind_count_error(
+    parameters: tuple[str, ...], values: Any, caller: str = "bind()"
+) -> InvalidTypeError:
     try:
         count = len(values)
     except TypeError:
@@ -913,7 +925,7 @@ def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeEr
     got = f"{count} value" if count == 1 else f"{count} values"
     if not parameters:
         return InvalidTypeError(
-            f"bind() got {got} for a module with no float parameters; a module of one "
+            f"{caller} got {got} for a module with no float parameters; a module of one "
             "call has its values already"
         )
     names = ", ".join(parameters)
@@ -923,7 +935,7 @@ def _bind_count_error(parameters: tuple[str, ...], values: Any) -> InvalidTypeEr
     else:
         detail = f"{count - len(parameters)} more than it has parameters"
     return InvalidTypeError(
-        f"bind() got {got} for {len(parameters)} float parameters ({names}); {detail}"
+        f"{caller} got {got} for {_count(len(parameters), 'float parameter')} ({names}); {detail}"
     )
 
 
@@ -1372,7 +1384,8 @@ class ScheduledKernel:
         if self.parameters:
             raise InvalidValueError(
                 "the module has float parameters "
-                f"({', '.join(self.parameters)}); lower it with their values first"
+                f"({', '.join(self.parameters)}); give their values first, as in "
+                "program.bind([0.5]), or lower the kernel with them"
             )
         if self._unbound():
             raise InvalidValueError("the module has runtime qudits; lower it with handles first")
@@ -1778,7 +1791,7 @@ class ScheduledKernel:
         (waits drawn on their line's row), each row labelled with its
         line's role and qudits, in line order, in a figure of *figsize*
         inches with *title* (needs matplotlib); see ``viz.plot_schedule``."""
-        from .viz.timeline import plot_schedule
+        from .viz._timeline import plot_schedule
 
         return plot_schedule(self, figsize=figsize, title=title)
 
