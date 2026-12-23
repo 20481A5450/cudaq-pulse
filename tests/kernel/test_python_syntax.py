@@ -4,6 +4,9 @@
 
 from __future__ import annotations
 
+import builtins
+import types
+
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import CompilationError
@@ -252,6 +255,50 @@ def test_a_pulse_op_in_code_run_as_python_is_a_compilation_error():
 
     with pytest.raises(CompilationError, match=r"list\(\) calls the pulse op square\(\) but ran"):
         python_ir(k, Q[0])
+
+
+AMPLITUDE = 0.3
+
+
+@pytest.mark.parametrize(
+    "read",
+    [
+        lambda q: globals().get("AMPLITUDE", 0.1),
+        lambda q: builtins.globals()["AMPLITUDE"],
+        lambda q: locals(),
+        lambda q: vars(),
+        lambda q: dir(),
+        lambda q: eval("AMPLITUDE"),
+        lambda q: eval("AMPLITUDE", None),
+        lambda q: exec("AMPLITUDE"),
+    ],
+    ids=["globals", "builtins.globals", "locals", "vars", "dir", "eval", "eval None", "exec"],
+)
+def test_builtins_that_read_the_names_of_their_caller_are_refused(read):
+    @pulse.kernel
+    def calls_it(q):
+        read(q)
+
+    for k in (pulse.kernel(read), calls_it):
+        with pytest.raises(CompilationError, match="cannot read the names of a kernel") as e:
+            python_ir(k, Q[0])
+        assert e.value.code == "unsupported_construct"
+
+
+def test_vars_dir_eval_and_exec_of_what_they_are_given_run_at_trace_time():
+    config = types.SimpleNamespace(amplitude=0.2)
+
+    @pulse.kernel
+    def k(q):
+        d = get_drive_line(q)
+        made = {}
+        exec("a = 0.5", made)
+        drive(d, square(8, vars(config)["amplitude"]))
+        drive(d, square(8, eval("2 * a", {"a": AMPLITUDE})))
+        drive(d, square(8, made["a"] if "amplitude" in dir(config) else 0.0))
+
+    squares = [op for op in python_ir(k, Q[0]).ops if op.kind == "pulse.square"]
+    assert [op.attrs["amplitude"] for op in squares] == [0.2, 0.6, 0.5]
 
 
 # ── Lines and tones held in containers ───────────────────────────────
