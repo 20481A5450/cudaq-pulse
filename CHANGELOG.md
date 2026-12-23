@@ -3260,6 +3260,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   most of its compile there. The `if` keeps one record of each list and
   puts it back once, and a further name of a list of lines costs it what a
   further name of any other list does. Programs and errors are as before.
+- **`QuantumSystem.replace(qudits=...)` with only some qudits names the
+  mistake.** When `qudits=` lists a strict subset of the system's qudits
+  without `couplings=`, the error now starts with "takes every qudit, and got
+  1 of 17 (4); to change some, pass qudits={**qs.physical_qudits, 4: ...}",
+  before the problem list (#1181).
 - **`alap` and `alap_rcp` end a program at its last operation.** They placed
   every line as late as the forward schedule's end, and that end could come
   after the last operation: under `rcp` a readout holds its line for the

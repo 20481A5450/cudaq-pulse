@@ -1035,14 +1035,43 @@ class QuantumSystem:
                 "QuantumSystem.replace(): attribution must be a str, "
                 f"got {type(changes['attribution']).__name__}"
             )
-        return QuantumSystem(
-            described.replace(**changes),
-            name=changes.get("name", self.name),
-            layout=layout,
-            source=f"{self.name}.replace()",
-            control_system=control_system,
-            clock_ghz=clock_ghz,
-            _variant=True,
+        try:
+            return QuantumSystem(
+                described.replace(**changes),
+                name=changes.get("name", self.name),
+                layout=layout,
+                source=f"{self.name}.replace()",
+                control_system=control_system,
+                clock_ghz=clock_ghz,
+                _variant=True,
+            )
+        except QuantumSystemDefinitionError as error:
+            cause = self._some_qudits_cause(changes)
+            if cause is None:
+                raise
+            # The cause first, then the problems of the variant asked for.
+            raise QuantumSystemDefinitionError(
+                f"{cause}\n{error._header()}", problems=error.problems
+            ) from None
+
+    # Why a variant whose ``qudits=`` names only some of the system's qudits,
+    # and no ``couplings=``, has problems: ``qudits=`` replaces them all.
+    # ``None`` when that is not the mistake.
+    def _some_qudits_cause(self, changes: Mapping[str, Any]) -> str | None:
+        given = changes.get("qudits")
+        if not isinstance(given, Mapping) or "couplings" in changes:
+            return None
+        keys = [key for key in given if isinstance(key, int) and not isinstance(key, bool)]
+        every = self.physical_qudits
+        if len(keys) != len(given) or not set(keys) < set(every):
+            return None
+        names = ", ".join(map(str, sorted(keys)))
+        edits = ", ".join(f"{key}: ..." for key in sorted(keys))
+        return (
+            f"QuantumSystem.replace(qudits=...) takes every qudit, and got {len(keys)} of "
+            f"{len(every)} ({names}); to change some, pass "
+            f"qudits={{**qs.physical_qudits, {edits}}}, or pass couplings= too for a "
+            "smaller system"
         )
 
     def as_dict(self) -> dict[str, Any]:
