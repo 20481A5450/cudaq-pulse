@@ -614,10 +614,10 @@ def left_by_both(
 ) -> Any:
     """What an if does with *a* and *b*, which its arms leave on *name*
     and which it does not choose between (the error for that is being
-    handled), in a trace that left an arm untraced: *a* where the two are
-    one value; else ``_MISSING``, after noting why the name has no value
+    handled): ``_MISSING``, after noting why the name has no value
     (*where*), for a read of it (``PulseIREmitter._undefined``): the name
-    is then as one that only one arm binds.
+    is then as one that only one arm binds (``apart``). In a trace that
+    left an arm untraced, *a* where the two are one value.
 
     Both arms bind such a name where the statement that binds it follows
     the if and is traced in each arm: the arms meet later than at that
@@ -632,6 +632,10 @@ def left_by_both(
     if is still to be read (*entered* holds the names bound then): it was
     run when it was made, with the values its names had then, and the name
     it read would be given another value here without a refusal."""
+    if emitter._lines.entering is None:
+        # No arm of the trace was left untraced: two values, whatever they
+        # hold.
+        return apart(emitter, name, where, entered)
     for value in entered.values():
         if value.__class__ is _Unrolled:
             raise  # noqa: PLE0704

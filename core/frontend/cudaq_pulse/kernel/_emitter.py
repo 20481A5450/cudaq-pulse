@@ -1767,9 +1767,6 @@ class PulseIREmitter:
         # Names a measurement-conditioned if bound in one arm only, with the
         # branch instruction; set by the first such if.
         _one_arm: dict[str, tuple[bc.DecodedCode, int]]
-        # By loop, what _round_joins found of its rounds; set when it first
-        # looks.
-        _round_joins: dict[Any, Any]
 
     def __init__(
         self,
@@ -2783,9 +2780,10 @@ class PulseIREmitter:
                                 self._check_choosable(name, a, b, prog, index, first, value)
                             except CompilationError:
                                 # Refused where the name is read.
-                                from ._settled import apart
+                                from ._settled import left_by_both
 
-                                apart(self, name, (prog, index, a, b, first, value), saved_locals)
+                                where = (prog, index, a, b, first, value)
+                                left_by_both(self, name, a, b, where, saved_locals)
                                 continue
                         chosen.append((name, a, b))
                 elif a is _MISSING or b is _MISSING:
@@ -2808,17 +2806,12 @@ class PulseIREmitter:
                         try:
                             self._check_choosable(name, a, b, prog, index, first, value)
                         except CompilationError:
-                            where = (prog, index, a, b, first, value)
-                            if lines.entering is None:
-                                # Refused where the name is read.
-                                from ._settled import apart
-
-                                apart(self, name, where, saved_locals)
-                                continue
-                            # An arm of this trace was left untraced.
+                            # Refused where the name is read.
                             from ._settled import left_by_both
 
-                            a = left_by_both(self, name, a, b, where, saved_locals)
+                            a = left_by_both(
+                                self, name, a, b, (prog, index, a, b, first, value), saved_locals
+                            )
                             if a is not _MISSING:
                                 merged[name] = a
                             continue
@@ -3226,12 +3219,6 @@ class PulseIREmitter:
         if unbound:
             for n in unbound:
                 del self.locals[n]
-            one_arm = getattr(self, "_one_arm", None)
-            if one_arm:
-                # Why an if of the earlier trace left one without a value
-                # is not why this trace finds none.
-                for n in unbound:
-                    one_arm.pop(n, None)
         saved_locals = dict(self.locals)
         containers = [
             (v, list(v) if isinstance(v, list) else dict(v))
@@ -3294,13 +3281,12 @@ class PulseIREmitter:
                     # runs.)
                     from cudaq_pulse.kernel._round_joins import rounds_alike
 
-                    if not rounds_alike(
+                    # False (and no names to trace again) when a later
+                    # round would trace otherwise.
+                    ok = rounds_alike(
                         self, loop, delta, saved_locals, unbound, slot_changes, containers,
                         crossing,
-                    ):  # fmt: skip
-                        # A later round would trace otherwise.
-                        ok = False
-                        crossing = []
+                    )  # fmt: skip
                 if crossing:
                     # Traced again with them unbound, to learn whether the
                     # body reads them before rebinding them.
@@ -3320,10 +3306,6 @@ class PulseIREmitter:
             if unbound is None or e.name not in unbound:
                 raise
             ok = False
-            if lines.differ:
-                from cudaq_pulse.kernel._round_joins import read_first
-
-                read_first(self, loop, e.name)
         finally:
             self._mutated = outer
             if outer is not None:
@@ -3350,7 +3332,7 @@ class PulseIREmitter:
             if lines.differ:
                 from cudaq_pulse.kernel._round_joins import as_carried
 
-                again = as_carried(self, loop, unbound)
+                again = as_carried(self, loop, unbound, crossing)
                 if again is not None:
                     # Too many rounds to write out: tried as one body with
                     # the names and places carried.
