@@ -3633,6 +3633,29 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A line a kept loop fetches and never drives no longer breaks the
+  loops around it.** Nested loops whose inner body fetched a line it did
+  not use (`d, o = get_drive_line(q), get_drive_line(other)`, then only
+  `drive(d, ...)`) failed with a bare `RuntimeError: MLIR pass pipeline
+  failed`, with kept loops and with the default `unroll_threshold`. The
+  loop carried the unused line under its name while the line itself
+  stayed as it entered, so the program held two values of one line: the
+  loop around then used the one from before it. A line driven after such
+  a loop, even a single one, by the name or fetched again, was refused
+  with "argument 3 must be a tone". A name the body binds to a line it
+  leaves as it was now keeps the line's value, and these kernels compile
+  to the written-out program's schedule.
+- **A kept loop whose answer changes a tone's phase lowers in about the
+  same time whatever its rounds under `alap` and `alap_rcp`.** A loop of requests
+  whose answer shifts the phase of a tone that no pulse in the loop plays
+  grew with the cube of its rounds: 800 rounds took 12.5 s, against
+  0.01 s under `asap`. Going backward, the scheduler took a round that
+  left the tone where it was while every other value moved as steady,
+  and moved each phase change in the rounds it left out with the rest; the
+  rounds those changes then differed in were peeled off one per pass. The
+  tone the loop hands on now moves with the rounds in that test, as it
+  does forward: 800 rounds, and 10,000, lower in under a millisecond, and
+  the loop stays one loop. Every operation starts where it did before.
 - **A kept loop whose rounds hand its lines to each other is scheduled as
   written.** A loop that carries lines, tones or links and yields them in
   other places than it took them (`a, b = b, a` on two lines, a rotation
