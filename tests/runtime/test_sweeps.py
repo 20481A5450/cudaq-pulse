@@ -6,8 +6,9 @@ Each member of a sweep is what ``simulate`` gives for its values alone, to
 the integrator's own error: the members that evolve together (stacked, one
 RK4 step for all) against a loop of single simulations, on one qudit and
 two, through a measurement, with shots, on a grid and for a ``list[float]``
-parameter; the members that are simulated one by one (a readout model, the
-GPU) the same. Which arguments sweep, the broadcasting of several and its
+parameter; the members that are simulated one by one (a readout model, a
+length set by a value, steps adapted to each state, a coupling line,
+trajectories, the GPU) the same. Which arguments sweep, the broadcasting of several and its
 errors, and the readers' shapes. A call without a swept argument loads
 nothing of the sweep."""
 
@@ -24,8 +25,13 @@ import weakref
 import cudaq_pulse as pulse
 import numpy as np
 import pytest
+from cudaq_pulse.controller import CouplingLine
 from cudaq_pulse.quantum_systems import PhysicalQudit
 from cudaq_pulse.runtime import simulate as simulate_module
+from cudaq_pulse.runtime._trajectories import _TrajectoryOscillatorModel, _TrajectoryResult
+
+from tests.test_coupling_lines_control_system import _box
+from tests.test_coupling_lines_control_system import _system as _tunable_pair
 
 # What a member may differ by from its simulation alone: rounding, where the
 # two take the same steps.
@@ -83,13 +89,15 @@ def _qubit():
 
 
 def _together(monkeypatch):
-    """The member counts of each stacked evolution, as they come."""
+    """The member counts of each stacked evolution, as they come; one that is
+    refused, as a program that holds a coupling line is, is not counted."""
     counts: list[int] = []
     evolve = simulate_module._evolve_members
 
     def counted(module, dims, dt_ns, base, lock, arguments, *rest):
+        evolved = evolve(module, dims, dt_ns, base, lock, arguments, *rest)
         counts.append(len(arguments))
-        return evolve(module, dims, dt_ns, base, lock, arguments, *rest)
+        return evolved
 
     monkeypatch.setattr(simulate_module, "_evolve_members", counted)
     return counts
@@ -278,6 +286,75 @@ def test_members_a_readout_model_simulates_one_by_one(monkeypatch):
         alone = pulse.simulate(rabi, q, amplitude, readout="model", shots_count=50, seed=3)
         assert (member.records == alone.records).all()
         assert np.abs(member.density_matrix - alone.density_matrix).max() <= _ROUNDING
+
+
+@pytest.mark.level0
+def test_members_whose_values_set_a_length_are_simulated_one_by_one(monkeypatch):
+    q = _qubit()
+    waits = [0.0, 100.0, 300.0]
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(wait_then_flip, q, waits)
+    assert counts == []
+    _assert_members(sweep, [pulse.simulate(wait_then_flip, q, w) for w in waits])
+    assert len({member.times_ns for member in sweep}) == 3
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize("dt_ns", [None, 0.05], ids=["adapted-steps", "dt_ns"])
+def test_members_of_5_levels_run_together_only_with_dt_ns(monkeypatch, dt_ns):
+    q = _qubit()
+    amplitudes = np.linspace(0.0, 0.32, 3)
+    options = {"levels": 5} if dt_ns is None else {"levels": 5, "dt_ns": dt_ns}
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(rabi, q, amplitudes, **options)
+    assert counts == ([] if dt_ns is None else [3])
+    assert sweep.dims == (5,)
+    _assert_members(sweep, [pulse.simulate(rabi, q, a, **options) for a in amplitudes])
+
+
+@pulse.kernel
+def drive_beside_a_flux_pulse(a, b, amplitude: float):
+    drive(get_coupling_line(a), square(60, 0.31))
+    drive(get_drive_line(b), gaussian(40, amplitude, 10.0))
+
+
+@pytest.mark.level0
+def test_members_that_hold_a_coupling_line_are_simulated_one_by_one(monkeypatch):
+    # Two levels each: a register of 4 is not one whose steps adapt.
+    qudits = _tunable_pair(_box(CouplingLine(0))).qudits
+    amplitudes = [0.0, 0.05, 0.1]
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(drive_beside_a_flux_pulse, *qudits, amplitudes, levels=2)
+    assert counts == []
+    alone = [pulse.simulate(drive_beside_a_flux_pulse, *qudits, a, levels=2) for a in amplitudes]
+    _assert_members(sweep, alone)
+
+
+@pulse.kernel
+def flip_and_decay(qudit, amplitude: float):
+    drive_line = get_drive_line(qudit)
+    drive(drive_line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+    wait(drive_line, 500 * pulse.ns)
+
+
+def test_members_a_model_simulates_by_trajectories_are_simulated_one_by_one(monkeypatch):
+    # A register of 3 levels, past the size the model simulates densely, whose
+    # decay makes the trajectories differ by the seed.
+    system = pulse.quantum_system(
+        name="traced",
+        qudits={0: PhysicalQudit(0, 5e9, 1.0, 0.8, anharmonicity_hz=-2e8)},
+        model=_TrajectoryOscillatorModel(levels={0: 3}, dense_up_to=2),
+    )
+    q = system.qudits[0]
+    amplitudes = [0.05, 0.1, 0.16]
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(flip_and_decay, q, amplitudes, shots_count=1000, seed=3)
+    assert counts == []
+    assert all(type(member) is _TrajectoryResult for member in sweep)
+    alone = [pulse.simulate(flip_and_decay, q, a, shots_count=1000, seed=3) for a in amplitudes]
+    _assert_members(sweep, alone)
+    other = pulse.simulate(flip_and_decay, q, amplitudes[-1], shots_count=1000, seed=4)
+    assert np.abs(other.density_matrix - alone[-1].density_matrix).max() > _ROUNDING
 
 
 def test_the_process_readers_read_each_member():
