@@ -42,7 +42,10 @@ system = pulse.quantum_system(
     clock_ghz=1.0,
 )
 qubit = system.qudits[0]
-scale = system.physical_qudits[0].drive.amplitude_scale_rad_per_ns
+laser = system.physical_qudits[0].drive
+assert laser is not None
+assert laser.amplitude_scale_rad_per_ns is not None
+scale: float = laser.amplitude_scale_rad_per_ns
 print(f"π pulse at amplitude 1: {math.pi / scale:.1f} ns")
 
 

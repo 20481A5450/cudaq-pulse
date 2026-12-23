@@ -115,8 +115,12 @@ which detunes the drive from the qubit:
          system = pulse.quantum_system("cat_chain:2")
          qubit = system.qudit("A01")
          ancilla = system.physical_qudits[qubit.index]
-         scale = ancilla.drive.amplitude_scale_rad_per_ns
-         print(ancilla.label, "levels:", system.model.levels_of(qubit.index))
+         model = system.model
+         assert isinstance(model, pulse.quantum_systems.SimulationModel)
+         assert ancilla.drive is not None
+         assert ancilla.drive.amplitude_scale_rad_per_ns is not None
+         scale: float = ancilla.drive.amplitude_scale_rad_per_ns
+         print(ancilla.label, "levels:", model.levels_of(qubit.index))
          print(f"π pulse at amplitude 1: {math.pi / scale:.1f} ns")
 
 
@@ -177,7 +181,10 @@ which detunes the drive from the qubit:
              clock_ghz=1.0,
          )
          qubit = system.qudits[0]
-         scale = system.physical_qudits[0].drive.amplitude_scale_rad_per_ns
+         laser = system.physical_qudits[0].drive
+         assert laser is not None
+         assert laser.amplitude_scale_rad_per_ns is not None
+         scale: float = laser.amplitude_scale_rad_per_ns
          print(f"π pulse at amplitude 1: {math.pi / scale:.1f} ns")
 
 
