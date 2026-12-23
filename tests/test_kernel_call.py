@@ -1152,7 +1152,6 @@ def _system_file(tmp_path: Path) -> Path:
     return path
 
 
-@pytest.mark.level0
 def test_the_launcher_runs_a_script_on_a_system_file(tmp_path: Path):
     path = _system_file(tmp_path)
     (tmp_path / "elsewhere").mkdir()
@@ -1210,7 +1209,6 @@ def test_the_launcher_reports_a_system_file_it_cannot_load(tmp_path: Path):
     assert "no registered quantum system" not in missing.stderr + run.stderr
 
 
-@pytest.mark.level0
 def test_the_environment_variable_takes_a_system_file(tmp_path: Path, monkeypatch):
     path = _system_file(tmp_path)
     monkeypatch.setenv(ENV_VAR, str(path))
