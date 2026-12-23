@@ -3645,6 +3645,19 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with "argument 3 must be a tone". A name the body binds to a line it
   leaves as it was now keeps the line's value, and these kernels compile
   to the written-out program's schedule.
+- **Two names for one line compile in kept loops.** A kept loop whose
+  body left two names on the same line, by an alias (`p = d`), a second
+  fetch (`d = get_drive_line(q)`, then `p = get_drive_line(q)`) or a
+  name rebound from another line, carried the line once for each name:
+  the program held two values of one line, and failed with "linear pulse
+  value is consumed more than once" from the MLIR pass pipeline, or with
+  "argument 3 must be a tone" at a drive after the loop. A name fetched
+  in an outer loop's body before an inner loop drove the line failed the
+  same way, as did an alias in a loop body of a name bound before it.
+  Every name of a line now names the line's current value: the loop
+  carries the line once, and these kernels compile to the written-out
+  program's schedule, with kept loops and with the default
+  `unroll_threshold`.
 - **A kept loop whose answer changes a tone's phase lowers in about the
   same time whatever its rounds under `alap` and `alap_rcp`.** A loop of requests
   whose answer shifts the phase of a tone that no pulse in the loop plays
