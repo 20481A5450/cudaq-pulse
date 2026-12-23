@@ -43,7 +43,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   list of numbers for a `float` is a `SweepResult` (an array of no dimensions
   for a `float`, and a tuple or a 1-D array for a `list[float]`, are one value
   that types as a sweep). A new section of the simulation guide, "Sweeps", and
-  a transmon tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the
+  a tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the tutorial
+  has a tab for each type of QPU, with a pulse that draws a full chevron on
+  each: a transmon, a cat chain's transmon ancilla and a neutral atom. The
   tutorials and examples that looped over a value now sweep it.
   `benchmarks/simulation/sweep_batching.py` times a sweep against a loop of
   single calls on registers of dimension 3 to 27.

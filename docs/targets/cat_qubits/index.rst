@@ -119,6 +119,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
 
       Drive and count a storage mode, lose its photons, measure an ancilla's dispersive shift and read a cat's parity (the cat-qubit target, in development)
 
+   .. grid-item-card:: A Rabi Chevron: Sweeping Two Values
+      :link: ../../tutorials/rabi_chevron.html?target=cat-qubits
+      :link-type: url
+      :link-alt: A Rabi Chevron: Sweeping Two Values
+
+      Sweep the drive of a cat chain's transmon ancilla in amplitude against detuning in one call, read the grid and one member of it
+
 Examples
 --------
 
