@@ -144,7 +144,7 @@ def test_a_gate_is_its_name_equal_hashed_shown_and_pickled():
 
 
 def test_a_gate_called_outside_a_kernel_is_refused():
-    with pytest.raises(CompilationError, match=r"x\(\) must be called inside"):
+    with pytest.raises(CompilationError, match=r"call\(\) must be called inside"):
         x(DEVICE.qudits[0], amplitude=0.25)
 
 

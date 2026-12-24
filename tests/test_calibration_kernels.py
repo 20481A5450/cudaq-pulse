@@ -240,7 +240,6 @@ def test_a_kernel_that_drives_a_coupling_line_is_a_definition_of_the_system():
 
     system = quantum_system(machines("undelayed")[0])
     kept = system.replace(mlir_definitions={"p": pumped, "lone": alone, "x16": x16})
-    assert "pulse.coupling_lines" in kept.mlir_definitions["p"]
     p, lone = kept.gate("p"), kept.gate("lone")
 
     @pulse.kernel

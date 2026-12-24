@@ -50,6 +50,7 @@ import enum
 from typing import TYPE_CHECKING, Any, Final
 
 from ._errors import _hide
+from .ops import call
 
 if TYPE_CHECKING:
     from ._device import Qudit
@@ -138,9 +139,8 @@ class StoredGate:
         return self._name
 
     def __call__(self, *qudits: Qudit, **values: int | float | Time) -> Any:
-        from .ops import _require_context
-
-        _require_context(self._name)
+        # A kernel inlines this: call() of the compile's system.
+        return call(self._name, *qudits, **values)
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, StoredGate):
