@@ -844,7 +844,12 @@ _FIRST_COMPILE = {
     # And 20 nodes (31,510 -> 31,530): a body traced again with such places
     # entering on their new channels that fails is written out, as its
     # rounds differ: one handler of the roll, which no other trace runs.
-    "cudaq_pulse.kernel._emitter": 31_530,
+    # And 64 nodes (31,530 -> 31,594): a loop the default threshold writes
+    # out, written out kept as its rounds differ, is not traced as one body
+    # again (one look per roll at a set that is None until then, and its
+    # slot of _Lines), and a list place left on another channel is looked
+    # up in the function's names, which a body may have bound elsewhere.
+    "cudaq_pulse.kernel._emitter": 31_594,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

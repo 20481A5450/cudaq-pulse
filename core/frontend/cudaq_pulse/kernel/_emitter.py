@@ -1302,7 +1302,9 @@ class _Lines:
     # move on, where its qudits are (``_sites.Sites``), read with getattr.
     # ``differ``: whether an if of this trace left a name or a list place on
     # lines of different channels; a loop kept as one body then looks at
-    # its rounds (``_round_joins``).
+    # its rounds (``_round_joins``). ``written``: None until a loop the
+    # default threshold writes out is written out as its rounds differ; then
+    # (code, index) of each such loop, which is not traced as one body again.
     __slots__ = (
         "held",
         "shared",
@@ -1319,6 +1321,7 @@ class _Lines:
         "entering",
         "sites",
         "differ",
+        "written",
     )
 
     if TYPE_CHECKING:
@@ -1337,6 +1340,7 @@ class _Lines:
         entering: Any
         sites: Any
         differ: bool
+        written: set[tuple[Any, int]] | None
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
@@ -1344,6 +1348,7 @@ class _Lines:
         self.shared = False
         self.entering = None
         self.differ = False
+        self.written = None
         # Line acquisitions, in order: those a rolled loop body makes are
         # hoisted before the loop.
         self.log: list[tuple[str, IRValue]] = []
@@ -3227,6 +3232,11 @@ class PulseIREmitter:
         unbound: dict[str, StackVal] | None = None,
         entered: Any = None,
     ) -> bool:
+        lines = self._lines
+        if lines.written is not None and (prog.code, for_idx) in lines.written:
+            # Its rounds differed before, and the default threshold writes
+            # it out (_round_joins._charge): written out again, untraced.
+            return False
         if self.b._n_readouts and unbound is None:
             # A name the body may rebind can hold a result that is held
             # elsewhere too: looked at once, before the body is traced.
@@ -3247,7 +3257,6 @@ class PulseIREmitter:
             for v in saved_locals.values()
             if isinstance(v, (list, dict))
         ]
-        lines = self._lines
         # Each channel value entering the loop, as (cell, value).
         held = lines.held
         held_count = len(held)
@@ -3340,14 +3349,14 @@ class PulseIREmitter:
             from cudaq_pulse.kernel._kept_waveforms import read_first
 
             read_first(self, loop, prog, for_idx, e.name, unbound[e.name])
-        except CompilationError:
+        except CompilationError as e:
             # Traced again with list places entering on their new channels
             # (_kept_slots), the body fails: the rounds after the first
             # differ from it.
             if entered is None:
                 raise
             ok = False
-            entered.failed()
+            entered.failed(self, e)
         finally:
             self._mutated = outer
             if outer is not None:
@@ -4698,7 +4707,7 @@ def _slot_changes(
                 # Left on another channel than it entered on? (_kept_slots)
                 from ._kept_slots import crossed
 
-                crossed(new, old)
+                crossed(tracer, obj, new, old)
             changes.append((obj, i, new))
     return changes
 

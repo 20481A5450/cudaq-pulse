@@ -42,12 +42,26 @@ class CrossingError(_NotRollableError):
         self.entered = _seen
 
 
-def crossed(new: IRValue, old: IRValue) -> None:
+def crossed(tracer: PulseIREmitter, obj: list[Any], new: IRValue, old: IRValue) -> None:
     """Raise ``CrossingError`` where a list place a kept loop's body left
     holds *new*, a line of another channel than *old*, which it held
-    entering the loop (``_slot_changes``)."""
-    if new.chan is not None and old.chan is not None:
-        raise CrossingError
+    entering the loop (``_slot_changes``), and the next round can read the
+    list *obj*: a name of the body's function holds it, or a list, tuple or
+    dict a name holds. Where the body bound its names elsewhere, the next
+    round reads none of its places."""
+    if new.chan is None or old.chan is None:
+        return
+    for v in tracer.locals.values():
+        if v is obj:
+            raise CrossingError
+        cls = v.__class__
+        if cls is dict:
+            v = v.values()
+        elif cls is not list and cls is not tuple:
+            continue
+        for item in v:
+            if item is obj:
+                raise CrossingError
 
 
 def same_channel(
@@ -161,21 +175,25 @@ class _Entered:
         rounds differ, and the loop is written out or refused."""
         if _left(tracer, checkpoint, containers) == self.left:
             return _slot_changes(containers)
-        self.failed()
+        self.failed(tracer)
         return None
 
-    def failed(self) -> None:
+    def failed(self, tracer: PulseIREmitter, error: BaseException | None = None) -> None:
         """The rounds after the first differ from it: the loop is written
-        out, or refused where it is long (``_round_joins.written_out``)."""
+        out, or refused where its rounds do not fit
+        (``_round_joins.written_out``); *error* is what the trace again
+        raised, raised in place of that refusal."""
         from ._round_joins import written_out
 
         loop, prog, for_idx = self.roll[:3]
         written_out(
+            tracer,
             loop,
             prog,
             for_idx,
             "the first round reads a list place the round then binds to the line of "
             "another channel, and each later round the line the round before bound",
+            error,
         )
 
     def back(self) -> None:

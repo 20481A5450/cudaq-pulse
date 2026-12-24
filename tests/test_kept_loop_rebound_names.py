@@ -646,7 +646,7 @@ GENERATED = generated(30)
 @pulse.kernel
 def _rounds_differ(d):
     w = square(16, 0.15)
-    for _ in range(600):
+    for _ in range(500):
         _drv(d, w)
         w = square(8, 0.1)
 
@@ -892,39 +892,68 @@ def test_loops_written_out_inside_loops_written_out_count_their_rounds_together(
     assert not isinstance(kept, str)
     assert kept == _nested(25, 25, 10**6)[0]
     # 50 x 50 and 1,024 x 1,024 rounds are more than 1,024 in all: refused,
-    # naming the loops, at the cost of a short loop.
+    # naming the loop around, at the cost of a short loop.
     for outer, inner in ((50, 50), (1024, 1024)):
         for threshold in (0, None):
             found, seconds = _nested(outer, inner, threshold)
             assert seconds < 5, (outer, threshold, seconds)
             assert isinstance(found, str) and _ROUNDS_DIFFER in found, found
-            assert "rounds in all" in found and "line 6" in found, found
+            assert found.endswith(_INSIDE.format("line 6")), found
 
 
-# Loops written out around one of 600 rounds that differ, and the refusal
-# each nest meets kept and at the default threshold (None: none).
+_PASS = "and would pass them"
+_INSIDE = ", inside the loop at {}, written out too, " + _PASS
+
+
+def _drives_read_first(around: str, rounds: int = 600, depth: int = 1) -> str:
+    """A kernel whose innermost loop of *rounds* rounds drives the waveform
+    the round before bound, inside *depth* loops of the header *around*."""
+    body = "def k(q, o):\n    r = get_readout_line(q)\n    d = get_drive_line(q)\n"
+    body += "    w = square(16, 0.15)\n    t = 0\n"
+    ind = "    "
+    for _ in range(depth):
+        body += f"{ind}{around}\n"
+        ind += "    "
+    body += f"{ind}for j in range({rounds}):\n{ind}    _drv(d, w)\n{ind}    w = square(8, 0.1)\n"
+    return body
+
+
+class _Hint:
+    """Two items, with a length hint that is wrong."""
+
+    def __init__(self, hint: int) -> None:
+        self.left, self.hint = 2, hint
+
+    def __iter__(self) -> _Hint:
+        return self
+
+    def __next__(self) -> int:
+        if not self.left:
+            raise StopIteration
+        self.left -= 1
+        return self.left
+
+    def __length_hint__(self) -> int:
+        return self.hint
+
+
+_NAMESPACE["_Hint"] = _Hint
+
+# Loops whose rounds differ, written out inside loops, and what kept and the
+# default threshold give: None where they compile as written out, else the
+# end of the refusal. The rounds written out count, whatever loops are
+# around them: the compile's first round past 1,024 is refused.
 _NESTS = {
-    # Two rounds of few calls: any unroll threshold writes the loop out,
-    # as the default one does; its rounds do not count.
-    "few_rounds_around": (
-        """
-def k(q, o):
-    d = get_drive_line(q)
-    w = square(16, 0.15)
-    for i in range(2):
-        for j in range(600):
-            _drv(d, w)
-            w = square(8, 0.1)
-""",
-        None,
-    ),
+    # Two rounds the default threshold writes out, each with 500 rounds.
+    "few_rounds_around": (_drives_read_first("for i in range(2):", 500), None),
+    "few_rounds_around_past_them": (_drives_read_first("for i in range(2):", 600), _PASS),
     "few_rounds_around_binding_first": (
         """
 def k(q, o):
     d = get_drive_line(q)
     for i in range(2):
         w = square(16, 0.15)
-        for j in range(600):
+        for j in range(500):
             _drv(d, w)
             w = square(8, 0.1)
 """,
@@ -939,33 +968,61 @@ def k(q, o):
 """,
         None,
     ),
-    # A loop over a tuple is written out at any threshold: 2 x 600 rounds.
-    "a_tuple_around": (
-        """
-def k(q, o):
-    d = get_drive_line(q)
-    w = square(16, 0.15)
-    for a in (1, 2):
-        for j in range(600):
-            _drv(d, w)
-            w = square(8, 0.1)
-""",
-        "inside loops written out at line 5 (2 rounds): 1,200 rounds in all",
+    # Three levels of two rounds: 8 x 100, then 8 x 1,000 and 1,024 x 9.
+    "few_rounds_three_deep": (_drives_read_first("for i in range(2):", 100, 3), None),
+    "few_rounds_three_deep_past_them": (
+        _drives_read_first("for i in range(2):", 1000, 3),
+        _PASS,
     ),
-    "a_tuple_around_few_rounds_around": (
+    "few_rounds_ten_deep_past_them": (_drives_read_first("for i in range(2):", 9, 10), _PASS),
+    "a_name_added_to_around": (
+        _drives_read_first("for i in range(10):\n        t += 1", 100),
+        None,
+    ),
+    "a_name_added_to_around_past_them": (
+        _drives_read_first("for i in range(10):\n        t += 1", 600),
+        _PASS,
+    ),
+    "a_tuple_around": (_drives_read_first("for a in (1, 2):"), _PASS),
+    "a_list_around": (_drives_read_first("for a in [0] * 10:"), _PASS),
+    "a_generator_around": (_drives_read_first("for a in (x for x in range(10)):"), _PASS),
+    "zip_around": (_drives_read_first("for a, b in zip(range(10), range(10)):"), _PASS),
+    "enumerate_around": (_drives_read_first("for a, b in enumerate([0] * 10):"), _PASS),
+    "a_long_hint_around": (_drives_read_first(f"for a in _Hint({10**6}):"), _PASS),
+    "a_negative_hint_around": (_drives_read_first("for a in _Hint(-1):"), _PASS),
+    # A measured if ends the body of the loop around, or does not.
+    "a_measured_if_ends_the_body": (
         """
 def k(q, o):
+    r = get_readout_line(q)
     d = get_drive_line(q)
-    w = square(16, 0.15)
-    for a in (1, 2):
-        for i in range(2):
+    for a in [0] * 10:
+        if readout(r, square(24, 0.05)):
+            v = square(16, 0.15)
             for j in range(600):
-                _drv(d, w)
-                w = square(8, 0.1)
+                _drv(d, v)
+                v = square(8, 0.1)
 """,
-        "inside loops written out at line 5 (2 rounds): 1,200 rounds in all",
+        _PASS,
     ),
-    # Rounds that differ around a call: the loop around is named by its file.
+    "a_measured_if_in_rounds_that_differ": (
+        """
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    w = square(16, 0.15)
+    for i in range(40):
+        _drv(d, w)
+        w = square(8, 0.1)
+        if readout(r, square(24, 0.05)):
+            v = square(16, 0.15)
+            for j in range(40):
+                _drv(d, v)
+                v = square(8, 0.1)
+""",
+        _INSIDE.format("line 6"),
+    ),
+    # The rounds of the loop around differ too: it is named, with its file.
     "rounds_differ_around_a_call": (
         """
 def k(q, o):
@@ -976,20 +1033,27 @@ def k(q, o):
         w = square(8, 0.1)
         _rounds_differ(d)
 """,
-        "inside loops written out at line 5 of rounds_differ_around_a_call (3 rounds): "
-        "1,800 rounds in all",
+        _INSIDE.format("line 5 of rounds_differ_around_a_call"),
     ),
 }
 
 
 @pytest.mark.parametrize("name", list(_NESTS))
-def test_loops_around_count_where_their_rounds_differ_or_iterate_a_python_value(name):
+def test_the_rounds_written_out_count_whatever_loops_are_around_them(name):
     source, refusal = _NESTS[name]
     SHAPES[name] = (source, None)
+    found = []
     try:
-        kept, default, written = [events(name, "asap", t) for t in THRESHOLDS]
+        for threshold in THRESHOLDS:
+            start = time.perf_counter()
+            found.append(events(name, "asap", threshold))
+            seconds = time.perf_counter() - start
+            if threshold is not None and threshold < 10**6 and isinstance(found[-1], str):
+                # Refused at the cost of a short loop.
+                assert seconds < 1, (threshold, seconds)
     finally:
         del SHAPES[name]
+    kept, default, written = found
     assert kept == default, (kept, default)
     assert not isinstance(written, str), written
     if refusal is None:
@@ -997,6 +1061,139 @@ def test_loops_around_count_where_their_rounds_differ_or_iterate_a_python_value(
     else:
         assert isinstance(kept, str) and _ROUNDS_DIFFER in kept, kept
         assert kept.endswith(refusal), kept
+
+
+# Programs past 1,024 rounds that kept, the default threshold and written
+# out give alike: None where they compile, else the start of the refusal.
+_PAST = {
+    # The body sets a place of the list it entered with, then binds the
+    # name to a new list: the next round reads none of its places.
+    "a_place_set_then_the_list_rebound": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d]
+    for i in range(1025):
+        _two(ls[0])
+        ls[0] = e
+        ls = [d]
+""",
+        None,
+    ),
+    "places_set_inside_then_the_list_rebound": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d, e]
+    for i0 in range(1100):
+        _two(ls[0])
+        for i1 in range(2):
+            ls[i1 % 2] = e
+        ls = [d, d]
+    _two(ls[0])
+""",
+        None,
+    ),
+    "an_arm_reads_a_place_then_the_list_rebound": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    p = d
+    ls = [d, e]
+    for i0 in range(1100):
+        if {_READ}:
+            p = ls[0]
+        ls[0] = e
+        ls = [d, d]
+    _two(p)
+""",
+        None,
+    ),
+    "list_place_read_in_an_arm_rebound_inside_1100_rounds": (
+        SHAPES["list_place_read_in_an_arm_rebound_inside"][0].replace("range(3)", "range(1100)"),
+        None,
+    ),
+    # Its second round raises: the error, not the advice for long loops.
+    "the_second_round_raises": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d]
+    for i in range(2000):
+        _two(ls[0])
+        if ls[0] is not d:
+            raise ValueError("boom")
+        ls[0] = e
+""",
+        "kernel raised ValueError('boom')",
+    ),
+    # A waveform an if chooses, made in its arm inside a loop of rounds
+    # that differ, in a loop over a list.
+    "a_waveform_made_in_an_arm_around_rounds_that_differ": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    w = square(16, 0.15)
+    for a in [0] * 10:
+        if {_READ}:
+            for j in range(600):
+                _drv(d, w)
+                w = square(8, 0.1)
+        _two(d)
+""",
+        "the value the measurement-conditioned if at line 7 chose for 'w'",
+    ),
+    # A loop whose rounds differ, written out inside the arm of an if in
+    # a loop traced as one body, read in that loop's own list of code.
+    "rounds_that_differ_inside_an_arm_inside_a_kept_loop": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    p = d
+    ls = [d, e]
+    x = 0.05
+    w = square(8, 0.12)
+    if {_FLIP}:
+        for i0 in range(2):
+            shift_phase(ls[1].tone, x)
+            if {_READ}:
+                for i1 in range(2):
+                    ls[0], ls[1] = ls[1], ls[0]
+                    for i2 in range(2):
+                        _two(p)
+                    for i2 in range(2):
+                        w = square(8, 0.1) * 0.5
+                        _two(e)
+            else:
+                _two(d)
+    _drv(d, w)
+""",
+        "the value the measurement-conditioned if at line 10 chose for 'w'",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_PAST))
+def test_long_loops_compile_or_refuse_alike(name):
+    source, refusal = _PAST[name]
+    SHAPES[name] = (source, None)
+    try:
+        found = [events(name, "asap", t) for t in THRESHOLDS]
+    finally:
+        del SHAPES[name]
+    assert found[0] == found[1] == found[2], found
+    if refusal is None:
+        assert not isinstance(found[0], str), found[0]
+    else:
+        assert isinstance(found[0], str) and found[0].startswith(refusal), found[0]
 
 
 if __name__ == "__main__":

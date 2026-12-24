@@ -59,8 +59,11 @@ def rounds_alike(
         for n in crossed:
             if n in unbound and n not in now:
                 # Bound in one arm of an if only: the next round's if
-                # would join it with what this round left.
-                return _written_out(state, loop, crossing)
+                # would join it with what this round left. Its rounds are
+                # counted where it is not a line.
+                value = unbound[n]
+                line = value.__class__ is IRValue and value.vtype in LINEAR_TYPES
+                return _written_out(state, loop, crossing, None if line else tracer)
     if slot_changes:
         copies = {id(obj): copy for obj, copy in containers}
         for obj, i, new in slot_changes:
@@ -131,136 +134,176 @@ def as_carried(
     return {n: v for n, v in (unbound or {}).items() if n not in carried}
 
 
-def written_out(loop: _Loop, prog: Any, for_idx: int, why: str) -> None:
-    """A loop whose rounds differ, which the tracer writes out round by
-    round: refused instead where its rounds, times those of the loops
-    around it being written out (``_written_around``), are more than
-    ``_MOST_WRITTEN_OUT``, as the cost would grow with them; *why* says
-    why its rounds differ. A loop of few rounds and calls (``_few``) is
-    not refused. In
-    the trace of a loop around it, that loop is written out, and this one
-    met again in its rounds."""
-    rounds = len(loop.rng)
-    if _few(prog, for_idx, rounds):
-        # The default unroll threshold writes it out as it is.
+def written_out(
+    tracer: PulseIREmitter,
+    loop: _Loop,
+    prog: Any,
+    for_idx: int,
+    why: str,
+    error: BaseException | None = None,
+) -> None:
+    """A loop whose rounds differ (*why* says why), which the tracer writes
+    out round by round: its rounds are counted toward the compile's
+    ``_MOST_WRITTEN_OUT`` (``_charge``), and the loop is refused instead
+    where they would pass it, as the cost would grow with them. *error*,
+    where given, is what a trace of the next round raised: it is raised in
+    place of the refusal, as the program written out raises it."""
+    total = _charge(tracer, loop, prog, for_idx)
+    if not total:
         return
-    if rounds > _MOST_WRITTEN_OUT:
-        total, around = rounds, ""
-    else:
-        total, at = rounds, []
-        for trips, where in _written_around(loop, prog):
-            total *= trips
-            at.append(f"{where} ({trips:,} rounds)")
-        if total <= _MOST_WRITTEN_OUT:
-            return
-        around = f", inside loops written out at {', '.join(at)}: {total:,} rounds in all"
-    import sys
-
-    from ._emitter import PulseIREmitter
-    from ._host_state import ChangesStateError
-
-    # The roll of a loop around this one, above this one's on the stack.
-    roll = PulseIREmitter._roll.__code__
-    caller: Any = sys._getframe(1)
-    while caller is not None:
-        if caller.f_code is roll and caller.f_locals.get("loop") is not loop:
-            raise ChangesStateError
-        caller = caller.f_back
+    if error is not None:
+        raise error
+    rounds = len(loop.rng)
     line = prog.location(for_idx)[1]
     at_line = f" at line {line}" if line else ""
-    whose = "the loop's rounds" if not around else "the rounds in all"
+    outer = _outermost(tracer, loop)
+    inside = ""
+    if outer is not None:
+        where, at = outer
+        inside = f", inside the loop at line {at}"
+        if where != prog.location(0)[0]:
+            import os
+
+            inside += f" of {os.path.basename(where)}"
+        inside += ", written out too"
     raise CompilationError(
         f"{why}, so the rounds of the loop{at_line} differ: a loop kept as one body traces "
-        f"its body once for every round. Give an unroll_threshold above {whose} times the "
-        "loop's calls to write it out round by round (at most "
-        f"{_MOST_WRITTEN_OUT} rounds in all are written out without one); this loop has "
-        f"{rounds:,}{around}",
+        "its body once for every round. Give an unroll_threshold above the loop's rounds "
+        "times its calls to write it out round by round (at most "
+        f"{_MOST_WRITTEN_OUT:,} rounds of loops whose rounds differ are written out in a "
+        f"compile without one); this loop has {rounds:,}{inside}, and would pass them",
         code="unsupported_construct",
     )
 
 
-def _written_around(loop: _Loop, prog: Any) -> list[tuple[int, str]]:
-    """The loops around *loop*, of *prog*, written out now as (rounds,
-    where), in the traces of the functions on the stack
-    (``PulseIREmitter._loop``): those over a Python iterable, and those
-    over a range whose rounds differ; a loop the unroll threshold writes
-    out has few rounds and calls, and is not counted."""
-    import operator
-    import os
+def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int:
+    """Count the rounds of *loop*, at *for_idx* of *prog*, written out as
+    its rounds differ, toward the compile's ``_MOST_WRITTEN_OUT``: 0 where
+    they fit, else the rounds written out with them (not counted).
+
+    Each time a loop is written out its rounds count, so a loop inside one
+    written out counts again in each of its rounds. Counted in the trace of
+    a loop around it as one body, they no longer count where that loop is
+    written out after all: its rounds count them again. A loop the default
+    unroll threshold writes out (``_few``) counts none of its own, and its
+    rounds multiply those counted in its trace as one body: at the default
+    threshold it is written out, its body traced once a round. So the
+    rounds counted do not depend on the threshold."""
+    rounds = len(loop.rng)
+    if _few(prog, for_idx, rounds):
+        # Not traced as one body again: at the default threshold it is not.
+        lines = tracer._lines
+        if lines.written is None:
+            lines.written = set()
+        lines.written.add((prog.code, for_idx))
+        return 0
     import sys
 
-    from . import _bytecode_normalize as bc
-    from ._emitter import PulseIREmitter, _Loop, _Unrolled
+    from ._emitter import PulseIREmitter
+
+    roll = PulseIREmitter._roll.__code__
+    around: list[Any] = []
+    caller: Any = sys._getframe(1)
+    while caller is not None:
+        if caller.f_code is roll:
+            local = caller.f_locals
+            other = local.get("loop")
+            if other is not loop and all(other is not v for v in around):
+                around.append(other)
+                trips = len(other.rng)
+                if other.rolled is None and _few(local["prog"], local["for_idx"], trips):
+                    rounds *= trips
+        caller = caller.f_back
+    b: Any = tracer.b
+    counted: list[tuple[int, tuple[Any, ...], Any, Any, int]] | None = getattr(
+        b, "_written_rounds", None
+    )
+    if counted is None:
+        counted = []
+        b._written_rounds = counted
+    # A loop traced as one body and then written out (this one, too)
+    # undoes its trace.
+    counted[:] = [c for c in counted if all(v.rolled is not False and v is not loop for v in c[1])]
+    total = rounds + sum(c[0] for c in counted)
+    if total > _MOST_WRITTEN_OUT:
+        return total
+    counted.append((rounds, tuple(around), loop, prog, for_idx))
+    return 0
+
+
+def _outermost(tracer: PulseIREmitter, loop: _Loop) -> tuple[str, int | None] | None:
+    """The (file, line) of the outermost loop around *loop* that is written
+    out now, as its rounds differ (counted by ``_charge``); else None."""
+    import sys
+
+    from ._emitter import PulseIREmitter
 
     code = PulseIREmitter._loop.__code__
-    file = prog.location(0)[0]
-    found: list[tuple[int, str]] = []
-    seen: set[int] = set()
-    caller: Any = sys._getframe(2)
+    on: set[int] = set()
+    caller: Any = sys._getframe(1)
     while caller is not None:
         if caller.f_code is code:
-            local = caller.f_locals
-            at, index, tracer = local["prog"], local["pc"] - 1, local["self"]
-            own, ends = (at.base, at.ends()) if isinstance(at, bc.Region) else (at, ())
-            headers = [
-                i
-                for i, (op, arg) in enumerate(own.instrs[: index + 1])
-                if op is bc.FOR_ITER and i <= index < arg[0] and i not in ends
-            ]
-            loops = [v for v in tracer.stack if type(v) is _Loop or type(v) is _Unrolled]
-            if len(loops) != len(headers):
-                caller = caller.f_back
-                continue
-            for v, header in zip(loops, headers, strict=True):
-                if v is loop or id(v) in seen:
-                    continue
-                seen.add(id(v))
-                if isinstance(v, _Unrolled):
-                    trips = v.count + max(operator.length_hint(v.it, 0), 0)
-                elif v.rolled is not False:
-                    continue
-                else:
-                    trips = len(v.rng)
-                    exit_idx, unrolled = own.instrs[header][1]
-                    if (
-                        not tracer._can_roll
-                        or unrolled
-                        or _few(at, header, trips)
-                        or tracer._unrolls(v, at, header, exit_idx)
-                    ):
-                        continue
-                where, line = at.location(header)[:2]
-                name = f"line {line}"
-                if where != file:
-                    name += f" of {os.path.basename(where)}"
-                found.append((trips, name))
+            on.update(map(id, caller.f_locals["self"].stack))
         caller = caller.f_back
-    return found
+    for _, _, other, prog, for_idx in getattr(tracer.b, "_written_rounds", ()):
+        if other is not loop and id(other) in on:
+            where, line = prog.location(for_idx)[:2]
+            return where, line
+    return None
 
 
 def _few(prog: Any, header: int, rounds: int) -> bool:
     """Whether the loop at *header* of *prog* has rounds and calls few
-    enough that the default unroll threshold writes it out (a larger
-    one, too): any unroll threshold writes it out at about the same cost,
-    and its rounds do not count toward ``_MOST_WRITTEN_OUT`` (so kept and
-    unrolled at the default, a program is refused alike)."""
+    enough that the default unroll threshold writes it out."""
     from . import _bytecode_normalize as bc
     from ._unroll import DEFAULT_UNROLL_THRESHOLD
 
     if rounds > DEFAULT_UNROLL_THRESHOLD:
         return False
     calls = (bc.CALL, bc.CALL_KW, bc.CALL_EX)
-    body = prog.instrs[header + 1 : prog.instrs[header][1][0]]
+    # A Region's list may hold the end of an if being traced in its place.
+    instrs = getattr(prog, "base", prog).instrs
+    body = instrs[header + 1 : instrs[header][1][0]]
     return rounds * max(sum(op in calls for op, _ in body), 1) <= DEFAULT_UNROLL_THRESHOLD
 
 
-def _written_out(state: dict[Any, Any], loop: _Loop, crossing: list[str]) -> bool:
+def _written_out(
+    state: dict[Any, Any],
+    loop: _Loop,
+    crossing: list[str],
+    tracer: PulseIREmitter | None = None,
+) -> bool:
+    """A loop whose rounds differ by a name or place on lines, or by a
+    number an arm binds alone (with *tracer*: its rounds are counted,
+    ``_charge``): written out, or kept with them carried where it has more
+    than ``_MOST_WRITTEN_OUT`` rounds or its rounds do not fit."""
     crossing.clear()
-    if len(loop.rng) > _MOST_WRITTEN_OUT:
+    long = len(loop.rng) > _MOST_WRITTEN_OUT
+    if not long and tracer is not None:
+        roll = _roll_of(loop)
+        long = roll is not None and bool(_charge(tracer, loop, roll["prog"], roll["for_idx"]))
+    if long:
         crossed = state.get(loop)
         state[(loop,)] = crossed if crossed.__class__ is set else ()
         state[loop] = "long"
     return False
+
+
+def _roll_of(loop: _Loop) -> dict[str, Any] | None:
+    """The locals of the trace of *loop* as one body
+    (``PulseIREmitter._roll``) on the stack."""
+    import sys
+
+    from ._emitter import PulseIREmitter
+
+    roll = PulseIREmitter._roll.__code__
+    caller: Any = sys._getframe(2)
+    while caller is not None:
+        if caller.f_code is roll and caller.f_locals.get("loop") is loop:
+            found: dict[str, Any] = caller.f_locals
+            return found
+        caller = caller.f_back
+    return None
 
 
 def one_arm_entered(tracer: PulseIREmitter, name: str) -> None:

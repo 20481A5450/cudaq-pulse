@@ -8,11 +8,12 @@ a loop carries has none it can know. A name the body binds to a waveform
 is traced again unbound (``PulseIREmitter._roll``): where the body reads it
 before binding it, a round drives the waveform the round before left, and
 the first round the one bound before the loop, so the rounds differ; the
-loop is written out round by round, as when it is not kept, and a loop of
-more than ``_round_joins._MOST_WRITTEN_OUT`` rounds is refused, as writing it out would
-make its cost grow with the rounds. Where the body binds it before it reads
-it, the loop is kept and the name is not carried: after the loop it holds
-the waveform its last round made, made again after the loop from the same
+loop is written out round by round, as when it is not kept, and refused
+where the rounds written out in the compile would pass
+``_round_joins._MOST_WRITTEN_OUT``, as its cost would grow with them.
+Where the body binds it before it reads it, the loop is kept and the
+name is not carried: after the loop it holds the waveform its last round
+made, made again after the loop from the same
 numbers, where those are known outside the loop. Nothing here is imported
 until a body leaves a name on a waveform it made.
 """
@@ -80,6 +81,7 @@ def read_first(
     from ._round_joins import written_out
 
     written_out(
+        tracer,
         loop,
         prog,
         for_idx,

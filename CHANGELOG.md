@@ -3705,12 +3705,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   A loop of at most 1,024 rounds whose measured if binds a number in one
   arm is now written out round by round, as such a loop of lines already
   was. No refusal of a longer loop writes it out: the cost does not grow
-  with the rounds. A loop of a waveform or list place whose rounds differ
-  counts its rounds times those of the loops around it written out (over a
-  Python iterable, or over a range whose rounds differ; not a loop of so
-  few rounds and calls that the default threshold writes it out): more
-  than 1,024 in all are refused, naming the loops and, for a loop in
-  another kernel, its file.
+  with the rounds. The rounds written out because a waveform, a list place
+  or such a number differs from round to round count toward one limit per
+  compile, whatever loops are around them: the first round past 1,024 is
+  refused, naming the outermost such loop written out around it (a number
+  past it is kept as one body, as in a longer loop). A loop the default
+  threshold writes out counts none of its own rounds, so kept and at the
+  default threshold a program compiles or is refused alike. Where a
+  round after the first raises, its error is raised, not that refusal. A
+  list place a round sets before the body binds the list's name to a new
+  list no longer sets the rounds apart: such a loop stays one body.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it
