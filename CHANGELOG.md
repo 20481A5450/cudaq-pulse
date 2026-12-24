@@ -2309,6 +2309,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Rabi oscillation of each photon number. The simulation page says what is
   checked, and what the library does not do for such oscillators. The
   simulator is unchanged.
+- **`simulate(..., accuracy=1e-8)` chooses longer steps on the CPU to a
+  stated accuracy.** Left out, nothing changes: the step is the default
+  one, as before. Given, on a register of at most 4 levels in all, each
+  shaped stretch takes the longest step, a whole multiple of the default
+  step and a whole fraction of a clock cycle, that keeps its error on the
+  state it is given within its share of `accuracy` (its length over the
+  time simulated), so the whole result stays within `accuracy` of a
+  converged step. The error is estimated from runs of the stretch at two
+  longer steps; those runs are kept by the stretch, not the state, so a
+  recurring stretch reuses them. No step is longer than 20 per period of
+  the fastest frequency the simulation holds, nor of the rate at which a
+  stretch's coefficients turn (a tone moved off its qudit). A stretch the
+  runs would not pay for (on one two-level qudit, one of under about
+  150 ns) keeps the default step, and no program takes more steps than
+  with it. A 24 ns gaussian on each of two two-level qubits takes a fifth
+  to a quarter less time; a train of 32 gentle 24 ns pulses on one qubit,
+  about 40% less. `accuracy` is refused with `dt_ns`, and must be a
+  positive finite number. The members of a sweep, the process readers
+  (`gate_error`), the GPU backend and a model that simulates trajectories
+  keep the default step, and so does a `simulate` a classical handler
+  calls unless it is given one itself (#969).
 
 ### Changed
 
