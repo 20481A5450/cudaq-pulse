@@ -37,7 +37,7 @@ def page():
         printed = [line.rstrip() for line in out.getvalue().splitlines()]
         assert printed == (shown or []), f"block {number}: printed {printed!r}, shows {shown!r}"
         checked += shown is not None
-    assert checked == 6
+    assert checked == 7
     return namespace
 
 
@@ -45,7 +45,7 @@ def test_the_page_runs_and_prints_what_it_shows(page):
     assert {"device", "system", "mixed", "flipped"} <= page.keys()
 
 
-def test_the_pages_int_length_is_given_by_each_call(page):
+def test_the_pages_int_length_is_given_by_each_call_or_left_at_its_default(page):
     import cudaq_pulse as pulse
 
     wide = page["wide"].gate("x_wide")
@@ -57,6 +57,13 @@ def test_the_pages_int_length_is_given_by_each_call(page):
     for width in (40, 56):
         program = pulse.compile(shot).lower(page["wide"].qudits[0], width)
         assert [e.duration_cycles for e in program.schedule] == [width]
+
+    @pulse.kernel
+    def written(q):
+        wide(q, amplitude=0.25)
+
+    program = pulse.compile(written).lower(page["wide"].qudits[0])
+    assert [e.duration_cycles for e in program.schedule] == [40]
 
 
 def test_the_kernel_compiles_the_same_on_the_kernels_and_on_the_texts(page):

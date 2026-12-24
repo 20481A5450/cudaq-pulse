@@ -19,18 +19,24 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `call("x", q, amplitude=a)` does. The handle keeps only the name: a compile
   checks it against the system the kernel compiles for, so one handle serves
   every recalibrated copy of the system, and a system without the definition
-  is refused at compile time. `device.gate("nope")` raises `NotFoundError`
-  listing the system's definitions. Handles compare equal by name, pickle, and
+  is refused at compile time; errors name the line that calls the gate.
+  `device.gate("nope")` raises `NotFoundError` listing the system's
+  definitions. Handles compare equal by name, pickle, and
   work from a global, a closure or a kernel argument; editors and type
   checkers see a defined name. `call("name", ...)` is unchanged.
 - **A definition kernel takes int lengths and fetches coupling lines.** A
   kernel kept in `mlir_definitions` may take a length as an `int` parameter
-  whose default is the length it is written at (`width: int = 40`); a call
-  that gives another length runs the definition timed for it, and the
-  length is named after the call as other values are. A definition kernel
-  compiles against its system's control system, so `get_coupling_line` of a
-  `Qudit` parameter works; the call that binds the qudits checks the lines.
-  A length with no default, or one written as a float, is refused with a fix.
+  whose default is the length it is written at (`width: int = 40`): a call
+  that leaves the length out runs the definition at it, as a Python default
+  does, and one that gives another length runs the definition timed for
+  it; either way the length is named after the call as other values are.
+  The definition keeps the defaults (`pulse.length_defaults`). A length the
+  kernel computes from its lengths (with `+`, `-` and `*`) that a call
+  makes negative for a wait, or below 1 cycle for a waveform, is refused
+  naming the line of the call. A definition kernel compiles against its
+  system's control system, so `get_coupling_line` of a `Qudit` parameter
+  works; the call that binds the qudits checks the lines. A length with no
+  default, or one written as a float, is refused with a fix.
 - **Docs and examples call stored gates by name.** The calibration database
   tutorials, the calibrations guide and the flux CZ examples bind each gate
   with `device.gate(...)` and call it; source kernels take names of their own

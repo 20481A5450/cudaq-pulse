@@ -115,7 +115,8 @@ radians. The lengths are ``int`` parameters: ``plateau``, ``step`` (a
 transition section), ``ramp`` and ``buffer``, in cycles of the program
 clock, summed in the kernel for the waits that span them. Each one's
 default is the length the gate is written at: plateaus of 51 cycles,
-transition sections of 2, ramps of 32 and buffers of 8. A call that passes
+transition sections of 2, ramps of 32 and buffers of 8. A call that leaves
+a length out runs the gate at it, as a Python default; one that passes
 other lengths runs the gate timed for them.
 
 .. literalinclude:: ../../../../examples/transmon/transmon_surface17_flux_cz.py
@@ -168,7 +169,9 @@ the name ``cz``. The shot is a kernel that holds no pulse of its own:
 the call fetches the drive line and the coupling line of each and hands
 them to the gate. The amplitudes and the phase corrections are the shot's ``float``
 arguments, which keep their names; the lengths are numbers the call gives,
-which it names after the pair, ``X2__D4.cz.plateau`` and the others:
+which it names after the pair, ``X2__D4.cz.plateau`` and the others. The
+shot gives them, so that it also runs the library's text definition,
+which states no defaults:
 
 .. literalinclude:: ../../../../examples/transmon/transmon_surface17_flux_cz.py
    :language: python

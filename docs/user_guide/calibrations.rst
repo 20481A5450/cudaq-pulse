@@ -62,10 +62,11 @@ measurements, or keeps a loop, is not a definition, and ``replace``
 refuses it by its name, as it refuses a text.
 
 An ``int`` parameter is a length: the number of cycles of a waveform or a
-wait, or a number the kernel adds up into one. Its default is the length
-the definition is written at, which times it; a call gives the length,
-and runs the definition timed for it. The definition takes it as an
-``i64``:
+wait, or a number the kernel adds up into one with ``+``, ``-`` and ``*``.
+Its default is the length the definition is written at, which times it,
+and which a call that leaves the length out gives, as in Python; a call
+that gives another length runs the definition timed for it. The
+definition takes it as an ``i64``, and keeps the default:
 
 .. code-block:: python
 
@@ -84,6 +85,34 @@ and runs the definition timed for it. The definition takes it as an
    :class: output
 
    func.func @x_wide(%arg0: f64, %arg1: i64, %arg2: !pulse.qudit)
+
+A call that leaves ``width`` out plays the 40 cycles the gate is written
+at, and one that gives it 24 plays 24:
+
+.. code-block:: python
+
+   x_wide = wide.gate("x_wide")
+
+
+   @pulse.kernel
+   def as_written(q):
+       x_wide(q, amplitude=0.2)
+
+
+   @pulse.kernel
+   def shorter(q):
+       x_wide(q, amplitude=0.2, width=24)
+
+
+   for shot in (as_written, shorter):
+       program = pulse.compile(shot).lower(wide.qudits[0])
+       print([(e.kind, e.duration_cycles) for e in program.schedule])
+
+.. code-block:: text
+   :class: output
+
+   [('drive', 40)]
+   [('drive', 24)]
 
 A ``Qudit`` parameter's coupling line, ``get_coupling_line(q)``, is the
 line of the qudit each call binds: the definition is compiled with the
