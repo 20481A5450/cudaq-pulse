@@ -3551,4 +3551,3 @@ def test_qudit_count_mismatch_and_qudit_alloc_messages(system):
 
     loaded = pulse.load(program.generic.mlir(), entry="main", qudits=system.qudits[:2])
     assert len(events(loaded)) == 2
-
