@@ -14,8 +14,6 @@ import pytest
 from cudaq_pulse.runtime import _propagate
 from cudaq_pulse.runtime.simulate import _default_step, _reset_stretch_account
 
-pytestmark = pytest.mark.level0
-
 ACC = 1e-4
 
 
