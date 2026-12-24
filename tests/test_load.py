@@ -2612,8 +2612,8 @@ def test_brackets_in_strings_and_comments_do_not_count(system):
 
 
 def test_loads_on_many_threads_at_once_agree(system):
-    # Each text is parsed on a thread of the loader's: loads that run at once
-    # each have one.
+    # Each thread parses a text on a deep stack of its own: loads that run at
+    # once do not share one.
     from concurrent.futures import ThreadPoolExecutor
 
     text = _nested_ifs(3)
@@ -2641,8 +2641,8 @@ print(os.waitpid(child, 0)[1])
 
 @pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork")
 def test_a_child_process_loads_after_a_fork():
-    # A forked child has none of its parent's threads: it parses on threads of
-    # its own, and does not wait for one it does not have.
+    # A forked child parses on its copy of the deep stack the parent's thread
+    # kept.
     done = subprocess.run(
         [sys.executable, "-W", "ignore", "-c", _LOAD_AFTER_FORK, _nested_ifs(3)],
         capture_output=True,

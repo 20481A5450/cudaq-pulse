@@ -30,25 +30,108 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <exception>
 #include <initializer_list>
 #include <map>
-#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
-#include <utility>
 #include <vector>
 
-#if defined(__unix__) || defined(__APPLE__)
-#include <pthread.h>
+// Where the loader parses a text on a stack of its own (DeepStack, below):
+// POSIX on x86-64 or AArch64.
+#if (defined(__unix__) || defined(__APPLE__)) &&                               \
+    (defined(__x86_64__) || defined(__aarch64__))
+#define CUDAQ_PULSE_SWITCHES_STACKS
 #include <sys/mman.h>
 #include <unistd.h>
+#endif
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define CUDAQ_PULSE_ASAN 1
+#endif
+#if __has_feature(thread_sanitizer)
+#define CUDAQ_PULSE_TSAN 1
+#endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) && !defined(CUDAQ_PULSE_ASAN)
+#define CUDAQ_PULSE_ASAN 1
+#endif
+#if defined(__SANITIZE_THREAD__) && !defined(CUDAQ_PULSE_TSAN)
+#define CUDAQ_PULSE_TSAN 1
+#endif
+#ifndef CUDAQ_PULSE_ASAN
+#define CUDAQ_PULSE_ASAN 0
+#endif
+#ifndef CUDAQ_PULSE_TSAN
+#define CUDAQ_PULSE_TSAN 0
+#endif
+#if CUDAQ_PULSE_ASAN
+#include <sanitizer/common_interface_defs.h>
+#endif
+#if CUDAQ_PULSE_TSAN
+#include <sanitizer/tsan_interface.h>
+#endif
+#define CUDAQ_PULSE_UNSANITIZED                                                \
+  __attribute__((no_sanitize("address", "thread")))
+
+#ifdef CUDAQ_PULSE_SWITCHES_STACKS
+/// Calls `fn(context)` with the stack pointer at `top` (16-byte aligned),
+/// and returns on the stack it was called on. Nothing may unwind through it.
+extern "C" void cudaq_pulse_call_on_stack(void *top, void (*fn)(void *),
+                                          void *context);
+#if defined(__APPLE__)
+#define CUDAQ_PULSE_ON_STACK_SYMBOL "_cudaq_pulse_call_on_stack"
+#define CUDAQ_PULSE_ON_STACK_HEAD                                              \
+  ".private_extern " CUDAQ_PULSE_ON_STACK_SYMBOL "\n"
+#define CUDAQ_PULSE_ON_STACK_TAIL ""
+#else
+#define CUDAQ_PULSE_ON_STACK_SYMBOL "cudaq_pulse_call_on_stack"
+#define CUDAQ_PULSE_ON_STACK_HEAD                                              \
+  ".hidden " CUDAQ_PULSE_ON_STACK_SYMBOL "\n"                                  \
+  ".type " CUDAQ_PULSE_ON_STACK_SYMBOL ", %function\n"
+#define CUDAQ_PULSE_ON_STACK_TAIL                                              \
+  ".size " CUDAQ_PULSE_ON_STACK_SYMBOL ", .-" CUDAQ_PULSE_ON_STACK_SYMBOL "\n"
+#endif
+#if defined(__x86_64__)
+// The frame pointer keeps the caller's stack pointer; the callee keeps it.
+asm(".text\n"
+    ".p2align 4\n"
+    ".globl " CUDAQ_PULSE_ON_STACK_SYMBOL
+    "\n" CUDAQ_PULSE_ON_STACK_HEAD CUDAQ_PULSE_ON_STACK_SYMBOL ":\n"
+#ifdef __CET__
+    "  endbr64\n"
+#endif
+    "  pushq %rbp\n"
+    "  movq %rsp, %rbp\n"
+    "  movq %rdi, %rsp\n"
+    "  movq %rdx, %rdi\n"
+    "  callq *%rsi\n"
+    "  movq %rbp, %rsp\n"
+    "  popq %rbp\n"
+    "  retq\n" CUDAQ_PULSE_ON_STACK_TAIL);
+#else
+asm(".text\n"
+    ".p2align 2\n"
+    ".globl " CUDAQ_PULSE_ON_STACK_SYMBOL
+    "\n" CUDAQ_PULSE_ON_STACK_HEAD CUDAQ_PULSE_ON_STACK_SYMBOL ":\n"
+#ifdef __ARM_FEATURE_BTI_DEFAULT
+    "  hint #34\n"
+#endif
+    "  stp x29, x30, [sp, #-16]!\n"
+    "  mov x29, sp\n"
+    "  mov sp, x0\n"
+    "  mov x0, x2\n"
+    "  blr x1\n"
+    "  mov sp, x29\n"
+    "  ldp x29, x30, [sp], #16\n"
+    "  ret\n" CUDAQ_PULSE_ON_STACK_TAIL);
+#endif
 #endif
 
 // The dialects' generated classes, in the order their definitions need,
@@ -171,39 +254,31 @@ parseModule(const std::string &text, mlir::MLIRContext *ctx,
   return module;
 }
 
-/// Threads to parse a module's text on, each with a stack deep enough for any
-/// text of a given length. MLIR's text parser recurses once per level of
-/// nesting, in regions, attributes and types alike, and a level can be a
-/// single byte (`[`, about 1.3 KB of stack a level): only the text's length
-/// bounds how deep a parse goes. Rather than reading the text for its nesting
-/// before MLIR reads it, the parse runs on a stack of kStackPerByte for each
-/// byte of text and kBaseStack beside. A stack is address space mapped
-/// without reserving memory, so a parse uses only the pages it reaches, and a
-/// module nested too deep is refused after parsing, without recursion,
-/// instead of ending the process.
+/// Whether this build runs under a sanitizer, whose frames are larger.
+constexpr bool kSanitized = CUDAQ_PULSE_ASAN || CUDAQ_PULSE_TSAN;
+
+/// A stack deep enough for any parse of a text of a given length. MLIR's text
+/// parser recurses once per level of nesting, in regions, attributes and types
+/// alike, and a level can be a single byte (`[`, about 1.3 KB of stack a
+/// level): only the text's length bounds how deep a parse goes. Rather than
+/// reading the text for its nesting before MLIR reads it, the parse runs on a
+/// stack of kStackPerByte for each byte of text and kBaseStack beside, on the
+/// thread that asks for it: the stack is switched, not the thread. A stack is
+/// address space mapped without reserving memory, so a parse uses only the
+/// pages it reaches, and a module nested too deep is refused after parsing,
+/// without recursion, instead of ending the process.
 ///
-/// The threads are kept and reused, each with a stack of kKeptStack (texts to
-/// about a megabyte); a longer text gets a thread of its own. A band of each
-/// stack kShallowStack below where its parses start is painted: a parse that
-/// leaves the band as it was went no deeper than that, and since every level
-/// of nesting the parser reads takes more than kShallowStack /
-/// kMostAttributeNesting bytes of stack, nothing in its module nests deeper
-/// than kMostAttributeNesting. Only the module of a parse that reached the
-/// band has its attributes, types and locations measured, and the thread of
-/// such a parse ends, giving back the pages it used.
+/// Each thread keeps one stack of kKeptStack (texts to about a megabyte) for
+/// its parses; a longer text gets one of its own. A band kShallowStack below
+/// the top of each stack is painted: a parse that leaves the band as it was
+/// went no deeper than that, and since every level of nesting the parser reads
+/// takes more than kShallowStack / kMostAttributeNesting bytes of stack,
+/// nothing in its module nests deeper than kMostAttributeNesting. Only the
+/// module of a parse that reached the band has its attributes, types and
+/// locations measured, and the stack such a parse used is given back.
 class DeepStack {
 public:
-#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
-  static constexpr size_t kStackPerByte = 16384;
-#elif defined(__has_feature)
-#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
-  static constexpr size_t kStackPerByte = 16384;
-#else
-  static constexpr size_t kStackPerByte = 4096;
-#endif
-#else
-  static constexpr size_t kStackPerByte = 4096;
-#endif
+  static constexpr size_t kStackPerByte = kSanitized ? 16384 : 4096;
   static constexpr size_t kBaseStack = size_t(8) << 20;
   static constexpr size_t kKeptStack = size_t(4) << 30;
   static constexpr size_t kShallowStack = size_t(128) << 10;
@@ -213,33 +288,45 @@ public:
 
   /// Runs `task` on a stack deep enough for a text of `length` bytes, and
   /// returns whether it went deeper than kShallowStack; or returns nothing,
-  /// without running it, where no such stack can be had (a platform without
-  /// the threads, or a process that may not map that much address space). An
-  /// exception the task throws is thrown again here.
+  /// without running it, where no such stack can be had (a platform this does
+  /// not switch stacks on, or a process that may not map that much address
+  /// space). An exception the task throws is thrown again here.
   static std::optional<bool> run(size_t length,
                                  llvm::function_ref<void()> task) {
-#if defined(__unix__) || defined(__APPLE__)
+#ifdef CUDAQ_PULSE_SWITCHES_STACKS
     if (length > (SIZE_MAX - kBaseStack) / kStackPerByte)
       return std::nullopt;
     size_t bytes = kBaseStack + length * kStackPerByte;
-    DeepStack *stack = bytes <= kKeptStack ? kept().take() : nullptr;
-    if (!stack)
-      stack = start(std::max(bytes, kKeptStack));
-    if (!stack)
+    DeepStack &kept = keptHere();
+    DeepStack own;
+    DeepStack &stack = bytes <= kKeptStack && !kept.running_ ? kept : own;
+    if (!stack.base_ && !stack.map(std::max(bytes, kKeptStack)))
       return std::nullopt;
-    {
-      std::unique_lock<std::mutex> lock(stack->mutex_);
-      stack->task_ = task;
-      stack->pending_ = true;
-      stack->changed_.notify_all();
-      stack->changed_.wait(lock, [&] { return !stack->pending_; });
-    }
-    bool deep = !stack->bandAsPainted();
-    std::exception_ptr error = std::exchange(stack->error_, nullptr);
-    if (deep || stack->size_ != kKeptStack || !kept().give(stack))
-      stop(stack);
-    if (error)
-      std::rethrow_exception(error);
+    Call call;
+    call.task = task;
+    stack.running_ = true;
+#if CUDAQ_PULSE_ASAN
+    void *fake = nullptr;
+    __sanitizer_start_switch_fiber(&fake, stack.base_, stack.size_);
+#endif
+#if CUDAQ_PULSE_TSAN
+    call.thread = __tsan_get_current_fiber();
+    void *fiber = __tsan_create_fiber(0);
+    __tsan_switch_to_fiber(fiber, 0);
+#endif
+    cudaq_pulse_call_on_stack(stack.base_ + stack.size_, enter, &call);
+#if CUDAQ_PULSE_TSAN
+    __tsan_destroy_fiber(fiber);
+#endif
+#if CUDAQ_PULSE_ASAN
+    __sanitizer_finish_switch_fiber(fake, nullptr, nullptr);
+#endif
+    stack.running_ = false;
+    bool deep = !stack.bandAsPainted();
+    if (deep)
+      stack.unmap();
+    if (call.error)
+      std::rethrow_exception(call.error);
     return deep;
 #else
     (void)length;
@@ -248,47 +335,50 @@ public:
 #endif
   }
 
-#if defined(__unix__) || defined(__APPLE__)
+#ifdef CUDAQ_PULSE_SWITCHES_STACKS
+  DeepStack() = default;
+  DeepStack(const DeepStack &) = delete;
+  DeepStack &operator=(const DeepStack &) = delete;
+  ~DeepStack() { unmap(); }
+
 private:
-  /// The threads waiting for a parse. A child process, which has none of its
-  /// parent's threads, starts with none.
-  class Kept {
-  public:
-    DeepStack *take() {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (idle_.empty())
-        return nullptr;
-      DeepStack *stack = idle_.back();
-      idle_.pop_back();
-      return stack;
-    }
-    bool give(DeepStack *stack) {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (idle_.size() >= kMostKept)
-        return false;
-      idle_.push_back(stack);
-      return true;
-    }
-    std::mutex mutex_;
-
-  private:
-    static constexpr size_t kMostKept = 4;
-    std::vector<DeepStack *> idle_;
+  /// The task, and what it threw.
+  struct Call {
+    llvm::function_ref<void()> task;
+    std::exception_ptr error;
+    const void *bottom = nullptr; // the thread's own stack, for the sanitizers
+    size_t size = 0;
+    void *thread = nullptr;
   };
-  static Kept *&keptHere() {
-    // Never destroyed: its threads still wait when the process ends.
-    static Kept *here = [] {
-      pthread_atfork([] { keptHere()->mutex_.lock(); },
-                     [] { keptHere()->mutex_.unlock(); },
-                     [] { keptHere() = new Kept; });
-      return new Kept;
-    }();
-    return here;
+  /// The first frame on the stack: the task runs from here, and nothing it
+  /// throws goes past.
+  static void enter(void *raw) {
+    auto *call = static_cast<Call *>(raw);
+#if CUDAQ_PULSE_ASAN
+    __sanitizer_finish_switch_fiber(nullptr, &call->bottom, &call->size);
+#endif
+    try {
+      call->task();
+    } catch (...) {
+      call->error = std::current_exception();
+    }
+#if CUDAQ_PULSE_TSAN
+    __tsan_switch_to_fiber(call->thread, 0);
+#endif
+#if CUDAQ_PULSE_ASAN
+    __sanitizer_start_switch_fiber(nullptr, call->bottom, call->size);
+#endif
   }
-  static Kept &kept() { return *keptHere(); }
 
-  /// A thread on a stack of `bytes` (a guard page at its bottom), or nothing.
-  static DeepStack *start(size_t bytes) {
+  /// This thread's stack, mapped at its first parse.
+  static DeepStack &keptHere() {
+    static thread_local DeepStack kept;
+    return kept;
+  }
+
+  /// Maps a stack of `bytes`, with a guard page at its bottom, and paints its
+  /// band; false if the process may not.
+  bool map(size_t bytes) {
     size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
     bytes = (bytes + page - 1) / page * page;
     int flags = MAP_PRIVATE | MAP_ANON;
@@ -297,81 +387,43 @@ private:
 #endif
     void *at = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
     if (at == MAP_FAILED)
-      return nullptr;
+      return false;
     mprotect(at, page, PROT_NONE);
-    auto *stack = new DeepStack(static_cast<char *>(at), bytes);
-    pthread_attr_t attr;
-    bool started = pthread_attr_init(&attr) == 0;
-    if (started) {
-      started = pthread_attr_setstack(&attr, at, bytes) == 0 &&
-                pthread_create(&stack->thread_, &attr, serve, stack) == 0;
-      pthread_attr_destroy(&attr);
-    }
-    if (!started) {
-      munmap(at, bytes);
-      delete stack;
-      return nullptr;
-    }
-    return stack;
+    base_ = static_cast<char *>(at);
+    size_ = bytes;
+    paintBand();
+    return true;
   }
-  static void stop(DeepStack *stack) {
-    {
-      std::lock_guard<std::mutex> lock(stack->mutex_);
-      stack->quit_ = true;
-      stack->changed_.notify_all();
-    }
-    pthread_join(stack->thread_, nullptr);
-    munmap(stack->base_, stack->size_);
-    delete stack;
-  }
-  static void *serve(void *self) {
-    auto *stack = static_cast<DeepStack *>(self);
-    stack->paintBand(static_cast<char *>(__builtin_frame_address(0)));
-    std::unique_lock<std::mutex> lock(stack->mutex_);
-    while (true) {
-      stack->changed_.wait(lock,
-                           [&] { return stack->pending_ || stack->quit_; });
-      if (!stack->pending_)
-        return nullptr;
-      lock.unlock();
-      try {
-        stack->task_();
-      } catch (...) {
-        stack->error_ = std::current_exception();
-      }
-      lock.lock();
-      stack->pending_ = false;
-      stack->changed_.notify_all();
-    }
+  void unmap() {
+    if (base_)
+      munmap(base_, size_);
+    base_ = nullptr;
+    size_ = 0;
   }
 
-  DeepStack(char *base, size_t size) : base_(base), size_(size) {}
   // The band is stack the sanitizers mark as frames come and go: it is
   // written and read as plain memory, and not through the C library.
   static constexpr uint64_t kPaint = 0x5ca1ab1e0ddba115ULL;
   static constexpr size_t kBandWords = kBand / sizeof(uint64_t);
-  __attribute__((no_sanitize("address", "thread"))) void paintBand(char *from) {
-    band_ = reinterpret_cast<uint64_t *>(from - kShallowStack - kBand);
-    volatile uint64_t *words = band_;
+  uint64_t *band() const {
+    return reinterpret_cast<uint64_t *>(base_ + size_ - kShallowStack - kBand);
+  }
+  CUDAQ_PULSE_UNSANITIZED void paintBand() {
+    volatile uint64_t *words = band();
     for (size_t i = 0; i < kBandWords; ++i)
       words[i] = kPaint;
   }
-  __attribute__((no_sanitize("address", "thread"))) bool bandAsPainted() const {
+  CUDAQ_PULSE_UNSANITIZED bool bandAsPainted() const {
+    const uint64_t *words = band();
     uint64_t changed = 0;
     for (size_t i = 0; i < kBandWords; ++i)
-      changed |= band_[i] ^ kPaint;
+      changed |= words[i] ^ kPaint;
     return changed == 0;
   }
 
-  char *base_;
-  size_t size_;
-  uint64_t *band_ = nullptr;
-  pthread_t thread_{};
-  std::mutex mutex_;
-  std::condition_variable changed_;
-  llvm::function_ref<void()> task_;
-  bool pending_ = false, quit_ = false;
-  std::exception_ptr error_;
+  char *base_ = nullptr;
+  size_t size_ = 0;
+  bool running_ = false;
 #endif
 };
 
