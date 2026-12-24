@@ -28,6 +28,9 @@ and installs on its own, without CUDA-Q. The
 [documentation](https://nvidia.github.io/cudaq-pulse/) covers the tutorials,
 user guide and API reference.
 
+Read the announcement:
+[Introducing CUDA-Q Pulse](https://nvidia.github.io/cuda-quantum/blogs/blog/2026/11/16/introducing-cudaq-pulse/).
+
 ## Get started in 2 minutes
 
 ```bash
