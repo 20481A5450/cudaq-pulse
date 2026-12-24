@@ -1053,9 +1053,10 @@ is an operation's start in the last trip of its loops, which are ``scf.for``
 loops that count signed, with bounds and a step that are index constants of at
 most 2\ :sup:`50`; and the
 module ``load`` writes is verified before anything reads it. Text whose
-brackets (``{``, ``[`` and ``(`` outside strings and comments) nest deeper
+brackets (``{``, ``[``, ``(`` and ``<``, outside strings and comments, a
+``>`` closing a ``<`` unless it ends ``->`` or begins ``>=``) nest deeper
 than 512 is refused before MLIR parses it, since MLIR's parser recurses once
-per level; bytecode, which MLIR reads without recursion, is measured after
+per level, in regions, attributes and types alike; bytecode, which MLIR reads without recursion, is measured after
 reading and refused before it is verified or walked. Either way a module
 nested any deeper is refused with ``CompilationError``, and the process does
 not crash. Nothing else bounds what parsing costs, so do not load a module

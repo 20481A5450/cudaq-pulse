@@ -3635,9 +3635,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 - **`pulse.load` refuses a module nested too deep instead of crashing.**
   Text nested 5,000 levels deep ended the process with a segmentation
-  fault, since MLIR's parser recurses once per level. Text whose brackets
-  (`{`, `[` and `(` outside strings and comments) nest deeper than 512 is
-  now refused with `CompilationError` before MLIR parses it. Bytecode,
+  fault, since MLIR's parser recurses once per level, and so did a type
+  such as `tuple<` nested as deep. Text whose brackets (`{`, `[`, `(` and
+  `<`, outside strings and comments) nest deeper than 512 is now refused with `CompilationError` before MLIR parses it. Bytecode,
   which MLIR reads without recursion, is measured before it is verified:
   the verifier's dominance check cost the square of the depth, 12 s at
   20,000 levels, and the refusal now takes no time at any depth. A refused

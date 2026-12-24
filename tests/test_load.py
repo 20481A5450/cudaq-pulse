@@ -2493,9 +2493,14 @@ import os, sys, threading, time
 import cudaq_pulse as pulse
 from cudaq_pulse._native import _cudaq_pulse_native as native
 kind, depth = sys.argv[1], int(sys.argv[2])
+# tuple: an argument of type tuple<tuple<...i1>>; arrow: tuple<() -> tuple<...
+# whose `->` must not close a `<`. Their regions are not nested.
+inner = {"tuple": "tuple<", "arrow": "tuple<() -> "}.get(kind)
+argument = f", %x: {inner * depth}i1{'>' * depth}" if inner else ""
+depth = 0 if inner else depth
 text = "\n".join(
     ["module {",
-     "  func.func @deep(%q: !pulse.qudit) attributes "
+     "  func.func @deep(%q: !pulse.qudit" + argument + ") attributes "
      "{pulse.schedule_state = #pulse.schedule_state<timed>} {",
      "    %c = arith.constant true"]
     + ["    scf.if %c {"] * depth + ["    }"] * depth + ["    return", "  }", "}"])
@@ -2519,6 +2524,12 @@ os._exit(0)
 """
 
 
+_TOO_DEEP_TEXT = (
+    "load: the module's text nests brackets deeper than 512 (regions, and the "
+    "attributes and types in them); write it with less nesting"
+)
+
+
 def _load_deep(kind, depth):
     done = subprocess.run(
         [sys.executable, "-c", _DEEP_LOAD, kind, str(depth)],
@@ -2537,10 +2548,16 @@ def test_text_nested_past_the_parser_is_refused_before_it_is_parsed(depth):
     # Before, MLIR's parser ran out of stack from 5,000 levels and the process
     # ended with a segmentation fault.
     _, message = _load_deep("text", depth)
-    assert message == (
-        "load: the module's text nests brackets deeper than 512 (regions, and "
-        "the attributes in them); write it with less nesting"
-    )
+    assert message == _TOO_DEEP_TEXT
+
+
+@pytest.mark.parametrize("kind", ["tuple", "arrow"])
+def test_types_nested_past_the_parser_are_refused_before_they_are_parsed(kind):
+    # MLIR's type parser recurses on angle brackets too: tuple< 100,000 deep
+    # ended the process with a segmentation fault. The `>` of each `->` in
+    # `arrow` must not close a `<`, or the scan would see depth 2.
+    _, message = _load_deep(kind, 100_000)
+    assert message == _TOO_DEEP_TEXT
 
 
 @pytest.mark.parametrize("depth", [5_000, pytest.param(20_000, marks=pytest.mark.level2)])

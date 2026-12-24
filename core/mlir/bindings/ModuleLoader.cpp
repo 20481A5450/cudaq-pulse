@@ -30,6 +30,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <initializer_list>
 #include <map>
 #include <optional>
@@ -194,30 +195,53 @@ public:
                        [](mlir::ModuleOp module) { refuseDeep(module); });
   }
 
-  /// Refuses text whose brackets ({, [ and ( outside strings and comments)
-  /// nest deeper than kMostTextNesting, without parsing it.
+  /// Refuses text whose brackets ({, [, ( and < outside strings and
+  /// comments) nest deeper than kMostTextNesting, without parsing it. A `>`
+  /// closes a `<` unless it is the `>` of `->` or `>=`; angles are counted
+  /// apart and never below 0, so a stray one cannot cancel a `{`.
   static void refuseDeepText(llvm::StringRef text) {
-    int depth = 0;
+    // Nothing nests deeper than it opens: most modules open fewer brackets
+    // than the bound, and memchr finds them far faster than a scan reads.
+    size_t opens = 0;
+    for (char open : {'{', '[', '(', '<'})
+      for (const char *at = text.data(), *end = at + text.size();
+           (at = static_cast<const char *>(std::memchr(at, open, end - at)));
+           ++at)
+        ++opens;
+    if (opens <= kMostTextNesting)
+      return;
+    int depth = 0, angles = 0;
     for (size_t i = 0; i < text.size(); ++i) {
       char c = text[i];
+      char next = i + 1 < text.size() ? text[i + 1] : '\0';
       if (c == '"') { // a string, to its closing quote past escapes
         for (++i; i < text.size() && text[i] != '"'; ++i)
           if (text[i] == '\\')
             ++i;
-      } else if (c == '/' && text.substr(i, 2) == "//") {
+        continue;
+      }
+      if (c == '/' && next == '/') {
         i = text.find('\n', i);
         if (i == llvm::StringRef::npos)
           return;
-      } else if (c == '{' || c == '[' || c == '(') {
-        if (++depth > kMostTextNesting)
-          throw std::invalid_argument(
-              "load: the module's text nests brackets deeper than " +
-              std::to_string(kMostTextNesting) +
-              " (regions, and the attributes in them); write it with less "
-              "nesting");
-      } else if (c == '}' || c == ']' || c == ')') {
-        --depth;
+        continue;
       }
+      if (c == '{' || c == '[' || c == '(')
+        ++depth;
+      else if (c == '}' || c == ']' || c == ')')
+        --depth;
+      else if (c == '<' && next != '=')
+        ++angles;
+      else if (c == '>' && next != '=' && (i == 0 || text[i - 1] != '-'))
+        angles = std::max(angles - 1, 0);
+      else
+        continue;
+      if (depth + angles > kMostTextNesting)
+        throw std::invalid_argument(
+            "load: the module's text nests brackets deeper than " +
+            std::to_string(kMostTextNesting) +
+            " (regions, and the attributes and types in them); write it "
+            "with less nesting");
     }
   }
 
