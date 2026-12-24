@@ -226,8 +226,8 @@ All of this use case: :doc:`../../tutorials/by_use_case/simulate`.
       Run a coupled pair on the CPU and then on a GPU (research preview)
 
    .. grid-item-card:: A Rabi Chevron: Sweeping Two Values
-      :link: tutorials/rabi_chevron
-      :link-type: doc
+      :link: ../../tutorials/rabi_chevron.html?target=transmons
+      :link-type: url
       :link-alt: A Rabi Chevron: Sweeping Two Values
 
       Sweep a drive's amplitude against its detuning in one call, read the grid and one member of it
