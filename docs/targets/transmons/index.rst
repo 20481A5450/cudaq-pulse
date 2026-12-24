@@ -73,6 +73,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
 
       Declare the rack that drives Z2 and D5 from parts, derive its control system and compile a feedback round against it
 
+   .. grid-item-card:: Coupling Lines on Your Controller
+      :link: ../../tutorials/coupling_lines.html?target=transmons
+      :link-type: url
+      :link-alt: Coupling Lines on Your Controller
+
+      Fetch a flux line or a pump, give its output a peak and a slew in volts, and read what a backend gets
+
    .. grid-item-card:: One QPU, Several Control Systems
       :link: tutorials/control_systems
       :link-type: doc

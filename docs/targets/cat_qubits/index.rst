@@ -75,6 +75,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
 
       Declare the rack that drives a storage mode and its ancilla from parts, derive its control system and compile a parity round against it
 
+   .. grid-item-card:: Coupling Lines on Your Controller
+      :link: ../../tutorials/coupling_lines.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Coupling Lines on Your Controller
+
+      Fetch a flux line or a pump, give its output a peak and a slew in volts, and read what a backend gets
+
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

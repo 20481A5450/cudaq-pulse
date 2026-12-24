@@ -90,6 +90,17 @@ it. Read first: :doc:`control_electronics`.
 
          Transmons · Cat Qubits
 
+   .. grid-item-card:: Coupling Lines on Your Controller
+      :link: coupling_lines
+      :link-type: doc
+      :link-alt: Coupling Lines on Your Controller
+
+      Fetch a flux line or a pump, give its output a peak and a slew in volts, and read what a backend gets
+
+      .. card-footer::
+
+         Transmons · Cat Qubits
+
    .. grid-item-card:: One QPU, Several Control Systems
       :link: ../targets/transmons/tutorials/control_systems
       :link-type: doc
