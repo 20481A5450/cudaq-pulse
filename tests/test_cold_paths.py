@@ -841,8 +841,10 @@ _FIRST_COMPILE = {
     # as written out; and a loop the default threshold writes out, written
     # out kept as its rounds differ, is not traced as one body again (one
     # look per roll at a set that is None until then, and its slot of
-    # _Lines).
-    "cudaq_pulse.kernel._emitter": 30_853,
+    # _Lines). Plus 8 (30,853 -> 30,861) from main: the count of changes
+    # a kept loop's ifs compare is kept per trace, in the list the emitters
+    # share.
+    "cudaq_pulse.kernel._emitter": 30_861,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
