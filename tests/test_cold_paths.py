@@ -825,10 +825,10 @@ _FIRST_COMPILE = {
     # the loop carries the line once (kernel/_line_names.py, loaded there):
     # carried for each name, the line had two values in the loop. The test
     # is one compare of two lengths a kept loop, after the names.
-    # Less 329 nodes (31,142 -> 30,813; the tracer had 31,128): the loops a
+    # Less 289 nodes (31,142 -> 30,853; the tracer had 31,128): the loops a
     # trace is writing out now, read off the call stack for the error of a
     # trace past its limit, are in kernel/_unrolled_loops.py, loaded there
-    # (721 nodes). Names a kept loop's body rebinds add 406: after a kept
+    # (721 nodes). Names a kept loop's body rebinds add 446: after a kept
     # loop, a list its body made holds each line's value after the loop, as
     # a name does (run by a kept loop whose body changed a list); a body
     # that changed a list, or is traced again with list places entering on
@@ -840,8 +840,9 @@ _FIRST_COMPILE = {
     # _arm_lines.py); a roll undone gives back the rounds its trace counted
     # as written out; and a loop the default threshold writes out, written
     # out kept as its rounds differ, is not traced as one body again (one
-    # look per roll at the builder's untraced_loops, None until then).
-    "cudaq_pulse.kernel._emitter": 30_813,
+    # look per roll at a set that is None until then, and its slot of
+    # _Lines).
+    "cudaq_pulse.kernel._emitter": 30_853,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
