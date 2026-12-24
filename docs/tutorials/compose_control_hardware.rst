@@ -167,10 +167,10 @@ probe to the first cycle the core can act:
            qa.read -> awg.cores[0].sequencer via link 100 ns
            qa.read -> awg.cores[1].sequencer via link 100 ns
          lines:
-             awg.cores[0].out -> element 14 drive via Attenuator 0, Cable 20:
+           awg.cores[0].out -> element 14 drive via Attenuator 0, Cable 20:
              20 ns, -23 dB
-             awg.cores[1].out -> element 4 drive via Attenuator 0, Cable 20:
-             20 ns, -23 dB
+           awg.cores[1].out -> element 4 drive via Attenuator 0, Cable 20: 20
+             ns, -23 dB
            qa.probe -> element 14 readout via Cable 12: 12 ns, +0 dB
            element 14 readout -> qa.read via Cable 16, Amplifier 0: 16 ns, +40 dB
 
@@ -207,10 +207,10 @@ probe to the first cycle the core can act:
            qa.read -> awg.cores[0].sequencer via link 100 ns
            qa.read -> awg.cores[1].sequencer via link 100 ns
          lines:
-             awg.cores[0].out -> element 4 drive via Attenuator 0, Cable 20:
-             20 ns, -23 dB
-             awg.cores[1].out -> element 0 drive via Attenuator 0, Cable 20:
-             20 ns, -23 dB
+           awg.cores[0].out -> element 4 drive via Attenuator 0, Cable 20: 20
+             ns, -23 dB
+           awg.cores[1].out -> element 0 drive via Attenuator 0, Cable 20: 20
+             ns, -23 dB
            qa.probe -> element 4 readout via Cable 12: 12 ns, +0 dB
            element 4 readout -> qa.read via Cable 16, Amplifier 0: 16 ns, +40 dB
 
