@@ -63,7 +63,7 @@ An instrument is a ``Component``: a class whose class attributes are its
 parts. Each call of the class is a new instrument with its own copies of
 the parts, and an object given to two parts is one part they share. A core
 of this AWG has a 500 MHz sequencer locked to the lab's 100 MHz reference,
-I and Q converters at 2 GSa/s that start a waveform every 8 samples and play
+I and Q converters at 2 GSa/s that start a waveform every 8 samples and output
 at least 32, a bank of four tones and a waveform memory. The readout unit's
 probe output and its input share one bank of eight tones, and its
 discriminator answers 140 ns after the ADC:

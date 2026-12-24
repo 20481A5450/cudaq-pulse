@@ -78,7 +78,7 @@ All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
       :link-type: url
       :link-alt: Coupling Lines on Your Controller
 
-      Fetch a flux line or a pump, give its output a peak and a slew in volts, and read what a backend gets
+      Fetch a transmon's coupling line or a cat's pump, give its output a peak and a slew in volts, and read what a backend gets
 
    .. grid-item-card:: One QPU, Several Control Systems
       :link: tutorials/control_systems

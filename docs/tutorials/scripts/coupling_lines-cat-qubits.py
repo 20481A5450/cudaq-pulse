@@ -37,7 +37,7 @@ print(type(program.lines[0].component).__name__)
 #   Table
 
 
-# %% The output that plays it
+# %% The output that drives it
 from cudaq_pulse.controller import CouplingLine
 
 box = pulse.Controller(

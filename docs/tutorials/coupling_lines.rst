@@ -5,11 +5,11 @@
 Coupling Lines on Your Controller
 =================================
 
-Some controls of a chip are not microwave drives: a flux line that tunes a
+Some controls of a chip are not microwave drives: a flux bias that tunes a
 transmon or a coupler, a pump that sets the two-photon exchange of a
 stabilized cat. In a kernel each is a coupling line, fetched with
 ``get_coupling_line`` of the qudits it acts on. This tutorial fetches one,
-gives a controller the output that plays it with its limits in volts, sees
+gives a controller the output that drives it with its limits in volts, sees
 a program refused past them, and reads what a backend gets.
 
 Each step is the same for every type of QPU; its code is that QPU's own.
@@ -23,8 +23,8 @@ choice, then shows that QPU's code.
       :sync: transmons
 
       The code runs on the shipped quantum system ``transmon_surface17``:
-      the flux line of the ancilla Z2, whose tuning the shipped calibration
-      fits. :doc:`../targets/transmons/target` describes the target.
+      the coupling line of the ancilla Z2, its flux tuning, which the shipped
+      calibration fits. :doc:`../targets/transmons/target` describes the target.
 
       All the code of this tab is also one Python script,
       :download:`coupling_lines-transmons.py <scripts/coupling_lines-transmons.py>`.
@@ -56,7 +56,7 @@ The line a kernel takes
 
 ``get_coupling_line(q)`` is the line of one qudit's own tuning, and
 ``get_coupling_line(a, b)`` the control of the coupling of two. A pulse on
-it is real and plays at baseband, in the unit of the control it reaches
+it is real and is driven at baseband, in the unit of the control it reaches
 (flux quanta for a transmon's tuning); a line whose coupling turns in the
 qudits' references also has a tone, ``line.tone``, and a pulse at that tone
 is a parametric pump. The amplitude comes in as a kernel argument:
@@ -138,13 +138,13 @@ is a parametric pump. The amplitude comes in as a kernel argument:
 schedule's ``event.line`` numbers them; a coupling line also names the
 component of the quantum system it reaches.
 
-The output that plays it
-------------------------
+The output that drives it
+-------------------------
 
 On the controller, a coupling line is an output of its own, a
 ``CouplingLine`` named by the qudits it acts on. It states what the
 installation adds: ``amplitude_per_volt``, the amplitude at the device per
-volt at the output; ``max_volts``, the most the output plays; and
+volt at the output; ``max_volts``, the highest voltage the output gives; and
 ``max_volts_per_ns``, the most it changes in one nanosecond. The
 controller's drive limits (``max_amplitude``, ``max_slew_per_ns``) never
 bind it:
@@ -233,7 +233,7 @@ in program cycles and each limit it goes past:
 
 The check counts the change from idle into a pulse's first sample and out
 of its last, so a square pulse on a line with a tight ``max_volts_per_ns``
-is refused where the same amplitude with soft edges plays.
+is refused where the same amplitude with soft edges passes.
 
 What a backend reads
 --------------------
@@ -253,7 +253,7 @@ line, so ``export_to_controller()`` refuses such a program:
 
    this program holds a coupling line, which is not exported
 
-A backend that plays coupling lines on outputs of its own says so with
+A backend that drives coupling lines from outputs of its own says so with
 ``coupling_lines = True`` and reads the program in two parts, through two
 functions of ``cudaq_pulse.backends`` that
 :ref:`writing-backends-coupling-lines` describes: the pulses on coupling
@@ -313,7 +313,7 @@ lines, sampled, and the program without them, which exports as any other:
 On the transmon chip the flux pulse starts at cycle 80, after the first
 quarter turn, and holds 160 samples, one per program cycle; the export of
 the rest holds the two drive pulses around it. On the cat chain the list is
-empty: the pump plays at the line's tone, and a pump is not among the
+empty: the pump is at the line's tone, and a pump is not among the
 pulses a backend reads yet (below).
 
 What is not done yet
@@ -333,8 +333,8 @@ Where to go next
 - :doc:`../user_guide/control_systems`: every field of a ``CouplingLine``,
   and which controller limits hold a coupling line.
 - :doc:`../user_guide/operations`: pulses on a coupling line, its tone and
-  how ``simulate`` plays them.
-- :doc:`../user_guide/writing_backends`: a backend that plays coupling
+  how ``simulate`` treats them.
+- :doc:`../user_guide/writing_backends`: a backend that drives coupling
   lines.
 - :doc:`../targets/transmons/tutorials/flux_cz`: a flux CZ kept in the
   calibration database.

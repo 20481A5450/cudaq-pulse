@@ -95,7 +95,7 @@ it. Read first: :doc:`control_electronics`.
       :link-type: doc
       :link-alt: Coupling Lines on Your Controller
 
-      Fetch a flux line or a pump, give its output a peak and a slew in volts, and read what a backend gets
+      Fetch a transmon's coupling line or a cat's pump, give its output a peak and a slew in volts, and read what a backend gets
 
       .. card-footer::
 
