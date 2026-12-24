@@ -3677,13 +3677,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 - **`pulse.load` refuses a module nested too deep instead of crashing.**
   Text nested 5,000 levels deep ended the process with a segmentation
   fault, since MLIR's parser recurses once per level, and so did a type
-  such as `tuple<` nested as deep. Text whose brackets (`{`, `[`, `(` and
-  `<`, outside strings and comments) nest deeper than 512 is now refused with `CompilationError` before MLIR parses it. Bytecode,
-  which MLIR reads without recursion, is measured before it is verified:
-  the verifier's dominance check cost the square of the depth, 12 s at
-  20,000 levels, and the refusal now takes no time at any depth. A refused
-  module is taken apart without recursion. Modules within the bounds load
-  as before.
+  such as `tuple<` nested as deep. Text is now parsed on a stack deep
+  enough for any nesting a text of its length can hold, reserved as
+  address space so that only the stack a parse reaches is used, and the
+  module is then measured without recursion: regions nested deeper than
+  256, or attributes, types or locations nested deeper than 1,024 levels,
+  are refused with `CompilationError`. Bytecode, which MLIR reads without
+  recursion, is measured before it is verified: the verifier's dominance
+  check cost the square of the depth, 12 s at 20,000 levels, and the
+  refusal now takes no time at any depth. A refused module is taken apart
+  without recursion. Modules within the bounds load as before.
 
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,

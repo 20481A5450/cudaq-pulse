@@ -1052,16 +1052,17 @@ starts, durations and periods are counts of 0 to 2\ :sup:`50` cycles, and so
 is an operation's start in the last trip of its loops, which are ``scf.for``
 loops that count signed, with bounds and a step that are index constants of at
 most 2\ :sup:`50`; and the
-module ``load`` writes is verified before anything reads it. Text whose
-brackets (``{``, ``[``, ``(`` and ``<``, outside strings and comments, a
-``>`` closing a ``<`` unless it ends ``->`` or begins ``>=``) nest deeper
-than 512 is refused before MLIR parses it, since MLIR's parser recurses once
-per level, in regions, attributes and types alike; bytecode, which MLIR reads without recursion, is measured after
-reading and refused before it is verified or walked. Either way a module
-nested any deeper is refused with ``CompilationError``, and the process does
-not crash. Nothing else bounds what parsing costs, so do not load a module
-from a source you would not run code from. The same holds for unpickling a
-compiled program, whose parse is not bounded this way.
+module ``load`` writes is verified before anything reads it. MLIR's text
+parser recurses once per level of nesting, in regions, attributes and types
+alike, so text is parsed on a stack deep enough for any nesting a text of its
+length can hold; bytecode, which MLIR reads without recursion, needs none. The
+module read is then measured without recursion, before it is verified or
+walked: one whose regions nest deeper than 256, or whose attributes, types or
+locations nest deeper than 1,024 levels, is refused with ``CompilationError``,
+and the process does not crash. Only the stack a parse reaches is used, but
+nothing else bounds what parsing costs, so do not load a module from a source
+you would not run code from. The same holds for unpickling a compiled program,
+whose parse is not bounded this way.
 
 A loaded function measures with ``pulse.readout``. A raw IQ acquisition
 (``pulse.iq_acquire``) has no start and no event in a controller program

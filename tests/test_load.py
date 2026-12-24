@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """``pulse.load``: a scheduled function another compiler built."""
 
+import os
 import re
 import subprocess
 import sys
@@ -2474,7 +2475,7 @@ def _nested_ifs(count):
 def test_regions_nested_too_deep_are_refused_after_parsing(system):
     from cudaq_pulse._native import _cudaq_pulse_native as native
 
-    # As bytecode, which the scan before parsing does not read.
+    # As bytecode, which MLIR reads without recursion.
     def bytecode(count):
         return native.MLIRPipeline().parse_to_module(_nested_ifs(count)).serialize()[0]
 
@@ -2497,12 +2498,16 @@ kind, depth = sys.argv[1], int(sys.argv[2])
 # whose `->` must not close a `<`. Their regions are not nested.
 inner = {"tuple": "tuple<", "arrow": "tuple<() -> "}.get(kind)
 argument = f", %x: {inner * depth}i1{'>' * depth}" if inner else ""
-depth = 0 if inner else depth
+# array: an attribute [[...1]] of the constant; open: [[[... never closed, one
+# byte a level.
+note = {"array": "[" * depth + "1" + "]" * depth, "open": "[" * depth}.get(kind)
+note = f" {{note = {note}" + ("}" if kind == "array" else "") if note else ""
+depth = depth if kind in ("text", "bytecode") else 0
 text = "\n".join(
     ["module {",
      "  func.func @deep(%q: !pulse.qudit" + argument + ") attributes "
      "{pulse.schedule_state = #pulse.schedule_state<timed>} {",
-     "    %c = arith.constant true"]
+     "    %c = arith.constant" + note + " true"]
     + ["    scf.if %c {"] * depth + ["    }"] * depth + ["    return", "  }", "}"])
 module = [text]
 if kind == "bytecode":
@@ -2516,7 +2521,7 @@ qudits = pulse.quantum_system("transmon_surface17").qudits[:1]
 start = time.monotonic()
 try:
     pulse.load(module[0], entry="deep", qudits=qudits)
-    print("loaded")
+    print(f"{time.monotonic() - start:.3f} loaded")
 except pulse.CompilationError as refused:
     print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0])
 sys.stdout.flush()
@@ -2524,9 +2529,10 @@ os._exit(0)
 """
 
 
-_TOO_DEEP_TEXT = (
-    "load: the module's text nests brackets deeper than 512 (regions, and the "
-    "attributes and types in them); write it with less nesting"
+_TOO_DEEP_REGIONS = "load: the module nests regions deeper than 256; write it with less nesting"
+_TOO_DEEP_ATTRIBUTES = (
+    "load: the module nests an attribute, type or location deeper than 1024 "
+    "levels; write it with less nesting"
 )
 
 
@@ -2544,20 +2550,36 @@ def _load_deep(kind, depth):
 
 
 @pytest.mark.parametrize("depth", [5_000, 100_000])
-def test_text_nested_past_the_parser_is_refused_before_it_is_parsed(depth):
+def test_text_nested_past_the_stack_is_refused_after_it_is_parsed(depth):
     # Before, MLIR's parser ran out of stack from 5,000 levels and the process
-    # ended with a segmentation fault.
+    # ended with a segmentation fault. The text is parsed on a stack deep
+    # enough for any text of its length.
     _, message = _load_deep("text", depth)
-    assert message == _TOO_DEEP_TEXT
+    assert message == _TOO_DEEP_REGIONS
 
 
 @pytest.mark.parametrize("kind", ["tuple", "arrow"])
-def test_types_nested_past_the_parser_are_refused_before_they_are_parsed(kind):
+def test_types_nested_past_the_stack_are_refused_after_they_are_parsed(kind):
     # MLIR's type parser recurses on angle brackets too: tuple< 100,000 deep
-    # ended the process with a segmentation fault. The `>` of each `->` in
-    # `arrow` must not close a `<`, or the scan would see depth 2.
+    # ended the process with a segmentation fault; and so would printing the
+    # type later, which recurses as deep.
     _, message = _load_deep(kind, 100_000)
-    assert message == _TOO_DEEP_TEXT
+    assert message == _TOO_DEEP_ATTRIBUTES
+
+
+@pytest.mark.parametrize(("depth", "outcome"), [(1_000, "loaded"), (1_100, _TOO_DEEP_ATTRIBUTES)])
+def test_attributes_nested_deeper_than_1024_are_refused(depth, outcome):
+    # The array, its integer and the integer's type: depth + 2 levels, and one
+    # more for the dictionary that holds it.
+    _, message = _load_deep("array", depth)
+    assert message == outcome
+
+
+def test_text_nested_a_byte_a_level_is_refused_without_a_crash():
+    # [ is a level of nesting in a byte, the most stack a byte of text can take
+    # (1.3 KB a level): 200,000 of them, never closed, need 260 MB.
+    _, message = _load_deep("open", 200_000)
+    assert message.startswith("load: cannot read the module")
 
 
 @pytest.mark.parametrize("depth", [5_000, pytest.param(20_000, marks=pytest.mark.level2)])
@@ -2565,11 +2587,11 @@ def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
     # Bytecode is read without recursion; the verifier, whose dominance check
     # costs the square of the depth, took 12 seconds at 20,000 levels.
     took, message = _load_deep("bytecode", depth)
-    assert message == "load: the module nests regions deeper than 256; write it with less nesting"
+    assert message == _TOO_DEEP_REGIONS
     assert took < 5
 
 
-def test_text_between_the_scan_and_the_region_bound_is_refused_after_parsing(system):
+def test_text_nested_past_the_region_bound_is_refused_after_parsing(system):
     with pytest.raises(pulse.CompilationError, match="nests regions deeper than 256"):
         pulse.load(_nested_ifs(300), entry="deep", qudits=system.qudits[:1])
 
@@ -2587,6 +2609,48 @@ def test_brackets_in_strings_and_comments_do_not_count(system):
         )
     )
     assert pulse.load(text, entry="deep", qudits=system.qudits[:1]) is not None
+
+
+def test_loads_on_many_threads_at_once_agree(system):
+    # Each text is parsed on a thread of the loader's: loads that run at once
+    # each have one.
+    from concurrent.futures import ThreadPoolExecutor
+
+    text = _nested_ifs(3)
+
+    def load(_):
+        return len(pulse.load(text, entry="deep", qudits=system.qudits[:1]).schedule)
+
+    with ThreadPoolExecutor(8) as pool:
+        assert set(pool.map(load, range(64))) == {load(0)}
+
+
+_LOAD_AFTER_FORK = r"""
+import os, sys
+import cudaq_pulse as pulse
+qudits = pulse.quantum_system("transmon_surface17").qudits[:1]
+text = sys.argv[1]
+pulse.load(text, entry="deep", qudits=qudits)
+child = os.fork()
+if child == 0:
+    pulse.load(text, entry="deep", qudits=qudits)
+    os._exit(0)
+print(os.waitpid(child, 0)[1])
+"""
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork")
+def test_a_child_process_loads_after_a_fork():
+    # A forked child has none of its parent's threads: it parses on threads of
+    # its own, and does not wait for one it does not have.
+    done = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", _LOAD_AFTER_FORK, _nested_ifs(3)],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "0"), done.stderr[-2000:]
 
 
 def test_a_module_inside_the_module_is_refused(system):

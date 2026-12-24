@@ -30,15 +30,26 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <condition_variable>
+#include <cstdint>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
 #include <tuple>
+#include <utility>
 #include <vector>
+
+#if defined(__unix__) || defined(__APPLE__)
+#include <pthread.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 // The dialects' generated classes, in the order their definitions need,
 // and after them the header that reads the timed operations.
@@ -160,6 +171,210 @@ parseModule(const std::string &text, mlir::MLIRContext *ctx,
   return module;
 }
 
+/// Threads to parse a module's text on, each with a stack deep enough for any
+/// text of a given length. MLIR's text parser recurses once per level of
+/// nesting, in regions, attributes and types alike, and a level can be a
+/// single byte (`[`, about 1.3 KB of stack a level): only the text's length
+/// bounds how deep a parse goes. Rather than reading the text for its nesting
+/// before MLIR reads it, the parse runs on a stack of kStackPerByte for each
+/// byte of text and kBaseStack beside. A stack is address space mapped
+/// without reserving memory, so a parse uses only the pages it reaches, and a
+/// module nested too deep is refused after parsing, without recursion,
+/// instead of ending the process.
+///
+/// The threads are kept and reused, each with a stack of kKeptStack (texts to
+/// about a megabyte); a longer text gets a thread of its own. A band of each
+/// stack kShallowStack below where its parses start is painted: a parse that
+/// leaves the band as it was went no deeper than that, and since every level
+/// of nesting the parser reads takes more than kShallowStack /
+/// kMostAttributeNesting bytes of stack, nothing in its module nests deeper
+/// than kMostAttributeNesting. Only the module of a parse that reached the
+/// band has its attributes, types and locations measured, and the thread of
+/// such a parse ends, giving back the pages it used.
+class DeepStack {
+public:
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+  static constexpr size_t kStackPerByte = 16384;
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+  static constexpr size_t kStackPerByte = 16384;
+#else
+  static constexpr size_t kStackPerByte = 4096;
+#endif
+#else
+  static constexpr size_t kStackPerByte = 4096;
+#endif
+  static constexpr size_t kBaseStack = size_t(8) << 20;
+  static constexpr size_t kKeptStack = size_t(4) << 30;
+  static constexpr size_t kShallowStack = size_t(128) << 10;
+  static constexpr size_t kBand = size_t(8) << 10;
+  static constexpr int kMostAttributeNesting = 1024;
+  static_assert(kShallowStack / kMostAttributeNesting == 128);
+
+  /// Runs `task` on a stack deep enough for a text of `length` bytes, and
+  /// returns whether it went deeper than kShallowStack; or returns nothing,
+  /// without running it, where no such stack can be had (a platform without
+  /// the threads, or a process that may not map that much address space). An
+  /// exception the task throws is thrown again here.
+  static std::optional<bool> run(size_t length,
+                                 llvm::function_ref<void()> task) {
+#if defined(__unix__) || defined(__APPLE__)
+    if (length > (SIZE_MAX - kBaseStack) / kStackPerByte)
+      return std::nullopt;
+    size_t bytes = kBaseStack + length * kStackPerByte;
+    DeepStack *stack = bytes <= kKeptStack ? kept().take() : nullptr;
+    if (!stack)
+      stack = start(std::max(bytes, kKeptStack));
+    if (!stack)
+      return std::nullopt;
+    {
+      std::unique_lock<std::mutex> lock(stack->mutex_);
+      stack->task_ = task;
+      stack->pending_ = true;
+      stack->changed_.notify_all();
+      stack->changed_.wait(lock, [&] { return !stack->pending_; });
+    }
+    bool deep = !stack->bandAsPainted();
+    std::exception_ptr error = std::exchange(stack->error_, nullptr);
+    if (deep || stack->size_ != kKeptStack || !kept().give(stack))
+      stop(stack);
+    if (error)
+      std::rethrow_exception(error);
+    return deep;
+#else
+    (void)length;
+    (void)task;
+    return std::nullopt;
+#endif
+  }
+
+#if defined(__unix__) || defined(__APPLE__)
+private:
+  /// The threads waiting for a parse. A child process, which has none of its
+  /// parent's threads, starts with none.
+  class Kept {
+  public:
+    DeepStack *take() {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (idle_.empty())
+        return nullptr;
+      DeepStack *stack = idle_.back();
+      idle_.pop_back();
+      return stack;
+    }
+    bool give(DeepStack *stack) {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (idle_.size() >= kMostKept)
+        return false;
+      idle_.push_back(stack);
+      return true;
+    }
+    std::mutex mutex_;
+
+  private:
+    static constexpr size_t kMostKept = 4;
+    std::vector<DeepStack *> idle_;
+  };
+  static Kept *&keptHere() {
+    // Never destroyed: its threads still wait when the process ends.
+    static Kept *here = [] {
+      pthread_atfork([] { keptHere()->mutex_.lock(); },
+                     [] { keptHere()->mutex_.unlock(); },
+                     [] { keptHere() = new Kept; });
+      return new Kept;
+    }();
+    return here;
+  }
+  static Kept &kept() { return *keptHere(); }
+
+  /// A thread on a stack of `bytes` (a guard page at its bottom), or nothing.
+  static DeepStack *start(size_t bytes) {
+    size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
+    bytes = (bytes + page - 1) / page * page;
+    int flags = MAP_PRIVATE | MAP_ANON;
+#ifdef MAP_NORESERVE
+    flags |= MAP_NORESERVE;
+#endif
+    void *at = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+    if (at == MAP_FAILED)
+      return nullptr;
+    mprotect(at, page, PROT_NONE);
+    auto *stack = new DeepStack(static_cast<char *>(at), bytes);
+    pthread_attr_t attr;
+    bool started = pthread_attr_init(&attr) == 0;
+    if (started) {
+      started = pthread_attr_setstack(&attr, at, bytes) == 0 &&
+                pthread_create(&stack->thread_, &attr, serve, stack) == 0;
+      pthread_attr_destroy(&attr);
+    }
+    if (!started) {
+      munmap(at, bytes);
+      delete stack;
+      return nullptr;
+    }
+    return stack;
+  }
+  static void stop(DeepStack *stack) {
+    {
+      std::lock_guard<std::mutex> lock(stack->mutex_);
+      stack->quit_ = true;
+      stack->changed_.notify_all();
+    }
+    pthread_join(stack->thread_, nullptr);
+    munmap(stack->base_, stack->size_);
+    delete stack;
+  }
+  static void *serve(void *self) {
+    auto *stack = static_cast<DeepStack *>(self);
+    stack->paintBand(static_cast<char *>(__builtin_frame_address(0)));
+    std::unique_lock<std::mutex> lock(stack->mutex_);
+    while (true) {
+      stack->changed_.wait(lock,
+                           [&] { return stack->pending_ || stack->quit_; });
+      if (!stack->pending_)
+        return nullptr;
+      lock.unlock();
+      try {
+        stack->task_();
+      } catch (...) {
+        stack->error_ = std::current_exception();
+      }
+      lock.lock();
+      stack->pending_ = false;
+      stack->changed_.notify_all();
+    }
+  }
+
+  DeepStack(char *base, size_t size) : base_(base), size_(size) {}
+  // The band is stack the sanitizers mark as frames come and go: it is
+  // written and read as plain memory, and not through the C library.
+  static constexpr uint64_t kPaint = 0x5ca1ab1e0ddba115ULL;
+  static constexpr size_t kBandWords = kBand / sizeof(uint64_t);
+  __attribute__((no_sanitize("address", "thread"))) void paintBand(char *from) {
+    band_ = reinterpret_cast<uint64_t *>(from - kShallowStack - kBand);
+    volatile uint64_t *words = band_;
+    for (size_t i = 0; i < kBandWords; ++i)
+      words[i] = kPaint;
+  }
+  __attribute__((no_sanitize("address", "thread"))) bool bandAsPainted() const {
+    uint64_t changed = 0;
+    for (size_t i = 0; i < kBandWords; ++i)
+      changed |= band_[i] ^ kPaint;
+    return changed == 0;
+  }
+
+  char *base_;
+  size_t size_;
+  uint64_t *band_ = nullptr;
+  pthread_t thread_{};
+  std::mutex mutex_;
+  std::condition_variable changed_;
+  llvm::function_ref<void()> task_;
+  bool pending_ = false, quit_ = false;
+  std::exception_ptr error_;
+#endif
+};
+
 class Loader {
 public:
   explicit Loader(mlir::MLIRContext *ctx) : ctx_(ctx), builder_(ctx) {}
@@ -170,32 +385,122 @@ public:
   /// function's results and its attributes other than its schedule state are
   /// dropped.
   /// A module another compiler wrote, as text or bytecode. MLIR's text
-  /// parser recurses once per level of nesting, so text whose brackets nest
-  /// deeper than kMostTextNesting is refused before MLIR reads it. Bytecode is
-  /// read without recursion and bounded after reading, before the verifier
-  /// (whose dominance check costs the square of the depth) or anything else
-  /// walks it.
+  /// parser recurses once per level of nesting, so text is parsed on a stack
+  /// deep enough for any nesting a text of its length can hold (DeepStack).
+  /// Bytecode is read without recursion, on the caller's stack. Either way the
+  /// module is bounded after reading, before the verifier (whose dominance
+  /// check costs the square of the depth) or anything else walks it.
   ///
   /// After parsing, the module's regions are measured without recursion,
   /// the module's own body counting as the first: one nested deeper than
   /// kMostNesting is refused (254 branches or loops nested in a function are
   /// the most that load), and so is any operation with a symbol table of its
   /// own below the module, so every symbol is one of the module's own table.
-  /// A refused module is taken apart without recursion too.
+  /// A refused module is taken apart without recursion too. A text's
+  /// attributes, types and locations are measured too, where its parse went
+  /// deep (DeepStack): one nested deeper than kMostAttributeNesting is
+  /// refused, so that what prints or walks them later recurses no deeper.
   static constexpr int kMostNesting = 256;
-  /// The deepest the brackets of a module's text may nest: twice the regions,
-  /// so that attributes and types inside the deepest region still load.
+  static constexpr int kMostAttributeNesting = DeepStack::kMostAttributeNesting;
+  /// Where no deep stack can be had, the deepest the brackets of a module's
+  /// text may nest: twice the regions, so that attributes and types inside the
+  /// deepest region still load.
   static constexpr int kMostTextNesting = 2 * kMostNesting;
   static mlir::OwningOpRef<mlir::ModuleOp> parseForeign(const std::string &text,
                                                         mlir::MLIRContext *ctx,
                                                         bool verify = true) {
-    if (!mlir::isBytecode(llvm::MemoryBufferRef(text, "")))
+    auto parse = [&] {
+      return parseModule(text, ctx, "load: cannot read the module", verify,
+                         [](mlir::ModuleOp module) { refuseDeep(module); });
+    };
+    if (mlir::isBytecode(llvm::MemoryBufferRef(text, "")))
+      return parse();
+    mlir::OwningOpRef<mlir::ModuleOp> module;
+    std::optional<bool> deep =
+        DeepStack::run(text.size(), [&] { module = parse(); });
+    if (!deep) {
       refuseDeepText(text);
-    return parseModule(text, ctx, "load: cannot read the module", verify,
-                       [](mlir::ModuleOp module) { refuseDeep(module); });
+      return parse();
+    }
+    if (*deep)
+      refuseDeepAttributes(*module);
+    return module;
   }
 
-  /// Refuses text whose brackets ({, [, ( and < outside strings and
+  /// Refuses `module` if an attribute, type or location in it nests deeper
+  /// than kMostAttributeNesting, measuring each one once and without
+  /// recursion. Its regions are within kMostNesting (refuseDeep).
+  static void refuseDeepAttributes(mlir::ModuleOp module) {
+    // How deep each attribute and type met nests, by its storage: 0 while
+    // what it holds is measured.
+    llvm::DenseMap<const void *, int> nesting;
+    struct Open {
+      const void *at;
+      bool type, held; // whether what it holds is on the stack
+    };
+    llvm::SmallVector<Open> open;
+    auto eachHeld = [](const Open &node, auto &&see) {
+      auto attribute = [&](mlir::Attribute held) {
+        see(Open{held.getAsOpaquePointer(), false, false});
+      };
+      auto type = [&](mlir::Type held) {
+        see(Open{held.getAsOpaquePointer(), true, false});
+      };
+      if (node.type)
+        mlir::Type::getFromOpaquePointer(node.at).walkImmediateSubElements(
+            attribute, type);
+      else
+        mlir::Attribute::getFromOpaquePointer(node.at).walkImmediateSubElements(
+            attribute, type);
+    };
+    auto measure = [&](const void *at, bool type) {
+      if (!at || nesting.count(at))
+        return;
+      open.push_back(Open{at, type, false});
+      while (!open.empty()) {
+        Open node = open.back();
+        if (!node.held) {
+          if (!nesting.try_emplace(node.at, 0).second) {
+            open.pop_back();
+            continue;
+          }
+          open.back().held = true;
+          eachHeld(node, [&](const Open &held) {
+            if (!nesting.count(held.at))
+              open.push_back(held);
+          });
+          continue;
+        }
+        open.pop_back();
+        int deepest = 0;
+        eachHeld(node, [&](const Open &held) {
+          deepest = std::max(deepest, nesting.lookup(held.at));
+        });
+        nesting[node.at] = deepest + 1;
+        if (deepest + 1 > kMostAttributeNesting)
+          throw std::invalid_argument(
+              "load: the module nests an attribute, type or location deeper "
+              "than " +
+              std::to_string(kMostAttributeNesting) +
+              " levels; write it with less nesting");
+      }
+    };
+    module->walk([&](mlir::Operation *op) {
+      measure(op->getLoc().getAsOpaquePointer(), false);
+      measure(op->getAttrDictionary().getAsOpaquePointer(), false);
+      for (mlir::Type type : op->getResultTypes())
+        measure(type.getAsOpaquePointer(), true);
+      for (mlir::Region &region : op->getRegions())
+        for (mlir::Block &block : region)
+          for (mlir::BlockArgument argument : block.getArguments()) {
+            measure(argument.getType().getAsOpaquePointer(), true);
+            measure(argument.getLoc().getAsOpaquePointer(), false);
+          }
+    });
+  }
+
+  /// Where no deep stack can be had (DeepStack::run), refuses text whose
+  /// brackets ({, [, ( and < outside strings and
   /// comments) nest deeper than kMostTextNesting, without parsing it. A `>`
   /// closes a `<` unless it is the `>` of `->` or `>=`; angles are counted
   /// apart and never below 0, so a stray one cannot cancel a `{`.
