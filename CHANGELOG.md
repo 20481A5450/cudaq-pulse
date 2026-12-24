@@ -3684,23 +3684,30 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
     another, or a list made in one kept loop whose place a later kept loop
     rebinds, failed with `linear pulse value is consumed more than once`
     or lost the place's tone; the place now holds the line its last round
-    left;
+    left. A place that held a line from before an operation on it (a list
+    place picked by an outer loop's variable, or one place read while an
+    inner loop rebinds another) no longer fails with that error, or with
+    `drive(): argument 3 must be a tone`;
   - `x = 0.1; for ...: if readout(...): x = 0.2`, then
     `shift_phase(d.tone, x)`, was refused, saying `x` had no value before
-    the if; the rounds of such a loop differ, so a loop of at most 1,024
-    rounds is now written out, and a longer one is refused naming the if
-    and the loop's rounds;
+    the if; the rounds of such a loop differ, so the loop is now written
+    out, and where `x` is read after 64 rounds it is refused, kept, at the
+    default threshold and written out alike, as `x` would hold more values
+    than a measured if may choose between;
   - `w = square(16, 0.1); for ...: drive(d, w); w = square(8, 0.3)` failed
     with a bare `pulse scheduling failed`; a waveform is no longer carried
     from round to round: a loop whose next round drives the waveform the
     round before bound is written out up to 1,024 rounds and refused past
-    them, and a body that binds the waveform before driving it stays one
-    loop, the name holding the body's waveform after it.
+    them, and a body that binds the waveform before driving it (from a
+    waveform function, `+`, `-` or a scale) stays one loop, the name
+    holding the body's waveform after it.
 
   A loop of at most 1,024 rounds whose measured if binds a number in one
   arm is now written out round by round, as such a loop of lines already
   was. No refusal of a longer loop writes it out: the cost does not grow
-  with the rounds.
+  with the rounds. A loop of a waveform or list place whose rounds differ
+  counts its rounds times those of the loops around it being written out:
+  more than 1,024 in all are refused, naming the loops.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it

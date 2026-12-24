@@ -835,7 +835,13 @@ _FIRST_COMPILE = {
     # values and a line both arms fetch are each an import and a call in the
     # branch that meets them (kernel/_kept_slots.py, _kept_waveforms.py,
     # _round_joins.py, _settled.py, _arm_lines.py, loaded there).
-    "cudaq_pulse.kernel._emitter": 31_460,
+    # And 50 nodes (31,460 -> 31,510): a list place that leaves a kept loop
+    # on the channel it entered on, which it entered on an old value of
+    # (read into the list before an operation on the line), enters with the
+    # channel's value: for each such place, a look in the channels' values
+    # entering the loop, and kernel/_kept_slots.py where it entered on an
+    # old one.
+    "cudaq_pulse.kernel._emitter": 31_510,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

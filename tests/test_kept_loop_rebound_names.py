@@ -11,15 +11,18 @@ Four shapes failed kept and compiled written out:
   or a list made in one kept loop whose place a later one rebinds: the
   place holds, after the loop, the line its last round left;
 - a number an arm of a measured if binds alone in a kept loop, with a value
-  before it: the rounds differ, so a loop of at most 1,024 rounds is written
-  out and a longer one is refused, naming the if;
+  before it: the rounds differ, so the loop is written out, and read after
+  64 rounds the number would hold more values than a choice holds: refused
+  so kept, at the default threshold and written out alike;
 - a waveform the body rebinds: the loop does not carry it; when the next
   round reads it before rebinding it, a loop of at most 1,024 rounds is
-  written out and a longer one refused; when the body binds it first, the
-  loop is kept and the name holds the body's waveform after it.
+  written out and a longer one refused; when the body binds it first (from
+  a waveform function, its algebra or its scale), the loop is kept and the
+  name holds the body's waveform after it.
 
 A refusal of a longer loop costs what a refusal of a short one costs: no
-loop is written out past 1,024 rounds.
+loop is written out past 1,024 rounds, counted over the loops around it
+being written out too.
 
 Besides the shapes written here, programs are generated from a fixed seed:
 lines, lists of lines, numbers and waveforms, rebound in loops and in the
@@ -283,6 +286,63 @@ def k(q, o):
 """,
         None,
     ),
+    # A place picked by the outer loop's variable, rebound in an inner loop
+    # to a line it held before an operation on it.
+    "list_place_picked_by_the_outer_loop": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d, e]
+    for i0 in range(2):
+        for i1 in range(2):
+            ls[i0 % 2] = e
+        p = ls[0]
+        _two(p)
+""",
+        None,
+    ),
+    "list_place_read_then_another_rebound_inside": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d, e]
+    for i0 in range(3):
+        f = ls[0]
+        _two(f)
+        for i1 in range(3):
+            ls[1] = d
+""",
+        None,
+    ),
+    "list_places_swapped_then_rebound_inside": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d, e]
+    for i0 in range(2):
+        ls[0], ls[1] = ls[1], ls[0]
+        _two(d)
+        for i1 in range(2):
+            ls[0] = d
+""",
+        None,
+    ),
+    "list_place_of_one_line_twice": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(q)
+    ls = [e, d]
+    for i0 in range(2):
+        _two(ls[1])
+    for i0 in range(3):
+        ls[0] = e
+""",
+        None,
+    ),
     # A number an arm binds alone, with a value before the loop.
     "number_one_arm": (
         f"""
@@ -384,6 +444,43 @@ def k(q, o):
     for _ in range(3):
         _drv(d, w)
         w = w * 0.5
+""",
+        None,
+    ),
+    "waveform_scaled_bound_first": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    v = square(16, 0.4)
+    for _ in range(3):
+        w = v * 0.5
+        _drv(d, w)
+    _drv(d, w)
+""",
+        None,
+    ),
+    "waveform_made_then_scaled": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    for _ in range(3):
+        w = square(8, 0.3)
+        w = w * 0.5
+        _drv(d, w)
+    _drv(d, w)
+""",
+        None,
+    ),
+    "waveform_sum_bound_first": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    v = square(16, 0.4)
+    u = square(16, 0.2)
+    for _ in range(3):
+        w = v + u
+        _drv(d, w)
+    _drv(d, w)
 """,
         None,
     ),
@@ -633,6 +730,9 @@ _KEPT = {
     "waveform_bound_first": [1],
     "waveform_first_bound_in_the_body": [1],
     "waveform_bound_after_its_drive": [1],
+    "waveform_scaled_bound_first": [1],
+    "waveform_made_then_scaled": [1],
+    "waveform_sum_bound_first": [1],
     "number_one_arm_unread": [1],
 }
 
@@ -645,7 +745,7 @@ _ROUNDS_DIFFER = "so the rounds of the loop at line"
         *_KEPT.items(),
         ("list_place_read_first", _ROUNDS_DIFFER),
         ("waveform_read_first", _ROUNDS_DIFFER),
-        ("number_one_arm", "'x' is assigned in only one arm"),
+        ("number_one_arm", "would have more than 64 values"),
     ],
 )
 def test_a_long_loop_is_kept_or_refused_at_the_cost_of_a_short_one(name, verdict):
@@ -658,7 +758,6 @@ def test_a_long_loop_is_kept_or_refused_at_the_cost_of_a_short_one(name, verdict
             assert found == verdict, (threshold, found)
         else:
             assert isinstance(found, str) and verdict in found, (threshold, found)
-            assert "1,000,000" in found, found
 
 
 @pytest.mark.parametrize(
@@ -677,6 +776,78 @@ def test_a_loop_whose_rounds_differ_is_written_out_up_to_1024_rounds(name, longe
         assert found == longer, found
     else:
         assert isinstance(found, str) and longer in found, found
+
+
+_TOO_MANY = (
+    "the value the measurement-conditioned if at line {} chose for 'x' would have more than "
+    "64 values, one for each combination of measurement outcomes it depends on; use it "
+    "inside the arms of the ifs instead"
+)
+
+
+@pytest.mark.parametrize(
+    ("name", "line"),
+    [
+        ("number_one_arm", 7),
+        ("number_one_arm_classical", 8),
+        ("number_one_arm_read_in_the_body", 9),
+    ],
+)
+def test_a_number_an_arm_binds_alone_agrees_past_64_rounds(name, line):
+    # Written out, after 64 rounds the number holds more values than a
+    # choice may: kept, at the default threshold and written out refuse
+    # alike, with no advice that leads to another refusal.
+    for rounds in (63, 64, 65, 1025):
+        source = SHAPES[name][0].replace("range(3)", f"range({rounds})", 1)
+        SHAPES["_rounds"] = (source, None)
+        try:
+            found = [events("_rounds", "asap", t) for t in THRESHOLDS]
+        finally:
+            del SHAPES["_rounds"]
+        assert found[0] == found[1] == found[2], (rounds, found)
+        compiles = rounds < 64 or (rounds == 64 and name.endswith("in_the_body"))
+        if compiles:
+            assert not isinstance(found[0], str), (rounds, found[0])
+        else:
+            assert found[0] == _TOO_MANY.format(line), (rounds, found[0])
+
+
+def _nested(outer: int, inner: int, threshold: int) -> tuple[list | str, float]:
+    source = f"""
+def k(q, o):
+    d = get_drive_line(q)
+    p = get_drive_line(o)
+    w = square(16, 0.1)
+    for _ in range({outer}):
+        _drv(d, w)
+        w = square(8, 0.3)
+        v = square(16, 0.1)
+        for _ in range({inner}):
+            _drv(p, v)
+            v = square(8, 0.2)
+"""
+    SHAPES["_nested"] = (source, None)
+    start = time.perf_counter()
+    try:
+        return events("_nested", "asap", threshold), time.perf_counter() - start
+    finally:
+        del SHAPES["_nested"]
+
+
+def test_loops_written_out_inside_loops_written_out_count_their_rounds_together():
+    # Each loop drives the waveform the round before bound: both are written
+    # out, 25 x 25 rounds, as at a threshold that writes out both.
+    kept, _ = _nested(25, 25, 0)
+    assert not isinstance(kept, str)
+    assert kept == _nested(25, 25, 10**6)[0]
+    # 50 x 50 and 1,024 x 1,024 rounds are more than 1,024 in all: refused,
+    # naming the loops, at the cost of a short loop.
+    for outer, inner in ((50, 50), (1024, 1024)):
+        for threshold in (0, None):
+            found, seconds = _nested(outer, inner, threshold)
+            assert seconds < 5, (outer, threshold, seconds)
+            assert isinstance(found, str) and _ROUNDS_DIFFER in found, found
+            assert "rounds in all" in found and "line 6" in found, found
 
 
 if __name__ == "__main__":

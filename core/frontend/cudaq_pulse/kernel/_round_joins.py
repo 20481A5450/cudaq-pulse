@@ -132,13 +132,22 @@ def as_carried(
 
 def written_out(loop: _Loop, prog: Any, for_idx: int, why: str) -> None:
     """A loop whose rounds differ, which the tracer writes out round by
-    round: refused instead where it has more than ``_MOST_WRITTEN_OUT``
-    rounds, as its cost would grow with them; *why* says why its rounds
-    differ. In the trace of a loop around it, that loop is written out,
-    and this one met again in its rounds."""
+    round: refused instead where its rounds, times those of the loops
+    around it being written out, are more than ``_MOST_WRITTEN_OUT``, as
+    the cost would grow with them; *why* says why its rounds differ. In
+    the trace of a loop around it, that loop is written out, and this one
+    met again in its rounds."""
     rounds = len(loop.rng)
-    if rounds <= _MOST_WRITTEN_OUT:
-        return
+    if rounds > _MOST_WRITTEN_OUT:
+        total, around = rounds, ""
+    else:
+        total, at = rounds, []
+        for trips, line in _written_around(loop):
+            total *= trips
+            at.append(f"line {line} ({trips:,} rounds)")
+        if total <= _MOST_WRITTEN_OUT:
+            return
+        around = f", inside loops written out at {', '.join(at)}: {total:,} rounds in all"
     import sys
 
     from ._emitter import PulseIREmitter
@@ -152,14 +161,47 @@ def written_out(loop: _Loop, prog: Any, for_idx: int, why: str) -> None:
             raise ChangesStateError
         caller = caller.f_back
     line = prog.location(for_idx)[1]
-    at = f" at line {line}" if line else ""
+    at_line = f" at line {line}" if line else ""
+    whose = "the loop's rounds" if not around else "the rounds in all"
     raise CompilationError(
-        f"{why}, so the rounds of the loop{at} differ: a loop kept as one body traces "
-        "its body once for every round. Give an unroll_threshold above the loop's rounds "
-        "times its calls to write it out round by round (a loop of at most "
-        f"{_MOST_WRITTEN_OUT} rounds is written out without one); this loop has {rounds:,}",
+        f"{why}, so the rounds of the loop{at_line} differ: a loop kept as one body traces "
+        f"its body once for every round. Give an unroll_threshold above {whose} times the "
+        "loop's calls to write it out round by round (at most "
+        f"{_MOST_WRITTEN_OUT} rounds in all are written out without one); this loop has "
+        f"{rounds:,}{around}",
         code="unsupported_construct",
     )
+
+
+def _written_around(loop: _Loop) -> list[tuple[int, int]]:
+    """The loops around *loop* being written out now, as (rounds, line),
+    in the traces of the functions on the stack (``PulseIREmitter._loop``)."""
+    import sys
+
+    from . import _bytecode_normalize as bc
+    from ._emitter import PulseIREmitter, _Loop
+
+    code = PulseIREmitter._loop.__code__
+    found: list[tuple[int, int]] = []
+    seen: set[int] = set()
+    caller: Any = sys._getframe(2)
+    while caller is not None:
+        if caller.f_code is code:
+            local = caller.f_locals
+            prog, index = local["prog"], local["pc"] - 1
+            own, ends = (prog.base, prog.ends()) if isinstance(prog, bc.Region) else (prog, ())
+            headers = [
+                i
+                for i, (op, arg) in enumerate(own.instrs[: index + 1])
+                if op is bc.FOR_ITER and i <= index < arg[0] and i not in ends
+            ]
+            loops = [v for v in local["self"].stack if type(v) is _Loop]
+            for v, header in zip(loops, headers, strict=False):
+                if v is not loop and v.rolled is False and id(v) not in seen:
+                    seen.add(id(v))
+                    found.append((len(v.rng), prog.location(header)[1]))
+        caller = caller.f_back
+    return found
 
 
 def _written_out(state: dict[Any, Any], loop: _Loop, crossing: list[str]) -> bool:
@@ -191,11 +233,11 @@ def one_arm_entered(tracer: PulseIREmitter, name: str) -> None:
             local = caller.f_locals
             unbound = local.get("unbound")
             if unbound and name in unbound and local.get("self") is tracer:
-                _entered_unbound(tracer, local["loop"], name)
+                _entered_unbound(tracer, local["loop"], name, unbound[name])
         caller = caller.f_back
 
 
-def _entered_unbound(tracer: PulseIREmitter, loop: _Loop, name: str) -> None:
+def _entered_unbound(tracer: PulseIREmitter, loop: _Loop, name: str, value: Any) -> None:
     state = _state(tracer)
     crossed = state.get(loop)
     if crossed == "carried":
@@ -203,7 +245,12 @@ def _entered_unbound(tracer: PulseIREmitter, loop: _Loop, name: str) -> None:
         one_arm: dict[str, tuple[Any, int]] = tracer._one_arm
         where = one_arm.get(name)
         if where is not None and where[0].__class__ is not _Kept:
-            one_arm[name] = (_Kept(name, loop, where), 0)
+            # A number or a waveform an if chooses: written out, its values
+            # would grow by one a round, past the most a choice holds.
+            chosen = value.__class__ in (int, float, complex) or (
+                value.__class__ is IRValue and value.vtype in ("f64", "i64", "waveform")
+            )
+            one_arm[name] = (_Kept(name, loop, where, chosen), 0)
     elif crossed is None or crossed.__class__ is set:
         if crossed is None:
             crossed = set()
@@ -218,19 +265,34 @@ class _Kept:
     long to write out bound in one arm only, which had a value entering
     the loop, has none after it."""
 
-    __slots__ = ("name", "loop", "where")
+    __slots__ = ("name", "loop", "where", "chosen")
 
-    def __init__(self, name: str, loop: _Loop, where: tuple[Any, int]) -> None:
+    def __init__(self, name: str, loop: _Loop, where: tuple[Any, int], chosen: bool) -> None:
         self.name = name
         self.loop = loop
         self.where = where
+        self.chosen = chosen
 
     def location(self, index: int) -> Any:
-        from ._emitter import _UndefinedLocalError
+        from ._emitter import _MAX_CHOICE_VALUES, _UndefinedLocalError
 
         prog, at = self.where
         line = prog.location(at)[1]
         name = self.name
+        if self.chosen:
+            # As the loop written out is refused, past its first rounds: the
+            # value an if chooses holds one value per combination of the
+            # outcomes of each round's if.
+            e = CompilationError(
+                f"the value the measurement-conditioned if at line {line} chose for {name!r} "
+                f"would have more than {_MAX_CHOICE_VALUES} values, one for each combination "
+                "of measurement outcomes it depends on; use it inside the arms of the ifs "
+                "instead",
+                code="limit_exceeded",
+            )
+            error = _UndefinedLocalError(name, str(e))
+            error.__dict__.update(e.__dict__)
+            raise error from None
         raise _UndefinedLocalError(
             name,
             f"{name!r} is assigned in only one arm of the measurement-conditioned if at line "

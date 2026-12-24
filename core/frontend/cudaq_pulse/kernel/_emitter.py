@@ -3406,8 +3406,21 @@ class PulseIREmitter:
         # channel's current value, as a name does (``_stale_names``).
         for k, (obj, i, new) in enumerate(slot_changes):
             chan = new.chan
-            if chan is not None and chan.value is not new and originals[id(obj)][i].chan is chan:
-                slot_changes[k] = (obj, i, chan.value)
+            old = originals[id(obj)][i]
+            if chan is not None and old.chan is chan:
+                if chan.value is not new:
+                    slot_changes[k] = (obj, i, chan.value)
+                for cell, before in entering:  # noqa: B007 (read after it)
+                    if cell is chan:
+                        break
+                else:
+                    before = old
+                if before is not old:
+                    # Entering on an old value of the channel (_kept_slots).
+                    from ._kept_slots import same_channel
+
+                    lists_carried = same_channel(slot_changes, originals, entering)
+                    break
         by_value: dict[int, str] | None = None
         for cell, before in entering:
             new = cell.value

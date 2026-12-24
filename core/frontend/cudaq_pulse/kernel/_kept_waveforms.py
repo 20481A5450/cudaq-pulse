@@ -23,8 +23,19 @@ import sys
 from typing import TYPE_CHECKING, Any
 
 from .._errors import _hide
+from ._acquire import _WF_SCALE_COMPLEX
 from .ir_builder import IRValue
-from .packed_ir_builder import _MAX_PAYLOAD, _WF_NAMES
+from .packed_ir_builder import (
+    _MAX_PAYLOAD,
+    _NUM_CONST,
+    _WF_ADD,
+    _WF_DERIVATIVE,
+    _WF_MUL,
+    _WF_NAMES,
+    _WF_NEG,
+    _WF_SCALE,
+    _WF_SUB,
+)
 
 if TYPE_CHECKING:
     from ._emitter import PulseIREmitter, StackVal, _Loop
@@ -79,57 +90,110 @@ def read_first(
     )
 
 
-def _record(builder: Any, start: int, vid: int, first: int) -> list[int] | None:
-    """The record that makes the waveform *vid*, at *start* or after it in
-    *builder*'s buffer, when it is one of a waveform function (not of the
-    algebra of waveforms nor of samples) whose numbers are each a constant
-    or a value made before *first*; else None."""
+# The records made again after a loop besides a waveform function's: the
+# algebra of waveforms and their scales, each operand a value id, and a
+# constant number, with none.
+_OPERANDS = {
+    _WF_ADD: 2,
+    _WF_SUB: 2,
+    _WF_MUL: 2,
+    _WF_NEG: 1,
+    _WF_DERIVATIVE: 1,
+    _WF_SCALE: 2,
+    _WF_SCALE_COMPLEX: 3,
+    _NUM_CONST: 0,
+}
+
+
+def _record(builder: Any, start: int, vid: int, first: int) -> list[list[int]] | None:
+    """The records that make the value *vid*, at *start* or after it in
+    *builder*'s buffer, those it reads first: each one of a waveform
+    function (not of samples), of the algebra of waveforms or a constant,
+    whose values are each made before *first* or by another of them; else
+    None."""
     buf = builder._buf
     end = builder._cur
+    made: dict[int, tuple[int, int]] = {}
     p = start
     while p < end:
         header = buf[p]
         length = (header >> 8) & 0xFF
         if length == _MAX_PAYLOAD:
-            size = 2 + buf[p + 1]
+            p += 2 + buf[p + 1]
+            continue
+        if length:
+            made.setdefault(buf[p + 1], (p, 1 + length))
+        p += 1 + length
+    plan: list[list[int]] = []
+    seen: set[int] = set()
+
+    def need(v: int) -> bool:
+        if v < first or v in seen:
+            return True
+        at = made.get(v)
+        if at is None:
+            return False
+        p, size = at
+        header = buf[p]
+        opcode = header & 0xFF
+        if opcode in _WF_NAMES:
+            mask = header >> 16
+            reads = [k for k in range(2, size) if (mask >> (k - 1)) & 1]
         else:
-            size = 1 + length
-            if length and buf[p + 1] == vid and (header & 0xFF) in _WF_NAMES:
-                mask = header >> 16
-                k = 1
-                while mask >> k:
-                    if (mask >> k) & 1 and buf[p + 1 + k] >= first:
-                        return None
-                    k += 1
-                return list(buf[p : p + size])
-        p += size
-    return None
+            count = _OPERANDS.get(opcode)
+            if count is None or size != 2 + count + (2 if opcode == _NUM_CONST else 0):
+                return False
+            reads = list(range(2, 2 + count))
+        for k in reads:
+            if not need(buf[p + k]):
+                return False
+        seen.add(v)
+        plan.append(list(buf[p : p + size]))
+        return True
+
+    return plan if need(vid) else None
 
 
 class _MadeAgain:
     """In place of the channel of a name a loop kept as one body leaves on
-    an old value: ``value`` is the waveform *record* made after the loop,
-    as the name's value there."""
+    an old value: ``value`` is the waveform the *plan*'s records make,
+    made again after the loop, as the name's value there."""
 
-    __slots__ = ("tracer", "record", "made")
+    __slots__ = ("tracer", "plan", "made")
 
-    def __init__(self, tracer: PulseIREmitter, record: list[int], made: IRValue) -> None:
+    def __init__(self, tracer: PulseIREmitter, plan: list[list[int]], made: IRValue) -> None:
         self.tracer = tracer
-        self.record = record
+        self.plan = plan
         self.made = made
 
     @property
     def value(self) -> IRValue:
         tracer = self.tracer
         b = tracer.b
-        vid = b._next_id
-        b._next_id = vid + 1
-        b._op_count += 1
-        record = self.record
-        record[1] = vid
-        b._put(record)
         durations = tracer._durations
-        duration = durations.get(self.made.vid)
-        if duration is not None:
-            durations[vid] = duration
-        return IRValue(vid, "waveform")
+        new: dict[int, int] = {}
+        for record in self.plan:
+            record = list(record)
+            old = record[1]
+            vid = b._next_id
+            b._next_id = vid + 1
+            b._op_count += 1
+            record[1] = vid
+            for k in range(2, len(record)):
+                if record[k] in new and _reads(record, k):
+                    record[k] = new[record[k]]
+            b._put(record)
+            new[old] = vid
+            duration = durations.get(old)
+            if duration is not None:
+                durations[vid] = duration
+        return IRValue(new[self.made.vid], "waveform")
+
+
+def _reads(record: list[int], k: int) -> bool:
+    """Whether word *k* of *record* is a value id it reads."""
+    header = record[0]
+    opcode = header & 0xFF
+    if opcode in _WF_NAMES:
+        return bool((header >> 16 >> (k - 1)) & 1)
+    return opcode != _NUM_CONST

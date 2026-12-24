@@ -50,6 +50,38 @@ def crossed(new: IRValue, old: IRValue) -> None:
         raise CrossingError
 
 
+def same_channel(
+    changes: list[tuple[Any, int, IRValue]],
+    originals: dict[int, Any],
+    entering: Any,
+) -> bool:
+    """After a kept loop's body, a list place that entered on an old value
+    of a channel (a line read into the list before an operation on it) and
+    leaves on the same channel holds the channel's value: it enters with
+    the channel's value entering the loop, and is no change where the body
+    left the channel as it entered. *changes* loses those places; whether
+    any change is left."""
+    before = {id(cell): value for cell, value in entering}
+    kept = []
+    for obj, i, new in changes:
+        chan = new.chan
+        copy = originals[id(obj)]
+        old = copy[i]
+        if chan is not None and old.__class__ is IRValue and old.chan is chan:
+            if chan.value is not new:
+                new = chan.value
+            entry = before.get(id(chan))
+            if entry is not None:
+                copy[i] = entry
+                old = entry
+            if new is old:
+                obj[i] = new
+                continue
+        kept.append((obj, i, new))
+    changes[:] = kept
+    return bool(kept)
+
+
 def _seen(
     tracer: PulseIREmitter,
     checkpoint: tuple[Any, ...],
