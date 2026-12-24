@@ -2333,6 +2333,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A kernel over runtime qudits lowers a kept loop in the time and memory
+  of a few rounds on a control system of several controllers.** Which
+  controller plays a line depends on the qudits a call binds, so each call is
+  checked when it binds them; the compile also walked the module first,
+  every round of every kept loop, and dropped what it found. That walk is
+  gone. A surface-code round on 241 qudits (`qs: list[pulse.Qudit]`, a
+  measured reset per ancilla) on controllers of 16 lines each took 1.06 s
+  and 1.5 GB to lower for 1,000 rounds, and passed 2 GB at 10,000; it now
+  takes 0.08 s and 14 MB at either, as at 10 rounds.
+  `benchmarks/compiler/kept_loop_scaling.py` measures it.
 - **`pulse.simulate` refuses an array, list or tuple for an `int` parameter
   with `InvalidTypeError` naming the parameter.** Before, passing an array
   or list to an `int` parameter (such as `idle_cycles: int`) bypassed sweep
