@@ -13,14 +13,13 @@ import math
 
 import cudaq_pulse as pulse
 import numpy as np
+from cudaq_pulse.ops import call
 from cudaq_pulse.quantum_systems.transmon import transmon_surface17_flux_cz
 from cudaq_pulse.quantum_systems.tuning import FluxTuning
 
 
 AUX, DATA = 10, 3  # X2 and D4: the pair the CZ is shown on
 PAIR = "X2__D4"
-DRIVE = "!pulse.drive_line, !pulse.tone"
-COUPLING = "!pulse.coupling_line"
 
 
 # %% The gate as one definition
@@ -178,47 +177,38 @@ print(f"auxiliary 1-2 transition at {sum(aux_tuning(park)) / 1e9:.4f} GHz")
 
 
 # %% A shot that calls the gate by name
-# The named values of the gate on one pair, in the order the definition takes them.
-FLOATS = ["amplitude", "transition", "park", "phase_aux", "phase_data"]
-LENGTHS = ["plateau", "step", "ramp", "buffer"]
-NAMES = [f"{PAIR}.cz.{name}" for name in FLOATS + LENGTHS]
-
-
-def shot() -> str:
-    """A shot of the two qudits that calls the CZ by name: its values are
-    the shot's, named after the pair."""
-    floats = ", ".join(f"%{name}: f64" for name in FLOATS)
-    lengths = ", ".join(f"%{name}: i64" for name in LENGTHS)
-    passed = ", ".join(f"%{name}" for name in FLOATS + LENGTHS)
-    types = ", ".join(["f64"] * len(FLOATS) + ["i64"] * len(LENGTHS))
-    names = ", ".join(f'"{name}"' for name in NAMES)
-    return f"""module attributes {{pulse.coupling_lines, pulse.param_names = [{names}]}} {{
-  func.func @shot({floats}, {lengths}, %aux: !pulse.qudit, %data: !pulse.qudit) {{
-    %da, %ta = pulse.get_drive_line %aux : (!pulse.qudit) -> ({DRIVE})
-    %dd, %td = pulse.get_drive_line %data : (!pulse.qudit) -> ({DRIVE})
-    %fa = pulse.get_coupling_line %aux : (!pulse.qudit) -> {COUPLING}
-    %fd = pulse.get_coupling_line %data : (!pulse.qudit) -> {COUPLING}
-    %da1, %ta1, %dd1, %td1, %fa1, %fd1 = pulse.call @cz({passed}, %da, %ta, %dd, %td, %fa, %fd)
-        : ({types}, {DRIVE}, {DRIVE}, {COUPLING}, {COUPLING})
-        -> ({DRIVE}, {DRIVE}, {COUPLING}, {COUPLING})
-    return
-  }}
-}}"""
+@pulse.kernel
+def shot(
+    aux, data, amplitude: float, transition: float, park: float, phase_aux: float, phase_data: float
+):
+    """The CZ of the pair, called by name. Its amplitudes and phase
+    corrections are the shot's arguments; its lengths, in cycles of the
+    program clock, are numbers the call names X2__D4.cz.<name>."""
+    call(
+        "cz",
+        aux,
+        data,
+        amplitude=amplitude,
+        transition=transition,
+        park=park,
+        phase_aux=phase_aux,
+        phase_data=phase_data,
+        plateau=51,
+        step=2,
+        ramp=32,
+        buffer=8,
+    )
 
 
 values = {
-    f"{PAIR}.cz.amplitude": amplitude,
-    f"{PAIR}.cz.transition": 0.99 * amplitude,
-    f"{PAIR}.cz.park": park,
-    f"{PAIR}.cz.phase_aux": 0.0,
-    f"{PAIR}.cz.phase_data": 0.0,
-    f"{PAIR}.cz.plateau": 51,
-    f"{PAIR}.cz.step": 2,
-    f"{PAIR}.cz.ramp": 32,
-    f"{PAIR}.cz.buffer": 8,
+    "amplitude": amplitude,
+    "transition": 0.99 * amplitude,
+    "park": park,
+    "phase_aux": 0.0,
+    "phase_data": 0.0,
 }
-pair = [system.qudits[AUX], system.qudits[DATA]]
-program = pulse.load(shot(), entry="shot", qudits=pair, schedule="asap", values=values)
+compiled = pulse.compile(shot, schedule="asap")
+program = compiled.lower(system.qudits[AUX], system.qudits[DATA], **values)
 for event in program.schedule:
     if event.kind == "drive":
         print(event.kind, event.start_cycles, event.duration_cycles)
@@ -291,8 +281,8 @@ assert abs(phase - 180.0) < 1.0 and leakage < 1e-3 and swap < 1e-4
 # %% The phase corrections and the gate's error
 # Each drive tone turns back by the phase its qubit gathered.
 corrections = {
-    f"{PAIR}.cz.phase_data": -math.radians(data_phase),
-    f"{PAIR}.cz.phase_aux": -math.radians(aux_phase),
+    "phase_data": -math.radians(data_phase),
+    "phase_aux": -math.radians(aux_phase),
 }
 corrected = program.rebind(corrections)
 cz = pulse.simulate(corrected, levels=LEVELS)
@@ -317,10 +307,7 @@ lasting = {
     for index, qudit in system.physical_qudits.items()
 }
 still = system.replace(qudits=lasting)
-still_pair = [still.qudits[AUX], still.qudits[DATA]]
-coherent = pulse.load(
-    shot(), entry="shot", qudits=still_pair, schedule="asap", values={**values, **corrections}
-)
+coherent = compiled.lower(still.qudits[AUX], still.qudits[DATA], **{**values, **corrections})
 coherent_error = pulse.simulate(coherent, levels=LEVELS).gate_error(pulse.gates.CZ)
 print(f"without decay: CZ error {coherent_error:.1e}, fidelity {1.0 - coherent_error:.5f}")
 assert coherent_error < 1e-3
@@ -331,7 +318,7 @@ assert coherent_error < 1e-3
 
 # %% Sweeping the named values
 for fraction in (0.97, 0.99, 1.01):
-    swept = program.rebind({f"{PAIR}.cz.transition": fraction * amplitude})
+    swept = program.rebind({"transition": fraction * amplitude})
     phase, leakage, _, _ = cz_numbers(swept)
     print(f"transition {fraction:.2f} x amplitude: {phase:6.1f} degrees, leakage {leakage:.1e}")
 
@@ -342,7 +329,7 @@ for fraction in (0.97, 0.99, 1.01):
 
 
 for offset_mhz in (-3, -1.125, 1):
-    swept = program.rebind({f"{PAIR}.cz.park": park_for(offset_mhz * 1e6)})
+    swept = program.rebind({"park": park_for(offset_mhz * 1e6)})
     phase, leakage, _, _ = cz_numbers(swept)
     print(f"1-2 transition {offset_mhz:+.3f} MHz off: {phase:6.1f} degrees, leakage {leakage:.1e}")
 
@@ -353,7 +340,7 @@ for offset_mhz in (-3, -1.125, 1):
 
 
 # %% A new length
-same = program.rebind({f"{PAIR}.cz.transition": 0.98 * amplitude})
+same = program.rebind({"transition": 0.98 * amplitude})
 assert [(e.start_cycles, e.duration_cycles) for e in same.schedule] == [
     (e.start_cycles, e.duration_cycles) for e in program.schedule
 ]
