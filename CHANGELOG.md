@@ -2310,6 +2310,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A measured if is no longer refused for values its arms leave apart;
+  a read of the name is.** Arms that leave a name values the if cannot
+  choose between (a tuple or a list built anew in one arm, a tuple and a
+  number, a drive line and a readout line) used to be refused at the if.
+  The name now has no value after the if, as one only one arm binds: a
+  read of it raises the same `CompilationError`, naming the name and the
+  if's line, and a program that rebinds it or never reads it compiles.
+  Values the arms return are still refused, as the function returns them.
+  A loop whose body binds a name in one arm only, with no value before the
+  loop, and binds it again (`if m: tp = (d, d)`, then `tp = 0.2`) now
+  compiles written out as it did kept, where written out its second round's
+  if was refused.
 - **`qs.qudit()` suggests a label that differs only in case.** `qs.qudit("d1")`
   now says "did you mean 'D1'?". Labels stay case-sensitive: the call still
   raises.
@@ -3662,6 +3674,25 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop no longer uses a value a round took away.** A name
+  deleted in a loop body (`if m: del z`), then read in the next round,
+  was read kept and at the default `unroll_threshold` with the value it
+  had before the loop, while written out the program was refused. Such a
+  read is now refused in every form, at the read.
+- **A loop around a measured if whose arms leave a name on different
+  lines compiles kept as it compiles written out.** After such an if the
+  name (or a place of a list) holds one line when the measurement is set
+  and another when it is not, and only a use of its line is an error.
+  Kept, a loop refused such a name whenever the name was bound before the
+  loop, even when no round used it (`d = e` after `if ...: e = p`, a tuple
+  holding `d` in the next round), while written out it compiled. Kept now
+  compiles it to the same schedule when the body binds the name before any
+  round reads it. When the next round would use its line first, or an arm
+  binds it alone, or for a place of a list, a loop of at most 1,024 rounds
+  is now written out round by round, and compiles or is refused as written
+  out; a longer loop is refused as before. The refusal of a use of such a name in a kept loop
+  now names it, where it said "a name or a place of a list" when the
+  library ran in a virtual environment.
 - **A kept loop that changes a tone it does not play gives a later drive
   the phase of the loop written out in more programs.** A frequency
   change or a phase set in a kept loop whose rounds play nothing on its
