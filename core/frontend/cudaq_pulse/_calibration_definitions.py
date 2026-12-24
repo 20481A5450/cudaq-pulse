@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from contextvars import ContextVar
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
@@ -240,50 +241,123 @@ def of_kernel(kernel: Any, name: str, system: QuantumSystem, problems: list[Prob
     return None
 
 
+# Set while a definition kernel compiles: get_coupling_line of a qudit a
+# call binds is checked by the call, which binds it (kernel/_coupling.py).
+DEFINING: ContextVar[bool] = ContextVar("defining", default=False)
+
+
+def _is_int(annotation: Any) -> bool:
+    return annotation is int or annotation == "int"
+
+
+def _apart(kernel: Any, lengths: tuple[str, ...] = ()) -> Any:
+    """*kernel*'s function as a kernel of its own, its compiles kept apart
+    from *kernel*'s (they skip a check a call makes); the parameters
+    *lengths* annotated ``float``, so that they trace as values."""
+    import types
+
+    from .kernel._kernel import Kernel
+
+    fn = kernel.__wrapped__
+    copy = types.FunctionType(
+        fn.__code__, fn.__globals__, fn.__name__, fn.__defaults__, fn.__closure__
+    )
+    copy.__qualname__ = fn.__qualname__
+    copy.__module__ = fn.__module__
+    copy.__kwdefaults__ = fn.__kwdefaults__
+    annotations = dict(fn.__annotations__)
+    for length in lengths:
+        annotations[length] = float
+    copy.__annotations__ = annotations
+    return Kernel(copy)
+
+
 def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, str]:
     """``of_kernel``'s text, or what is wrong with *kernel* and its fix."""
+    import inspect
     import warnings
 
     from ._errors import PulseError, _SpecializationWarning
     from ._native import _cudaq_pulse_native as native
     from .kernel._kernel import _FLOAT, _QUDIT
 
-    def traced_with() -> str:
-        # Float parameters tracing made static: their values would be kept.
-        static = [kernel._names[i] for i in kernel._split[0] if kernel._kinds.get(i) == _FLOAT]
-        return ", ".join(map(repr, static))
-
-    annotate = "annotate each qudit parameter Qudit and each value float"
+    annotate = "annotate each qudit parameter Qudit, each value float and each length int"
     as_numbers = (
-        "write the lengths and the Python control flow of a definition with numbers; "
-        "its float values go to the waveforms"
+        "write the Python control flow of a definition with numbers; its float values go "
+        "to the waveforms, and its int lengths to the lengths of waveforms and waits"
     )
     names, kinds = kernel._names, kernel._kinds
+    parameters = inspect.signature(kernel.__wrapped__).parameters
+    lengths = tuple(
+        n for i, n in enumerate(names) if i not in kinds and _is_int(parameters[n].annotation)
+    )
     others = [n for i, n in enumerate(names) if kinds.get(i) not in (_FLOAT, _QUDIT)]
+    others = [n for n in others if n not in lengths]
     if others:
         taken = ", ".join(map(repr, others))
-        return f"takes {taken}; a definition takes qudits and float values", annotate
-    if traced_with():
-        return f"needs {traced_with()} while it traces", as_numbers
+        return f"takes {taken}; a definition takes qudits, float values and int lengths", annotate
+    unwritten = [
+        n
+        for n in lengths
+        if isinstance(parameters[n].default, bool)
+        or not isinstance(parameters[n].default, int)
+        or parameters[n].default < 1
+    ]
+    if unwritten:
+        return (
+            f"takes the length {unwritten[0]!r} with no default; a definition is written "
+            "and timed at the default of each length, and a call that gives other lengths "
+            "runs it timed for them",
+            f"give it the length it is written at, as {unwritten[0]}: int = 40",
+        )
     count = sum(kind == _QUDIT for kind in kinds.values())
     if not count:
         return "takes no qudit; a definition is a function of the qudits it acts on", annotate
     if count > len(system.qudits):
         return f"takes {count} qudits, and the quantum system has {len(system.qudits)}", ""
-    stand_ins = iter(system.qudits)
-    values = tuple(0.0 if kinds[i] == _FLOAT else next(stand_ins) for i in range(len(names)))
+
+    def stand_ins(made: Any, as_float: bool) -> tuple[Any, ...]:
+        qudits = iter(system.qudits)
+        values: list[Any] = []
+        for i, n in enumerate(names):
+            if n in lengths:
+                default = parameters[n].default
+                values.append(float(default) if as_float else default)
+            elif made._kinds[i] == _QUDIT:
+                values.append(next(qudits))
+            else:
+                values.append(0.0)
+        return tuple(values)
+
+    def traced_with(made: Any) -> str:
+        # Values tracing made static: their numbers would be kept.
+        static = [made._names[i] for i in made._split[0] if made._kinds.get(i) == _FLOAT]
+        return ", ".join(map(repr, static))
+
+    # Compiled apart, with the lengths as values: a definition of them; and,
+    # with lengths, again at their defaults, which times it.
+    made = _apart(kernel, lengths)
+    timed = _apart(kernel) if lengths else None
     failed = None
-    with warnings.catch_warnings():
-        # A float the trace needs is refused below, in place of the warning
-        # that the kernel compiles again for each of its values.
-        warnings.simplefilter("ignore", _SpecializationWarning)
-        try:
-            entry = kernel._dispatch.lookup(values)
-        except PulseError as error:
-            failed = error
-    if traced_with():
-        return f"needs {traced_with()} while it traces", as_numbers
-    if failed is not None:
+    entry = None
+    timed_text = ""
+    defining = DEFINING.set(True)
+    try:
+        with warnings.catch_warnings():
+            # A value the trace needs is refused below, in place of the
+            # warning that the kernel compiles again for each of its values.
+            warnings.simplefilter("ignore", _SpecializationWarning)
+            try:
+                entry = made._dispatch.lookup(stand_ins(made, True))
+                if timed is not None and not traced_with(made):
+                    timed_text = timed._dispatch.lookup(stand_ins(timed, False)).lowered.mlir()
+            except PulseError as error:
+                failed = error
+    finally:
+        DEFINING.reset(defining)
+    if traced_with(made):
+        return f"needs {traced_with(made)} while it traces", as_numbers
+    if failed is not None or entry is None:
         return f"does not compile: {failed}", ""
     returned = _readouts(entry.returns)
     if returned is None:
@@ -293,7 +367,19 @@ def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, 
             "",
         )
     try:
-        text: str = native.definition_of_kernel(entry.lowered.mlir(), name, returned)
+        if lengths:
+            # Each length's place among the function's float arguments,
+            # which come first.
+            places = [i for i in made._split[1] if made._kinds[i] == _FLOAT]
+            text: str = native.definition_of_kernel(
+                entry.lowered.mlir(),
+                name,
+                returned,
+                timed_text,
+                [places.index(names.index(n)) for n in lengths],
+            )
+        else:
+            text = native.definition_of_kernel(entry.lowered.mlir(), name, returned)
     except ValueError as error:
         return f"makes no definition: {error}", ""
     return text
