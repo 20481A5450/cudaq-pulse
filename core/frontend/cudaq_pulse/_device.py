@@ -72,7 +72,8 @@ if TYPE_CHECKING:
     import numpy.typing as npt
 
     from ._system import ControlSystem
-    from .gates import Gate, StoredGate
+    from ._stored_gate import StoredGate
+    from .gates import Gate
     from .kernel._kernel import Kernel
     from .quantum_systems.base import (
         Coupling,
@@ -831,7 +832,7 @@ class QuantumSystem:
         runs is read when the kernel compiles, from the quantum system that
         compile binds. A ``NotFoundError`` names the definitions there are
         when this system has none of the name."""
-        from .gates import StoredGate
+        from ._stored_gate import StoredGate
 
         if not isinstance(name, str):
             raise InvalidTypeError(f"QuantumSystem.gate takes a name, a str; got {name!r}")
