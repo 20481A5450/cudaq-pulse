@@ -3688,6 +3688,31 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   out; a longer loop is refused as before. The refusal of a use of such a name in a kept loop
   now names it, where it said "a name or a place of a list" when the
   library ran in a virtual environment.
+- **A kept loop that changes a tone it does not play gives a later drive
+  the phase of the loop written out in more programs.** A frequency
+  change or a phase set in a kept loop whose rounds play nothing on its
+  tone or line was made at the start of each round, later in every round
+  past the first than in the same loop written out. A tone the loop
+  detuned then gained another phase by its next drive or readout: 17
+  rounds of `shift_frequency(d.tone, -2e6)` and a readout, then a drive,
+  gave the drive 1.66 rad kept and 0 written out under `asap` (−2.51 and
+  2.11 rad under `alap`). Such a change now has the place it has in the
+  loop written out, at one time in every round (`period_cycles` 0 for
+  that loop), and the drives and readouts after it get the start,
+  frequency and phase they get written out. The export lists these
+  changes at that place: a `frame_update` event, or an entry of a
+  drive's `frame_updates`, can now name another `start_cycles` than
+  before, the same in every round. A phase shift in a program that
+  changes no frequency and sets no phase stays at the start of each
+  round, where it does the same, and so do a change whose line the loop
+  moves without playing its tone (a sync, or a branch that waits on it),
+  one in a loop whose rounds each open a segment, and one spacing for an
+  update bus holds back. Kept and written out still differ, as before,
+  for a frequency set after a `sync` of the tone's line in the loop, for
+  a change before a `wait` on its line under `alap` and `alap_rcp`, for
+  a change in a loop whose rounds each open a segment and wait a time
+  computed at run time, for a change a branch carries out of the loop,
+  and for some first rounds of a loop under `alap`.
 
 - **`compile` refuses a followed change made inside a pump.** A phase or frequency
   change of a drive tone that a coupling line's tone follows, made while its pump
@@ -4505,6 +4530,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   readout model read the acquisition's offset as its pulse and refused the
   call; it now takes the probe's pulse and the acquisition's window and
   weights. A readout of `custom_samples` gives IQ points too.
+
+- **`simulate` refuses an initial density matrix that is not a state.** An
+  `initial_state` matrix that is not Hermitian, or has an eigenvalue below
+  -1e-3, raises `InvalidValueError`, as one whose trace is not 1 already
+  did. A simulation's own result, whose eigenvalues can be slightly
+  negative at a coarse `dt_ns`, is still taken back as a start. The error
+  for an ideal gate of the wrong size given to `gate_error` or
+  `pauli_error` counts the qudits in words ("1 qudit", "2 qudits").
+
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
   arguments, use the API's words.** They said "play" for the drive and
