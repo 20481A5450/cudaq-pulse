@@ -748,7 +748,10 @@ What sweeps, and what stays fixed:
   ``list[float]``. The kernel is specialized on such a value, as without a
   sweep, so an array given to an unannotated parameter is one value (a
   waveform's samples, say), not a sweep: annotate the parameter ``float``
-  to sweep it.
+  to sweep it. An array, list or tuple given for an ``int`` parameter is
+  refused with ``InvalidTypeError`` naming the parameter, before anything
+  is traced: sweep a ``float`` parameter in nanoseconds instead, or call
+  ``simulate`` once per value.
 - To sweep a wait or a duration, take it as a ``float`` in nanoseconds
   and multiply in the kernel: ``wait(line, wait_ns * pulse.ns)`` with
   ``np.array([0.0, 2000.0, 5000.0])`` for ``wait_ns``. A list or an array

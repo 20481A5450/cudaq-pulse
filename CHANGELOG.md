@@ -2340,6 +2340,14 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `program.generic.mlir()`, whose function takes them as arguments. A
   count that does not match reads "takes 2 qudits, and 1 was given"
   (#1174).
+- **`pulse.simulate` refuses an array, list or tuple for an `int` parameter
+  with `InvalidTypeError` naming the parameter.** Before, passing an array
+  or list to an `int` parameter (such as `idle_cycles: int`) bypassed sweep
+  detection and failed later during tracing (for example,
+  `wait duration must be an integer number of clock cycles`). It now fails
+  before tracing and suggests sweeping a `float` parameter in nanoseconds or
+  calling `simulate` once per value. A single `int` continues to work, as
+  does an array passed to an unannotated parameter (#1160).
 - **A refused `Link(slots=...)` says what `slots` is, not that it is
   "at least 1".** The one sentence for every refused value was false for
   1.5 and 2.0. It now reads "Link.slots is how many requests the link holds
