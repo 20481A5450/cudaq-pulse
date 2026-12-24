@@ -61,14 +61,14 @@ def _rows(program):
     return [(e.kind, e.start_cycles, e.duration_cycles) for e in program.schedule]
 
 
-def _shot(gate_name, **values):
-    gate = KEPT.gate(gate_name)
+def _shot(gate_name, system=KEPT, **values):
+    gate = system.gate(gate_name)
 
     @pulse.kernel
     def shot(q):
         gate(q, amp=0.2, **values)
 
-    return pulse.compile(shot, schedule="asap").lower(KEPT.qudits[0])
+    return pulse.compile(shot, schedule="asap").lower(system.qudits[0])
 
 
 def _inline(body):
@@ -82,10 +82,10 @@ def _inline(body):
 def test_a_length_the_call_leaves_out_is_the_one_the_definition_is_written_at():
     assert _rows(_shot("w")) == _rows(_shot("w", width=40)) == [("drive", 0, 40)]
     assert _rows(_shot("w", width=24)) == [("drive", 0, 24)]
-    text = KEPT.mlir_definitions["w"]
-    assert "pulse.length_defaults = {width = 40 : i64}" in text.splitlines()[0]
+    # The written length travels with the stored definition.
     back = pulse.QuantumSystem.from_dict(KEPT.as_dict())
-    assert back == KEPT and back.mlir_definitions["w"] == text
+    assert back == KEPT
+    assert _rows(_shot("w", back)) == [("drive", 0, 40)]
 
 
 def test_drives_that_fuse_at_the_written_lengths_are_retimed():
