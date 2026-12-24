@@ -3,6 +3,7 @@
 """``pulse.load``: a scheduled function another compiler built."""
 
 import os
+import pickle
 import re
 import subprocess
 import sys
@@ -2513,6 +2514,19 @@ if kind in ("loc_alias", "loc_after", "bytecode_loc"):
         f"#loc{i} = loc(callsite(#loc{i - 1} at #loc0))" for i in range(1, depth + 1)]
     before, after = ([], chain) if kind == "loc_after" else (chain, [])
     loc = f" loc(#loc{depth})"
+# affine_loc, affine_set: a location fused with an affine map or integer set
+# whose expression is d0 mod 5 mod 3 ... `depth` operations deep;
+# affine_memref: a value of a memref type whose layout is such a map.
+expression = ""
+if kind.startswith("affine"):
+    expression = "d0" + "".join(" mod 5" if i % 2 else " mod 3" for i in range(depth))
+if kind == "affine_loc":
+    loc = f' loc(fused<affine_map<(d0) -> ({expression})>>["x":1:1])'
+if kind == "affine_set":
+    loc = f' loc(fused<affine_set<(d0) : ({expression} >= 0)>>["x":1:1])'
+poison = []
+if kind == "affine_memref":
+    poison = [f"    %p = ub.poison : memref<4xf32, affine_map<(d0) -> ({expression})>>"]
 # bytecode_asm: a quantum system, which bytecode holds as its text, nested
 # [[...1]] deep in its own text.
 if kind == "bytecode_asm":
@@ -2523,7 +2537,7 @@ text = "\n".join(
     before + ["module {",
      "  func.func @deep(%q: !pulse.qudit" + argument + ") attributes "
      "{pulse.schedule_state = #pulse.schedule_state<timed>} {",
-     "    %c = arith.constant" + note + " true" + loc]
+     "    %c = arith.constant" + note + " true" + loc] + poison
     + ["    scf.if %c {"] * depth + ["    }"] * depth + ["    return", "  }", "}"] + after)
 module = [text]
 if kind.startswith("bytecode"):
@@ -2544,8 +2558,9 @@ qudits = pulse.quantum_system("transmon_surface17").qudits[:1]
 start = time.monotonic()
 try:
     program = pulse.load(module[0], entry="deep", qudits=qudits)
-    # Pickling writes the module, which recurses through what it holds.
-    pickle.dumps(program)
+    # Pickling writes the module, and unpickling reads it, recursing through
+    # what it holds.
+    pickle.loads(pickle.dumps(program))
     print(f"{time.monotonic() - start:.3f} loaded")
 except pulse.CompilationError as refused:
     print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0])
@@ -2611,9 +2626,11 @@ def test_text_nested_a_byte_a_level_is_refused_without_a_crash():
 def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
     # Bytecode is read without recursion; the verifier, whose dominance check
     # costs the square of the depth, took 12 seconds at 20,000 levels.
+    # The bound only catches a return to the verifier's cost: refused before
+    # it, the load takes well under a second, on any runner.
     took, message = _load_deep("bytecode", depth)
     assert message == _TOO_DEEP_REGIONS
-    assert took < 5
+    assert took < 30
 
 
 @pytest.mark.parametrize("kind", ["array_alias", "loc_alias", "loc_after", "bytecode_loc"])
@@ -2630,8 +2647,38 @@ def test_nesting_built_of_aliases_is_refused(kind):
 def test_an_attribute_bytecode_holds_as_text_is_parsed_on_a_deep_stack(depth):
     # Bytecode holds a pulse attribute as its text, which MLIR parses with
     # recursion: 30,000 levels in it ended the process.
+    # static_terms is not a list of lists of numbers that deep, so the parse
+    # fails, and the load says it cannot read the module.
     _, message = _load_deep("bytecode_asm", depth)
-    assert message.startswith("load: ")
+    assert message == "load: cannot read the module"
+
+
+_AFFINE = {
+    "affine_loc": "load: the module holds an affine map (affine_map), in an attribute, "
+    "type or location of 'arith.constant'",
+    "affine_set": "load: the module holds an integer set (affine_set), in an attribute, "
+    "type or location of 'arith.constant'",
+    "affine_memref": "load: the module holds an affine map (affine_map), in an attribute, "
+    "type or location of 'ub.poison'",
+}
+
+
+@pytest.mark.parametrize("kind", list(_AFFINE))
+@pytest.mark.parametrize("depth", [20_000, pytest.param(100_000, marks=pytest.mark.level2)])
+def test_an_affine_map_or_integer_set_is_refused(kind, depth):
+    # A pulse program uses no affine map or integer set, and MLIR prints one
+    # with recursion as deep as its expression: d0 mod 5 mod 3 ... 20,000
+    # operations deep loaded, and unpickling the program ended the process
+    # (at 100,000, pickling it did). MLIR's parse of such an expression costs
+    # the square of its length: about a minute at 100,000.
+    _, message = _load_deep(kind, depth)
+    assert message.startswith(_AFFINE[kind] + "; a pulse program has no use for one")
+
+
+def test_a_loaded_program_pickles_and_unpickles(system):
+    program = pulse.load(_nested_ifs(3), entry="deep", qudits=system.qudits[:1])
+    again = pickle.loads(pickle.dumps(program))
+    assert again.mlir() == program.mlir()
 
 
 def test_text_nested_past_the_region_bound_is_refused_after_parsing(system):

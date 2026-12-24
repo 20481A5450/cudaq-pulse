@@ -568,33 +568,46 @@ public:
 
   /// How deep the attributes, types and locations met nest, each measured
   /// once and without recursion: one deeper than kMostAttributeNesting is
-  /// refused.
+  /// refused, and so is an affine map or integer set anywhere, which a pulse
+  /// program has no use for and which MLIR prints with recursion as deep as
+  /// its expression, however shallow the attribute around it.
   class Nesting {
   public:
     /// Measures every attribute, type and location of `module`, whose regions
     /// are within kMostNesting (refuseDeep).
     void measureAll(mlir::ModuleOp module) {
-      module->walk([&](mlir::Operation *op) {
-        measure(op->getLoc().getAsOpaquePointer(), false);
-        // The attributes an operation keeps in its properties are read one
-        // at a time: getAttrDictionary would make a dictionary of them all.
-        measure(op->getRawDictionaryAttrs().getAsOpaquePointer(), false);
-        if (op->getPropertiesStorageSize())
-          if (std::optional<mlir::RegisteredOperationName> info =
-                  op->getRegisteredInfo())
-            for (mlir::StringAttr name : info->getAttributeNames())
-              if (std::optional<mlir::Attribute> inherent =
-                      op->getInherentAttr(name.getValue()))
-                measure(inherent->getAsOpaquePointer(), false);
-        for (mlir::Type type : op->getResultTypes())
-          measure(type.getAsOpaquePointer(), true);
-        for (mlir::Region &region : op->getRegions())
-          for (mlir::Block &block : region)
-            for (mlir::BlockArgument argument : block.getArguments()) {
-              measure(argument.getType().getAsOpaquePointer(), true);
-              measure(argument.getLoc().getAsOpaquePointer(), false);
-            }
-      });
+      module->walk([&](mlir::Operation *op) { measureOperation(op); });
+    }
+
+    /// Measures the location, attributes and result types of `op`, and the
+    /// types and locations of its blocks' arguments.
+    void measureOperation(mlir::Operation *op) {
+      at_ = op;
+      measure(op->getLoc().getAsOpaquePointer(), false);
+      // The attributes an operation keeps in its properties are read one at
+      // a time: getAttrDictionary would make a dictionary of them all.
+      measure(op->getRawDictionaryAttrs().getAsOpaquePointer(), false);
+      if (op->getPropertiesStorageSize())
+        if (std::optional<mlir::RegisteredOperationName> info =
+                op->getRegisteredInfo())
+          for (mlir::StringAttr name : info->getAttributeNames())
+            if (std::optional<mlir::Attribute> inherent =
+                    op->getInherentAttr(name.getValue()))
+              measure(inherent->getAsOpaquePointer(), false);
+      for (mlir::Type type : op->getResultTypes())
+        measure(type.getAsOpaquePointer(), true);
+      for (mlir::Region &region : op->getRegions())
+        for (mlir::Block &block : region)
+          for (mlir::BlockArgument argument : block.getArguments()) {
+            measure(argument.getType().getAsOpaquePointer(), true);
+            measure(argument.getLoc().getAsOpaquePointer(), false);
+          }
+    }
+
+    /// Measures `at` (a type, if `type`), met on `op`.
+    void measureOn(mlir::Operation *op, const void *at, bool type) {
+      at_ = op;
+      measure(at, type);
     }
 
     /// Measures the attribute (or type, if `type`) `at`.
@@ -612,6 +625,8 @@ public:
             continue;
           }
           open_.back().held = true;
+          if (!node.type)
+            refuseAffine(mlir::Attribute::getFromOpaquePointer(node.at));
           eachHeld(node, [&](const Open &held) {
             if (!leaf(held) && !nesting_.count(held.at))
               open_.push_back(held);
@@ -638,6 +653,21 @@ public:
       const void *at;
       bool type, held; // whether what it holds is on the stack
     };
+    void refuseAffine(mlir::Attribute attribute) const {
+      const char *what = mlir::isa<mlir::AffineMapAttr>(attribute)
+                             ? "an affine map (affine_map)"
+                         : mlir::isa<mlir::IntegerSetAttr>(attribute)
+                             ? "an integer set (affine_set)"
+                             : nullptr;
+      if (!what)
+        return;
+      throw std::invalid_argument(
+          std::string("load: the module holds ") + what +
+          ", in an attribute, type or location of '" +
+          (at_ ? at_->getName().getStringRef().str() : std::string("?")) +
+          "'; a pulse program has no use for one, and a loaded module may "
+          "hold none");
+    }
     /// Whether `node` is of a kind that nests no more than three levels
     /// deep: counted as 0, it is not looked up or held.
     static bool leaf(const Open &node) {
@@ -670,7 +700,8 @@ public:
     // what it holds is measured.
     llvm::DenseMap<const void *, int> nesting_;
     llvm::SmallVector<Open> open_;
-    const void *last_ = nullptr; // the last measured, met again most often
+    const void *last_ = nullptr;    // the last measured, met again most often
+    mlir::Operation *at_ = nullptr; // what is measured is met on
   };
 
   /// Where no deep stack can be had (DeepStack::run), refuses text whose
@@ -725,20 +756,40 @@ public:
   }
 
   /// Refuses `module` if its regions nest deeper than kMostNesting or an
-  /// operation below it has a symbol table of its own, then if one of its
-  /// locations other than a file's line and column (or, if `attributes`, one
-  /// of its attributes, types or locations) nests deeper than
-  /// kMostAttributeNesting.
+  /// operation below it has a symbol table of its own; then, if `attributes`,
+  /// measures all of its attributes, types and locations (Nesting), and
+  /// otherwise what a text that starts with `module` can hold nested deeper
+  /// than its parse recursed: its locations other than a file's line and
+  /// column, its types, the attributes an operation holds beside its
+  /// properties, and all of the module's and its functions', whose properties
+  /// (argument and result attributes) may hold any attribute.
   static void refuseDeep(mlir::ModuleOp module, bool attributes) {
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
-    // The locations met that hold others: most are a line and column.
-    llvm::SmallVector<mlir::Location> held;
-    auto see = [&](mlir::Location location) {
-      if (!mlir::isa<mlir::FileLineColRange, mlir::UnknownLoc>(location))
-        held.push_back(location);
+    // What is measured after the walk, with the operation it is met on: the
+    // locations, dictionaries and types that may hold others, and the
+    // operations measured in full.
+    struct Met {
+      mlir::Operation *on;
+      const void *at;
+      bool type;
     };
-    see(module->getLoc());
+    llvm::SmallVector<Met> met;
+    llvm::SmallVector<mlir::Operation *> whole{module};
+    // The types met last, by their storage's address: a module holds few.
+    std::array<const void *, 16> seen{};
+    auto seeType = [&](mlir::Operation *on, mlir::Type type) {
+      const void *at = type.getAsOpaquePointer();
+      const void *&slot = seen[(reinterpret_cast<uintptr_t>(at) >> 4) & 15];
+      if (slot != at) {
+        slot = at;
+        met.push_back(Met{on, at, true});
+      }
+    };
+    auto seeLocation = [&](mlir::Operation *on, mlir::Location location) {
+      if (!mlir::isa<mlir::FileLineColRange, mlir::UnknownLoc>(location))
+        met.push_back(Met{on, location.getAsOpaquePointer(), false});
+    };
     for (mlir::Operation &op : *module.getBody())
       open.emplace_back(&op, 1);
     while (!open.empty()) {
@@ -757,11 +808,25 @@ public:
             "load: the module nests regions deeper than " +
             std::to_string(kMostNesting) + "; write it with less nesting");
       }
-      see(op->getLoc());
+      if (!attributes) {
+        if (mlir::isa<mlir::func::FuncOp>(op)) {
+          whole.push_back(op);
+        } else {
+          seeLocation(op, op->getLoc());
+          if (!op->getRawDictionaryAttrs().empty())
+            met.push_back(Met{
+                op, op->getRawDictionaryAttrs().getAsOpaquePointer(), false});
+          for (mlir::Type type : op->getResultTypes())
+            seeType(op, type);
+        }
+      }
       for (mlir::Region &region : op->getRegions())
         for (mlir::Block &block : region) {
-          for (mlir::BlockArgument argument : block.getArguments())
-            see(argument.getLoc());
+          if (!attributes && !mlir::isa<mlir::func::FuncOp>(op))
+            for (mlir::BlockArgument argument : block.getArguments()) {
+              seeLocation(op, argument.getLoc());
+              seeType(op, argument.getType());
+            }
           for (mlir::Operation &inner : block)
             open.emplace_back(&inner, depth + 1);
         }
@@ -769,8 +834,10 @@ public:
     Nesting nesting;
     if (attributes)
       return nesting.measureAll(module);
-    for (mlir::Location location : held)
-      nesting.measure(location.getAsOpaquePointer(), false);
+    for (mlir::Operation *op : whole)
+      nesting.measureOperation(op);
+    for (const Met &each : met)
+      nesting.measureOn(each.on, each.at, each.type);
   }
 
   /// Erases the operations of `module`'s body without recursion: every
