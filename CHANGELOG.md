@@ -2343,6 +2343,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A kept loop of measured ifs over many lines schedules in time close to
+  linear in the lines.** The scheduler asked, for every branch of a kept
+  loop's body, which waits of classical calls its condition is computed
+  from, walking back from each condition alone: a readout's line comes out
+  of a sync of every line, so each walk crossed the whole body before it,
+  and a round with a measured reset per ancilla scheduled in time growing as
+  the square of the qudits. A condition that reaches more than 64 values now
+  shares one walk of the body with the others. Binding the values of such a
+  kernel also compared every pair of the values the loop carries (MLIR's
+  canonicalization of region branch ops); a loop of 16 values or more is now
+  looked over once for two that enter and leave it alike, and compared pair
+  by pair only if it has them. What is scheduled and rewritten is unchanged.
+  A surface-code round kept as a loop, its two-qubit pulses on the targets'
+  tones, on controllers of 16 lines each, lowered on 647 qudits in 3.75 s
+  (3.16 s of it scheduling) and on 1,249 in 25.3 s (23.4 s); it now lowers
+  in 0.42 s (91 ms) and 1.00 s (0.30 s).
 - **`pulse.load` of the module of one call says why it takes no qudits.**
   That module allocates its own qudits with `pulse.qudit_alloc`, and
   loading it with `qudits=` said only "takes 0 qudit(s), and 2 were
