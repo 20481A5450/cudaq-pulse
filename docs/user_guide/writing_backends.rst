@@ -370,8 +370,10 @@ functions of ``cudaq_pulse.backends`` that it may rely on:
   line's own tone, such as a pump, gives its complex envelope as
   ``samples`` and ``(frequency_hz, phase_rad, shifts)`` as ``tone``: the
   tone's frequency and phase at its start, and how much one round of each
-  loop around it changes them (a program that shifts a drive tone the
-  pump's tone follows is refused with ``UnsupportedError`` for now);
+  loop around it changes them; None where they are known only when the
+  program runs, as after a tone change in an arm of a measured ``if``,
+  which stays made after the branch (a program that shifts a drive tone
+  the pump's tone follows is refused with ``UnsupportedError`` for now);
 - ``backends._without_coupling_lines(program)`` gives the same scheduled
   program with every operation on a coupling line erased, which
   ``export_to_controller()`` exports in either format as a program without

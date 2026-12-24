@@ -1038,6 +1038,48 @@ def test_simulate_still_runs_the_same_program_without_its_move():
     assert result.level_population(1) > 0.0
 
 
+def test_simulate_runs_a_program_that_takes_a_move_line_and_moves_nothing():
+    # Only a move that runs is refused: waiting on or syncing with a move
+    # line moves nothing, and nor does a move in a loop of no rounds.
+    @pulse.kernel
+    def waits_on_the_line(a, b, c, d):
+        mover = get_move_line()
+        raman = get_drive_line(a)
+        drive(raman, square(200, 0.1))
+        sync(raman, mover)
+        wait(mover, 40)
+
+    @pulse.kernel
+    def moves_in_no_rounds(a, b, c, d, n: int):
+        mover = get_move_line()
+        raman = get_drive_line(a)
+        drive(raman, square(200, 0.1))
+        sync(raman, mover)
+        for _ in range(n):
+            move(mover, a, to=(16,))
+
+    q = QS.qudits
+    for kernel, extra in ((waits_on_the_line, ()), (moves_in_no_rounds, (0,))):
+        compiled = pulse.compile(kernel, quantum_system=QS, control_system=BOX)
+        low = compiled.lower(q[0], q[1], q[2], q[3], *extra)
+        assert low._module.moves
+        assert pulse.simulate(low, levels=2).level_population(1) > 0.0
+    compiled = pulse.compile(moves_in_no_rounds, quantum_system=QS, control_system=BOX)
+    with pytest.raises(UnsupportedError, match=REFUSED):
+        pulse.simulate(compiled, q[0], q[1], q[2], q[3], 1, levels=2)
+
+
+def test_calling_a_compiled_kernel_that_moves_qudits_says_it_runs_the_simulator():
+    q = QS.qudits
+    compiled = pulse.compile(moves_then_reads, quantum_system=QS, control_system=BOX)
+    with pytest.raises(
+        UnsupportedError,
+        match=r"^calling a compiled kernel runs it on the simulator, which does not simulate "
+        r"move\(\): this program moves qudits",
+    ):
+        compiled(q[0], q[1], q[2], q[3], 0.1)
+
+
 # ── A drive line that reaches qudits in transit ───────────────────────────
 
 POLICIES = [pytest.param("asap", marks=pytest.mark.level0), "alap", "rcp", "alap_rcp"]

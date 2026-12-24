@@ -183,6 +183,16 @@ def test_exceeded_reads_a_coupling_lines_timing_and_memory():
     assert _exceeded(net_zero, _box(CouplingLine(0), min_idle_cycles=50)) == [
         ("controllers[0]", "min_idle_cycles", 0, 1, 40, 51, "cycles", 40)
     ]
+    # The line's own idle and timestep, as the line states them.
+    assert _exceeded(net_zero, _box(CouplingLine(0, min_idle_cycles=50))) == [
+        ("controllers[0]", "min_idle_cycles", 0, 1, 40, 51, "cycles", 40)
+    ]
+    assert _exceeded(flux, _box(CouplingLine(0, cycles_per_timestep=7))) == [
+        ("controllers[0]", "cycles_per_timestep", 0, 1, 60, 7, "cycles", 0)
+    ]
+    assert _exceeded(net_zero, _box(CouplingLine(0, cycles_per_timestep=16))) == [
+        ("controllers[0]", "cycles_per_timestep", 0, 2, 40, 16, "cycles", 0)
+    ]
     assert _exceeded(flux, _box(CouplingLine(0, waveform_memory_samples=50))) == [
         ("controllers[0]", "waveform_memory_samples", 0, 1, 60, 50, "samples", None)
     ]

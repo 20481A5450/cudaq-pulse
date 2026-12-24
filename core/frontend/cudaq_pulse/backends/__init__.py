@@ -57,6 +57,7 @@ import numbers
 import threading
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from weakref import ref as _reference
 
 from .._errors import (
     InvalidTypeError,
@@ -572,7 +573,10 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
       them, or None where the walk does not say. The phase's change is
       None where a round also changes the frequency, which moves the phase
       by more each round. A frequency or phase known only when the program
-      runs is None. A program that changes the phase or frequency of a
+      runs is None, as is the tone of every pump of a program that changes
+      a tone in an arm of a branch: the change stays made after the
+      branch, so a later pump's tone depends on the outcomes. A program
+      that changes the phase or frequency of a
       drive tone a coupling line's tone follows (``shift_phase`` or
       ``shift_frequency`` on the drive tone of one of its qudits) is
       refused with ``UnsupportedError``: these do not count it yet.
@@ -609,34 +613,101 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
                 samples = _real(sample_waveform(waveform, duration))
                 sampled[key] = samples
         pulses.append((line, start, samples, trips, arms, call, None))
-    if _pumped(scheduled, module):
-        pulses = _with_pumps(scheduled, module, pulses)
+    try:
+        pumps = _PUMPS.get(_reference(scheduled))
+    except TypeError:
+        pumps = None
+    if pumps is None:
+        pumps = _pumps_of(scheduled, module)
+    if pumps[0]:
+        pulses = _with_pumps(scheduled, module, pulses, found[1], pumps)
     return lines, pulses
 
 
-def _pumped(scheduled: Any, module: Any) -> bool:
-    """Whether *module* (of *scheduled*) drives a coupling line at its tone:
-    a pulse of the program, as a definition drives a coupling line with no
-    tone only. True where the module's own reading of its coupling lines
-    refuses it, so that the walk of every pulse reads it."""
+# By program, weakly: whether it drives a coupling line at its tone, and
+# the qudits of those lines (None where the module does not say), read
+# once: a program without one pays a lookup for it.
+_PUMPS: dict[Any, tuple[bool, frozenset[int] | None]] = {}
+
+
+def _forget(reference: Any) -> None:
+    _PUMPS.pop(reference, None)
+
+
+def _pumps_of(scheduled: Any, module: Any) -> tuple[bool, frozenset[int] | None]:
+    """Whether *module* (of *scheduled*) drives a coupling line at its tone,
+    and the qudits of the lines it does (``_PUMPS``). A pulse of the program
+    only: a definition drives a coupling line with no tone. True, with no
+    qudits, where the module's own reading of its coupling lines refuses
+    it, so that the walk of every pulse reads it."""
     try:
         with scheduled._lock:
-            return any(toned for _, toned in module.coupling_lines())
+            held = module.coupling_lines()
     except (UnsupportedError, ValueError):
-        return True
+        found: tuple[bool, frozenset[int] | None] = (True, None)
+    else:
+        qudits = frozenset(q for line, toned in held if toned for q in line)
+        found = (bool(qudits), qudits)
+    try:
+        _PUMPS[_reference(scheduled, _forget)] = found
+    except TypeError:
+        pass
+    return found
 
 
-def _with_pumps(scheduled: Any, module: Any, plain: list[Any]) -> list[Any]:
+def _turns_a_followed_tone(module: Any, qudits: frozenset[int] | None) -> bool:
+    """Whether *module* changes the phase or frequency of the drive tone of
+    one of *qudits* (any qudit, for None), which the tone of a coupling
+    line between them follows."""
+    try:
+        lines, tree = module.site_tree()
+    except (UnsupportedError, RuntimeError):
+        # A module whose calls are kept as calls: the mark the compile put
+        # on each such change.
+        return "pulse.followed" in module.print()
+    followed = {
+        index
+        for index, entry in enumerate(lines)
+        if entry[0] == "drive" and (qudits is None or entry[1] in qudits)
+    }
+    stack = [tree]
+    while stack:
+        for node in stack.pop():
+            kind = node[0]
+            if kind in ("shift_phase", "shift_frequency"):
+                if node[3] in followed:
+                    return True
+            elif kind == "for":
+                stack.append(node[2])
+            elif kind == "if":
+                stack += (node[1], node[2])
+    return False
+
+
+def _with_pumps(
+    scheduled: Any,
+    module: Any,
+    plain: list[Any],
+    rows: list[Any],
+    pumps: tuple[bool, frozenset[int] | None],
+) -> list[Any]:
     """*plain*, the pulses of *scheduled* on its coupling lines with no
-    tone, with its pulses at a coupling line's tone among them, in the
-    order of the program. The module's walk of the drives off their own
-    line's tone lists both, in the order *plain* lists the first: one that
-    is not the next of *plain* is at its line's tone. Its tone and its
-    waveform are read from the walk that checks the coupling lines' limits,
-    which lists a long rolled loop's first rounds and the rest once."""
+    tone (``rows``, as ``coupling_pulses`` read them), with its pulses at a
+    coupling line's tone among them, in the order of the program. The
+    module's walk of the drives off their own line's tone lists both, in
+    the order *plain* lists the first: one that is not the next of *plain*,
+    by line, start, length, rounds and arms, is at its line's tone. Its tone
+    and its waveform are read from the walk that checks the coupling lines'
+    limits, which lists a long rolled loop's first rounds and the rest
+    once.
+
+    That walk reads each arm of a branch as if no earlier branch changed a
+    tone: a change made in an arm stays made after the branch, so where a
+    program changes a tone in an arm, the tone of every pump is known only
+    when the program runs and is given as None."""
     from ..controller import _AMPLITUDES, _PARAMETERS, sample_waveform
 
-    if "pulse.followed" in scheduled.mlir():
+    if _turns_a_followed_tone(module, pumps[1]):
         # The tone of a pump turns with each change of the drive tones of the
         # qudits its coupling moves, which no walk here gives.
         raise UnsupportedError(
@@ -647,6 +718,7 @@ def _with_pumps(scheduled: Any, module: Any, plain: list[Any]) -> list[Any]:
         )
     with scheduled._lock:
         lines, drives = module.drive_tones()
+        branched = module.tones_on_branches()
         _, events = module.coupled_controller_events(_PARAMETERS, _AMPLITUDES, None, [], [])
     # By line, start and the round of each loop around it: the drives at
     # a coupling line's tone, in the order of the program.
@@ -664,27 +736,49 @@ def _with_pumps(scheduled: Any, module: Any, plain: list[Any]) -> list[Any]:
         waiting = toned.get((line, start, rounds))
         return waiting.pop(0) if waiting else None
 
+    # Each drive's whole key: its line, start, length, rounds and arms. Two
+    # with one key and no start known can only be told apart by order, so
+    # a key that both a plain pulse and a pump have is refused.
+    walked = [
+        (node, trips, arms)
+        for node, trips, arms in drives
+        if 0 <= node[2] < len(lines) and lines[node[2]][0] == "coupling"
+    ]
+    plain_keys = [(row[0], row[1], row[2], row[4], row[5]) for row in rows]
+    counts: dict[tuple[Any, ...], int] = {}
+    for node, trips, arms in walked:
+        whole = (node[2], node[4], node[5], trips, arms)
+        counts[whole] = counts.get(whole, 0) + 1
+    unplaced: dict[tuple[Any, ...], int] = {}
+    for whole in plain_keys:
+        if whole[1] is None:
+            unplaced[whole] = unplaced.get(whole, 0) + 1
+    for whole, many in unplaced.items():
+        if many < counts.get(whole, 0):
+            raise UnsupportedError(
+                f"_coupling_pulses(): on line {whole[0]}, a pulse with no tone and a pulse at "
+                f"the line's tone, both {whole[2]} cycles long, start at a cycle known only "
+                "when the program runs, in the same loops and arms, and which comes first is "
+                "not known here"
+            )
+
     sampled: dict[Any, Any] = {}
     out: list[Any] = []
     k = 0
-    for node, trips, arms in drives:
+    for node, trips, arms in walked:
         line = node[2]
-        if not (0 <= line < len(lines)) or lines[line][0] != "coupling":
-            continue
         start, duration, shifts = node[4], node[5], node[6]
-        if k < len(plain):
-            nxt = plain[k]
-            if nxt[0] == line and nxt[1] == start and nxt[3] == trips and nxt[4] == arms:
-                out.append(nxt)
-                k += 1
-                continue
+        if k < len(plain) and plain_keys[k] == (line, start, duration, trips, arms):
+            out.append(plain[k])
+            k += 1
+            continue
         first = of(line, start, (0,) * len(trips))
         steps: list[Any] = []
         for loop in range(len(trips)):
             step = shifts[loop] if start is not None and loop < len(shifts) else None
             rounds = tuple(int(j == loop) for j in range(len(trips)))
             later = None if step is None else of(line, start + step, rounds)
-            if first is None or later is None:
+            if branched or first is None or later is None:
                 steps.append(None)
                 continue
             frequency = _difference(later.get("frequency_hz"), first.get("frequency_hz"))
@@ -704,13 +798,19 @@ def _with_pumps(scheduled: Any, module: Any, plain: list[Any]) -> list[Any]:
             if samples is None:
                 samples = _complex(sample_waveform(waveform, duration))
                 sampled[shape] = samples
+        known = first is not None and not branched
         tone = (
-            None if first is None else first.get("frequency_hz"),
-            None if first is None else first.get("phase_rad"),
+            first.get("frequency_hz") if known else None,
+            first.get("phase_rad") if known else None,
             steps,
         )
         out.append((line, start, samples, trips, arms, None, tone))
-    out.extend(plain[k:])
+    if k != len(plain):
+        raise UnsupportedError(
+            f"_coupling_pulses(): {len(plain) - k} pulse(s) with no tone on a coupling line "
+            "were not found among the program's drives in program order, so the pulses at a "
+            "coupling line's tone cannot be placed among them"
+        )
     return out
 
 

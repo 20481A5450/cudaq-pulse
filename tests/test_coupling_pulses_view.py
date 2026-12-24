@@ -551,3 +551,45 @@ def test_a_pump_that_follows_a_change_of_a_qudits_tone_is_refused_by_name():
     program = pulse.compile(turned).lower(CAT.qudit("C0"), CAT.qudit("B0"))
     with pytest.raises(pulse.UnsupportedError, match=r"which the tone of a coupling line follows"):
         backends._coupling_pulses(FluxBackend(), program)
+
+    # A change of the drive tone of a qudit no pump's coupling moves is read.
+    @pulse.kernel
+    def elsewhere(storage, buffer, other):
+        pump = get_coupling_line(storage, buffer)
+        line = get_drive_line(other)
+        sync(pump, line)
+        shift_phase(line.tone, 0.1)
+        drive(line, square(100, 0.05))
+        drive(pump, square(100, 0.05), tone=pump.tone)
+
+    program = pulse.compile(elsewhere).lower(CAT.qudit("C1"), CAT.qudit("B1"), CAT.qudit("C0"))
+    _, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert [p[6] for p in pulses] == [(1.2e9, 0.0, [])]
+
+
+@pulse.kernel
+def pumped_after_outcomes(storage, buffer, rounds: int):
+    pump = get_coupling_line(storage, buffer)
+    camera = get_readout_line(buffer)
+    for _ in range(rounds):
+        sync(pump, camera)
+        m = readout(camera, square(100, 0.05))
+        sync(pump, camera)
+        if m:
+            shift_phase(pump.tone, 0.7)
+            drive(pump, square(50, 0.04), tone=pump.tone)
+        else:
+            drive(pump, square(50, 0.09), tone=pump.tone)
+
+
+def test_a_pump_after_a_tone_change_in_an_arm_has_a_tone_known_only_at_run_time():
+    # The change an arm makes stays made after its branch: the round after
+    # one that took the arm starts 0.7 further on. The walk of every
+    # execution reads each arm as if no earlier arm changed the tone (0.7
+    # every round), so no pump's tone is given.
+    program = pulse.compile(pumped_after_outcomes).lower(CAT.qudit("C0"), CAT.qudit("B0"), 3)
+    assert program._concrete().tones_on_branches()
+    assert {phase for _, _, phase in _pump_events(program)} == {0.0, 0.7}
+    _, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert [p[4] for p in pulses] == [(True,), (False,)] * 3
+    assert all(p[2].dtype.kind == "c" and p[6] == (None, None, []) for p in pulses)

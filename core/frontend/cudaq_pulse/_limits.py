@@ -70,6 +70,19 @@ def _off_grid(m: re.Match[str]) -> Record:
     length = re.match(
         r"(\d+) cycles isn't a whole number of timesteps \(the .+? at cycle (\d+);", problems
     )
+    if m["coupled"] is not None:
+        # A coupling line's own timestep (``CouplingLine.cycles_per_timestep``),
+        # by its number among the program's lines.
+        start = None if length is not None else re.match(r"the .+? starts at cycle (\d+)", problems)
+        return (
+            None,
+            "cycles_per_timestep",
+            None if length is None else int(length[1]),
+            grid,
+            "cycles",
+            int(name),
+            int(length[2]) if length is not None else (None if start is None else int(start[1])),
+        )
     if length is not None:
         return (
             _NAMED_ONLY,
@@ -463,7 +476,8 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
     (
         _Form(
             (" moves in timesteps of ",),
-            r"line (?P<name>\S+) moves in timesteps of (?P<grid>\d+) cycles; (?P<problems>.+)",
+            r"line (?P<name>\S+)(?P<coupled> \(coupling of [^)]*\))? moves in timesteps of "
+            r"(?P<grid>\d+) cycles; (?P<problems>.+)",
         ),
         _off_grid,
     ),

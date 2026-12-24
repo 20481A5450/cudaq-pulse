@@ -1649,7 +1649,9 @@ def simulate(
 
     A program that moves qudits (``move()`` on a move line) is refused with
     ``UnsupportedError``, whatever the backend: the simulator keeps each
-    atom at the site it starts at.
+    atom at the site it starts at. One that takes a move line and runs no
+    move (it waits on the line, or moves only in a loop of no rounds)
+    simulates. Calling a compiled kernel runs it here, and is refused alike.
 
     Example::
 
@@ -2044,6 +2046,40 @@ class _Origin(tuple[Any, ...]):
         return _Origin(())
 
 
+def _runs_a_move(module: Any) -> bool:
+    """Whether scheduled *module*, which takes a move line (``moves``), runs
+    a move: one outside every loop of no rounds. A program that only waits
+    on or syncs with its move line runs none. A tree ``site_tree`` cannot
+    read counts as moving."""
+    try:
+        _, tree = module.site_tree()
+    except (UnsupportedError, RuntimeError):
+        return True
+    stack = [tree]
+    while stack:
+        for node in stack.pop():
+            kind = node[0]
+            if kind == "move":
+                return True
+            if kind == "for":
+                if node[1] is None or node[1] > 0:
+                    stack.append(node[2])
+            elif kind == "if":
+                stack += (node[1], node[2])
+    return False
+
+
+def _refuse_moves(lowered: ScheduledKernel, said: str) -> None:
+    """Raise, saying *said* first, if *lowered* runs a move: the simulator
+    keeps each atom at the site it starts at."""
+    if _runs_a_move(lowered._module):
+        raise UnsupportedError(
+            f"{said}: this program moves qudits on a move line, and the simulator "
+            "keeps each atom at the site it starts at, so its results would be those "
+            "of the program without its moves; simulate a program without move()"
+        )
+
+
 def _simulate_lowered(
     lowered: ScheduledKernel,
     accuracy: float | None = None,
@@ -2068,11 +2104,7 @@ def _simulate_lowered(
     if lowered._module.moves:
         # Every simulation, of any model, backend, shots or expectations,
         # comes here: none carries qudits between sites.
-        raise UnsupportedError(
-            "simulate() does not simulate move(): this program moves qudits on a move line, "
-            "and the simulator keeps each atom at the site it starts at, so its results would "
-            "be those of the program without its moves; simulate a program without move()"
-        )
+        _refuse_moves(lowered, "simulate() does not simulate move()")
     if readout.__class__ is not str or readout not in ("ideal", "model", "model_with_decay"):
         readout = _readout_matrices(readout, lowered)
     if t_end is not None:

@@ -3732,8 +3732,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   keeps each atom at the site it starts at, so a program with `move()` was
   simulated as if nothing moved, with no word of it. Every simulation of
   such a program, with or without shots, expectations or a sweep, on the
-  CPU or the GPU, now raises `UnsupportedError`, naming `move()`. A program
-  that moves nothing simulates as before.
+  CPU or the GPU, now raises `UnsupportedError`, naming `move()`. Calling a
+  compiled kernel runs it on the simulator, so a call of one that moves
+  qudits raises the same error, saying it came from the call. A program
+  that moves nothing simulates as before, including one that only waits on
+  or syncs with its move line, or moves only in a loop of no rounds.
 - **A backend reads a pump on a coupling line.** `backends._coupling_pulses`
   listed only the pulses on a coupling line with no tone, while
   `backends._without_coupling_lines` erased every pulse on one, so a pulse at
@@ -3744,11 +3747,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   field, `tone`, None for a pulse with no tone. A program that shifts the
   phase or frequency of a drive tone the pump's tone follows is refused
   with `UnsupportedError`, as that change is not counted in the tone yet.
+  In a program that changes a tone in an arm of a measured `if`, a pump's
+  frequency and phase are None: the change stays made after the branch,
+  so they depend on the outcomes.
 - **`ControllerLimitError.exceeded` reads a coupling line's limits.** A
   coupling line's violation came back as one entry with every field None
   but `count`. Its volts (`max_volts`), how fast they change
   (`max_volts_per_ns`), its own pulse lengths, idle time and waveform
-  memory are now entries with their line, value, bound, unit and cycle.
+  memory and timestep (`cycles_per_timestep`) are now entries with their
+  line, value, bound, unit and cycle.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it
