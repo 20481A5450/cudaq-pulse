@@ -332,6 +332,10 @@ def _uses_pulse_ops(
 # Shared by threads without a lock, as the decode cache is.
 _GLOBAL_NAMES = {}
 
+# The module of StoredGate, cudaq_pulse.gates, read from sys.modules: a kernel
+# that calls no gate does not load it.
+_GATES_MODULE = __name__.rsplit(".", 2)[0] + ".gates"
+
 
 # The names *code* loads as globals, not those it reads as attributes.
 def _global_names(code: types.CodeType) -> frozenset[str]:
@@ -3797,6 +3801,14 @@ class PulseIREmitter:
                 from ._genexpr import run
 
                 run(self, callable_val.code, call_args)
+                return
+            # qs.gate(name): call(name, ...) of the compile's system. Its
+            # module is loaded once there is a gate, not for every kernel.
+            gates = sys.modules.get(_GATES_MODULE)
+            if gates is not None and callable_val.__class__ is gates.StoredGate:
+                from .. import ops
+
+                self._dispatch_call(ops.call, [callable_val.name, *call_args], kwargs)
                 return
             if isinstance(callable_val, ClassicalFunction):
                 # A subclass of one's own, called: refused as its parent is.

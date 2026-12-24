@@ -30,19 +30,35 @@ and its virtual Zs are derived as on (0, 1).
 There are no inverse gates, as there is no -90 degree pulse: a
 calibration's ``replace`` gives one, ``t.replace(phase_rad=-t.phase_rad)``
 for the inverse of ``T``.
+
+A gate kept in a quantum system's ``mlir_definitions`` is called from a
+kernel by a name of the program's own: ``qs.gate(name)`` gives a
+``StoredGate``, bound to a Python variable::
+
+    x = qs.gate("x")
+    mz = qs.gate("mz")
+
+    @pulse.kernel
+    def shot(q, amplitude: float):
+        x(q, amplitude=amplitude)       # call("x", q, amplitude=amplitude)
+        return mz(q, amplitude=0.1)
 """
 
 from __future__ import annotations
 
 import enum
-from typing import Final
+from typing import TYPE_CHECKING, Any, Final
 
 from ._errors import _hide
+
+if TYPE_CHECKING:
+    from ._device import Qudit
+    from ._units import Time
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
 
-__all__ = ["CZ", "READOUT", "S", "T", "X", "X90", "Y", "Y90", "Z", "Gate"]
+__all__ = ["CZ", "READOUT", "S", "T", "X", "X90", "Y", "Y90", "Z", "Gate", "StoredGate"]
 
 
 class Gate(enum.StrEnum):
@@ -83,3 +99,59 @@ S: Final = Gate.S
 T: Final = Gate.T
 CZ: Final = Gate.CZ
 READOUT: Final = Gate.READOUT
+
+
+class StoredGate:
+    """A gate kept in a quantum system's ``mlir_definitions``, by its name,
+    as ``QuantumSystem.gate(name)`` gives it.
+
+    Called in a kernel, ``gate(*qudits, **values)`` runs the definition
+    as ``call(name, *qudits, **values)`` does (``cudaq_pulse.ops.call``):
+    on the qudits in the order the definition takes them, each value by
+    the name the definition gives it, a float or, for a length, an int
+    number of cycles. It returns what the definition returns: ``None``,
+    one measurement, or a tuple of them.
+
+    The gate is its name: which definition runs is read when the kernel
+    compiles, from the quantum system the compile binds, so a kernel
+    compiled for a recalibrated system runs that system's definition, and
+    one compiled for a system with no definition of the name is refused,
+    naming the definitions it has. Two gates of one name are equal. A gate
+    pickles, and a kernel reads it from a global, a closure or an
+    argument alike.
+
+    Called outside a kernel, it raises ``CompilationError``.
+    """
+
+    __slots__ = ("_name",)
+
+    def __init__(self, name: str) -> None:
+        if not isinstance(name, str):
+            from ._errors import InvalidTypeError
+
+            raise InvalidTypeError(f"a gate's name is a str, got {type(name).__name__}")
+        self._name = name
+
+    @property
+    def name(self) -> str:
+        """The name of the definition, a key of ``mlir_definitions``."""
+        return self._name
+
+    def __call__(self, *qudits: Qudit, **values: int | float | Time) -> Any:
+        from .ops import _require_context
+
+        _require_context(self._name)
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, StoredGate):
+            return NotImplemented
+        return self._name == other._name
+
+    def __hash__(self) -> int:
+        return hash((StoredGate, self._name))
+
+    def __repr__(self) -> str:
+        return f"StoredGate({self._name!r})"
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return (StoredGate, (self._name,))
