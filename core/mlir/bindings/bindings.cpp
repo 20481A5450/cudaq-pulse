@@ -3199,9 +3199,14 @@ mlir::RewritePatternSet allCanonicalPatterns(mlir::MLIRContext *context) {
   mlir::RewritePatternSet set(context);
   for (mlir::Dialect *dialect : context->getLoadedDialects())
     dialect->getCanonicalizationPatterns(set);
-  for (mlir::RegisteredOperationName op : context->getRegisteredOperations())
+  for (mlir::RegisteredOperationName op : context->getRegisteredOperations()) {
+    size_t from = set.getNativePatterns().size();
     op.getCanonicalizationPatterns(set, context);
-  pulse::linearRegionBranchPatterns(set);
+    // Only scf's ops take MLIR's region branch patterns.
+    if (set.getNativePatterns().size() != from &&
+        op.getDialectNamespace() == "scf")
+      pulse::linearRegionBranchPatterns(set, from);
+  }
   return set;
 }
 

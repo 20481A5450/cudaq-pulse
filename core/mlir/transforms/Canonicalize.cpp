@@ -7,6 +7,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/STLExtras.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Matchers.h"
@@ -266,9 +267,10 @@ struct DuplicateInputsFirst : public mlir::RewritePattern {
 } // namespace
 
 namespace pulse {
-void linearRegionBranchPatterns(mlir::RewritePatternSet &patterns) {
+void linearRegionBranchPatterns(mlir::RewritePatternSet &patterns,
+                                size_t from) {
   for (std::unique_ptr<mlir::RewritePattern> &pattern :
-       patterns.getNativePatterns())
+       llvm::drop_begin(patterns.getNativePatterns(), from))
     if (pattern->getRootKind() && pattern->getDebugName().ends_with(
                                       "::RemoveDuplicateSuccessorInputUses"))
       pattern = std::make_unique<DuplicateInputsFirst>(std::move(pattern));
@@ -286,7 +288,8 @@ void populateSimplifyControlFlowPatterns(mlir::RewritePatternSet &patterns) {
   // never. scf.if patterns are left out: they may turn a branch over
   // lines and tones into arith.select.
   pulse::IsSetOp::getCanonicalizationPatterns(patterns, ctx);
+  size_t from = patterns.getNativePatterns().size();
   mlir::scf::ForOp::getCanonicalizationPatterns(patterns, ctx);
-  linearRegionBranchPatterns(patterns);
+  linearRegionBranchPatterns(patterns, from);
 }
 } // namespace pulse
