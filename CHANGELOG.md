@@ -3725,6 +3725,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with one sweep.** It simulated the 625 settings with one `pulse.simulate`
   call each; it now gives one call the arrays of amplitudes and detunings. What
   it prints is the same (#1167).
+- **Measured ifs in a kept loop's body trace in time linear in the lines.**
+  Each if puts back the lines its arm wrote into a list of lines, and records
+  again only the slots written since the last if, unless code changed the
+  list in between. In a kept loop's body every if recorded every slot of
+  every such list, so a round with a measured reset per ancilla traced in
+  time growing as the square of the qudits. The body's ifs now record every
+  slot only when the tracer noted a change to a container, or a call it does
+  not follow in an arm, since the last if. Lowering a surface-code round
+  kept as a loop on 1,249 qudits (`benchmarks/compiler/kept_loop_scaling.py`)
+  traced in 384 ms and took 0.91 s to lower; it now traces in 116 ms and
+  lowers in 0.66 s. On 241 qudits the trace goes from 32 ms to 23 ms.
 
 ### Fixed
 
