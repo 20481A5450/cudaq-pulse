@@ -825,7 +825,17 @@ _FIRST_COMPILE = {
     # the loop carries the line once (kernel/_line_names.py, loaded there):
     # carried for each name, the line had two values in the loop. The test
     # is one compare of two lengths a kept loop, after the names.
-    "cudaq_pulse.kernel._emitter": 31_142,
+    # And 318 nodes (31,142 -> 31,460): names a kept loop's body rebinds.
+    # After a kept loop, a list its body made holds each line's value after
+    # the loop, as a name does (49 nodes, run by every kept loop whose body
+    # changed a list). A list place that leaves on another channel than it
+    # entered on is one compare per place the body changed (_slot_changes),
+    # and the roll's hooks for it, its argument and its undoing; a waveform
+    # left by the body, a name an arm binds alone, a choice of too many
+    # values and a line both arms fetch are each an import and a call in the
+    # branch that meets them (kernel/_kept_slots.py, _kept_waveforms.py,
+    # _round_joins.py, _settled.py, _arm_lines.py, loaded there).
+    "cudaq_pulse.kernel._emitter": 31_460,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

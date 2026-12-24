@@ -3674,6 +3674,33 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **Names a loop body rebinds compile kept as they compile written out.**
+  Four shapes failed kept, or at the default `unroll_threshold`, while
+  the same program written out compiled:
+  - a line both arms of a measured if fetch, then driven by name after the
+    if, failed with `drive(): argument 3 must be a tone, got NoneType`
+    (with or without a loop); the line is now fetched again after the if;
+  - a list place that enters a kept loop on one line and leaves it on
+    another, or a list made in one kept loop whose place a later kept loop
+    rebinds, failed with `linear pulse value is consumed more than once`
+    or lost the place's tone; the place now holds the line its last round
+    left;
+  - `x = 0.1; for ...: if readout(...): x = 0.2`, then
+    `shift_phase(d.tone, x)`, was refused, saying `x` had no value before
+    the if; the rounds of such a loop differ, so a loop of at most 1,024
+    rounds is now written out, and a longer one is refused naming the if
+    and the loop's rounds;
+  - `w = square(16, 0.1); for ...: drive(d, w); w = square(8, 0.3)` failed
+    with a bare `pulse scheduling failed`; a waveform is no longer carried
+    from round to round: a loop whose next round drives the waveform the
+    round before bound is written out up to 1,024 rounds and refused past
+    them, and a body that binds the waveform before driving it stays one
+    loop, the name holding the body's waveform after it.
+
+  A loop of at most 1,024 rounds whose measured if binds a number in one
+  arm is now written out round by round, as such a loop of lines already
+  was. No refusal of a longer loop writes it out: the cost does not grow
+  with the rounds.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it

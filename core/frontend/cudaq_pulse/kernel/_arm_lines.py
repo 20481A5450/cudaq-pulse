@@ -165,6 +165,49 @@ def first_fetch(
             _hook(b)
 
 
+class FetchedInBoth:
+    """In place of a name both arms of an if bound to one line, each
+    fetching it as its own, until the if ends: ``again`` fetches the line
+    after the if (moving the arms' fetch before it, as any fetch again
+    does) and gives its value there, the line's or its tone's as the name
+    held."""
+
+    __slots__ = ("chan",)
+
+    def __init__(self, chan: Any) -> None:
+        self.chan = chan
+
+    def again(self, emitter: Any) -> Any:
+        qudit, fetch = self.chan.held.key
+        for name, q in reversed(emitter._lines.log):
+            if name == fetch and q.vid == qudit:
+                break
+        else:
+            raise AssertionError(f"no fetch of {self.chan.held.key} in the log")
+        values = emitter._emit_pulse_call(fetch, [q])
+        return values[self.chan.index]
+
+
+def fetched_in_both(name: str, chan: Any, other: Any, merged: dict[str, Any]) -> bool:
+    """Whether the arms of an if left *name* on one line, each fetching it
+    as its own (*chan* and *other*, the channel cells of their values): if
+    so, *merged* holds a ``FetchedInBoth`` for it until ``fetch_again``."""
+    key = chan.held.key
+    if chan.index != other.index or key != other.held.key or len(key) != 2:
+        return False
+    merged[name] = FetchedInBoth(chan)
+    return True
+
+
+def fetch_again(emitter: Any, merged: dict[str, Any]) -> None:
+    """After an if dropped the channels its arms acquired, each name both
+    arms fetched one line to (``fetched_in_both``) holds the line fetched
+    again."""
+    for name, v in merged.items():
+        if v.__class__ is FetchedInBoth:
+            merged[name] = v.again(emitter)
+
+
 def kept_entry(emitter: Any, key: tuple[Any, str]) -> Any:
     """What is kept of the line *key* fetched in an arm, past what a trace
     undid (``first_fetch``); None where nothing is."""

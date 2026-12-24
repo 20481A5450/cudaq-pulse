@@ -1,0 +1,177 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+"""A list place a loop kept as one body leaves on the line of another
+channel than the one it entered on.
+
+A loop carries a line from one round to the next as a value of its
+channel: a place that enters on one channel and leaves on another cannot
+be carried. The next rounds enter with the place on the channel the round
+before left it on, so the body is traced again so (``PulseIREmitter._roll``,
+``entered``): where that trace makes the same operations and leaves the
+same values as the first, the first round did not read what the place held
+entering it, and the loop is kept, the place carried on its new channel.
+Otherwise the first round differs from the next, and the loop is written
+out round by round, as a name that enters on one channel and is read
+before the body binds it to another is. Nothing here is imported until a
+body leaves a place so.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import TYPE_CHECKING, Any
+
+from .._errors import _hide
+from ._emitter import _NotRollableError, _slot_changes
+from .ir_builder import IRValue
+
+if TYPE_CHECKING:
+    from ._emitter import PulseIREmitter
+
+# pytest leaves this module's lines out of a PulseError's traceback.
+__tracebackhide__ = _hide
+
+
+class CrossingError(_NotRollableError):
+    """A list place the body left on another channel than it entered on
+    (``crossed``): the trace is undone, and ``entered`` sees what it left
+    first."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = _seen
+
+
+def crossed(new: IRValue, old: IRValue) -> None:
+    """Raise ``CrossingError`` where a list place a kept loop's body left
+    holds *new*, a line of another channel than *old*, which it held
+    entering the loop (``_slot_changes``)."""
+    if new.chan is not None and old.chan is not None:
+        raise CrossingError
+
+
+def _seen(
+    tracer: PulseIREmitter,
+    checkpoint: tuple[Any, ...],
+    containers: list[tuple[Any, Any]],
+    entering: Any,
+) -> Any:
+    """What the trace that left a place on another channel left, for the
+    trace again (``_Entered``); False where a place left so is on a channel
+    the loop did not enter with."""
+    before = {id(cell): value for cell, value in entering}
+    places = []
+    for obj, copy in containers:
+        if obj.__class__ is not list or len(obj) != len(copy):
+            continue
+        for i, (new, old) in enumerate(zip(obj, copy, strict=True)):
+            if (
+                new is not old
+                and new.__class__ is IRValue
+                and old.__class__ is IRValue
+                and new.chan is not None
+                and old.chan is not None
+                and new.chan is not old.chan
+            ):
+                now = before.get(id(new.chan))
+                if now is None:
+                    return _hoist(tracer, checkpoint)
+                places.append((obj, i, old, now))
+    return _Entered(places, _left(tracer, checkpoint, containers))
+
+
+def _hoist(tracer: PulseIREmitter, checkpoint: tuple[Any, ...]) -> bool:
+    """Whether the roll that called ``_seen`` traces the body again with
+    the channels it acquired acquired before the loop, as a body that
+    acquired them and left no place on another channel is
+    (``PulseIREmitter._roll``): the place is looked at again then."""
+    roll = sys._getframe(2).f_locals
+    acquired = roll["acquired"]
+    if roll["hoisted"] or tracer._acquired[0] == acquired:
+        return False
+    log, mark, first = roll["log"], roll["mark"], checkpoint[1]
+    return len(log) - mark == tracer._acquired[0] - acquired and all(
+        q.vid < first for _, q in log[mark:]
+    )
+
+
+class _Entered:
+    """The places a trace left on other channels: ``(list, index, value
+    entering, value of the new channel entering)``, and what that trace
+    left (``_left``)."""
+
+    __slots__ = ("places", "left", "roll")
+
+    def __init__(self, places: list[tuple[Any, int, IRValue, IRValue]], left: Any) -> None:
+        self.places = places
+        self.left = left
+        self.roll: Any = None
+
+    def again(self, tracer: PulseIREmitter, *roll: Any) -> bool:
+        """``tracer._roll(*roll)``, with each place entering on its new
+        channel's value."""
+        for obj, i, _, now in self.places:
+            obj[i] = now
+        self.roll = roll
+        call: Any = tracer._roll
+        kept: bool = call(*roll, self)
+        return kept
+
+    def changes(
+        self,
+        tracer: PulseIREmitter,
+        containers: list[tuple[Any, Any]],
+        checkpoint: tuple[Any, ...],
+    ) -> list[tuple[Any, int, IRValue]] | None:
+        """``_slot_changes`` of the trace again, where it made the same
+        operations and left the same values as the first: the first round
+        did not read what the places held entering the loop. Otherwise the
+        rounds differ, and the loop is written out or refused."""
+        if _left(tracer, checkpoint, containers) == self.left:
+            return _slot_changes(containers)
+        from ._round_joins import written_out
+
+        loop, prog, for_idx = self.roll[:3]
+        written_out(
+            loop,
+            prog,
+            for_idx,
+            "the first round reads a list place the round then binds to the line of "
+            "another channel, and each later round the line the round before bound",
+        )
+        return None
+
+    def back(self) -> None:
+        """Each place holds what it held entering the loop again."""
+        for obj, i, old, _ in self.places:
+            obj[i] = old
+
+
+def _left(tracer: PulseIREmitter, checkpoint: tuple[Any, ...], containers: Any) -> Any:
+    """What a trace of the body left: the operations it wrote, the values
+    of its names, of the lists the loop entered with, of the channels and
+    on the stack."""
+    b = tracer.b
+    lines = tracer._lines
+    return (
+        b._buf[checkpoint[0] : b._cur].tobytes(),
+        b._next_id,
+        {n: _value(v) for n, v in tracer.locals.items()},
+        [_value(list(obj)) for obj, _ in containers],
+        [_value(cell.value) for h in lines.held.values() for cell in h.cells],
+        _value(list(tracer.stack)),
+    )
+
+
+def _value(v: Any, depth: int = 0) -> Any:
+    cls = v.__class__
+    if cls is IRValue:
+        return ("v", v.vid, v.vtype)
+    if cls in (int, float, complex, str, bool, bytes) or v is None:
+        return (cls, v)
+    if depth < 8:
+        if cls is tuple or cls is list:
+            return (cls, tuple(_value(x, depth + 1) for x in v))
+        if cls is dict:
+            return (cls, tuple((_value(k, depth + 1), _value(x, depth + 1)) for k, x in v.items()))
+    return ("o", id(v))

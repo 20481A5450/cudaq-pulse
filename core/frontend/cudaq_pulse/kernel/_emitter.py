@@ -2767,6 +2767,12 @@ class PulseIREmitter:
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
+                        if chan is not None and b.chan is not None:
+                            # One line each arm fetched as its own?
+                            from ._arm_lines import fetched_in_both
+
+                            if fetched_in_both(name, chan, b.chan, merged):
+                                continue
                         # Two lines, or values of no channel.
                         results.append((name, a, b))
                         if a.vtype in LINEAR_TYPES:
@@ -2794,6 +2800,13 @@ class PulseIREmitter:
                             self._one_arm[name] = (prog, index)
                     except AttributeError:
                         self._one_arm = {name: (prog, index)}
+                    if self._can_roll:
+                        # In a loop's body traced again with the name
+                        # unbound, it had a value entering the round
+                        # (_round_joins.one_arm_entered).
+                        from ._round_joins import one_arm_entered
+
+                        one_arm_entered(self, name)
                 elif type(a) is type(b) and isinstance(a, _SCALARS) and same_number(a, b):
                     merged[name] = a
                 else:
@@ -2966,7 +2979,15 @@ class PulseIREmitter:
                     if isinstance(chose, int):
                         stack[chose] = chosen_value(self, value, a, b, "", line, scope, first)
                     else:
-                        merged[chose] = chosen_value(self, value, a, b, chose, line, scope, first)
+                        try:
+                            merged[chose] = chosen_value(
+                                self, value, a, b, chose, line, scope, first
+                            )
+                        except CompilationError as e:
+                            # Too many values: refused where the name is read.
+                            from ._settled import too_many_values
+
+                            too_many_values(self, chose, e)
             for cell, alias in aliases:
                 out = merged[alias]
                 cell.value = out
@@ -2974,6 +2995,9 @@ class PulseIREmitter:
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
                 lines.drop_acquired(held_count, builder)
+                from ._arm_lines import fetch_again
+
+                fetch_again(self, merged)
         finally:
             value.name = ""
             lines.journal = outer
@@ -3201,6 +3225,7 @@ class PulseIREmitter:
         exit_idx: int,
         hoisted: bool = False,
         unbound: dict[str, StackVal] | None = None,
+        entered: Any = None,
     ) -> bool:
         if self.b._n_readouts and unbound is None:
             # A name the body may rebind can hold a result that is held
@@ -3247,7 +3272,11 @@ class PulseIREmitter:
         crossing: list[str] = []
         try:
             self._loop(prog, for_idx + 1, for_idx, exit_idx, for_idx)
-            slot_changes = _slot_changes(containers)
+            slot_changes = (
+                _slot_changes(containers, self)
+                if entered is None
+                else entered.changes(self, containers, checkpoint)
+            )
             rebound = self._rebound(saved_locals, var)
             ok = (
                 len(stack) == len(saved_stack)
@@ -3295,14 +3324,22 @@ class PulseIREmitter:
                 from cudaq_pulse.kernel._round_joins import left_apart
 
                 crossing = left_apart(self, saved_locals)
-        except _NotRollableError:
+        except _NotRollableError as e:
             ok = False
+            seen = getattr(e, "entered", None)
+            if seen is not None:
+                # A list place left on another channel (_kept_slots).
+                hoist = seen(self, checkpoint, containers, entering)
         except _UndefinedLocalError as e:
             # A name that enters on one channel and leaves on another is read
             # before it is rebound: iterations after the first differ.
             if unbound is None or e.name not in unbound:
                 raise
             ok = False
+            # A waveform is written out, if not too long (_kept_waveforms).
+            from cudaq_pulse.kernel._kept_waveforms import read_first
+
+            read_first(self, loop, prog, for_idx, e.name, unbound[e.name])
         finally:
             self._mutated = outer
             if outer is not None:
@@ -3321,6 +3358,8 @@ class PulseIREmitter:
                 self.locals.update(unbound)
             for obj, copy in containers:
                 self._restore_container(obj, copy)
+            if entered is not None:
+                entered.back()
             _restore_channels(held, held_count, entering)
             # Acquisitions the undone body made did not happen.
             self._acquired[0] = acquired
@@ -3335,6 +3374,9 @@ class PulseIREmitter:
                     # the names and places carried.
                     return self._roll(loop, prog, for_idx, exit_idx, hoisted, again)
             if hoist:
+                if hoist is not True:
+                    # The list places (_kept_slots).
+                    return hoist.again(self, loop, prog, for_idx, exit_idx, hoisted, unbound)
                 for fname, q in dict.fromkeys(undone):
                     self._emit_pulse_call(fname, [q])
                 return self._roll(loop, prog, for_idx, exit_idx, True, unbound)
@@ -3478,6 +3520,16 @@ class PulseIREmitter:
             result.chan = cell
         for n, chan in stale:
             self.locals[n] = chan.value
+        if mutated:
+            # Lists the body made hold the lines its round left: after the
+            # loop, their channels' values (as a name holds).
+            for obj, copy in mutated.values():
+                if copy is None and obj.__class__ is list:
+                    for i, v in enumerate(obj):
+                        if v.__class__ is IRValue:
+                            chan = v.chan
+                            if chan is not None and chan.value is not v:
+                                obj[i] = chan.value
         for n, qudit in qudits:
             self.locals[n] = qudit
         self.locals[var] = rng[-1]
@@ -4596,7 +4648,7 @@ class PulseIREmitter:
 
 # List slots whose linear value was replaced, or None for any other change.
 def _slot_changes(
-    containers: list[tuple[Any, Any]],
+    containers: list[tuple[Any, Any]], tracer: Any = None
 ) -> list[tuple[Any, int, IRValue]] | None:
     changes: list[tuple[Any, int, IRValue]] = []
     for obj, copy in containers:
@@ -4621,6 +4673,11 @@ def _slot_changes(
                 and new.vtype in LINEAR_TYPES
             ):
                 return None
+            if new.chan is not old.chan and tracer is not None:
+                # Left on another channel than it entered on? (_kept_slots)
+                from ._kept_slots import crossed
+
+                crossed(new, old)
             changes.append((obj, i, new))
     return changes
 
@@ -4663,6 +4720,11 @@ def _stale_names(
     for n, v in delta.items():
         chan = v.chan
         if chan is None:
+            if v.vtype == "waveform":
+                # Not carried (_kept_waveforms).
+                from ._kept_waveforms import left
+
+                left(n, v, before, stale, crossing)
             continue
         old = before.get(n, v)
         if old is v or (old.__class__ is IRValue and old.chan is chan):

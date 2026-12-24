@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from .._errors import CompilationError
 from .ir_builder import LINEAR_TYPES, IRValue
 
 if TYPE_CHECKING:
@@ -129,6 +130,38 @@ def as_carried(
     return {n: v for n, v in (unbound or {}).items() if n not in carried}
 
 
+def written_out(loop: _Loop, prog: Any, for_idx: int, why: str) -> None:
+    """A loop whose rounds differ, which the tracer writes out round by
+    round: refused instead where it has more than ``_MOST_WRITTEN_OUT``
+    rounds, as its cost would grow with them; *why* says why its rounds
+    differ. In the trace of a loop around it, that loop is written out,
+    and this one met again in its rounds."""
+    rounds = len(loop.rng)
+    if rounds <= _MOST_WRITTEN_OUT:
+        return
+    import sys
+
+    from ._emitter import PulseIREmitter
+    from ._host_state import ChangesStateError
+
+    # The roll of a loop around this one, above this one's on the stack.
+    roll = PulseIREmitter._roll.__code__
+    caller: Any = sys._getframe(1)
+    while caller is not None:
+        if caller.f_code is roll and caller.f_locals.get("loop") is not loop:
+            raise ChangesStateError
+        caller = caller.f_back
+    line = prog.location(for_idx)[1]
+    at = f" at line {line}" if line else ""
+    raise CompilationError(
+        f"{why}, so the rounds of the loop{at} differ: a loop kept as one body traces "
+        "its body once for every round. Give an unroll_threshold above the loop's rounds "
+        "times its calls to write it out round by round (a loop of at most "
+        f"{_MOST_WRITTEN_OUT} rounds is written out without one); this loop has {rounds:,}",
+        code="unsupported_construct",
+    )
+
+
 def _written_out(state: dict[Any, Any], loop: _Loop, crossing: list[str]) -> bool:
     crossing.clear()
     if len(loop.rng) > _MOST_WRITTEN_OUT:
@@ -136,6 +169,78 @@ def _written_out(state: dict[Any, Any], loop: _Loop, crossing: list[str]) -> boo
         state[(loop,)] = crossed if crossed.__class__ is set else ()
         state[loop] = "long"
     return False
+
+
+def one_arm_entered(tracer: PulseIREmitter, name: str) -> None:
+    """A measurement-conditioned if bound *name* in one arm only. Where
+    that is in the body of a loop traced with *name* unbound although it
+    had a value entering the loop (``PulseIREmitter._roll``, on the stack
+    here), after the if *name* holds the value of the arm or the value the
+    round before left, so each round leaves it otherwise than the first;
+    unless the body binds it again, the rounds differ (``rounds_alike``).
+    Traced with it carried, the body of a loop too long to write out
+    leaves it without a value: a read of it is refused, with that reason."""
+    import sys
+
+    from ._emitter import PulseIREmitter
+
+    roll = PulseIREmitter._roll.__code__
+    caller: Any = sys._getframe(1)
+    while caller is not None:
+        if caller.f_code is roll:
+            local = caller.f_locals
+            unbound = local.get("unbound")
+            if unbound and name in unbound and local.get("self") is tracer:
+                _entered_unbound(tracer, local["loop"], name)
+        caller = caller.f_back
+
+
+def _entered_unbound(tracer: PulseIREmitter, loop: _Loop, name: str) -> None:
+    state = _state(tracer)
+    crossed = state.get(loop)
+    if crossed == "carried":
+        # Its reasons are a DecodedCode or an object with its location.
+        one_arm: dict[str, tuple[Any, int]] = tracer._one_arm
+        where = one_arm.get(name)
+        if where is not None and where[0].__class__ is not _Kept:
+            one_arm[name] = (_Kept(name, loop, where), 0)
+    elif crossed is None or crossed.__class__ is set:
+        if crossed is None:
+            crossed = set()
+            state[loop] = crossed
+        crossed.add(name)
+        tracer._lines.differ = True
+
+
+class _Kept:
+    """In place of the function a name bound in one arm only is noted with
+    (``PulseIREmitter._undefined``): the reason a name an if of a loop too
+    long to write out bound in one arm only, which had a value entering
+    the loop, has none after it."""
+
+    __slots__ = ("name", "loop", "where")
+
+    def __init__(self, name: str, loop: _Loop, where: tuple[Any, int]) -> None:
+        self.name = name
+        self.loop = loop
+        self.where = where
+
+    def location(self, index: int) -> Any:
+        from ._emitter import _UndefinedLocalError
+
+        prog, at = self.where
+        line = prog.location(at)[1]
+        name = self.name
+        raise _UndefinedLocalError(
+            name,
+            f"{name!r} is assigned in only one arm of the measurement-conditioned if at line "
+            f"{line}, in a loop of {len(self.loop.rng):,} rounds kept as one body, so the loop "
+            "cannot carry it from one iteration to the next: after each round it holds the "
+            "value of that arm or the value the round before left, which a loop kept as one "
+            "body has no value for; assign it in both arms, or give an unroll_threshold above "
+            "the loop's rounds times its calls to write the loop out round by round (a loop of "
+            f"at most {_MOST_WRITTEN_OUT} rounds is written out without one)",
+        )
 
 
 # By loop, what this module found of its rounds: the names it traces again
