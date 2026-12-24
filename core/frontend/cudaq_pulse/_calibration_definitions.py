@@ -366,20 +366,27 @@ def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, 
             "the measurement of a readout, or a tuple of them",
             "",
         )
+    module = entry.lowered.mlir()
+    if not lengths and "#pulse.schedule_state<timed>" not in module:
+        # Scheduled with each call's lengths: a float value sets one.
+        return (
+            "sets a length with a float value, so it is not timed where it compiles",
+            "annotate each length int, with the length it is written at as its default",
+        )
     try:
         if lengths:
             # Each length's place among the function's float arguments,
             # which come first.
             places = [i for i in made._split[1] if made._kinds[i] == _FLOAT]
             text: str = native.definition_of_kernel(
-                entry.lowered.mlir(),
+                module,
                 name,
                 returned,
                 timed_text,
                 [places.index(names.index(n)) for n in lengths],
             )
         else:
-            text = native.definition_of_kernel(entry.lowered.mlir(), name, returned)
+            text = native.definition_of_kernel(module, name, returned)
     except ValueError as error:
         return f"makes no definition: {error}", ""
     return text

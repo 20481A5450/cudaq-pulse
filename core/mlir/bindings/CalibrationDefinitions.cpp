@@ -61,6 +61,15 @@
 #include "cudaq-pulse/Dialect/Pulse/PulseOps.h.inc"
 #define GET_OP_CLASSES
 #include "cudaq-pulse/Dialect/Pulse/PulseCallOp.h.inc"
+
+#include "cudaq-pulse/Dialect/Classical/ClassicalDialect.h.inc"
+#define GET_TYPEDEF_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalTypes.h.inc"
+#define GET_OP_CLASSES
+#include "cudaq-pulse/Dialect/Classical/ClassicalOps.h.inc"
+
+#include "cudaq-pulse/Analysis/Timing.h"
+#include "cudaq-pulse/Analysis/CallTiming.h"
 // clang-format on
 
 #include "cudaq-pulse/Dialect/Pulse/CouplingLines.h"
@@ -258,10 +267,7 @@ std::map<std::string, std::string> checkDefinitions(const Definitions &given,
 /// (ModuleLoader's retime), as a definition written as text.
 void timeLengths(mlir::func::FuncOp definition, mlir::func::FuncOp timed,
                  const std::vector<int64_t> &lengths) {
-  auto placed = [](mlir::Operation *op) {
-    return mlir::isa_and_nonnull<mlir::IntegerAttr>(
-        op->getAttr("start_cycles"));
-  };
+  auto placed = [](mlir::Operation *op) { return pulse::calls::hasStart(op); };
   llvm::SmallVector<mlir::Operation *> times;
   timed.walk([&](mlir::Operation *op) {
     if (placed(op))
@@ -282,8 +288,14 @@ void timeLengths(mlir::func::FuncOp definition, mlir::func::FuncOp timed,
     throw std::invalid_argument(
         "its operations at the lengths it is written at are not those it has "
         "with its lengths as values, so it cannot be timed for them");
-  for (auto [op, time] : llvm::zip(ops, times))
-    op->setAttrs(time->getAttrDictionary());
+  // Its times, and the marks the schedule left (none of a wait of a
+  // run-time length: a length is a number of each call).
+  for (auto [op, time] : llvm::zip(ops, times)) {
+    op->setDiscardableAttrs(time->getDiscardableAttrDictionary());
+    pulse::calls::setTiming(op, pulse::calls::startCycles(time),
+                            pulse::calls::durationCycles(time),
+                            pulse::calls::periodCycles(time));
+  }
   if (mlir::Attribute state = timed->getAttr("pulse.schedule_state"))
     definition->setAttr("pulse.schedule_state", state);
   mlir::Block &body = definition.getBody().front();
@@ -297,6 +309,9 @@ void timeLengths(mlir::func::FuncOp definition, mlir::func::FuncOp timed,
                                                 builder.getF64Type(), length);
     length.replaceAllUsesExcept(number.getResult(), number);
   }
+  definition.setFunctionType(
+      mlir::FunctionType::get(definition.getContext(), body.getArgumentTypes(),
+                              definition.getResultTypes()));
 }
 
 /// The definition `name` that the module a kernel compiles to, `text` (its
