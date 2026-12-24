@@ -25,8 +25,11 @@ def hold(s, b, pump: float):
     drive(buffer_line, square(200 * pulse.ns, 0.1))
 
 
-kernel = hold
-program = kernel.lower(*qudits, 0.05)
+def lowered(system, pump):
+    return hold.lower(system.qudit("C0"), system.qudit("B0"), pump)
+
+
+program = lowered(chip, 0.05)
 for line in program.lines:
     print(line.index, line.role, line.qudits)
 print(type(program.lines[0].component).__name__)
@@ -42,18 +45,17 @@ from cudaq_pulse.controller import CouplingLine
 
 box = pulse.Controller(
     drive_lines=sorted({q.index for q in qudits}),
-    coupling_lines=[
+    coupling_lines=(
         CouplingLine(
             [q.index for q in qudits],
             amplitude_per_volt=0.2,
             max_volts=0.4,
             max_volts_per_ns=0.05,
-        )
-    ],
+        ),
+    ),
 )
 wired = chip.replace(control_system=pulse.ControlSystem([box]), clock_ghz=chip.clock_ghz)
-handles = [wired.qudits[q.index] for q in qudits]
-program = kernel.lower(*handles, 0.05)
+program = lowered(wired, 0.05)
 line = program.lines[0]
 print(line.role, line.controller, line.amplitude_per_volt, line.max_volts)
 
@@ -65,7 +67,7 @@ print(line.role, line.controller, line.amplitude_per_volt, line.max_volts)
 from cudaq_pulse.controller import ControllerLimitError
 
 try:
-    kernel.lower(*handles, 0.1)
+    lowered(wired, 0.1)
 except ControllerLimitError as error:
     print(error)
 

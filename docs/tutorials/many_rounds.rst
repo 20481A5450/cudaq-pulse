@@ -306,7 +306,7 @@ takes:
              drive_line = get_drive_line(qudit)
              readout_line = get_readout_line(qudit)
              for _ in range(1000):
-                 pulse.round_period(probe_ns / 2 * pulse.ns)
+                 pulse.round_period(probe_ns // 2 * pulse.ns)
                  drive(drive_line, square(turn_ns * pulse.ns, rate))
                  sync(drive_line, readout_line)
                  readout(readout_line, square(probe_ns * pulse.ns, probe_amplitude))
@@ -336,7 +336,7 @@ takes:
              drive_line = get_drive_line(qudit)
              readout_line = get_readout_line(qudit)
              for _ in range(1000):
-                 pulse.round_period(probe_ns / 2 * pulse.ns)
+                 pulse.round_period(probe_ns // 2 * pulse.ns)
                  drive(drive_line, square(turn_ns * pulse.ns, rate))
                  sync(drive_line, readout_line)
                  readout(readout_line, square(probe_ns * pulse.ns, probe_amplitude))
@@ -366,7 +366,7 @@ takes:
              drive_line = get_drive_line(qudit)
              readout_line = get_readout_line(qudit)
              for _ in range(1000):
-                 pulse.round_period(probe_ns / 2 * pulse.ns)
+                 pulse.round_period(probe_ns // 2 * pulse.ns)
                  drive(drive_line, square(turn_ns * pulse.ns, rate))
                  sync(drive_line, readout_line)
                  readout(readout_line, square(probe_ns * pulse.ns, probe_amplitude))
