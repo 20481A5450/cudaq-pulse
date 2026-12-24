@@ -2780,12 +2780,29 @@ class PulseIREmitter:
                             lines.join_name(
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
-                    elif a.vid == b.vid and a.vtype == "tone" == b.vtype:
-                        # One tone, first taken in an arm and taken in the
-                        # other as the value made before the if
-                        # (_arm_lines.first_take).
-                        merged[name] = a
-                        rejoined.append((name, a, b))
+                    elif (
+                        a.vtype == "tone" == b.vtype
+                        and chan is not None
+                        and b.chan is not None
+                        and builder._arm_lines
+                        and chan.held.key == b.chan.held.key
+                        and chan.held.key in builder._arm_lines
+                    ):
+                        # One tone, first taken in an arm, on each arm's own
+                        # channel (_arm_lines.first_take): an old value
+                        # stands for its channel's value at that arm's end.
+                        a, b = chan.value, b.chan.value
+                        if a.vid == b.vid:
+                            merged[name] = a
+                            rejoined.append((name, a, b))
+                            continue
+                        carrier = carriers.get((id(a), id(b)))
+                        if carrier is not None:
+                            twins.append((name, carrier))
+                            continue
+                        carriers[(id(a), id(b))] = name
+                        lines.differ = True
+                        results.append((name, a, b))
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         if a.vtype in LINEAR_TYPES:

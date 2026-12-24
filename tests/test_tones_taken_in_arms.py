@@ -397,6 +397,39 @@ def two_names_and_a_helper_taken_before(a, b):
     drive(d, square(16, 0.3), tone=upper)
 
 
+@pulse.kernel
+def old_name_in_one_arm(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    sync(d, r)
+    if readout(r, square(100, 0.05)):
+        x = d.tones[(1, 2)]
+        y = x
+    else:
+        x = d.tones[(1, 2)]
+        y = x
+        shift_phase(x, 0.4)
+    shift_phase(y, 0.1)
+    drive(d, square(16, 0.3), tone=x)
+
+
+@pulse.kernel
+def old_name_in_one_arm_taken_before(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    t = d.tones[(1, 2)]
+    sync(d, r)
+    if readout(r, square(100, 0.05)):
+        x = t
+        y = x
+    else:
+        x = t
+        y = x
+        shift_phase(x, 0.4)
+    shift_phase(y, 0.1)
+    drive(d, square(16, 0.3), tone=x)
+
+
 PAIRS = [
     (pump_after, pump_after_taken_before),
     (both_arms, both_arms_taken_before),
@@ -419,6 +452,8 @@ ALIKE = [
     (elif_then_after, elif_then_after_taken_before),
     (name_moved_on, name_moved_on_taken_before),
     (two_names_and_a_helper, two_names_and_a_helper_taken_before),
+    # A name that holds the tone's older value in the arm that changed it.
+    (old_name_in_one_arm, old_name_in_one_arm_taken_before),
 ]
 
 
