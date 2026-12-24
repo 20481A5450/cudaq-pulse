@@ -573,8 +573,9 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
       them, or None where the walk does not say. The phase's change is
       None where a round also changes the frequency, which moves the phase
       by more each round. A frequency or phase known only when the program
-      runs is None. A change of the line's tone in an arm of a measured
-      ``if`` holds in that arm only, as the compiled program runs it. A
+      runs is None. The tone is the one the compiled program gives the
+      pulse: after a measured ``if`` whose arms leave it different, its
+      frequency or phase is None. A
       program that changes the phase or frequency of a
       drive tone a coupling line's tone follows (``shift_phase`` or
       ``shift_frequency`` on the drive tone of one of its qudits) is
@@ -702,10 +703,9 @@ def _with_pumps(
     limits, which lists a long rolled loop's first rounds and the rest
     once.
 
-    A change of a coupling line's tone made in an arm of a branch holds in
-    that arm only: the compiled program makes the tone afresh in each arm
-    and yields none from the branch, so a later pump starts from the tone
-    as it was before the branch, which is what the walk gives."""
+    Each pump's tone is the one that walk gives, which follows the compiled
+    program: after a branch whose arms leave the tone different, its
+    frequency or phase is None."""
     from ..controller import _AMPLITUDES, _PARAMETERS, sample_waveform
 
     if _turns_a_followed_tone(module, pumps[1]):

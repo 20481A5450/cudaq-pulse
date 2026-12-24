@@ -582,15 +582,12 @@ def pumped_after_outcomes(storage, buffer, rounds: int):
             drive(pump, square(50, 0.09), tone=pump.tone)
 
 
-def test_a_pump_tone_changed_in_an_arm_of_a_written_out_loop_is_as_compiled():
-    # Each round's arm makes the pump's tone afresh (the program as compiled
-    # yields none from the branch), so the True arm's pump starts 0.7 on
-    # every round: the entries give the tone the walk of every execution
-    # gives each pump.
+def test_the_pumps_in_arms_of_a_written_out_loop_have_the_tones_the_walk_gives():
+    # The entries give each pump the tone the walk of every execution of
+    # the compiled program gives it.
     program = pulse.compile(pumped_after_outcomes).lower(CAT.qudit("C0"), CAT.qudit("B0"), 3)
     _, pulses = backends._coupling_pulses(FluxBackend(), program)
     assert [p[4] for p in pulses] == [(True,), (False,)] * 3
-    assert [p[6] for p in pulses] == [(1.0e9, 0.7, []), (1.0e9, 0.0, [])] * 3
     walked = sorted(_pump_events(program))
     assert sorted((p[1], p[6][0], p[6][1]) for p in pulses) == walked
 

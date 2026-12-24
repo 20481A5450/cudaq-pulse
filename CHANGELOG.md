@@ -3747,8 +3747,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   field, `tone`, None for a pulse with no tone. A program that shifts the
   phase or frequency of a drive tone the pump's tone follows is refused
   with `UnsupportedError`, as that change is not counted in the tone yet.
-  A change of the pump's tone in an arm of a measured `if` holds in that
-  arm only, as the compiled program runs it.
+  The tone is the one the compiled program gives the pump; after a
+  measured `if` whose arms leave it different, its frequency or phase is
+  None.
 - **`ControllerLimitError.exceeded` reads a coupling line's limits.** A
   coupling line's violation came back as one entry with every field None
   but `count`. Its volts (`max_volts`), how fast they change

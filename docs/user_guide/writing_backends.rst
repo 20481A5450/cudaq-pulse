@@ -371,10 +371,10 @@ functions of ``cudaq_pulse.backends`` that it may rely on:
   ``samples`` and ``(frequency_hz, phase_rad, shifts)`` as ``tone``: the
   tone's frequency and phase at its start, and how much one round of each
   loop around it changes them, None where they are known only when the
-  program runs. A change of the pump's tone in an arm of a measured ``if``
-  holds in that arm only, as the compiled program runs it (a program that
-  shifts a drive tone the pump's tone follows is refused with
-  ``UnsupportedError`` for now);
+  program runs. The tone is the one the compiled program gives the pump:
+  after a measured ``if`` whose arms leave it different, its frequency or
+  phase is None (a program that shifts a drive tone the pump's tone
+  follows is refused with ``UnsupportedError`` for now);
 - ``backends._without_coupling_lines(program)`` gives the same scheduled
   program with every operation on a coupling line erased, which
   ``export_to_controller()`` exports in either format as a program without
