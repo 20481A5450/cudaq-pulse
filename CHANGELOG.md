@@ -2304,6 +2304,13 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **`pulse.load` of the module of one call says why it takes no qudits.**
+  That module allocates its own qudits with `pulse.qudit_alloc`, and
+  loading it with `qudits=` said only "takes 0 qudit(s), and 2 were
+  given". It now says the function allocates its own qudits and to load
+  `program.generic.mlir()`, whose function takes them as arguments. A
+  count that does not match reads "takes 2 qudits, and 1 was given"
+  (#1174).
 - **A driven range of a simulation finds its stretches of constant
   coefficients without a Python step per time step.** The CPU stepper
   looked at every step of a driven range in turn for the start of a
