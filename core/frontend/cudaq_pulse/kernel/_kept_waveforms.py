@@ -124,34 +124,52 @@ def _record(builder: Any, start: int, vid: int, first: int) -> list[list[int]] |
         if length:
             made.setdefault(buf[p + 1], (p, 1 + length))
         p += 1 + length
-    plan: list[list[int]] = []
-    seen: set[int] = set()
 
-    def need(v: int) -> bool:
-        if v < first or v in seen:
-            return True
+    def reads(v: int) -> list[int] | None:
+        # The value ids the record that makes *v* reads; None where no
+        # record of those kinds makes it.
         at = made.get(v)
         if at is None:
-            return False
+            return None
         p, size = at
         header = buf[p]
         opcode = header & 0xFF
         if opcode in _WF_NAMES:
             mask = header >> 16
-            reads = [k for k in range(2, size) if (mask >> (k - 1)) & 1]
-        else:
-            count = _OPERANDS.get(opcode)
-            if count is None or size != 2 + count + (2 if opcode == _NUM_CONST else 0):
-                return False
-            reads = list(range(2, 2 + count))
-        for k in reads:
-            if not need(buf[p + k]):
-                return False
-        seen.add(v)
-        plan.append(list(buf[p : p + size]))
-        return True
+            return [buf[p + k] for k in range(2, size) if (mask >> (k - 1)) & 1]
+        count = _OPERANDS.get(opcode)
+        if count is None or size != 2 + count + (2 if opcode == _NUM_CONST else 0):
+            return None
+        return list(buf[p + 2 : p + 2 + count])
 
-    return plan if need(vid) else None
+    # Each record after those of the values it reads, walked without
+    # recursion: a chain of records may be long.
+    plan: list[list[int]] = []
+    seen: set[int] = set()
+    if vid < first:
+        return plan
+    first_reads = reads(vid)
+    if first_reads is None:
+        return None
+    walk: list[tuple[int, list[int], int]] = [(vid, first_reads, 0)]
+    while walk:
+        v, operands, i = walk[-1]
+        if i < len(operands):
+            walk[-1] = (v, operands, i + 1)
+            u = operands[i]
+            if u < first or u in seen:
+                continue
+            more = reads(u)
+            if more is None:
+                return None
+            walk.append((u, more, 0))
+            continue
+        walk.pop()
+        if v not in seen:
+            seen.add(v)
+            p, size = made[v]
+            plan.append(list(buf[p : p + size]))
+    return plan
 
 
 class _MadeAgain:

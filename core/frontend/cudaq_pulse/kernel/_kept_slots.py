@@ -161,6 +161,12 @@ class _Entered:
         rounds differ, and the loop is written out or refused."""
         if _left(tracer, checkpoint, containers) == self.left:
             return _slot_changes(containers)
+        self.failed()
+        return None
+
+    def failed(self) -> None:
+        """The rounds after the first differ from it: the loop is written
+        out, or refused where it is long (``_round_joins.written_out``)."""
         from ._round_joins import written_out
 
         loop, prog, for_idx = self.roll[:3]
@@ -171,7 +177,6 @@ class _Entered:
             "the first round reads a list place the round then binds to the line of "
             "another channel, and each later round the line the round before bound",
         )
-        return None
 
     def back(self) -> None:
         """Each place holds what it held entering the loop again."""

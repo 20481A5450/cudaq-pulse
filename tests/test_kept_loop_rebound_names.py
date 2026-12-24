@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import Any
 
 import cudaq_pulse as pulse
+import numpy as np
 import pytest
 from cudaq_pulse.ops import (
     drive,
@@ -343,6 +344,26 @@ def k(q, o):
 """,
         None,
     ),
+    # An arm reads a list place that an inner loop rebinds to another line
+    # before rebinding the list: each round the arm binds p to d, as p held.
+    "list_place_read_in_an_arm_rebound_inside": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    p = d
+    ls = [d, e]
+    for i0 in range(3):
+        if {_READ}:
+            p = ls[0]
+        for i1 in range(2):
+            ls[i1 % 2] = e
+            ls = [d, d]
+            _two(p)
+""",
+        None,
+    ),
     # A number an arm binds alone, with a value before the loop.
     "number_one_arm": (
         f"""
@@ -484,6 +505,21 @@ def k(q, o):
 """,
         None,
     ),
+    # A chain of 1,200 scales, made again after the loop.
+    "waveform_scaled_many_times": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    v = square(8, 0.2)
+    for i in range(3):
+        w = v
+        for a in list(range(1200)):
+            w = w * 0.9999
+        _drv(d, w)
+    _drv(d, w)
+""",
+        None,
+    ),
     "waveform_bound_first": (
         """
 def k(q, o):
@@ -605,7 +641,19 @@ def generated(count: int, seed: int = SEED) -> dict[str, str]:
 
 GENERATED = generated(30)
 
+
+# A loop whose rounds differ, written out, in a kernel of its own.
+@pulse.kernel
+def _rounds_differ(d):
+    w = square(16, 0.15)
+    for _ in range(600):
+        _drv(d, w)
+        w = square(8, 0.1)
+
+
 _NAMESPACE = {
+    "np": np,
+    "_rounds_differ": _rounds_differ,
     "_two": _two,
     "_drv": _drv,
     "_read": _read,
@@ -793,12 +841,15 @@ _TOO_MANY = (
         ("number_one_arm_read_in_the_body", 9),
     ],
 )
-def test_a_number_an_arm_binds_alone_agrees_past_64_rounds(name, line):
+@pytest.mark.parametrize("before", ["0.1", "False", "np.float64(0.1)", "np.int64(1)"])
+def test_a_number_an_arm_binds_alone_agrees_past_64_rounds(name, line, before):
     # Written out, after 64 rounds the number holds more values than a
     # choice may: kept, at the default threshold and written out refuse
-    # alike, with no advice that leads to another refusal.
-    for rounds in (63, 64, 65, 1025):
+    # alike, with no advice that leads to another refusal. So for a bool
+    # and a NumPy scalar before the loop.
+    for rounds in (63, 64, 65, 1024, 1025):
         source = SHAPES[name][0].replace("range(3)", f"range({rounds})", 1)
+        source = source.replace("x = 0.1", f"x = {before}", 1)
         SHAPES["_rounds"] = (source, None)
         try:
             found = [events("_rounds", "asap", t) for t in THRESHOLDS]
@@ -848,6 +899,104 @@ def test_loops_written_out_inside_loops_written_out_count_their_rounds_together(
             assert seconds < 5, (outer, threshold, seconds)
             assert isinstance(found, str) and _ROUNDS_DIFFER in found, found
             assert "rounds in all" in found and "line 6" in found, found
+
+
+# Loops written out around one of 600 rounds that differ, and the refusal
+# each nest meets kept and at the default threshold (None: none).
+_NESTS = {
+    # Two rounds of few calls: any unroll threshold writes the loop out,
+    # as the default one does; its rounds do not count.
+    "few_rounds_around": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    w = square(16, 0.15)
+    for i in range(2):
+        for j in range(600):
+            _drv(d, w)
+            w = square(8, 0.1)
+""",
+        None,
+    ),
+    "few_rounds_around_binding_first": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    for i in range(2):
+        w = square(16, 0.15)
+        for j in range(600):
+            _drv(d, w)
+            w = square(8, 0.1)
+""",
+        None,
+    ),
+    "few_rounds_around_a_call": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    for i in range(2):
+        _rounds_differ(d)
+""",
+        None,
+    ),
+    # A loop over a tuple is written out at any threshold: 2 x 600 rounds.
+    "a_tuple_around": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    w = square(16, 0.15)
+    for a in (1, 2):
+        for j in range(600):
+            _drv(d, w)
+            w = square(8, 0.1)
+""",
+        "inside loops written out at line 5 (2 rounds): 1,200 rounds in all",
+    ),
+    "a_tuple_around_few_rounds_around": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    w = square(16, 0.15)
+    for a in (1, 2):
+        for i in range(2):
+            for j in range(600):
+                _drv(d, w)
+                w = square(8, 0.1)
+""",
+        "inside loops written out at line 5 (2 rounds): 1,200 rounds in all",
+    ),
+    # Rounds that differ around a call: the loop around is named by its file.
+    "rounds_differ_around_a_call": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    w = square(16, 0.15)
+    for i in range(3):
+        _drv(d, w)
+        w = square(8, 0.1)
+        _rounds_differ(d)
+""",
+        "inside loops written out at line 5 of rounds_differ_around_a_call (3 rounds): "
+        "1,800 rounds in all",
+    ),
+}
+
+
+@pytest.mark.parametrize("name", list(_NESTS))
+def test_loops_around_count_where_their_rounds_differ_or_iterate_a_python_value(name):
+    source, refusal = _NESTS[name]
+    SHAPES[name] = (source, None)
+    try:
+        kept, default, written = [events(name, "asap", t) for t in THRESHOLDS]
+    finally:
+        del SHAPES[name]
+    assert kept == default, (kept, default)
+    assert not isinstance(written, str), written
+    if refusal is None:
+        assert kept == written
+    else:
+        assert isinstance(kept, str) and _ROUNDS_DIFFER in kept, kept
+        assert kept.endswith(refusal), kept
 
 
 if __name__ == "__main__":

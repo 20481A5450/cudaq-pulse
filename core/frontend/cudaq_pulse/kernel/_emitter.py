@@ -3340,6 +3340,14 @@ class PulseIREmitter:
             from cudaq_pulse.kernel._kept_waveforms import read_first
 
             read_first(self, loop, prog, for_idx, e.name, unbound[e.name])
+        except CompilationError:
+            # Traced again with list places entering on their new channels
+            # (_kept_slots), the body fails: the rounds after the first
+            # differ from it.
+            if entered is None:
+                raise
+            ok = False
+            entered.failed()
         finally:
             self._mutated = outer
             if outer is not None:

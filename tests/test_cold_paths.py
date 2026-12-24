@@ -841,7 +841,10 @@ _FIRST_COMPILE = {
     # channel's value: for each such place, a look in the channels' values
     # entering the loop, and kernel/_kept_slots.py where it entered on an
     # old one.
-    "cudaq_pulse.kernel._emitter": 31_510,
+    # And 20 nodes (31,510 -> 31,530): a body traced again with such places
+    # entering on their new channels that fails is written out, as its
+    # rounds differ: one handler of the roll, which no other trace runs.
+    "cudaq_pulse.kernel._emitter": 31_530,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

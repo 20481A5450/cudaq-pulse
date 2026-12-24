@@ -3706,8 +3706,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   arm is now written out round by round, as such a loop of lines already
   was. No refusal of a longer loop writes it out: the cost does not grow
   with the rounds. A loop of a waveform or list place whose rounds differ
-  counts its rounds times those of the loops around it being written out:
-  more than 1,024 in all are refused, naming the loops.
+  counts its rounds times those of the loops around it written out (over a
+  Python iterable, or over a range whose rounds differ; not a loop of so
+  few rounds and calls that the default threshold writes it out): more
+  than 1,024 in all are refused, naming the loops and, for a loop in
+  another kernel, its file.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it

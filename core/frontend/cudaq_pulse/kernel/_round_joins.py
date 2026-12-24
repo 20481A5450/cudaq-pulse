@@ -22,6 +22,7 @@ or a name an if left without a value is read (``one_arm_only``).
 
 from __future__ import annotations
 
+from numbers import Number
 from typing import TYPE_CHECKING, Any
 
 from .._errors import CompilationError
@@ -133,18 +134,23 @@ def as_carried(
 def written_out(loop: _Loop, prog: Any, for_idx: int, why: str) -> None:
     """A loop whose rounds differ, which the tracer writes out round by
     round: refused instead where its rounds, times those of the loops
-    around it being written out, are more than ``_MOST_WRITTEN_OUT``, as
-    the cost would grow with them; *why* says why its rounds differ. In
+    around it being written out (``_written_around``), are more than
+    ``_MOST_WRITTEN_OUT``, as the cost would grow with them; *why* says
+    why its rounds differ. A loop of few rounds and calls (``_few``) is
+    not refused. In
     the trace of a loop around it, that loop is written out, and this one
     met again in its rounds."""
     rounds = len(loop.rng)
+    if _few(prog, for_idx, rounds):
+        # The default unroll threshold writes it out as it is.
+        return
     if rounds > _MOST_WRITTEN_OUT:
         total, around = rounds, ""
     else:
         total, at = rounds, []
-        for trips, line in _written_around(loop):
+        for trips, where in _written_around(loop, prog):
             total *= trips
-            at.append(f"line {line} ({trips:,} rounds)")
+            at.append(f"{where} ({trips:,} rounds)")
         if total <= _MOST_WRITTEN_OUT:
             return
         around = f", inside loops written out at {', '.join(at)}: {total:,} rounds in all"
@@ -173,35 +179,79 @@ def written_out(loop: _Loop, prog: Any, for_idx: int, why: str) -> None:
     )
 
 
-def _written_around(loop: _Loop) -> list[tuple[int, int]]:
-    """The loops around *loop* being written out now, as (rounds, line),
-    in the traces of the functions on the stack (``PulseIREmitter._loop``)."""
+def _written_around(loop: _Loop, prog: Any) -> list[tuple[int, str]]:
+    """The loops around *loop*, of *prog*, written out now as (rounds,
+    where), in the traces of the functions on the stack
+    (``PulseIREmitter._loop``): those over a Python iterable, and those
+    over a range whose rounds differ; a loop the unroll threshold writes
+    out has few rounds and calls, and is not counted."""
+    import operator
+    import os
     import sys
 
     from . import _bytecode_normalize as bc
-    from ._emitter import PulseIREmitter, _Loop
+    from ._emitter import PulseIREmitter, _Loop, _Unrolled
 
     code = PulseIREmitter._loop.__code__
-    found: list[tuple[int, int]] = []
+    file = prog.location(0)[0]
+    found: list[tuple[int, str]] = []
     seen: set[int] = set()
     caller: Any = sys._getframe(2)
     while caller is not None:
         if caller.f_code is code:
             local = caller.f_locals
-            prog, index = local["prog"], local["pc"] - 1
-            own, ends = (prog.base, prog.ends()) if isinstance(prog, bc.Region) else (prog, ())
+            at, index, tracer = local["prog"], local["pc"] - 1, local["self"]
+            own, ends = (at.base, at.ends()) if isinstance(at, bc.Region) else (at, ())
             headers = [
                 i
                 for i, (op, arg) in enumerate(own.instrs[: index + 1])
                 if op is bc.FOR_ITER and i <= index < arg[0] and i not in ends
             ]
-            loops = [v for v in local["self"].stack if type(v) is _Loop]
-            for v, header in zip(loops, headers, strict=False):
-                if v is not loop and v.rolled is False and id(v) not in seen:
-                    seen.add(id(v))
-                    found.append((len(v.rng), prog.location(header)[1]))
+            loops = [v for v in tracer.stack if type(v) is _Loop or type(v) is _Unrolled]
+            if len(loops) != len(headers):
+                caller = caller.f_back
+                continue
+            for v, header in zip(loops, headers, strict=True):
+                if v is loop or id(v) in seen:
+                    continue
+                seen.add(id(v))
+                if isinstance(v, _Unrolled):
+                    trips = v.count + max(operator.length_hint(v.it, 0), 0)
+                elif v.rolled is not False:
+                    continue
+                else:
+                    trips = len(v.rng)
+                    exit_idx, unrolled = own.instrs[header][1]
+                    if (
+                        not tracer._can_roll
+                        or unrolled
+                        or _few(at, header, trips)
+                        or tracer._unrolls(v, at, header, exit_idx)
+                    ):
+                        continue
+                where, line = at.location(header)[:2]
+                name = f"line {line}"
+                if where != file:
+                    name += f" of {os.path.basename(where)}"
+                found.append((trips, name))
         caller = caller.f_back
     return found
+
+
+def _few(prog: Any, header: int, rounds: int) -> bool:
+    """Whether the loop at *header* of *prog* has rounds and calls few
+    enough that the default unroll threshold writes it out (a larger
+    one, too): any unroll threshold writes it out at about the same cost,
+    and its rounds do not count toward ``_MOST_WRITTEN_OUT`` (so kept and
+    unrolled at the default, a program is refused alike)."""
+    from . import _bytecode_normalize as bc
+    from ._unroll import DEFAULT_UNROLL_THRESHOLD
+
+    if rounds > DEFAULT_UNROLL_THRESHOLD:
+        return False
+    calls = (bc.CALL, bc.CALL_KW, bc.CALL_EX)
+    body = prog.instrs[header + 1 : prog.instrs[header][1][0]]
+    return rounds * max(sum(op in calls for op, _ in body), 1) <= DEFAULT_UNROLL_THRESHOLD
 
 
 def _written_out(state: dict[Any, Any], loop: _Loop, crossing: list[str]) -> bool:
@@ -247,7 +297,8 @@ def _entered_unbound(tracer: PulseIREmitter, loop: _Loop, name: str, value: Any)
         if where is not None and where[0].__class__ is not _Kept:
             # A number or a waveform an if chooses: written out, its values
             # would grow by one a round, past the most a choice holds.
-            chosen = value.__class__ in (int, float, complex) or (
+            # (A bool and a NumPy scalar of a number are numbers.)
+            chosen = isinstance(value, Number) or (
                 value.__class__ is IRValue and value.vtype in ("f64", "i64", "waveform")
             )
             one_arm[name] = (_Kept(name, loop, where, chosen), 0)
