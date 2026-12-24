@@ -448,12 +448,7 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
         # Taken first in an arm, or again after one, as a line is fetched.
         from ._arm_lines import first_take
 
-        made = first_take(emitter, held.key, key, "line.tone")
-        if made is not None:
-            # The tone the other arm took first, made before the if.
-            emitter._acquired[0] += 1
-            lines.add(key, (made,))
-            return made
+        first_take(emitter, held.key, key, "line.tone")
     (a, sa), (c, sc) = zip(pump.qudits, pump.scales, strict=True)
     if isinstance(b, PackedIRBuilder):
         from .packed_ir_builder import _f2i

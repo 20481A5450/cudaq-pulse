@@ -292,6 +292,111 @@ def ef_kept_loop_taken_before(a, b):
         drive(d, square(16, 0.3), tone=t)
 
 
+@pulse.kernel
+def elif_then_after(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    m1 = readout(r, square(100, 0.05))
+    sync(c, r)
+    m2 = readout(r, square(100, 0.05))
+    if m1:
+        shift_phase(c.tone, 0.7)
+    elif m2:
+        shift_phase(c.tone, 0.2)
+    sync(c, r)
+    drive(c, square(16, 0.3), tone=c.tone)
+
+
+@pulse.kernel
+def elif_then_after_taken_before(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    m1 = readout(r, square(100, 0.05))
+    sync(c, r)
+    m2 = readout(r, square(100, 0.05))
+    t = c.tone
+    if m1:
+        shift_phase(t, 0.7)
+    elif m2:
+        shift_phase(t, 0.2)
+    sync(c, r)
+    drive(c, square(16, 0.3), tone=t)
+
+
+@pulse.kernel
+def name_moved_on(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    sync(c, r)
+    if readout(r, square(100, 0.05)):
+        u = c.tone
+        drive(c, square(16, 0.5), tone=u)
+    else:
+        u = c.tone
+        shift_phase(u, 0.4)
+    shift_phase(u, 0.1)
+    sync(c, r)
+    drive(c, square(16, 0.3), tone=c.tone)
+
+
+@pulse.kernel
+def name_moved_on_taken_before(a, b):
+    c = get_coupling_line(a, b)
+    r = get_readout_line(a)
+    t = c.tone
+    sync(c, r)
+    if readout(r, square(100, 0.05)):
+        u = t
+        drive(c, square(16, 0.5), tone=u)
+    else:
+        u = t
+        shift_phase(u, 0.4)
+    shift_phase(u, 0.1)
+    sync(c, r)
+    drive(c, square(16, 0.3), tone=t)
+
+
+def _retake(d):
+    return d.tones[(1, 2)]
+
+
+@pulse.kernel
+def two_names_and_a_helper(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    sync(d, r)
+    if readout(r, square(100, 0.05)):
+        upper = d.tones[(1, 2)]
+        v = upper
+    else:
+        upper = d.tones[(1, 2)]
+        shift_phase(upper, 0.5)
+        v = upper
+    sync(d, r)
+    drive(d, square(16, 0.3), tone=_retake(d))
+    shift_phase(v, 0.2)
+    drive(d, square(16, 0.3), tone=upper)
+
+
+@pulse.kernel
+def two_names_and_a_helper_taken_before(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    t = d.tones[(1, 2)]
+    sync(d, r)
+    if readout(r, square(100, 0.05)):
+        upper = t
+        v = upper
+    else:
+        upper = t
+        shift_phase(upper, 0.5)
+        v = upper
+    sync(d, r)
+    drive(d, square(16, 0.3), tone=t)
+    shift_phase(v, 0.2)
+    drive(d, square(16, 0.3), tone=upper)
+
+
 PAIRS = [
     (pump_after, pump_after_taken_before),
     (both_arms, both_arms_taken_before),
@@ -303,10 +408,18 @@ PAIRS = [
     (ef_kept_loop, ef_kept_loop_taken_before),
 ]
 IDS = [lazy.__name__ for lazy, _ in PAIRS]
-# Written out, the tone is made before the first round's if, where the
-# kernel that takes it before the loop makes it before the loop: the same
-# schedule and simulation.
-ALIKE = [*PAIRS, (written_out_loop, written_out_loop_taken_before)]
+# The tone made before the first round's if, or before an outer if, where
+# the kernel that takes it before makes it earlier: the same schedule and
+# simulation.
+ALIKE = [
+    *PAIRS,
+    (written_out_loop, written_out_loop_taken_before),
+    # A take inside an if of the other arm; a name moved on before the tone
+    # is taken again; two names on the tone and a take in a helper.
+    (elif_then_after, elif_then_after_taken_before),
+    (name_moved_on, name_moved_on_taken_before),
+    (two_names_and_a_helper, two_names_and_a_helper_taken_before),
+]
 
 
 def compiled(kernel, policy="asap"):
@@ -369,7 +482,15 @@ def test_a_change_of_a_tone_first_taken_in_an_arm_holds_after_the_if(lazy, taken
 
 @pytest.mark.parametrize(
     "kernel",
-    [pump_after, both_arms, nested, kept_loop_lazy, written_out_loop],
+    [
+        pump_after,
+        both_arms,
+        nested,
+        kept_loop_lazy,
+        written_out_loop,
+        elif_then_after,
+        name_moved_on,
+    ],
     ids=lambda k: k.__name__,
 )
 def test_a_program_whose_arm_first_takes_a_coupling_tone_loads(kernel):

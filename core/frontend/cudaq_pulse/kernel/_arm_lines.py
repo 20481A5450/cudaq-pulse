@@ -114,15 +114,13 @@ def first_fetch(
     fetch: str,
     qudits: list[Any] | None = None,
     listed: bool = False,
-) -> list[int] | None:
+) -> None:
     """Records the first fetch *fetch* of the line *key* (not held) in an
     arm, or has it take the line an earlier arm fetched (or refuses it), as
     the module docstring says. *qudits*: a coupling line's, which the log
     of acquisitions lists where *listed* (``_coupling``); any other fetch
     is the log's last entry. A tone taken in the other arm of the if an
-    arm first took it in is that one, made before the if (``_shared``):
-    its value ids are returned, and no record is written for it; else
-    None."""
+    arm first took it in is that one, made before the if (``_shared``)."""
     b = emitter.b
     regions: list[dict[str, Any]] = getattr(b, "_regions", None) or []
     log: list[Any] | None = None if fetch in _UNLISTED and not listed else emitter._lines.log
@@ -156,7 +154,7 @@ def first_fetch(
                     outer = _other_arm(path, regions)
                     if outer is None:
                         _again(emitter, key, fetch, qudits, seen, regions, log)
-                        return None
+                        return
                     # The other arm of an if open here, in whose arm the
                     # line was fetched in an if: as above.
                     starts = earlier
@@ -166,21 +164,21 @@ def first_fetch(
         if "if" in region:
             break
     else:
-        return None
+        return
     assert kept is not None
-    values = None
-    if starts and fetch in _TAKES:
-        values = _shared(b, starts[-1], shared)
-    if starts and values is None:
-        _after(emitter, key, ("renamed", starts[-1], shared))
+    if starts:
+        root = _shared(b, starts[-1], shared) if fetch in _TAKES else None
+        if root is not None:
+            _after(emitter, key, ("shared", root, shared))
+        else:
+            _after(emitter, key, ("renamed", starts[-1], shared))
     path = tuple([(region["mark"], "else" in region) for region in regions])
-    # Where its records begin, after those of the other arm's.
-    places = starts if values is not None else (*starts, b._cur)
+    start = b._cur
     # What was kept before, for a trace that undoes this fetch.
     if log:
-        kept[key] = (path, len(log) - 1, log[-1], places, seen)
+        kept[key] = (path, len(log) - 1, log[-1], (*starts, start), seen)
     else:
-        kept[key] = (path, 0, None, places, seen)
+        kept[key] = (path, 0, None, (*starts, start), seen)
         if any(mark.__class__ is not list for mark, _ in path):
             # A coupling line is not in the log: a loop's body traced and
             # undone takes its fetch back through the rollback (``_undone``).
@@ -189,29 +187,49 @@ def first_fetch(
                 couplings = b._arm_couplings = set()
             couplings.add(key)
             _hook(b)
-    return values
 
 
-def _shared(b: Any, first: int, shared: int) -> list[int] | None:
-    """The values of the tone whose take's records begin at *first*, in an
-    arm of the if whose record begins at *shared*, for its take in the
-    other arm: that take's record is given the place before the if, so that
-    both arms take the one tone, as where the kernel takes it before the
-    if, which yields it as any tone held there. Where *first* is a take
-    left out, whose values are the results of an if before *shared*, those
-    values, already made before; of an if inside the arm, the values of
-    the take they come from. None where *first* is no take's record."""
+def _shared(b: Any, first: int, shared: int) -> int | None:
+    """Where the records begin of the take the values of the tone whose
+    take's records begin at *first* come from, in an arm of the if whose
+    record begins at *shared*, for its take in the other arm: that take is
+    given the place before the if, so that both arms take the one tone, as
+    where the kernel takes it before the if. Where *first* is a take left
+    out, whose values are the results of an if before *shared*, its own
+    place, made before; of an if inside the arm, the take they come from.
+    None where *first* is no take's record."""
     state = _state(b)
     left = state.get(first)
     while left is not None and left[0] == "delete" and left[2][1] > shared:
         first = left[2][0]
         left = state.get(first)
-    names = _named(b, first)
-    if names is None:
+    if _named(b, first) is None:
         return None
     if left is None or left[0] != "delete":
         _spliced(b, b._cur, [(first, "move", first + _length(b._buf, first), shared)])
-    return names
+    return first
+
+
+def _left_shared(b: Any, start: int, root: int, shared: int, channel: Any) -> None:
+    """The take whose records begin at *start*, in the other arm of the if
+    whose record begins at *shared*, is left out: its values are those of
+    the take at *root*, made before that if (``_shared``), whose
+    results the ifs inside this arm yield as for a take left out for an
+    if's results (``_materialized``)."""
+    names = _named(b, root)
+    own = _named(b, start)
+    if names is None or own is None or len(names) != len(own):
+        return
+    buf = b._buf
+    at = start + _VALUES_AT.get(buf[start] & 0xFF, 2)
+    for place, new in enumerate(names):
+        buf[at + place] = new
+    for cell in channel.cells:
+        value = cell.value
+        if value.vid in own:
+            value.vid = names[own.index(value.vid)]
+    b._op_count -= 1
+    _spliced(b, start, [(start, "delete", b._cur, (root, shared, root))])
 
 
 def kept_entry(emitter: Any, key: tuple[Any, str]) -> Any:
@@ -257,24 +275,19 @@ class _ToneTaken(tuple):  # type: ignore[type-arg]
         return int(named)
 
 
-def first_take(
-    emitter: Any, line_key: tuple[Any, ...], key: tuple[Any, ...], take: str
-) -> IRValue | None:
+def first_take(emitter: Any, line_key: tuple[Any, ...], key: tuple[Any, ...], take: str) -> None:
     """The tone *key* of the line *line_key*, not held, is about to be made
     where the kernel takes it (*take*, one of ``_TAKES``): from the first if
     of the trace on, it is taken as a line is fetched (``first_fetch``), and
     listed among the acquisitions a kept loop makes before it where taken in
-    an arm or again after one. The tone the other arm of the if took first,
-    made before the if, where that is what this take takes; else None, and
-    the caller makes the tone."""
+    an arm or again after one."""
     b = emitter.b
     regions = b._regions
     taken = _ToneTaken((line_key, key[-1]))
     listed = (bool(regions) and "if" in regions[-1]) or kept_entry(emitter, key) is not None
     if listed:
         emitter._lines.log.append((take, taken))
-    values = first_fetch(emitter, key, take, [taken], listed)
-    return None if values is None else IRValue(values[0], "tone")
+    first_fetch(emitter, key, take, [taken], listed)
 
 
 def adopted(emitter: Any, held: Any, made: int) -> IRValue:
@@ -302,6 +315,32 @@ def adopted(emitter: Any, held: Any, made: int) -> IRValue:
     if cell.shared:
         emitter._lines.shared = True
     return value
+
+
+def held_again(
+    lines: Any,
+    kept: dict[Any, Any],
+    joined: list[tuple[str, IRValue, IRValue]],
+    merged: dict[str, Any],
+) -> None:
+    """After an if, a name that holds on both paths the tone the arms first
+    took (each arm's channel of it dropped as the if ended) holds the
+    tone's channel again, shared: an operation through the name and a
+    later take of the tone then act on one value, as on a tone taken
+    before the if. *joined*: the names and their values at the arms'
+    ends; *merged*: each name's value after the if."""
+    held = lines.held
+    for name, a, b in joined:
+        if a.vtype != "tone" or a.chan is None or b.chan is None:
+            continue
+        key = a.chan.held.key
+        if key != b.chan.held.key or key not in kept or key in held:
+            continue
+        value = merged.get(name)
+        if value.__class__ is not IRValue:
+            continue
+        lines.add(key, (value,))
+        lines.share(held[key])
 
 
 def taken_before(emitter: Any, take: str, taken: _ToneTaken) -> tuple[Any, ...]:
@@ -447,6 +486,8 @@ def _added(lines: Any, key: tuple[Any, ...], values: tuple[Any, ...]) -> None:
         return
     if action[0] == "renamed":
         _renamed(b, start, action[1], action[2], lines.held[key])
+    elif action[0] == "shared":
+        _left_shared(b, start, action[1], action[2], lines.held[key])
     else:
         _, to, seen, fetch, kept, floor = action
         _materialized(b, key, start, to, seen, fetch, lines.held[key])

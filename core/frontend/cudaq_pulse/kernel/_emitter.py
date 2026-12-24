@@ -1485,12 +1485,7 @@ class _Tones(Mapping[tuple[int, int], IRValue]):
             # Taken first in an arm, or again after one, as a line is fetched.
             from ._arm_lines import first_take
 
-            made = first_take(self._emitter, held.key, key, "line.tones")
-            if made is not None:
-                # The tone the other arm took first, made before the if.
-                self._emitter._acquired[0] += 1
-                lines.add(key, (made,))
-                return made
+            first_take(self._emitter, held.key, key, "line.tones")
         value: IRValue
         # A qudit with a carrier per transition (quantum_systems._carriers.
         # Carriers): the tone says which it is of.
@@ -2755,6 +2750,10 @@ class PulseIREmitter:
             # and each other name that holds the same pair, with that name.
             named: dict[_Chan, str] = {}
             twins: list[tuple[str, str]] = []
+            # Names on one tone the arms took, first in an arm (_arm_lines).
+            rejoined: list[tuple[str, IRValue, IRValue]] = []
+            # The name that carries each pair of values of no one channel.
+            carriers: dict[tuple[int, int], str] = {}
             for name in sorted({*then_locals, *else_locals}):
                 a = then_locals.get(name, _MISSING)
                 b = else_locals.get(name, _MISSING)
@@ -2786,12 +2785,20 @@ class PulseIREmitter:
                         # other as the value made before the if
                         # (_arm_lines.first_take).
                         merged[name] = a
+                        rejoined.append((name, a, b))
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
-                        results.append((name, a, b))
                         if a.vtype in LINEAR_TYPES:
+                            # A second name on the same pair takes the first
+                            # one's result: a linear value is yielded once.
+                            carrier = carriers.get((id(a), id(b)))
+                            if carrier is not None:
+                                twins.append((name, carrier))
+                                continue
+                            carriers[(id(a), id(b))] = name
                             # Rolled loops look at their rounds (_round_joins).
                             lines.differ = True
+                        results.append((name, a, b))
                     else:
                         from ._conditions import bits_chosen
 
@@ -2997,6 +3004,10 @@ class PulseIREmitter:
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
                 lines.drop_acquired(held_count, builder)
+                if builder._arm_lines and (results or rejoined):
+                    from ._arm_lines import held_again
+
+                    held_again(lines, builder._arm_lines, [*results, *rejoined], merged)
         finally:
             value.name = ""
             lines.journal = outer
