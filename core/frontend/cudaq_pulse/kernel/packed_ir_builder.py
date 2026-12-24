@@ -378,6 +378,11 @@ class PackedIRBuilder:
     # whose first rounds, written out, show it passes max_operations
     # (kernel/_watched.py): set on the builder only then.
     estimated: tuple[Any, int, int] | None = None
+    # (code, index, rounds) of each loop a kept trace wrote out as its
+    # rounds differ, which the default unroll threshold writes out: not
+    # traced as one body again (kernel/_round_joins.py). Set on the builder
+    # at the first.
+    untraced_loops: set[tuple[Any, int, int]] | None = None
     # The grid of a (role, qudit) line, in program cycles; compile() sets it
     # when a controller runs a coarser clock. None: every line is 1.
     line_grid: Callable[[str, int], int] | None = None
@@ -530,7 +535,7 @@ class PackedIRBuilder:
         if 2 * self._op_count > limit:
             # Near the limit, where the error may come: how far the widest
             # unrolled loop is, for its estimate of the ops per iteration.
-            from ._emitter import note_unrolled_progress
+            from ._unrolled_loops import note_unrolled_progress
 
             note_unrolled_progress(self._op_count, self._limit_checks)
         # A long loop being written out has its next rounds watched, so that

@@ -279,12 +279,12 @@ def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int
     if it.__class__ is _Peeled:
         # Its first round written out, and the rest.
         rounds = len(it.whole)
+    b: Any = tracer.b
     if _few(prog, for_idx, rounds):
         # Not traced as one body again: at the default threshold it is not.
-        lines = tracer._lines
-        if lines.written is None:
-            lines.written = set()
-        lines.written.add((prog.code, for_idx, len(loop.rng)))
+        if b.untraced_loops is None:
+            b.untraced_loops = set()
+        b.untraced_loops.add((prog.code, for_idx, len(loop.rng)))
         return 0
     import sys
 
@@ -303,7 +303,6 @@ def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int
                 if other.rolled is None and _few(local["prog"], local["for_idx"], trips):
                     rounds *= trips
         caller = caller.f_back
-    b: Any = tracer.b
     counted: list[tuple[int, tuple[Any, ...], Any, Any, int]] | None = getattr(
         b, "_written_rounds", None
     )

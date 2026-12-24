@@ -13,17 +13,24 @@ entering it, and the loop is kept, the place carried on its new channel.
 Otherwise the first round differs from the next, and the loop is written
 out round by round, as a name that enters on one channel and is read
 before the body binds it to another is. Nothing here is imported until a
-body leaves a place so.
+kept loop's body changes a list.
 """
 
 from __future__ import annotations
 
 import sys
+from itertools import compress, count
 from typing import TYPE_CHECKING, Any
 
 from .._errors import _hide
-from ._emitter import _NotRollableError, _slot_changes
-from .ir_builder import IRValue
+from ._emitter import (
+    _IS_NOT,
+    _container_unchanged,
+    _NotRollableError,
+    _slot_changes,
+    _subclass_slot_changes,
+)
+from .ir_builder import LINEAR_TYPES, IRValue
 
 if TYPE_CHECKING:
     from ._emitter import PulseIREmitter
@@ -40,6 +47,47 @@ class CrossingError(_NotRollableError):
     def __init__(self) -> None:
         super().__init__()
         self.entered = _seen
+
+
+def left_places(
+    tracer: PulseIREmitter,
+    containers: list[tuple[Any, Any]],
+    entered: _Entered | None,
+    checkpoint: tuple[Any, ...],
+) -> list[tuple[Any, int, IRValue]] | None:
+    """``_slot_changes`` of a kept loop's body that changed a list, or of
+    its trace again (``entered``): raises ``CrossingError`` at a list
+    place it left on another channel than it entered on (``crossed``).
+    A body that changed no list leaves no place so: an operation on a
+    line leaves it on the line's channel."""
+    if entered is not None:
+        return entered.changes(tracer, containers, checkpoint)
+    changes: list[tuple[Any, int, IRValue]] = []
+    for obj, copy in containers:
+        if len(obj) != len(copy):
+            return None
+        if not isinstance(obj, list):
+            if not _container_unchanged(obj, copy):
+                return None
+            continue
+        if obj.__class__ is not list:
+            if not _subclass_slot_changes(obj, copy, changes):
+                return None
+            continue
+        for i in compress(count(), map(_IS_NOT, obj, copy)):
+            new = obj[i]
+            old = copy[i]
+            if not (
+                isinstance(new, IRValue)
+                and isinstance(old, IRValue)
+                and new.vtype == old.vtype
+                and new.vtype in LINEAR_TYPES
+            ):
+                return None
+            if new.chan is not old.chan:
+                crossed(tracer, obj, new, old)
+            changes.append((obj, i, new))
+    return changes
 
 
 def crossed(tracer: PulseIREmitter, obj: list[Any], new: IRValue, old: IRValue) -> None:
@@ -62,6 +110,23 @@ def crossed(tracer: PulseIREmitter, obj: list[Any], new: IRValue, old: IRValue) 
         for item in v:
             if item is obj:
                 raise CrossingError
+
+
+def old_entering(
+    changes: list[tuple[Any, int, IRValue]],
+    originals: dict[int, Any],
+    entering: Any,
+) -> bool:
+    """After a kept loop's body that changed a list, ``same_channel``
+    where a list place it changed entered on an old value of its channel;
+    whether any change is left."""
+    before = {id(cell): value for cell, value in entering}
+    for obj, i, new in changes:
+        chan = new.chan
+        old = originals[id(obj)][i]
+        if chan is not None and old.chan is chan and before.get(id(chan), old) is not old:
+            return same_channel(changes, originals, entering)
+    return True
 
 
 def same_channel(

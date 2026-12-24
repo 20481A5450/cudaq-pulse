@@ -825,35 +825,23 @@ _FIRST_COMPILE = {
     # the loop carries the line once (kernel/_line_names.py, loaded there):
     # carried for each name, the line had two values in the loop. The test
     # is one compare of two lengths a kept loop, after the names.
-    # And 318 nodes (31,142 -> 31,460): names a kept loop's body rebinds.
-    # After a kept loop, a list its body made holds each line's value after
-    # the loop, as a name does (49 nodes, run by every kept loop whose body
-    # changed a list). A list place that leaves on another channel than it
-    # entered on is one compare per place the body changed (_slot_changes),
-    # and the roll's hooks for it, its argument and its undoing; a waveform
-    # left by the body, a name an arm binds alone, a choice of too many
-    # values and a line both arms fetch are each an import and a call in the
-    # branch that meets them (kernel/_kept_slots.py, _kept_waveforms.py,
-    # _round_joins.py, _settled.py, _arm_lines.py, loaded there).
-    # And 50 nodes (31,460 -> 31,510): a list place that leaves a kept loop
-    # on the channel it entered on, which it entered on an old value of
-    # (read into the list before an operation on the line), enters with the
-    # channel's value: for each such place, a look in the channels' values
-    # entering the loop, and kernel/_kept_slots.py where it entered on an
-    # old one.
-    # And 20 nodes (31,510 -> 31,530): a body traced again with such places
-    # entering on their new channels that fails is written out, as its
-    # rounds differ: one handler of the roll, which no other trace runs.
-    # And 64 nodes (31,530 -> 31,594): a loop the default threshold writes
-    # out, written out kept as its rounds differ, is not traced as one body
-    # again (one look per roll at a set that is None until then, and its
-    # slot of _Lines), and a list place left on another channel is looked
-    # up in the function's names, which a body may have bound elsewhere.
-    # And 41 nodes (31,594 -> 31,635): a roll undone gives back the rounds
-    # its trace counted as written out (one call into _round_joins, where
-    # any were counted), and a loop not traced again is keyed by its
-    # rounds too.
-    "cudaq_pulse.kernel._emitter": 31_635,
+    # Less 329 nodes (31,142 -> 30,813; the tracer had 31,128): the loops a
+    # trace is writing out now, read off the call stack for the error of a
+    # trace past its limit, are in kernel/_unrolled_loops.py, loaded there
+    # (721 nodes). Names a kept loop's body rebinds add 406: after a kept
+    # loop, a list its body made holds each line's value after the loop, as
+    # a name does (run by a kept loop whose body changed a list); a body
+    # that changed a list, or is traced again with list places entering on
+    # new channels, has its list places looked at in kernel/_kept_slots.py
+    # (loaded there); a waveform left by the body, a name an arm binds
+    # alone, a choice of too many values and a line both arms fetch are each
+    # an import and a call in the branch that meets them
+    # (kernel/_kept_waveforms.py, _round_joins.py, _settled.py,
+    # _arm_lines.py); a roll undone gives back the rounds its trace counted
+    # as written out; and a loop the default threshold writes out, written
+    # out kept as its rounds differ, is not traced as one body again (one
+    # look per roll at the builder's untraced_loops, None until then).
+    "cudaq_pulse.kernel._emitter": 30_813,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if
