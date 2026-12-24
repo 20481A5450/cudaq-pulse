@@ -21,6 +21,7 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
+#include "mlir/IR/BuiltinDialect.h"
 #include "mlir/IR/Diagnostics.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/Matchers.h"
@@ -759,32 +760,33 @@ public:
   /// operation below it has a symbol table of its own; then, if `attributes`,
   /// measures all of its attributes, types and locations (Nesting), and
   /// otherwise what a text that starts with `module` can hold nested deeper
-  /// than its parse recursed: its locations other than a file's line and
-  /// column, its types, the attributes an operation holds beside its
-  /// properties, and all of the module's and its functions', whose properties
-  /// (argument and result attributes) may hold any attribute.
+  /// than its parse recursed, or an affine map in, where a loaded program
+  /// keeps it: its locations other than a file's line and column, the
+  /// attributes an operation holds beside its properties, and its builtin
+  /// types (the Pulse and Classical types hold nothing). The module's and its
+  /// functions' attributes, which a load drops, are not measured, nor the
+  /// properties of other operations, which hold only typed values.
   static void refuseDeep(mlir::ModuleOp module, bool attributes) {
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
-    // What is measured after the walk, with the operation it is met on: the
-    // locations, dictionaries and types that may hold others, and the
-    // operations measured in full.
+    // What is measured after the walk, with the operation it is met on.
     struct Met {
       mlir::Operation *on;
       const void *at;
       bool type;
     };
     llvm::SmallVector<Met> met;
-    llvm::SmallVector<mlir::Operation *> whole{module};
     // The types met last, by their storage's address: a module holds few.
     std::array<const void *, 16> seen{};
     auto seeType = [&](mlir::Operation *on, mlir::Type type) {
       const void *at = type.getAsOpaquePointer();
       const void *&slot = seen[(reinterpret_cast<uintptr_t>(at) >> 4) & 15];
-      if (slot != at) {
-        slot = at;
+      if (slot == at)
+        return;
+      slot = at;
+      if (type.getDialect().getTypeID() ==
+          mlir::TypeID::get<mlir::BuiltinDialect>())
         met.push_back(Met{on, at, true});
-      }
     };
     auto seeLocation = [&](mlir::Operation *on, mlir::Location location) {
       if (!mlir::isa<mlir::FileLineColRange, mlir::UnknownLoc>(location))
@@ -809,20 +811,17 @@ public:
             std::to_string(kMostNesting) + "; write it with less nesting");
       }
       if (!attributes) {
-        if (mlir::isa<mlir::func::FuncOp>(op)) {
-          whole.push_back(op);
-        } else {
-          seeLocation(op, op->getLoc());
-          if (!op->getRawDictionaryAttrs().empty())
-            met.push_back(Met{
-                op, op->getRawDictionaryAttrs().getAsOpaquePointer(), false});
-          for (mlir::Type type : op->getResultTypes())
-            seeType(op, type);
-        }
+        seeLocation(op, op->getLoc());
+        if (!mlir::isa<mlir::func::FuncOp>(op) &&
+            !op->getRawDictionaryAttrs().empty())
+          met.push_back(
+              Met{op, op->getRawDictionaryAttrs().getAsOpaquePointer(), false});
+        for (mlir::Type type : op->getResultTypes())
+          seeType(op, type);
       }
       for (mlir::Region &region : op->getRegions())
         for (mlir::Block &block : region) {
-          if (!attributes && !mlir::isa<mlir::func::FuncOp>(op))
+          if (!attributes)
             for (mlir::BlockArgument argument : block.getArguments()) {
               seeLocation(op, argument.getLoc());
               seeType(op, argument.getType());
@@ -831,11 +830,11 @@ public:
             open.emplace_back(&inner, depth + 1);
         }
     }
-    Nesting nesting;
     if (attributes)
-      return nesting.measureAll(module);
-    for (mlir::Operation *op : whole)
-      nesting.measureOperation(op);
+      return Nesting().measureAll(module);
+    if (met.empty())
+      return;
+    Nesting nesting;
     for (const Met &each : met)
       nesting.measureOn(each.on, each.at, each.type);
   }

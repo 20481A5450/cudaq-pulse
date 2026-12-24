@@ -3737,10 +3737,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   module is then measured without recursion: regions nested deeper than
   256, or attributes, types or locations nested deeper than 1,024 levels,
   are refused with `CompilationError`, nesting built of aliases
-  (`#a1 = [#a0]`) included. So is any affine map or integer set
-  (`affine_map`, `affine_set`, a memref's layout), which a pulse program
-  never uses and which MLIR prints with recursion as deep as its
-  expression. Bytecode is parsed on such a stack too, since it holds some
+  (`#a1 = [#a0]`) included. So is an affine map or integer set
+  (`affine_map`, `affine_set`, a memref's layout) in what the loaded
+  program keeps, which a pulse program never uses and which MLIR prints
+  with recursion as deep as its expression. Bytecode is parsed on such a stack too, since it holds some
   attributes as their text, and is measured before it is verified: the
   verifier's dominance check cost the square of the depth, 12 s for
   bytecode 20,000 levels deep, and a bytecode module nested too deep is now
