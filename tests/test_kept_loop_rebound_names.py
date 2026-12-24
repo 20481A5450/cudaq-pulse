@@ -1521,3 +1521,103 @@ def k(q, o):
     kernel = pulse.kernel(loop_exit="run_out")(namespace["k"])
     with pytest.raises(pulse.CompilationError, match="so it must stay one loop, and it cannot"):
         pulse.compile(kernel, quantum_system=QS).lower(*QS.qudits[:2])
+
+
+def _all_qudits(source: str, threshold: int | None) -> list | str:
+    """events() of a kernel of as many qudits as it takes."""
+    namespace = dict(_NAMESPACE)
+    exec(compile(source, "all_qudits", "exec"), namespace)
+    fn = namespace["k"]
+    kernel = pulse.kernel(fn) if threshold is None else pulse.kernel(unroll_threshold=threshold)(fn)
+    try:
+        lowered = pulse.compile(kernel, quantum_system=QS, schedule="asap").lower(
+            *QS.qudits[: fn.__code__.co_argcount]
+        )
+    except (pulse.CompilationError, RuntimeError) as e:
+        return str(e).splitlines()[0]
+    return sorted(
+        [e["start_cycles"], e["line"], e["kind"], e["duration_cycles"], e.get("phase_rad")]
+        for e in lowered.export_to_controller()["events"]
+        if e["kind"] != "frame_update"
+    )
+
+
+_SPENT = """
+    w = square(16, 0.15)
+    for j in range(1024):
+        _drv(d, w)
+        w = square(8, 0.1)
+"""
+
+# After 1,024 rounds written out, a loop whose rounds differ with no round
+# after the one traced (one round, or two with the first written out): it
+# is written out, at no more than its trace costs, never refused, and a
+# trace of a round that does not exist raises nothing.
+_NO_NEXT_ROUND = {
+    "one_round_crossing_a_place": """
+    ls = [d]
+    for i in range(1):
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        ls[0] = e
+""",
+    "one_round_whose_next_round_would_raise": """
+    ls = [d]
+    for i in range(1):
+        if ls[0] is e:
+            raise ValueError("never")
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        ls[0] = e
+""",
+    "one_round_driving_a_waveform_read_first": """
+    v = square(16, 0.15)
+    for i in range(1):
+        _drv(d, v)
+        _two(d)
+        _two(d)
+        _two(d)
+        _two(d)
+        _two(d)
+        _two(d)
+        _two(d)
+        v = square(8, 0.1)
+""",
+    "two_rounds_whose_third_would_raise": """
+    ls = [d]
+    for i in range(2):
+        if ls[0] is f:
+            raise ValueError("never")
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        _two(ls[0])
+        ls[0] = e if ls[0] is d else (f if ls[0] is e else d)
+""",
+}
+
+
+@pytest.mark.parametrize("name", list(_NO_NEXT_ROUND))
+def test_a_loop_with_no_round_after_the_one_traced_is_written_out(name):
+    source = (
+        "def k(q, o, z):\n    d = get_drive_line(q)\n    e = get_drive_line(o)\n"
+        "    f = get_drive_line(z)\n" + _SPENT + _NO_NEXT_ROUND[name]
+    )
+    found = [_all_qudits(source, t) for t in THRESHOLDS]
+    assert not isinstance(found[2], str), found[2]
+    assert found[0] == found[1] == found[2], [f if isinstance(f, str) else len(f) for f in found]

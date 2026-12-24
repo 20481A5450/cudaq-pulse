@@ -148,6 +148,10 @@ def written_out(
     where they would pass it, as the cost would grow with them. *error*,
     where given, is what a trace of the next round raised: it is raised in
     place of the refusal, as the program written out raises it."""
+    if len(loop.rng) < 2:
+        # No round follows the one traced: written out, at the cost of
+        # its trace, whatever the trace of a next round raised.
+        return
     total = _charge(tracer, loop, prog, for_idx)
     if not total or _peel(tracer, loop, prog, for_idx):
         return
@@ -268,6 +272,9 @@ def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int
     threshold it is written out, its body traced once a round. So the
     rounds counted do not depend on the threshold."""
     rounds = len(loop.rng)
+    if rounds < 2:
+        # One round costs as much written out as traced.
+        return 0
     it = loop.it
     if it.__class__ is _Peeled:
         # Its first round written out, and the rest.
@@ -474,7 +481,10 @@ class _Kept:
         prog, at = self.where
         line = prog.location(at)[1]
         name = self.name
-        rounds = len(self.loop.rng)
+        loop = self.loop
+        it = loop.it
+        # A loop whose first round was written out: its rounds, not its rest.
+        rounds = len(it.whole if it.__class__ is _Peeled else loop.rng)
         if self.chosen and rounds > _MAX_CHOICE_VALUES:
             # As the loop written out is refused, past its first rounds: the
             # value an if chooses holds one value per combination of the
@@ -495,10 +505,10 @@ class _Kept:
             f"{line}, in a loop of {rounds:,} rounds kept as one body, so the loop "
             "cannot carry it from one iteration to the next: after each round it holds the "
             "value of that arm or the value the round before left, which a loop kept as one "
-            "body has no value for; assign it in both arms, or give an unroll_threshold above "
-            "the loop's rounds times its calls to write the loop out round by round "
+            "body has no value for; assign it in both arms, or give an unroll_threshold of at "
+            "least the loop's rounds times its calls to write the loop out round by round "
             + (
-                f"(a loop of at most {_MOST_WRITTEN_OUT} rounds is written out without one)"
+                f"(a loop of at most {_MOST_WRITTEN_OUT:,} rounds is written out without one)"
                 if rounds > _MOST_WRITTEN_OUT
                 else f"(at most {_MOST_WRITTEN_OUT:,} rounds of loops whose rounds differ are "
                 "written out in a compile without one, and the loops written out before it "

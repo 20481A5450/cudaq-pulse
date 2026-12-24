@@ -3715,8 +3715,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   as one body again counts the rounds inside it once. A loop past the
   limit whose first round alone differs from the next (a list place or a
   name that enters on one line and stays on another) has its first round
-  written out and the rest kept as one body. Where a round after the first
-  raises, its error is raised, not that refusal. A list place a round sets
+  written out and the rest kept as one body. A loop of one round, or a
+  rest of one round, is written out and counts nothing: its trace costs
+  as much. Where a round after the first raises, its error is raised, not
+  that refusal. A list place a round sets
   before the body binds the list's name to a new list no longer sets the
   rounds apart: such a loop stays one body. The refusal names the
   `unroll_threshold` that writes the loop out, its rounds times its calls.
