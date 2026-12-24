@@ -3674,6 +3674,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop no longer uses a value a round took away.** A name
+  deleted in a loop body (`if m: del z`), then read in the next round,
+  was read kept and at the default `unroll_threshold` with the value it
+  had before the loop, while written out the program was refused. Such a
+  read is now refused in every form, at the read.
 - **A loop around a measured if whose arms leave a name on different
   lines compiles kept as it compiles written out.** After such an if the
   name (or a place of a list) holds one line when the measurement is set
