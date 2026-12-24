@@ -3201,6 +3201,7 @@ mlir::RewritePatternSet allCanonicalPatterns(mlir::MLIRContext *context) {
     dialect->getCanonicalizationPatterns(set);
   for (mlir::RegisteredOperationName op : context->getRegisteredOperations())
     op.getCanonicalizationPatterns(set, context);
+  pulse::linearRegionBranchPatterns(set);
   return set;
 }
 
@@ -13701,8 +13702,6 @@ private:
   /// the others.
   void foldBinding(mlir::ModuleOp module, llvm::ArrayRef<mlir::Value> values,
                    bool placed) {
-    // The values a loop carries past which foldBinding folds its ops first.
-    constexpr unsigned kWideLoop = 32;
     bool phases = false, amplitudes = false;
     if (!rewrites_.empty()) {
       // What the values reach, as mlir::getForwardSlice gathers it (the
@@ -13738,29 +13737,6 @@ private:
     if (!canonical)
       canonical = canonicalPatternsFor(ctx_.get(), module);
     // The canonicalizer pass's defaults.
-    // A change to an op in a loop puts the loop back on the rewrite's
-    // worklist, and the loop's patterns read every value it carries: a loop
-    // that carries a value per line would be read once per folded op, in
-    // time of its ops times its lines. Its ops are folded first without the
-    // ops that hold them, so the rewrite of the whole module finds them
-    // folded.
-    if (auto main = module.lookupSymbol<mlir::func::FuncOp>("main")) {
-      bool wide = false;
-      for (mlir::Operation &op : main.getBody().front())
-        if (auto loop = mlir::dyn_cast<mlir::scf::ForOp>(op))
-          wide |= loop.getNumRegionIterArgs() >= kWideLoop;
-      if (wide) {
-        llvm::SmallVector<mlir::Operation *> leaves;
-        main.walk([&](mlir::Operation *op) {
-          if (op->getNumRegions() == 0)
-            leaves.push_back(op);
-        });
-        mlir::GreedyRewriteConfig leafConfig;
-        leafConfig.setStrictness(
-            mlir::GreedyRewriteStrictness::ExistingAndNewOps);
-        (void)mlir::applyOpPatternsGreedily(leaves, *canonical, leafConfig);
-      }
-    }
     mlir::GreedyRewriteConfig config;
     config.setRegionSimplificationLevel(
         mlir::GreedySimplifyRegionLevel::Normal);

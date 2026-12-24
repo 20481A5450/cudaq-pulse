@@ -45,6 +45,11 @@ void populateMergeWaitsPatterns(mlir::RewritePatternSet &patterns);
 void populateSimplifyControlFlowPatterns(mlir::RewritePatternSet &patterns);
 void populateVirtualZPatterns(mlir::RewritePatternSet &patterns);
 void populateFusionPatterns(mlir::RewritePatternSet &patterns);
+/// Replace in `patterns` MLIR's RemoveDuplicateSuccessorInputUses, which
+/// compares every pair of a region branch op's inputs, with the same pattern
+/// behind a test of all inputs in one pass (transforms/Canonicalize.cpp):
+/// what it rewrites is unchanged.
+void linearRegionBranchPatterns(mlir::RewritePatternSet &patterns);
 
 /// A pass that is one greedy rewrite of a function with its patterns.
 struct RewriteStage {
