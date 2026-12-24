@@ -657,8 +657,9 @@ Rebinding it, reading it into a name, a list or a tuple that nothing uses
 so, or a ``sync`` of it alone (which does nothing) does not. A loop around
 such an ``if`` whose body binds the name before any round reads it compiles
 as one loop. One whose next round would use the line before rebinding the
-name, or that binds the name in one branch only, is written out round by
-round when it has at most 1,024 rounds, and refused otherwise. Compiling keeps the
+name, that binds the name in one branch only, or whose branches leave a
+place of a list on different lines, is written out round by round when it
+has at most 1,024 rounds, and refused otherwise. Compiling keeps the
 branch as an ``scf.if`` on ``pulse.is_set`` (whether the readout
 observed a nonzero level), whose arms yield the lines and tones they
 advance; both arms start once the measurement completes, and the code after

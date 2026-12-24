@@ -2787,9 +2787,11 @@ class PulseIREmitter:
                                 continue
                         chosen.append((name, a, b))
                 elif a is _MISSING or b is _MISSING:
-                    # Bound in one arm only: unbound after the if.
+                    # Bound in one arm only: unbound after the if. Why an
+                    # if in an arm left it without a value stays why.
                     try:
-                        self._one_arm[name] = (prog, index)
+                        if self._one_arm.get(name, (prog,))[0].__class__ is prog.__class__:
+                            self._one_arm[name] = (prog, index)
                     except AttributeError:
                         self._one_arm = {name: (prog, index)}
                 elif type(a) is type(b) and isinstance(a, _SCALARS) and same_number(a, b):
@@ -3024,14 +3026,9 @@ class PulseIREmitter:
         where = one_arm.get(name) if one_arm else None
         if where is None:
             return _UndefinedLocalError(name)
-        prog, index = where
-        line = prog.location(index)[1]
-        return _UndefinedLocalError(
-            name,
-            f"{name!r} is assigned in only one arm of the measurement-conditioned if "
-            f"at line {line} and has no value before it, so it has no value after the "
-            "if when the other arm runs; assign it in both arms, or before the if",
-        )
+        from ._round_joins import one_arm_only
+
+        return one_arm_only(name, where)
 
     # Trace one arm until it reaches *join*; return its locals, rebound
     # slots and the contents before it of the containers it changed. Of the
@@ -3576,7 +3573,9 @@ class PulseIREmitter:
 
     # The locals *before* a traced loop iteration that it rebound to
     # other Python values or IR values of another type (an inner loop's
-    # variable, say), or ``None`` when it deleted one. The loop variable
+    # variable, say) or, for an IR value, left without a value (``del``, an
+    # if whose arms left values it cannot choose between); ``None`` when it
+    # deleted another. The loop variable
     # *var* is exempt: the header binds it and the body never reads it, so
     # what it held before the loop (an earlier loop's last value) is not
     # state the iterations depend on; nor is a rebound name if the body
@@ -3589,7 +3588,9 @@ class PulseIREmitter:
             if name == var:
                 continue
             if isinstance(old, IRValue):
-                new = after.get(name, old)
+                # A name the body left without a value is traced again
+                # unbound, as the next round enters with it.
+                new = after.get(name)
                 if not isinstance(new, IRValue) or new.vtype != old.vtype:
                     rebound.append(name)
                 continue

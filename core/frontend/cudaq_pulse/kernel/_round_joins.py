@@ -1,25 +1,23 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 """Whether the rounds of a loop kept as one body trace alike, by what a
-measured if left: a name or a list place on lines of different channels, or
-a name with no value because the arms left values the if cannot choose
-between (``_settled.apart``).
+measured if left: a name or a list place on lines of different channels.
 
 After such an if the name holds one line when the measurement is set and
 another when it is not; no operation may be written on it. The tracer
 traces a kept loop's body once, as its first round, and a round cannot
 carry such a value into the next. A name that enters or leaves the loop on
-one, or that the body leaves without a value, is traced again unbound
-(``PulseIREmitter._roll``), as the next round enters: when the body binds
-it before reading it, the loop is kept and the name is not carried.
-Otherwise the next round would trace otherwise than the first, and the loop
-is written out round by round, where each round is checked as the program
-writes it. For a name or place on lines, a loop of more than
-``_MOST_WRITTEN_OUT`` rounds is instead kept with the name carried, which
-is refused as an if that leaves it so in a loop always was: its cost does
-not grow with the rounds. (A name with no value is refused in the second
-round written out, where it is read.) Nothing here is imported until an if
-of the trace leaves such a value (``_Lines.differ``).
+one is traced again unbound (``PulseIREmitter._roll``), as the next round
+enters: when the body binds it before reading it, the loop is kept and the
+name is not carried. (So is a name the body leaves without a value:
+``PulseIREmitter._rebound``, ``left_apart``.) Otherwise the next round would trace
+otherwise than the first, and the loop is written out round by round, where
+each round is checked as the program writes it. For a name or place on
+lines, a loop of more than ``_MOST_WRITTEN_OUT`` rounds is instead kept
+with the name carried, which is refused as an if that leaves it so in a
+loop always was: its cost does not grow with the rounds. Nothing here is
+imported until an if of the trace leaves such a value (``_Lines.differ``),
+or a name an if left without a value is read (``one_arm_only``).
 """
 
 from __future__ import annotations
@@ -29,7 +27,7 @@ from typing import TYPE_CHECKING, Any
 from .ir_builder import LINEAR_TYPES, IRValue
 
 if TYPE_CHECKING:
-    from ._emitter import PulseIREmitter, StackVal, _Loop
+    from ._emitter import PulseIREmitter, StackVal, _Loop, _UndefinedLocalError
 
 # The most rounds of a loop written out for a name or place left on lines
 # of different channels.
@@ -48,21 +46,13 @@ def rounds_alike(
 ) -> bool:
     """False, with *crossing* emptied, when a later round of *loop*, whose
     body was traced once, would trace otherwise than the first. A name
-    that enters or leaves on lines of different channels, or that the body
-    left without a value, is put in *crossing*: the body is traced again
-    with it unbound."""
+    that enters or leaves on lines of different channels is put in
+    *crossing*: the body is traced again with it unbound."""
     state = _state(tracer)
     crossed = state.get(loop)
     if crossed == "carried":
         return True
     now = tracer.locals
-    one_arm = getattr(tracer, "_one_arm", None)
-    if one_arm:
-        for n in entering:
-            if n not in now and n not in crossing and _left_apart(one_arm, n):
-                # A line or other pulse value an if of the body left
-                # without a value: the next round enters without it.
-                crossing.append(n)
     if unbound and crossed.__class__ is set:
         for n in crossed:
             if n in unbound and n not in now:
@@ -91,21 +81,25 @@ def rounds_alike(
                 mixed = crossed if crossed.__class__ is set else set()
                 state[loop] = mixed
             mixed.add(n)
-    if crossing and one_arm:
-        _retraced(one_arm, crossing)
     return True
 
 
 def left_apart(tracer: PulseIREmitter, entering: dict[str, StackVal]) -> list[str]:
-    """The names bound entering a loop whose body left them without a value
-    because an if's arms left values it cannot choose between: the next
-    round enters without them. Empty unless every name the body left
-    without a value is one."""
+    """The names of Python values bound entering a loop whose body left
+    them without a value because an if's arms left values it cannot choose
+    between (``_settled.apart``): the next round enters without them, and
+    the body is traced again with them unbound. Empty unless every name
+    the body left without a value is one."""
+    from ._settled import _Apart
+
     one_arm = getattr(tracer, "_one_arm", None)
     now = tracer.locals
     gone = [n for n in entering if n not in now]
-    if one_arm and gone and all(_left_apart(one_arm, n) for n in gone):
-        _retraced(one_arm, gone)
+    if one_arm and gone:
+        for n in gone:
+            where = one_arm.get(n)
+            if where is None or where[0].__class__ is not _Apart:
+                return []
         return gone
     return []
 
@@ -144,20 +138,6 @@ def _written_out(state: dict[Any, Any], loop: _Loop, crossing: list[str]) -> boo
     return False
 
 
-def _left_apart(one_arm: dict[str, Any], name: str) -> bool:
-    from ._settled import _Apart
-
-    where = one_arm.get(name)
-    return where is not None and where[0].__class__ is _Apart
-
-
-def _retraced(one_arm: dict[str, Any], names: list[str]) -> None:
-    # The names are traced again unbound: why an if of this trace left one
-    # without a value is not why the next trace finds none.
-    for n in names:
-        one_arm.pop(n, None)
-
-
 # By loop, what this module found of its rounds: the names it traces again
 # unbound, "long", or "carried"; on the tracer from the first look on.
 def _state(tracer: PulseIREmitter) -> dict[Any, Any]:
@@ -167,3 +147,20 @@ def _state(tracer: PulseIREmitter) -> dict[Any, Any]:
         state = {}
         setattr(tracer, "_round_joins", state)  # noqa: B010
     return state
+
+
+def one_arm_only(name: str, where: tuple[Any, int]) -> _UndefinedLocalError:
+    """The error for reading *name*, which a measurement-conditioned if
+    (*where*: its function's code and its branch) bound in one arm only, or
+    whose arms left it values the if cannot choose between (*where* holds
+    a ``_settled._Apart``: its error is raised here)."""
+    from ._emitter import _UndefinedLocalError
+
+    prog, index = where
+    line = prog.location(index)[1]
+    return _UndefinedLocalError(
+        name,
+        f"{name!r} is assigned in only one arm of the measurement-conditioned if "
+        f"at line {line} and has no value before it, so it has no value after the "
+        "if when the other arm runs; assign it in both arms, or before the if",
+    )

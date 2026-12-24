@@ -3683,9 +3683,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   holding `d` in the next round), while written out it compiled. Kept now
   compiles it to the same schedule when the body binds the name before any
   round reads it. When the next round would use its line first, or an arm
-  binds it alone, a loop of at most 1,024 rounds is now written out round
-  by round, and compiles or is refused as written out; a longer loop is
-  refused as before. The refusal of a use of such a name in a kept loop
+  binds it alone, or for a place of a list, a loop of at most 1,024 rounds
+  is now written out round by round, and compiles or is refused as written
+  out; a longer loop is refused as before. The refusal of a use of such a name in a kept loop
   now names it, where it said "a name or a place of a list" when the
   library ran in a virtual environment.
 

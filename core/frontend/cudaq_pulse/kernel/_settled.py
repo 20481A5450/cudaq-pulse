@@ -45,7 +45,7 @@ import sys
 from bisect import bisect_left
 from typing import Any
 
-from .._errors import _hide
+from .._errors import CompilationError, _hide
 from . import _bytecode_normalize as bc
 from ._emitter import (
     _MISSING,
@@ -53,6 +53,7 @@ from ._emitter import (
     _Choice,
     _NotMeasurement,
     _NotRollableError,
+    _UndefinedLocalError,
     _Unrolled,
 )
 from .ir_builder import IRValue, same_number
@@ -693,7 +694,14 @@ class _Apart:
 
     def location(self, index: int) -> Any:
         prog, at, a, b, first, value = self.where
-        self.emitter._check_choosable(self.name, a, b, prog, at, first, value)
+        try:
+            self.emitter._check_choosable(self.name, a, b, prog, at, first, value)
+        except CompilationError as e:
+            # As a read of a name with no value, which a loop being traced
+            # again with the name unbound learns from (``_roll``).
+            error = _UndefinedLocalError(self.name, str(e))
+            error.__dict__.update(e.__dict__)
+            raise error from None
         return prog.location(index)
 
 

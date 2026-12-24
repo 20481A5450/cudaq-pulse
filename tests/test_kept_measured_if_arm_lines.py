@@ -423,6 +423,146 @@ def k(q, o):
 """,
         "'x' would depend on a measurement result",
     ),
+    # An if in an arm, or a second if, leaves z with no value: a later
+    # round reads it.
+    "apart_in_nested_if": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    z = d
+    for _ in range(3):
+        _two(z)
+        if {_READ}:
+            if {_FLIP}:
+                z = r
+""",
+        "'z' would depend on a runtime condition: the arms of the runtime-conditioned if at line 9",
+    ),
+    "apart_then_one_arm": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    z = d
+    for _ in range(3):
+        _two(z)
+        if {_READ}:
+            z = r
+        if {_READ}:
+            z = e
+""",
+        "'z' would depend on a measurement result: the arms of the measurement-conditioned if at "
+        "line 9",
+    ),
+    "apart_in_inner_loop": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    z = d
+    for _ in range(3):
+        _two(z)
+        for _ in range(2):
+            _two(d)
+            if {_FLIP}:
+                z = r
+""",
+        "'z' would depend on a runtime condition",
+    ),
+    "apart_in_else_arm": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    z = d
+    for _ in range(3):
+        _two(z)
+        if {_READ}:
+            _two(e)
+        else:
+            if {_READ}:
+                z = (d, d)
+""",
+        "'z' would depend on a measurement result",
+    ),
+    # A qudit and a waveform left apart.
+    "apart_qudit": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    u = q
+    for _ in range(3):
+        _two(get_drive_line(u))
+        if {_READ}:
+            if {_READ}:
+                u = o
+""",
+        "'u' would depend on a measurement result",
+    ),
+    "apart_waveform": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    w = square(16, 0.1)
+    for _ in range(3):
+        drive(d, w)
+        if {_READ}:
+            if {_READ}:
+                w = (d, d)
+""",
+        "'w' would depend on a measurement result",
+    ),
+    # Rebound before the next round reads it: one loop.
+    "apart_rebound": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    z = d
+    for _ in range(3):
+        z = d
+        _two(z)
+        if {_READ}:
+            if {_READ}:
+                z = r
+""",
+        None,
+    ),
+    # Read after the loop: refused naming the if and what its arms left.
+    "apart_read_after_loop": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    z = d
+    for _ in range(3):
+        _two(d)
+        if {_READ}:
+            z = r
+    _two(z)
+""",
+        "'z' would depend on a measurement result: the arms of the measurement-conditioned if at "
+        "line 8 leave a readout line and a drive line",
+    ),
+    # Deleted in an arm, read the next round.
+    "deleted_in_an_arm": (
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    z = d
+    for _ in range(3):
+        _two(z)
+        if {_READ}:
+            del z
+""",
+        "'z' is assigned in only one arm",
+    ),
 }
 
 _DN = ("d", "e", "p")
@@ -686,6 +826,27 @@ def test_a_short_loop_is_written_out_for_a_name_on_two_lines():
     body = f"        _two(d)\n        if {_READ}:\n            z = e"
     assert _long(body, 1024, 0)[0] == [0]
     assert _CARRY in _long(body, 1025, 0)[0]
+
+
+def test_an_if_around_the_if_that_left_no_value_keeps_its_reason():
+    # Not "assigned in only one arm and has no value before it": z had one.
+    found = _compiled(
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    z = d
+    if {_READ}:
+        if {_READ}:
+            z = r
+    _two(z)
+"""
+    )
+    assert isinstance(found, str)
+    assert found.startswith(
+        "'z' would depend on a measurement result: the arms of the measurement-conditioned if "
+        "at line 7 leave a readout line and a drive line"
+    )
 
 
 _NESTED = """
