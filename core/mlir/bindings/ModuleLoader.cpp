@@ -576,7 +576,16 @@ public:
     void measureAll(mlir::ModuleOp module) {
       module->walk([&](mlir::Operation *op) {
         measure(op->getLoc().getAsOpaquePointer(), false);
-        measure(op->getAttrDictionary().getAsOpaquePointer(), false);
+        // The attributes an operation keeps in its properties are read one
+        // at a time: getAttrDictionary would make a dictionary of them all.
+        measure(op->getRawDictionaryAttrs().getAsOpaquePointer(), false);
+        if (op->getPropertiesStorageSize())
+          if (std::optional<mlir::RegisteredOperationName> info =
+                  op->getRegisteredInfo())
+            for (mlir::StringAttr name : info->getAttributeNames())
+              if (std::optional<mlir::Attribute> inherent =
+                      op->getInherentAttr(name.getValue()))
+                measure(inherent->getAsOpaquePointer(), false);
         for (mlir::Type type : op->getResultTypes())
           measure(type.getAsOpaquePointer(), true);
         for (mlir::Region &region : op->getRegions())
@@ -590,8 +599,10 @@ public:
 
     /// Measures the attribute (or type, if `type`) `at`.
     void measure(const void *at, bool type) {
-      if (!at || nesting_.count(at))
+      if (!at || at == last_ || leaf(Open{at, type, false}) ||
+          nesting_.count(at))
         return;
+      last_ = at;
       open_.push_back(Open{at, type, false});
       while (!open_.empty()) {
         Open node = open_.back();
@@ -602,7 +613,7 @@ public:
           }
           open_.back().held = true;
           eachHeld(node, [&](const Open &held) {
-            if (!nesting_.count(held.at))
+            if (!leaf(held) && !nesting_.count(held.at))
               open_.push_back(held);
           });
           continue;
@@ -627,6 +638,18 @@ public:
       const void *at;
       bool type, held; // whether what it holds is on the stack
     };
+    /// Whether `node` is of a kind that nests no more than three levels
+    /// deep: counted as 0, it is not looked up or held.
+    static bool leaf(const Open &node) {
+      if (node.type)
+        return mlir::isa<mlir::IntegerType, mlir::IndexType, mlir::Float64Type,
+                         mlir::Float32Type, mlir::NoneType>(
+            mlir::Type::getFromOpaquePointer(node.at));
+      return mlir::isa<mlir::IntegerAttr, mlir::FloatAttr, mlir::StringAttr,
+                       mlir::UnitAttr, mlir::FlatSymbolRefAttr,
+                       mlir::FileLineColRange, mlir::UnknownLoc>(
+          mlir::Attribute::getFromOpaquePointer(node.at));
+    }
     template <typename See>
     static void eachHeld(const Open &node, See &&see) {
       auto attribute = [&](mlir::Attribute held) {
@@ -647,6 +670,7 @@ public:
     // what it holds is measured.
     llvm::DenseMap<const void *, int> nesting_;
     llvm::SmallVector<Open> open_;
+    const void *last_ = nullptr; // the last measured, met again most often
   };
 
   /// Where no deep stack can be had (DeepStack::run), refuses text whose
