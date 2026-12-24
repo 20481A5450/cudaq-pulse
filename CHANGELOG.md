@@ -3711,10 +3711,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   address space so that only the stack a parse reaches is used, and the
   module is then measured without recursion: regions nested deeper than
   256, or attributes, types or locations nested deeper than 1,024 levels,
-  are refused with `CompilationError`. Bytecode, which MLIR reads without
-  recursion, is measured before it is verified: the verifier's dominance
-  check cost the square of the depth, 12 s at 20,000 levels, and the
-  refusal now takes no time at any depth. A refused module is taken apart
+  are refused with `CompilationError`, nesting built of aliases
+  (`#a1 = [#a0]`) included. Bytecode is parsed on such a stack too, since
+  it holds some attributes as their text, and is measured before it is
+  verified: the verifier's dominance check cost the square of the depth,
+  12 s at 20,000 levels, and the refusal now takes no time at any depth. A refused module is taken apart
   without recursion. Modules within the bounds load as before.
 
 - **A kept loop no longer uses a value a round took away.** A name

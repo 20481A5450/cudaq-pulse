@@ -82,7 +82,9 @@
 
 #ifdef CUDAQ_PULSE_SWITCHES_STACKS
 /// Calls `fn(context)` with the stack pointer at `top` (16-byte aligned),
-/// and returns on the stack it was called on. Nothing may unwind through it.
+/// and returns on the stack it was called on. Its call frame information lets
+/// a debugger, profiler or sanitizer report walk back through it to the
+/// caller; no exception passes it (DeepStack::enter catches them all).
 extern "C" void cudaq_pulse_call_on_stack(void *top, void (*fn)(void *),
                                           void *context);
 #if defined(__APPLE__)
@@ -104,33 +106,49 @@ asm(".text\n"
     ".p2align 4\n"
     ".globl " CUDAQ_PULSE_ON_STACK_SYMBOL
     "\n" CUDAQ_PULSE_ON_STACK_HEAD CUDAQ_PULSE_ON_STACK_SYMBOL ":\n"
+    "  .cfi_startproc\n"
 #ifdef __CET__
     "  endbr64\n"
 #endif
     "  pushq %rbp\n"
+    "  .cfi_def_cfa_offset 16\n"
+    "  .cfi_offset %rbp, -16\n"
     "  movq %rsp, %rbp\n"
+    "  .cfi_def_cfa_register %rbp\n"
     "  movq %rdi, %rsp\n"
     "  movq %rdx, %rdi\n"
     "  callq *%rsi\n"
     "  movq %rbp, %rsp\n"
     "  popq %rbp\n"
-    "  retq\n" CUDAQ_PULSE_ON_STACK_TAIL);
+    "  .cfi_def_cfa %rsp, 8\n"
+    "  retq\n"
+    "  .cfi_endproc\n" CUDAQ_PULSE_ON_STACK_TAIL);
 #else
 asm(".text\n"
     ".p2align 2\n"
     ".globl " CUDAQ_PULSE_ON_STACK_SYMBOL
     "\n" CUDAQ_PULSE_ON_STACK_HEAD CUDAQ_PULSE_ON_STACK_SYMBOL ":\n"
+    "  .cfi_startproc\n"
 #ifdef __ARM_FEATURE_BTI_DEFAULT
     "  hint #34\n"
 #endif
     "  stp x29, x30, [sp, #-16]!\n"
+    "  .cfi_def_cfa_offset 16\n"
+    "  .cfi_offset 30, -8\n"
+    "  .cfi_offset 29, -16\n"
     "  mov x29, sp\n"
+    "  .cfi_def_cfa 29, 16\n"
     "  mov sp, x0\n"
     "  mov x0, x2\n"
     "  blr x1\n"
     "  mov sp, x29\n"
+    "  .cfi_def_cfa 31, 16\n"
     "  ldp x29, x30, [sp], #16\n"
-    "  ret\n" CUDAQ_PULSE_ON_STACK_TAIL);
+    "  .cfi_def_cfa_offset 0\n"
+    "  .cfi_restore 30\n"
+    "  .cfi_restore 29\n"
+    "  ret\n"
+    "  .cfi_endproc\n" CUDAQ_PULSE_ON_STACK_TAIL);
 #endif
 #endif
 
@@ -256,6 +274,13 @@ parseModule(const std::string &text, mlir::MLIRContext *ctx,
 
 /// Whether this build runs under a sanitizer, whose frames are larger.
 constexpr bool kSanitized = CUDAQ_PULSE_ASAN || CUDAQ_PULSE_TSAN;
+/// Whether this file is built without optimizing, as MLIR is in a debug
+/// build beside it, whose frames are larger too.
+#ifdef __OPTIMIZE__
+constexpr bool kUnoptimized = false;
+#else
+constexpr bool kUnoptimized = true;
+#endif
 
 /// A stack deep enough for any parse of a text of a given length. MLIR's text
 /// parser recurses once per level of nesting, in regions, attributes and types
@@ -273,12 +298,23 @@ constexpr bool kSanitized = CUDAQ_PULSE_ASAN || CUDAQ_PULSE_TSAN;
 /// the top of each stack is painted: a parse that leaves the band as it was
 /// went no deeper than that, and since every level of nesting the parser reads
 /// takes more than kShallowStack / kMostAttributeNesting bytes of stack,
-/// nothing in its module nests deeper than kMostAttributeNesting. Only the
-/// module of a parse that reached the band has its attributes, types and
-/// locations measured, and the stack such a parse used is given back.
+/// nothing in its module nests deeper than kMostAttributeNesting that its
+/// parse recursed for. The stack a parse that reached the band used is given
+/// back.
+///
+/// Below each stack lies kGuard of address space no access is allowed to, so
+/// that a frame larger than a page still faults there rather than writing
+/// past it. Where the process may not map the address space (an address-space
+/// limit, RLIMIT_AS, or Linux's strict overcommit mode, vm.overcommit_memory
+/// 2, which counts even a mapping that reserves no memory) there is no deep
+/// stack, and the loader falls back to refusing text whose brackets nest
+/// deeper than kMostTextNesting before parsing it on the caller's stack
+/// (Loader::refuseDeepText).
 class DeepStack {
 public:
-  static constexpr size_t kStackPerByte = kSanitized ? 16384 : 4096;
+  static constexpr size_t kStackPerByte =
+      kSanitized || kUnoptimized ? 16384 : 4096;
+  static constexpr size_t kGuard = size_t(64) << 10;
   static constexpr size_t kBaseStack = size_t(8) << 20;
   static constexpr size_t kKeptStack = size_t(4) << 30;
   static constexpr size_t kShallowStack = size_t(128) << 10;
@@ -376,11 +412,15 @@ private:
     return kept;
   }
 
-  /// Maps a stack of `bytes`, with a guard page at its bottom, and paints its
-  /// band; false if the process may not.
+  /// Maps a stack of `bytes` and kGuard below it, and paints its band; false
+  /// if the process may not.
   bool map(size_t bytes) {
     size_t page = static_cast<size_t>(sysconf(_SC_PAGESIZE));
-    bytes = (bytes + page - 1) / page * page;
+    size_t guard = std::max(kGuard, page);
+    if (bytes > SIZE_MAX - guard - page)
+      return false;
+    bytes = (bytes + guard + page - 1) / page * page;
+    guard = (guard + page - 1) / page * page;
     int flags = MAP_PRIVATE | MAP_ANON;
 #ifdef MAP_NORESERVE
     flags |= MAP_NORESERVE;
@@ -388,7 +428,10 @@ private:
     void *at = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
     if (at == MAP_FAILED)
       return false;
-    mprotect(at, page, PROT_NONE);
+    if (mprotect(at, guard, PROT_NONE) != 0) {
+      munmap(at, bytes);
+      return false;
+    }
     base_ = static_cast<char *>(at);
     size_ = bytes;
     paintBand();
@@ -447,21 +490,32 @@ public:
   /// function's results and its attributes other than its schedule state are
   /// dropped.
   /// A module another compiler wrote, as text or bytecode. MLIR's text
-  /// parser recurses once per level of nesting, so text is parsed on a stack
-  /// deep enough for any nesting a text of its length can hold (DeepStack).
-  /// Bytecode is read without recursion, on the caller's stack. Either way the
-  /// module is bounded after reading, before the verifier (whose dominance
-  /// check costs the square of the depth) or anything else walks it.
+  /// parser recurses once per level of nesting, so a module is parsed on a
+  /// stack deep enough for any nesting a module of its length can hold
+  /// (DeepStack): text, and bytecode too, whose dialect attributes without a
+  /// bytecode form of their own are held as text and parsed the same way.
+  /// Either way the module is bounded after reading, before the verifier
+  /// (whose dominance check costs the square of the depth) or anything else
+  /// walks it.
   ///
   /// After parsing, the module's regions are measured without recursion,
   /// the module's own body counting as the first: one nested deeper than
   /// kMostNesting is refused (254 branches or loops nested in a function are
   /// the most that load), and so is any operation with a symbol table of its
   /// own below the module, so every symbol is one of the module's own table.
-  /// A refused module is taken apart without recursion too. A text's
-  /// attributes, types and locations are measured too, where its parse went
-  /// deep (DeepStack): one nested deeper than kMostAttributeNesting is
-  /// refused, so that what prints or walks them later recurses no deeper.
+  /// A refused module is taken apart without recursion too.
+  ///
+  /// Its attributes, types and locations are measured as well, and one nested
+  /// deeper than kMostAttributeNesting is refused, so that what prints or
+  /// walks them later recurses no deeper. Nesting that the parse did not
+  /// recurse for comes from aliases (`#a1 = [#a0]`), each defined at the top
+  /// level of a text and parsed on its own, or from bytecode. So all of a
+  /// bytecode module is measured, and all of a text's that may define an
+  /// alias before its module, the one place an attribute or type alias its
+  /// module uses can be (a text that starts with anything but `module`); a
+  /// location alias may also be defined after its use, so every location
+  /// other than a file's line and column is measured, in every module. Any
+  /// other text is measured in full only where its parse went deep.
   static constexpr int kMostNesting = 256;
   static constexpr int kMostAttributeNesting = DeepStack::kMostAttributeNesting;
   /// Where no deep stack can be had, the deepest the brackets of a module's
@@ -471,37 +525,110 @@ public:
   static mlir::OwningOpRef<mlir::ModuleOp> parseForeign(const std::string &text,
                                                         mlir::MLIRContext *ctx,
                                                         bool verify = true) {
+    const bool bytecode = mlir::isBytecode(llvm::MemoryBufferRef(text, ""));
+    const bool measureAll = bytecode || !startsWithModule(text);
     auto parse = [&] {
-      return parseModule(text, ctx, "load: cannot read the module", verify,
-                         [](mlir::ModuleOp module) { refuseDeep(module); });
+      return parseModule(
+          text, ctx, "load: cannot read the module", verify,
+          [&](mlir::ModuleOp module) { refuseDeep(module, measureAll); });
     };
-    if (mlir::isBytecode(llvm::MemoryBufferRef(text, "")))
-      return parse();
     mlir::OwningOpRef<mlir::ModuleOp> module;
     std::optional<bool> deep =
         DeepStack::run(text.size(), [&] { module = parse(); });
     if (!deep) {
-      refuseDeepText(text);
+      // Bytecode holds no brackets to count: its attributes held as text are
+      // parsed on this thread's stack, as before a deep stack was used.
+      if (!bytecode)
+        refuseDeepText(text);
       return parse();
     }
-    if (*deep)
-      refuseDeepAttributes(*module);
+    if (*deep && !measureAll)
+      Nesting().measureAll(*module);
     return module;
   }
 
-  /// Refuses `module` if an attribute, type or location in it nests deeper
-  /// than kMostAttributeNesting, measuring each one once and without
-  /// recursion. Its regions are within kMostNesting (refuseDeep).
-  static void refuseDeepAttributes(mlir::ModuleOp module) {
-    // How deep each attribute and type met nests, by its storage: 0 while
-    // what it holds is measured.
-    llvm::DenseMap<const void *, int> nesting;
+  /// Whether `text`, past blank space and comments, starts with a `module`
+  /// operation: then the module is the text's one operation (refuseDeep
+  /// refuses one wrapped with others), and nothing before it defines an
+  /// alias.
+  static bool startsWithModule(llvm::StringRef text) {
+    for (;;) {
+      text = text.ltrim(" \t\r\n");
+      if (!text.starts_with("//"))
+        break;
+      size_t end = text.find('\n');
+      text = end == llvm::StringRef::npos ? llvm::StringRef()
+                                          : text.drop_front(end);
+    }
+    if (!text.consume_front("module"))
+      return false;
+    return text.empty() || !(llvm::isAlnum(text.front()) ||
+                             llvm::is_contained("_$.-", text.front()));
+  }
+
+  /// How deep the attributes, types and locations met nest, each measured
+  /// once and without recursion: one deeper than kMostAttributeNesting is
+  /// refused.
+  class Nesting {
+  public:
+    /// Measures every attribute, type and location of `module`, whose regions
+    /// are within kMostNesting (refuseDeep).
+    void measureAll(mlir::ModuleOp module) {
+      module->walk([&](mlir::Operation *op) {
+        measure(op->getLoc().getAsOpaquePointer(), false);
+        measure(op->getAttrDictionary().getAsOpaquePointer(), false);
+        for (mlir::Type type : op->getResultTypes())
+          measure(type.getAsOpaquePointer(), true);
+        for (mlir::Region &region : op->getRegions())
+          for (mlir::Block &block : region)
+            for (mlir::BlockArgument argument : block.getArguments()) {
+              measure(argument.getType().getAsOpaquePointer(), true);
+              measure(argument.getLoc().getAsOpaquePointer(), false);
+            }
+      });
+    }
+
+    /// Measures the attribute (or type, if `type`) `at`.
+    void measure(const void *at, bool type) {
+      if (!at || nesting_.count(at))
+        return;
+      open_.push_back(Open{at, type, false});
+      while (!open_.empty()) {
+        Open node = open_.back();
+        if (!node.held) {
+          if (!nesting_.try_emplace(node.at, 0).second) {
+            open_.pop_back();
+            continue;
+          }
+          open_.back().held = true;
+          eachHeld(node, [&](const Open &held) {
+            if (!nesting_.count(held.at))
+              open_.push_back(held);
+          });
+          continue;
+        }
+        open_.pop_back();
+        int deepest = 0;
+        eachHeld(node, [&](const Open &held) {
+          deepest = std::max(deepest, nesting_.lookup(held.at));
+        });
+        nesting_[node.at] = deepest + 1;
+        if (deepest + 1 > kMostAttributeNesting)
+          throw std::invalid_argument(
+              "load: the module nests an attribute, type or location deeper "
+              "than " +
+              std::to_string(kMostAttributeNesting) +
+              " levels; write it with less nesting");
+      }
+    }
+
+  private:
     struct Open {
       const void *at;
       bool type, held; // whether what it holds is on the stack
     };
-    llvm::SmallVector<Open> open;
-    auto eachHeld = [](const Open &node, auto &&see) {
+    template <typename See>
+    static void eachHeld(const Open &node, See &&see) {
       auto attribute = [&](mlir::Attribute held) {
         see(Open{held.getAsOpaquePointer(), false, false});
       };
@@ -514,52 +641,13 @@ public:
       else
         mlir::Attribute::getFromOpaquePointer(node.at).walkImmediateSubElements(
             attribute, type);
-    };
-    auto measure = [&](const void *at, bool type) {
-      if (!at || nesting.count(at))
-        return;
-      open.push_back(Open{at, type, false});
-      while (!open.empty()) {
-        Open node = open.back();
-        if (!node.held) {
-          if (!nesting.try_emplace(node.at, 0).second) {
-            open.pop_back();
-            continue;
-          }
-          open.back().held = true;
-          eachHeld(node, [&](const Open &held) {
-            if (!nesting.count(held.at))
-              open.push_back(held);
-          });
-          continue;
-        }
-        open.pop_back();
-        int deepest = 0;
-        eachHeld(node, [&](const Open &held) {
-          deepest = std::max(deepest, nesting.lookup(held.at));
-        });
-        nesting[node.at] = deepest + 1;
-        if (deepest + 1 > kMostAttributeNesting)
-          throw std::invalid_argument(
-              "load: the module nests an attribute, type or location deeper "
-              "than " +
-              std::to_string(kMostAttributeNesting) +
-              " levels; write it with less nesting");
-      }
-    };
-    module->walk([&](mlir::Operation *op) {
-      measure(op->getLoc().getAsOpaquePointer(), false);
-      measure(op->getAttrDictionary().getAsOpaquePointer(), false);
-      for (mlir::Type type : op->getResultTypes())
-        measure(type.getAsOpaquePointer(), true);
-      for (mlir::Region &region : op->getRegions())
-        for (mlir::Block &block : region)
-          for (mlir::BlockArgument argument : block.getArguments()) {
-            measure(argument.getType().getAsOpaquePointer(), true);
-            measure(argument.getLoc().getAsOpaquePointer(), false);
-          }
-    });
-  }
+    }
+
+    // How deep each attribute and type met nests, by its storage: 0 while
+    // what it holds is measured.
+    llvm::DenseMap<const void *, int> nesting_;
+    llvm::SmallVector<Open> open_;
+  };
 
   /// Where no deep stack can be had (DeepStack::run), refuses text whose
   /// brackets ({, [, ( and < outside strings and
@@ -612,9 +700,21 @@ public:
     }
   }
 
-  static void refuseDeep(mlir::ModuleOp module) {
+  /// Refuses `module` if its regions nest deeper than kMostNesting or an
+  /// operation below it has a symbol table of its own, then if one of its
+  /// locations other than a file's line and column (or, if `attributes`, one
+  /// of its attributes, types or locations) nests deeper than
+  /// kMostAttributeNesting.
+  static void refuseDeep(mlir::ModuleOp module, bool attributes) {
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
+    // The locations met that hold others: most are a line and column.
+    llvm::SmallVector<mlir::Location> held;
+    auto see = [&](mlir::Location location) {
+      if (!mlir::isa<mlir::FileLineColRange, mlir::UnknownLoc>(location))
+        held.push_back(location);
+    };
+    see(module->getLoc());
     for (mlir::Operation &op : *module.getBody())
       open.emplace_back(&op, 1);
     while (!open.empty()) {
@@ -633,11 +733,20 @@ public:
             "load: the module nests regions deeper than " +
             std::to_string(kMostNesting) + "; write it with less nesting");
       }
+      see(op->getLoc());
       for (mlir::Region &region : op->getRegions())
-        for (mlir::Block &block : region)
+        for (mlir::Block &block : region) {
+          for (mlir::BlockArgument argument : block.getArguments())
+            see(argument.getLoc());
           for (mlir::Operation &inner : block)
             open.emplace_back(&inner, depth + 1);
+        }
     }
+    Nesting nesting;
+    if (attributes)
+      return nesting.measureAll(module);
+    for (mlir::Location location : held)
+      nesting.measure(location.getAsOpaquePointer(), false);
   }
 
   /// Erases the operations of `module`'s body without recursion: every

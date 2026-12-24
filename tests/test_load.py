@@ -2490,7 +2490,7 @@ def test_regions_nested_too_deep_are_refused_after_parsing(system):
 # written on a thread with a deep stack, since writing it parses the text; the
 # child leaves with os._exit, so no deep module is torn down after it.
 _DEEP_LOAD = r"""
-import os, sys, threading, time
+import os, pickle, sys, threading, time
 import cudaq_pulse as pulse
 from cudaq_pulse._native import _cudaq_pulse_native as native
 kind, depth = sys.argv[1], int(sys.argv[2])
@@ -2499,28 +2499,53 @@ kind, depth = sys.argv[1], int(sys.argv[2])
 inner = {"tuple": "tuple<", "arrow": "tuple<() -> "}.get(kind)
 argument = f", %x: {inner * depth}i1{'>' * depth}" if inner else ""
 # array: an attribute [[...1]] of the constant; open: [[[... never closed, one
-# byte a level.
-note = {"array": "[" * depth + "1" + "]" * depth, "open": "[" * depth}.get(kind)
-note = f" {{note = {note}" + ("}" if kind == "array" else "") if note else ""
+# byte a level; array_alias: the same array, an alias a level (#a1 = [#a0]).
+note = {"array": "[" * depth + "1" + "]" * depth, "open": "[" * depth,
+        "array_alias": f"#a{depth}"}.get(kind)
+note = f" {{note = {note}" + ("" if kind == "open" else "}") if note else ""
+before, after, loc = [], [], ""
+if kind == "array_alias":
+    before = ["#a0 = [1]"] + [f"#a{i} = [#a{i - 1}]" for i in range(1, depth + 1)]
+# loc_alias, loc_after, bytecode_loc: the constant's location a call site in
+# a call site, an alias a level, defined before the module or after it.
+if kind in ("loc_alias", "loc_after", "bytecode_loc"):
+    chain = ['#loc0 = loc("x":1:1)'] + [
+        f"#loc{i} = loc(callsite(#loc{i - 1} at #loc0))" for i in range(1, depth + 1)]
+    before, after = ([], chain) if kind == "loc_after" else (chain, [])
+    loc = f" loc(#loc{depth})"
+# bytecode_asm: a quantum system, which bytecode holds as its text, nested
+# [[...1]] deep in its own text.
+if kind == "bytecode_asm":
+    hertz = ", ".join(["5.0e+09"] * depth)
+    note = " {note = #pulse.quantum_system<qudit_frequency_hz = [" + hertz + "]>}"
 depth = depth if kind in ("text", "bytecode") else 0
 text = "\n".join(
-    ["module {",
+    before + ["module {",
      "  func.func @deep(%q: !pulse.qudit" + argument + ") attributes "
      "{pulse.schedule_state = #pulse.schedule_state<timed>} {",
-     "    %c = arith.constant" + note + " true"]
-    + ["    scf.if %c {"] * depth + ["    }"] * depth + ["    return", "  }", "}"])
+     "    %c = arith.constant" + note + " true" + loc]
+    + ["    scf.if %c {"] * depth + ["    }"] * depth + ["    return", "  }", "}"] + after)
 module = [text]
-if kind == "bytecode":
+if kind.startswith("bytecode"):
     module = []
     threading.stack_size(1 << 30)
     writer = threading.Thread(
         target=lambda: module.append(native.MLIRPipeline().parse_to_module(text).serialize()[0]))
     writer.start()
     writer.join()
+if kind == "bytecode_asm":
+    depth = int(sys.argv[2])
+    written = bytes(module[0])
+    start = written.find(b"#pulse.quantum_system<")
+    end = written.find(b">", start) + 1
+    deep = b"#pulse.quantum_system<static_terms = " + b"[" * depth + b"1" + b"]" * depth
+    module = [written[:start] + deep + b" " * (end - start - len(deep) - 1) + b">" + written[end:]]
 qudits = pulse.quantum_system("transmon_surface17").qudits[:1]
 start = time.monotonic()
 try:
-    pulse.load(module[0], entry="deep", qudits=qudits)
+    program = pulse.load(module[0], entry="deep", qudits=qudits)
+    # Pickling writes the module, which recurses through what it holds.
+    pickle.dumps(program)
     print(f"{time.monotonic() - start:.3f} loaded")
 except pulse.CompilationError as refused:
     print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0])
@@ -2589,6 +2614,24 @@ def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
     took, message = _load_deep("bytecode", depth)
     assert message == _TOO_DEEP_REGIONS
     assert took < 5
+
+
+@pytest.mark.parametrize("kind", ["array_alias", "loc_alias", "loc_after", "bytecode_loc"])
+def test_nesting_built_of_aliases_is_refused(kind):
+    # Each alias is parsed on its own, so their chain nests deeper than any
+    # parse recursed: 100,000 of them loaded, and printing or pickling the
+    # program then ended the process. A location alias may be defined after
+    # the module that uses it.
+    _, message = _load_deep(kind, 2_000)
+    assert message == _TOO_DEEP_ATTRIBUTES
+
+
+@pytest.mark.parametrize("depth", [100, 30_000])
+def test_an_attribute_bytecode_holds_as_text_is_parsed_on_a_deep_stack(depth):
+    # Bytecode holds a pulse attribute as its text, which MLIR parses with
+    # recursion: 30,000 levels in it ended the process.
+    _, message = _load_deep("bytecode_asm", depth)
+    assert message.startswith("load: ")
 
 
 def test_text_nested_past_the_region_bound_is_refused_after_parsing(system):
