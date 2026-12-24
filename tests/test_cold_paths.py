@@ -849,7 +849,11 @@ _FIRST_COMPILE = {
     # again (one look per roll at a set that is None until then, and its
     # slot of _Lines), and a list place left on another channel is looked
     # up in the function's names, which a body may have bound elsewhere.
-    "cudaq_pulse.kernel._emitter": 31_594,
+    # And 41 nodes (31,594 -> 31,635): a roll undone gives back the rounds
+    # its trace counted as written out (one call into _round_joins, where
+    # any were counted), and a loop not traced again is keyed by its
+    # rounds too.
+    "cudaq_pulse.kernel._emitter": 31_635,
     "cudaq_pulse.kernel.bytecode_bridge": 526,
     # The select of a value that results chose is not counted here: it is in
     # _conditions, loaded at the first such value. The record of what an if

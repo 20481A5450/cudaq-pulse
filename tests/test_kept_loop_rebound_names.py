@@ -41,6 +41,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import cudaq_pulse as pulse
@@ -653,6 +654,7 @@ def _rounds_differ(d):
 
 _NAMESPACE = {
     "np": np,
+    "SimpleNamespace": SimpleNamespace,
     "_rounds_differ": _rounds_differ,
     "_two": _two,
     "_drv": _drv,
@@ -791,7 +793,8 @@ _ROUNDS_DIFFER = "so the rounds of the loop at line"
     ("name", "verdict"),
     [
         *_KEPT.items(),
-        ("list_place_read_first", _ROUNDS_DIFFER),
+        # Only its first round differs: written out, and the rest kept.
+        ("list_place_read_first", [1]),
         ("waveform_read_first", _ROUNDS_DIFFER),
         ("number_one_arm", "would have more than 64 values"),
     ],
@@ -811,7 +814,7 @@ def test_a_long_loop_is_kept_or_refused_at_the_cost_of_a_short_one(name, verdict
 @pytest.mark.parametrize(
     ("name", "longer"),
     [
-        ("list_place_read_first", _ROUNDS_DIFFER),
+        ("list_place_read_first", [1]),
         ("waveform_read_first", _ROUNDS_DIFFER),
         # Never read after the loop: a longer loop is kept, x not carried.
         ("number_one_arm_unread", [1]),
@@ -901,8 +904,11 @@ def test_loops_written_out_inside_loops_written_out_count_their_rounds_together(
             assert found.endswith(_INSIDE.format("line 6")), found
 
 
-_PASS = "and would pass them"
-_INSIDE = ", inside the loop at {}, written out too, " + _PASS
+_PASS = (
+    ", which with the rounds of the loops written out before it or around it come to more "
+    "than 1,024"
+)
+_INSIDE = ", inside the loop at {}, written out too" + _PASS
 
 
 def _drives_read_first(around: str, rounds: int = 600, depth: int = 1) -> str:
@@ -1178,6 +1184,177 @@ def k(q, o):
 """,
         "the value the measurement-conditioned if at line 10 chose for 'w'",
     ),
+    # An outer loop traced as one body twice (it acquires a line, and
+    # binds a name before the loop again): the rounds its first trace
+    # counted are not counted again.
+    **{
+        f"an_outer_loop_traced_twice_{rounds}_rounds_inside": (
+            f"""
+def k(q, o):
+    d = get_drive_line(q)
+    t = 0
+    for a in range(3):
+        e = get_drive_line(o)
+        t = 1
+        ls = [d]
+        box = [ls]
+        for i in range({rounds}):
+            _two(box[0][0])
+            ls[0] = e
+            ls = [d]
+        _two(e)
+""",
+            None,
+        )
+        for rounds in (342, 400, 520, 600)
+    },
+    "an_outer_loop_traced_twice_around_a_waveform_read_first": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    v = square(16, 0.15)
+    for i in range(10):
+        v = square(16, 0.15)
+        for j in range(600):
+            _drv(d, v)
+            v = square(8, 0.1)
+        _two(d)
+""",
+        None,
+    ),
+    # Only the first round differs from the next: it is written out, and
+    # the rest kept as one body, however many rounds.
+    "a_name_and_a_place_agree_each_round": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    p = d
+    ls = [d]
+    for i in range(2000):
+        if ls[0] is not p:
+            raise ValueError("mismatch")
+        _two(ls[0])
+        ls[0] = e
+        p = e
+""",
+        None,
+    ),
+    "its_second_round_raises_its_own_error": (
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d]
+    for i in range(2000):
+        if ls[0] is e:
+            raise ValueError("real")
+        _two(ls[0])
+        ls[0] = e
+""",
+        "kernel raised ValueError('real')",
+    ),
+    "a_short_loop_whose_rounds_differ_then_a_long_one_alike": (
+        f"""
+def body(r, d, n, flag):
+    x = 0.1
+    for j in range(n):
+        _two(d)
+        if flag:
+            if {_READ}:
+                x = 0.2
+    shift_phase(d.tone, x)
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    body(r, d, 2, True)
+    body(r, d, 3000, False)
+""",
+        None,
+    ),
+    "a_short_place_crossing_then_a_long_loop_alike": (
+        """
+def body(ls, d, n):
+    for _ in range(n):
+        _two(ls[0])
+        ls[0] = d
+def k(q, o):
+    d = get_drive_line(q)
+    p = get_drive_line(o)
+    body([p], d, 2)
+    body([d], d, 3000)
+""",
+        None,
+    ),
+    # A list the next round may read through another holder, or not.
+    **{
+        f"a_list_held_{name}": (
+            f"""
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+{before}
+    for i in range(1100):
+{body}
+""",
+            None,
+        )
+        for name, before, body in (
+            ("by_its_name", "    ls = [d]", "        _two(ls[0])\n        ls[0] = e"),
+            (
+                "two_lists_deep",
+                "    ls = [d]\n    box = [[ls]]",
+                "        _two(box[0][0][0])\n        ls[0] = e\n        ls = [d]",
+            ),
+            (
+                "in_a_dict_in_a_dict",
+                '    ls = [d]\n    cfg = {"a": {"b": ls}}',
+                '        _two(cfg["a"]["b"][0])\n        ls[0] = e\n        ls = [d]',
+            ),
+            (
+                "in_a_tuple_in_a_list",
+                "    ls = [d]\n    box = [(ls,)]",
+                "        _two(box[0][0][0])\n        ls[0] = e\n        ls = [d]",
+            ),
+            (
+                "in_a_list",
+                "    ls = [d]\n    box = [ls]",
+                "        _two(box[0][0])\n        ls[0] = e\n        ls = [d]",
+            ),
+            (
+                "in_a_list_its_name_rebound_to",
+                "    ls = [d]",
+                "        _two(ls[0] if type(ls[0]) is not list else ls[0][0])\n"
+                "        ls[0] = e\n        ls = [ls]",
+            ),
+            (
+                "by_an_attribute",
+                "    ls = [d]\n    h = SimpleNamespace(ls=ls)",
+                "        _two(h.ls[0])\n        ls[0] = e\n        ls = [d]",
+            ),
+            (
+                "by_an_attribute_and_its_name",
+                "    h = SimpleNamespace(ls=[d])\n    ls = h.ls",
+                "        _two(h.ls[0])\n        ls[0] = e\n        ls = [d]",
+            ),
+            (
+                "by_an_attribute_only",
+                "    h = SimpleNamespace(ls=[d])",
+                "        _two(h.ls[0])\n        h.ls[0] = e",
+            ),
+            (
+                "by_a_dict_only",
+                '    cfg = {"ls": [d]}',
+                '        _two(cfg["ls"][0])\n        cfg["ls"][0] = e',
+            ),
+            (
+                "in_a_tuple_made_in_the_body",
+                "    ls = [d]",
+                "        t = (ls,)\n        ls = [d]\n        _two(t[0][0])\n"
+                "        t[0][0] = e\n        ls = t[0]",
+            ),
+        )
+    },
 }
 
 
@@ -1198,3 +1375,149 @@ def test_long_loops_compile_or_refuse_alike(name):
 
 if __name__ == "__main__":
     print(json.dumps(outcomes()))
+
+
+def _alike(name: str, source: str) -> list:
+    SHAPES[name] = (source, None)
+    try:
+        return [events(name, "asap", t) for t in THRESHOLDS]
+    finally:
+        del SHAPES[name]
+
+
+def test_an_error_only_a_trace_again_raises_is_not_the_programs():
+    # The place and the name change channels every round: traced again with
+    # the place on its next channel but the name on its first, the body
+    # raises where the program does not. Kept, it is refused for its rounds.
+    kept, default, written = _alike(
+        "alternating",
+        """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    p = d
+    ls = [d]
+    for i in range(2000):
+        if ls[0] is not p:
+            raise ValueError("mismatch")
+        _two(ls[0])
+        ls[0] = e if ls[0] is d else d
+        p = ls[0]
+""",
+    )
+    assert not isinstance(written, str), written
+    assert kept == default, (kept, default)
+    assert isinstance(kept, str) and "the first round reads a list place" in kept, kept
+    assert "mismatch" not in kept
+
+
+_R = "readout(r, square(24, 0.05))"
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    for a in [0] * 20:
+        x = 0.1
+        for j in range(60):
+            if {_R}:
+                x = 0.2
+        shift_phase(d.tone, x)
+        _two(d)
+""",
+        "def k(q, o):\n    r = get_readout_line(q)\n    d = get_drive_line(q)\n"
+        + "".join(
+            f"""    x = 0.1
+    for j in range(60):
+        if {_R}:
+            x = 0.2
+    shift_phase(d.tone, x)
+"""
+            for _ in range(18)
+        ),
+    ],
+)
+def test_a_number_an_arm_binds_alone_past_the_rounds_left_names_the_limit(source):
+    # 60 rounds: written out, the number holds fewer than 64 values; it is
+    # the rounds written out before it that leave it none.
+    kept, default, written = _alike("short_after_many", source)
+    assert not isinstance(written, str), written
+    assert kept == default, (kept, default)
+    assert isinstance(kept, str), kept
+    assert "64 values" not in kept
+    assert kept.endswith(
+        "(at most 1,024 rounds of loops whose rounds differ are written out in a compile "
+        "without one, and the loops written out before it or around it leave too few for its "
+        "rounds)"
+    ), kept
+
+
+def test_the_advice_names_the_threshold_that_writes_the_loop_out():
+    found, _ = _long("waveform_read_first", 1025, 0)
+    assert isinstance(found, str), found
+    # 1,025 rounds of two calls.
+    assert "Give an unroll_threshold of at least 2,050, its rounds times its calls" in found
+    assert found.endswith("this loop has 1,025"), found
+
+
+_SHORT_THEN_LONG = {
+    "at_one_header": """
+def k(q, o):
+    d = get_drive_line(q)
+    for n in [2, 3000]:
+        w = square(16, 0.15)
+        for j in range(n):
+            _drv(d, w)
+            w = square(8, 0.1)
+""",
+    "in_a_helper": """
+def body(d, n):
+    w = square(16, 0.15)
+    for j in range(n):
+        _drv(d, w)
+        w = square(8, 0.1)
+def k(q, o):
+    d = get_drive_line(q)
+    body(d, 2)
+    body(d, 3000)
+""",
+}
+
+
+@pytest.mark.parametrize("name", list(_SHORT_THEN_LONG))
+def test_a_long_loop_after_a_short_one_at_its_header_is_refused_as_at_the_default(name):
+    # The short loop is written out at the default threshold, untraced as
+    # one body; the long one after it is still counted, and refused.
+    kept, default, written = _alike(name, _SHORT_THEN_LONG[name])
+    assert not isinstance(written, str), written
+    assert kept == default, (kept, default)
+    assert isinstance(kept, str), kept
+    assert kept.startswith("each round drives the waveform 'w' held as the round began"), kept
+    assert kept.endswith("this loop has 3,000"), kept
+
+
+def test_a_place_left_on_another_line_in_a_loop_left_while_it_runs_is_refused():
+    # Traced again with the place on its new line, through the trace of a
+    # loop left while the program runs: refused, as a loop that must stay
+    # one loop and cannot.
+    source = f"""
+def k(q, o):
+    r = get_readout_line(q)
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = [d]
+    for i in range(500):
+        _two(ls[0])
+        ls[0] = e
+        if {_R}:
+            break
+"""
+    namespace = dict(_NAMESPACE)
+    exec(compile(source, "left", "exec"), namespace)
+    kernel = pulse.kernel(loop_exit="run_out")(namespace["k"])
+    with pytest.raises(pulse.CompilationError, match="so it must stay one loop, and it cannot"):
+        pulse.compile(kernel, quantum_system=QS).lower(*QS.qudits[:2])

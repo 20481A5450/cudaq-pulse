@@ -149,11 +149,15 @@ def written_out(
     where given, is what a trace of the next round raised: it is raised in
     place of the refusal, as the program written out raises it."""
     total = _charge(tracer, loop, prog, for_idx)
-    if not total:
+    if not total or _peel(tracer, loop, prog, for_idx):
         return
     if error is not None:
         raise error
     rounds = len(loop.rng)
+    it = loop.it
+    if it.__class__ is _Peeled:
+        # Its rest, after its first round written out.
+        rounds = len(it.whole)
     line = prog.location(for_idx)[1]
     at_line = f" at line {line}" if line else ""
     outer = _outermost(tracer, loop)
@@ -168,12 +172,86 @@ def written_out(
         inside += ", written out too"
     raise CompilationError(
         f"{why}, so the rounds of the loop{at_line} differ: a loop kept as one body traces "
-        "its body once for every round. Give an unroll_threshold above the loop's rounds "
-        "times its calls to write it out round by round (at most "
-        f"{_MOST_WRITTEN_OUT:,} rounds of loops whose rounds differ are written out in a "
-        f"compile without one); this loop has {rounds:,}{inside}, and would pass them",
+        f"its body once for every round. Give an unroll_threshold of at least "
+        f"{rounds * _calls(prog, for_idx):,}, its rounds times its calls, to write it out "
+        f"round by round (at most {_MOST_WRITTEN_OUT:,} rounds of loops whose rounds differ "
+        f"are written out in a compile without one); this loop has {rounds:,}{inside}"
+        + (
+            ""
+            if rounds > _MOST_WRITTEN_OUT
+            else ", which with the rounds of the loops written out before it or around it "
+            f"come to more than {_MOST_WRITTEN_OUT:,}"
+        ),
         code="unsupported_construct",
     )
+
+
+def _peel(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> bool:
+    """Whether *loop*, too long to write out, has its first round written
+    out and the rest tried as one body from where that round ends
+    (``_Peeled``): its first round may differ from the next, which are
+    alike. Not where its rest was tried so already."""
+    it = loop.it
+    # (A loop whose sites differ is peeled so too: _sites._Peeled.)
+    if len(loop.rng) < 2 or it.__class__.__name__ == "_Peeled":
+        return False
+    roll = _roll_of(loop)
+    if roll is None:
+        return False
+    loop.it = _Peeled(tracer, loop, prog, for_idx, roll["exit_idx"], it)
+    return True
+
+
+class _Peeled:
+    """In place of the iterator of a loop too long to write out whose
+    rounds differ: its first round is written out, and the rest is traced
+    as one body from where that round ends; where it is not kept so, the
+    loop is refused (``written_out``) or, where its rest fits, written
+    out."""
+
+    __slots__ = ("tracer", "loop", "prog", "for_idx", "exit_idx", "it", "first", "whole")
+
+    def __init__(
+        self, tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int, exit_idx: int, it: Any
+    ) -> None:
+        self.tracer = tracer
+        self.loop = loop
+        self.prog = prog
+        self.for_idx = for_idx
+        self.exit_idx = exit_idx
+        self.it = it
+        self.first = True
+        self.whole = loop.rng
+
+    def __iter__(self) -> _Peeled:
+        return self
+
+    def __length_hint__(self) -> int:
+        import operator
+
+        return operator.length_hint(self.it)
+
+    def __next__(self) -> Any:
+        if self.first:
+            self.first = False
+            return next(self.it)
+        loop = self.loop
+        tracer = self.tracer
+        whole = loop.rng
+        loop.rng = whole[1:]
+        loop.rolled = None
+        kept = tracer._roll(loop, self.prog, self.for_idx, self.exit_idx)
+        loop.rolled = kept
+        if kept:
+            raise StopIteration
+        it = loop.it
+        if it is self:
+            # Its rest fits: written out round by round.
+            loop.rng = whole
+            loop.it = it = self.it
+        # (Else the trace set another in its place, which gives the rounds
+        # of the rest: _loop_exit._Kept.)
+        return next(it)
 
 
 def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int:
@@ -190,12 +268,16 @@ def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int
     threshold it is written out, its body traced once a round. So the
     rounds counted do not depend on the threshold."""
     rounds = len(loop.rng)
+    it = loop.it
+    if it.__class__ is _Peeled:
+        # Its first round written out, and the rest.
+        rounds = len(it.whole)
     if _few(prog, for_idx, rounds):
         # Not traced as one body again: at the default threshold it is not.
         lines = tracer._lines
         if lines.written is None:
             lines.written = set()
-        lines.written.add((prog.code, for_idx))
+        lines.written.add((prog.code, for_idx, len(loop.rng)))
         return 0
     import sys
 
@@ -231,6 +313,18 @@ def _charge(tracer: PulseIREmitter, loop: _Loop, prog: Any, for_idx: int) -> int
     return 0
 
 
+def uncounted(b: Any, loop: _Loop) -> Any:
+    """The rounds counted (``_charge``) in a trace of *loop* as one body
+    that is undone (those with *loop* around them) are no longer counted:
+    traced again, they count again; written out, its rounds count them.
+    A callable that counts those of *loop* itself again, as it is written
+    out; None where there are none."""
+    counted = b._written_rounds
+    own = [c for c in counted if c[2] is loop]
+    counted[:] = [c for c in counted if c[2] is not loop and all(v is not loop for v in c[1])]
+    return (lambda: counted.extend(own)) if own else None
+
+
 def _outermost(tracer: PulseIREmitter, loop: _Loop) -> tuple[str, int | None] | None:
     """The (file, line) of the outermost loop around *loop* that is written
     out now, as its rounds differ (counted by ``_charge``); else None."""
@@ -255,16 +349,23 @@ def _outermost(tracer: PulseIREmitter, loop: _Loop) -> tuple[str, int | None] | 
 def _few(prog: Any, header: int, rounds: int) -> bool:
     """Whether the loop at *header* of *prog* has rounds and calls few
     enough that the default unroll threshold writes it out."""
-    from . import _bytecode_normalize as bc
     from ._unroll import DEFAULT_UNROLL_THRESHOLD
 
     if rounds > DEFAULT_UNROLL_THRESHOLD:
         return False
+    return rounds * _calls(prog, header) <= DEFAULT_UNROLL_THRESHOLD
+
+
+def _calls(prog: Any, header: int) -> int:
+    """The calls of the body of the loop at *header* of *prog*, at least 1,
+    as the unroll threshold counts them."""
+    from . import _bytecode_normalize as bc
+
     calls = (bc.CALL, bc.CALL_KW, bc.CALL_EX)
     # A Region's list may hold the end of an if being traced in its place.
     instrs = getattr(prog, "base", prog).instrs
     body = instrs[header + 1 : instrs[header][1][0]]
-    return rounds * max(sum(op in calls for op, _ in body), 1) <= DEFAULT_UNROLL_THRESHOLD
+    return max(sum(op in calls for op, _ in body), 1)
 
 
 def _written_out(
@@ -373,7 +474,8 @@ class _Kept:
         prog, at = self.where
         line = prog.location(at)[1]
         name = self.name
-        if self.chosen:
+        rounds = len(self.loop.rng)
+        if self.chosen and rounds > _MAX_CHOICE_VALUES:
             # As the loop written out is refused, past its first rounds: the
             # value an if chooses holds one value per combination of the
             # outcomes of each round's if.
@@ -390,12 +492,18 @@ class _Kept:
         raise _UndefinedLocalError(
             name,
             f"{name!r} is assigned in only one arm of the measurement-conditioned if at line "
-            f"{line}, in a loop of {len(self.loop.rng):,} rounds kept as one body, so the loop "
+            f"{line}, in a loop of {rounds:,} rounds kept as one body, so the loop "
             "cannot carry it from one iteration to the next: after each round it holds the "
             "value of that arm or the value the round before left, which a loop kept as one "
             "body has no value for; assign it in both arms, or give an unroll_threshold above "
-            "the loop's rounds times its calls to write the loop out round by round (a loop of "
-            f"at most {_MOST_WRITTEN_OUT} rounds is written out without one)",
+            "the loop's rounds times its calls to write the loop out round by round "
+            + (
+                f"(a loop of at most {_MOST_WRITTEN_OUT} rounds is written out without one)"
+                if rounds > _MOST_WRITTEN_OUT
+                else f"(at most {_MOST_WRITTEN_OUT:,} rounds of loops whose rounds differ are "
+                "written out in a compile without one, and the loops written out before it "
+                "or around it leave too few for its rounds)"
+            ),
         )
 
 

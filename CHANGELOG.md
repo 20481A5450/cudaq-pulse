@@ -3711,10 +3711,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   refused, naming the outermost such loop written out around it (a number
   past it is kept as one body, as in a longer loop). A loop the default
   threshold writes out counts none of its own rounds, so kept and at the
-  default threshold a program compiles or is refused alike. Where a
-  round after the first raises, its error is raised, not that refusal. A
-  list place a round sets before the body binds the list's name to a new
-  list no longer sets the rounds apart: such a loop stays one body.
+  default threshold a program compiles or is refused alike; a loop traced
+  as one body again counts the rounds inside it once. A loop past the
+  limit whose first round alone differs from the next (a list place or a
+  name that enters on one line and stays on another) has its first round
+  written out and the rest kept as one body. Where a round after the first
+  raises, its error is raised, not that refusal. A list place a round sets
+  before the body binds the list's name to a new list no longer sets the
+  rounds apart: such a loop stays one body. The refusal names the
+  `unroll_threshold` that writes the loop out, its rounds times its calls.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it

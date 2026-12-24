@@ -123,7 +123,29 @@ def _seen(
                 if now is None:
                     return _hoist(tracer, checkpoint)
                 places.append((obj, i, old, now))
-    return _Entered(places, _left(tracer, checkpoint, containers))
+    entered = _Entered(places, _left(tracer, checkpoint, containers))
+    roll = sys._getframe(1).f_locals
+    var = roll["var"]
+    names = tracer.locals
+    for n, v in roll["saved_locals"].items():
+        if n != var and not _alike(v, names.get(n, _Entered)):
+            # The trace again enters with this name as the first round
+            # did, not as the next does: what it raises the program may
+            # not.
+            entered.own = False
+            break
+    return entered
+
+
+def _alike(old: Any, new: Any) -> bool:
+    """Whether a name that held *old* entering the body and *new* leaving
+    it enters the next round as it entered the first: the same value, or
+    a line of the same channel."""
+    if old is new:
+        return True
+    if old.__class__ is IRValue and new.__class__ is IRValue:
+        return old.chan is not None and old.chan is new.chan
+    return bool(_value(old) == _value(new))
 
 
 def _hoist(tracer: PulseIREmitter, checkpoint: tuple[Any, ...]) -> bool:
@@ -144,14 +166,16 @@ def _hoist(tracer: PulseIREmitter, checkpoint: tuple[Any, ...]) -> bool:
 class _Entered:
     """The places a trace left on other channels: ``(list, index, value
     entering, value of the new channel entering)``, and what that trace
-    left (``_left``)."""
+    left (``_left``). ``own``: whether the names enter the trace again as
+    they enter the next round, so what it raises the program raises."""
 
-    __slots__ = ("places", "left", "roll")
+    __slots__ = ("places", "left", "roll", "own")
 
     def __init__(self, places: list[tuple[Any, int, IRValue, IRValue]], left: Any) -> None:
         self.places = places
         self.left = left
         self.roll: Any = None
+        self.own = True
 
     def again(self, tracer: PulseIREmitter, *roll: Any) -> bool:
         """``tracer._roll(*roll)``, with each place entering on its new
@@ -182,7 +206,8 @@ class _Entered:
         """The rounds after the first differ from it: the loop is written
         out, or refused where its rounds do not fit
         (``_round_joins.written_out``); *error* is what the trace again
-        raised, raised in place of that refusal."""
+        raised, raised in place of that refusal where the program raises
+        it (``own``)."""
         from ._round_joins import written_out
 
         loop, prog, for_idx = self.roll[:3]
@@ -193,7 +218,7 @@ class _Entered:
             for_idx,
             "the first round reads a list place the round then binds to the line of "
             "another channel, and each later round the line the round before bound",
-            error,
+            error if self.own else None,
         )
 
     def back(self) -> None:

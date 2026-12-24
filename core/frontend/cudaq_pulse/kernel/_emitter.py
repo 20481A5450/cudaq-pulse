@@ -1304,7 +1304,8 @@ class _Lines:
     # lines of different channels; a loop kept as one body then looks at
     # its rounds (``_round_joins``). ``written``: None until a loop the
     # default threshold writes out is written out as its rounds differ; then
-    # (code, index) of each such loop, which is not traced as one body again.
+    # (code, index, rounds) of each such loop, which is not traced as one
+    # body again with those rounds.
     __slots__ = (
         "held",
         "shared",
@@ -1340,7 +1341,7 @@ class _Lines:
         entering: Any
         sites: Any
         differ: bool
-        written: set[tuple[Any, int]] | None
+        written: set[tuple[Any, int, int]] | None
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
@@ -3233,7 +3234,7 @@ class PulseIREmitter:
         entered: Any = None,
     ) -> bool:
         lines = self._lines
-        if lines.written is not None and (prog.code, for_idx) in lines.written:
+        if lines.written is not None and (prog.code, for_idx, len(loop.rng)) in lines.written:
             # Its rounds differed before, and the default threshold writes
             # it out (_round_joins._charge): written out again, untraced.
             return False
@@ -3382,6 +3383,13 @@ class PulseIREmitter:
             self._acquired[0] = acquired
             undone = log[mark:]
             del log[mark:]
+            own = None
+            if getattr(self.b, "_written_rounds", None):
+                # The rounds its trace counted (_round_joins._charge) go
+                # with it.
+                from cudaq_pulse.kernel._round_joins import uncounted
+
+                own = uncounted(self.b, loop)
             if lines.differ:
                 from cudaq_pulse.kernel._round_joins import as_carried
 
@@ -3403,6 +3411,8 @@ class PulseIREmitter:
             if ok is None:
                 # Traced again from wider path states (_sites.Sites.loop_end).
                 return self._roll(loop, prog, for_idx, exit_idx, hoisted, unbound)
+            if own:
+                own()
             sites = sys.modules.get(_SITES)
             if sites is not None:
                 # Its first rounds written out when they move qudits elsewhere.
