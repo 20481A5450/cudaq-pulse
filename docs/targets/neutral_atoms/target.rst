@@ -388,9 +388,8 @@ reaches.
 
 The pair rates above come from the model's interaction law at the sites,
 ``model.interaction_hz``: the simulator does not carry atoms yet.
-``pulse.simulate`` of this program runs, but keeps each atom at the site it
-starts at, so it gives the same outcomes as the same program without the
-move.
+``pulse.simulate`` refuses this program with ``UnsupportedError``, naming
+``move()``: it would keep each atom at the site it starts at.
 
 The compiler holds each line to what its part can do. A square
 pulse is faster than the modulator rises, so the compiler refuses it and

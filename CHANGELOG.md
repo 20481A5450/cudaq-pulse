@@ -22,7 +22,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Controller" states a `CouplingLine`'s limits in volts and reads what a
   backend gets. Each has a tab for each target it runs on. The hardware
   composition guide shows what its code prints, and the neutral-atom target
-  page says that `pulse.simulate` keeps atoms at their starting sites.
+  page says that `pulse.simulate` refuses a program that moves atoms.
 - **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
   of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
   runs the script on that system, its layout, calibration and control system
