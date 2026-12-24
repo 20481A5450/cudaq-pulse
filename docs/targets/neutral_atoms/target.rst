@@ -254,7 +254,9 @@ program on atoms compiles and exports the same with or without the model.
 It simulates on the CPU, two levels per atom, and refuses by name more
 levels, the GPU, two or more atoms without sites, and a
 ``residual_zz`` entry of the system with ``levels=(1, 1)`` on a pair it
-covers itself. A system file holds the model as
+covers itself. ``pulse.simulate`` refuses a program that moves atoms
+(``move()``), with ``UnsupportedError``: the simulator keeps each atom at
+the site it starts at. A system file holds the model as
 ``{"kind": "neutral_atom", "c6_hz_um6": ...}``, and a qudit's
 ``FluorescenceReadout`` as ``{"kind": "fluorescence", "error_1to0": ...,
 "error_0to1": ...}``. The pair terms add: the state with every atom in its
@@ -382,7 +384,14 @@ move is not an event of any atom's line. It is the time before the
 first drive, which the move line's speed sets for the distance to the
 parking sites. The global
 laser's drive is one event of its one line, listed under the first atom it
-reaches. The compiler holds each line to what its part can do. A square
+reaches.
+
+The pair rates above come from the model's interaction law at the sites,
+``model.interaction_hz``: the simulator does not carry atoms yet.
+``pulse.simulate`` refuses this program with ``UnsupportedError``, naming
+``move()``: it would keep each atom at the site it starts at.
+
+The compiler holds each line to what its part can do. A square
 pulse is faster than the modulator rises, so the compiler refuses it and
 names the line:
 

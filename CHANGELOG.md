@@ -13,6 +13,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **Three tutorials: composed control hardware, loops of many rounds, and
+  coupling lines on a controller.** "Compose Your Control Hardware from
+  Parts" derives a control system from `pulse.electronics` parts and compiles
+  a feedback round against it; "Many Rounds: Kept Loops, a Stated Period and
+  an Early Exit" reads `timing.loops`, holds a loop with `pulse.round_period`
+  and compiles a `break` with `loop_exit="run_out"`; "Coupling Lines on Your
+  Controller" states a `CouplingLine`'s limits in volts and reads what a
+  backend gets. Each has a tab for each target it runs on. The hardware
+  composition guide shows what its code prints, and the neutral-atom target
+  page says that `pulse.simulate` refuses a program that moves atoms.
 - **`python -m cudaq_pulse --quantum-system` takes a system file.** The path
   of a file `QuantumSystem.load` reads, as in `--quantum-system my_qpu.json`,
   runs the script on that system, its layout, calibration and control system
@@ -49,7 +59,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   list of numbers for a `float` is a `SweepResult` (an array of no dimensions
   for a `float`, and a tuple or a 1-D array for a `list[float]`, are one value
   that types as a sweep). A new section of the simulation guide, "Sweeps", and
-  a transmon tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the
+  a tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the tutorial
+  has a tab for each type of QPU, with a pulse that draws a full chevron on
+  each: a transmon, a cat chain's transmon ancilla and a neutral atom. The
   tutorials and examples that looped over a value now sweep it.
   `benchmarks/simulation/sweep_batching.py` times a sweep against a loop of
   single calls on registers of dimension 3 to 27.
@@ -2307,9 +2319,67 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Rabi oscillation of each photon number. The simulation page says what is
   checked, and what the library does not do for such oscillators. The
   simulator is unchanged.
+- **`simulate(..., accuracy=1e-8)` chooses longer steps on the CPU to a
+  stated accuracy.** Left out, nothing changes: the step is the default
+  one, as before. Given, on a register of at most 4 levels in all, each
+  shaped stretch takes the longest step, a whole multiple of the default
+  step and a whole fraction of a clock cycle, that keeps its error on the
+  state it is given within its share of `accuracy` (its length over the
+  time simulated), so the whole result stays within `accuracy` of a
+  converged step. The error is estimated from runs of the stretch at two
+  longer steps; those runs are kept by the stretch, not the state, so a
+  recurring stretch reuses them. No step is longer than 20 per period of
+  the fastest frequency the simulation holds, nor of the rate at which a
+  stretch's coefficients turn (a tone moved off its qudit). A stretch the
+  runs would not pay for (on one two-level qudit, one of under about
+  150 ns) keeps the default step, and no program takes more steps than
+  with it. A 24 ns gaussian on each of two two-level qubits takes a fifth
+  to a quarter less time; a train of 32 gentle 24 ns pulses on one qubit,
+  about 40% less. `accuracy` is refused with `dt_ns`, and must be a
+  positive finite number. The members of a sweep, the process readers
+  (`gate_error`), the GPU backend and a model that simulates trajectories
+  keep the default step, and so does a `simulate` a classical handler
+  calls unless it is given one itself (#969).
 
 ### Changed
 
+- **A kept loop of measured ifs over many lines schedules in time close to
+  linear in the lines.** The scheduler asked, for every branch of a kept
+  loop's body, which waits of classical calls its condition is computed
+  from, walking back from each condition alone: a readout's line comes out
+  of a sync of every line, so each walk crossed the whole body before it,
+  and a round with a measured reset per ancilla scheduled in time growing as
+  the square of the qudits. A condition that reaches more than 64 values now
+  shares one walk of the body with the others. Binding the values of such a
+  kernel also compared every pair of the values the loop carries (MLIR's
+  canonicalization of region branch ops); a loop of 16 values or more is now
+  looked over once for two that enter and leave it alike, and compared pair
+  by pair only if it has them. What is scheduled and rewritten is unchanged.
+  A surface-code round kept as a loop, its two-qubit pulses on the targets'
+  tones, on controllers of 16 lines each, lowered on 647 qudits in 3.75 s
+  (3.16 s of it scheduling) and on 1,249 in 25.3 s (23.4 s); it now lowers
+  in 0.42 s (91 ms) and 1.00 s (0.30 s).
+- **`pulse.load` of the module of one call says why it takes no qudits.**
+  That module allocates its own qudits with `pulse.qudit_alloc`, and
+  loading it with `qudits=` said only "takes 0 qudit(s), and 2 were
+  given". It now says the function allocates its own qudits and to load
+  `program.generic.mlir()`, whose function takes them as arguments. A
+  count that does not match reads "takes 2 qudits, and 1 was given"
+  (#1174).
+- **`pulse.simulate` refuses an array, list or tuple for an `int` parameter
+  with `InvalidTypeError` naming the parameter.** Before, passing an array
+  or list to an `int` parameter (such as `idle_cycles: int`) bypassed sweep
+  detection and failed later during tracing (for example,
+  `wait duration must be an integer number of clock cycles`). It now fails
+  before tracing and suggests sweeping a `float` parameter in nanoseconds or
+  calling `simulate` once per value. A single `int` continues to work, as
+  does an array passed to an unannotated parameter (#1160).
+- **A refused `Link(slots=...)` says what `slots` is, not that it is
+  "at least 1".** The one sentence for every refused value was false for
+  1.5 and 2.0. It now reads "Link.slots is how many requests the link holds
+  at once, an int of 1 or more; got 1.5". A bool, a str or a float raises
+  `InvalidTypeError`, and an int below 1 raises `InvalidValueError`; `2.0`
+  stays refused, now as a type error.
 - **A measured if is no longer refused for values its arms leave apart;
   a read of the name is.** Arms that leave a name values the if cannot
   choose between (a tuple or a list built anew in one arm, a tuple and a
@@ -3671,6 +3741,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   with one sweep.** It simulated the 625 settings with one `pulse.simulate`
   call each; it now gives one call the arrays of amplitudes and detunings. What
   it prints is the same (#1167).
+- **Measured ifs in a kept loop's body trace in time linear in the lines.**
+  Each if puts back the lines its arm wrote into a list of lines, and records
+  again only the slots written since the last if, unless code changed the
+  list in between. In a kept loop's body every if recorded every slot of
+  every such list, so a round with a measured reset per ancilla traced in
+  time growing as the square of the qudits. The body's ifs now record every
+  slot only when the tracer noted a change to a container, or a call it does
+  not follow in an arm, since the last if. Lowering a surface-code round
+  kept as a loop on 1,249 qudits (`benchmarks/compiler/kept_loop_scaling.py`)
+  traced in 384 ms and took 0.91 s to lower; it now traces in 116 ms and
+  lowers in 0.66 s. On 241 qudits the trace goes from 32 ms to 23 ms.
 
 ### Fixed
 
@@ -3722,6 +3803,34 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before the body binds the list's name to a new list no longer sets the
   rounds apart: such a loop stays one body. The refusal names the
   `unroll_threshold` that writes the loop out, its rounds times its calls.
+- **`pulse.simulate` refuses a program that moves qudits.** The simulator
+  keeps each atom at the site it starts at, so a program with `move()` was
+  simulated as if nothing moved, with no word of it. Every simulation of
+  such a program, with or without shots, expectations or a sweep, on the
+  CPU or the GPU, now raises `UnsupportedError`, naming `move()`. Calling a
+  compiled kernel runs it on the simulator, so a call of one that moves
+  qudits raises the same error, saying it came from the call. A program
+  that moves nothing simulates as before, including one that only waits on
+  or syncs with its move line, or moves only in a loop of no rounds.
+- **A backend reads a pump on a coupling line.** `backends._coupling_pulses`
+  listed only the pulses on a coupling line with no tone, while
+  `backends._without_coupling_lines` erased every pulse on one, so a pulse at
+  the line's own tone, such as a cat qubit's pump, reached no backend. It
+  is now listed in program order among the others, with its complex
+  envelope and its tone: the frequency and phase at its start, and how one
+  round of each loop around it changes them. Each entry gains a seventh
+  field, `tone`, None for a pulse with no tone. A program that shifts the
+  phase or frequency of a drive tone the pump's tone follows is refused
+  with `UnsupportedError`, as that change is not counted in the tone yet.
+  The tone is the one the compiled program gives the pump; after a
+  measured `if` whose arms leave it different, its frequency or phase is
+  None.
+- **`ControllerLimitError.exceeded` reads a coupling line's limits.** A
+  coupling line's violation came back as one entry with every field None
+  but `count`. Its volts (`max_volts`), how fast they change
+  (`max_volts_per_ns`), its own pulse lengths, idle time and waveform
+  memory and timestep (`cycles_per_timestep`) are now entries with their
+  line, value, bound, unit and cycle.
 - **A kept loop no longer uses a value a round took away.** A name
   deleted in a loop body (`if m: del z`), then read in the next round,
   was read kept and at the default `unroll_threshold` with the value it
@@ -3877,6 +3986,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   a kernel whose `@pulse.classical(link="estimatr")` names no link of the
   control system now asks "did you mean 'estimator'?" and lists the links.
   A name close to none keeps its message (#1170).
+- `pulse.simulate` reports the first non-finite sweep value with its
+  parameter and member index before lowering the sweep. The error names
+  the kernel when given one, including for a scalar infinity.
 - **A loop around a kept loop of requests leaves its rounds out under
   every policy.** Where a round's requests outnumber the link's slots,
   as 7 requests a round on 3 slots do, the requests wait for the slots in
