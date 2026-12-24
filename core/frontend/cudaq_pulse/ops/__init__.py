@@ -365,7 +365,9 @@ def call(name: str, /, *qudits: Any, **values: Numeric) -> Any:
     ``get_readout_line()`` and ``get_coupling_line()`` fetch them, and runs
     the definition as one unit: the schedule places it by the definition's
     own schedule, line by line, and each line goes on after it. A line the
-    kernel holds goes on after the call too.
+    kernel holds goes on after the call too. A gate bound to a Python name,
+    ``cz = system.gate("cz")``, runs this call when a kernel calls it:
+    ``cz(aux, data, ...)`` is ``call("cz", aux, data, ...)``.
 
     Each value is given by the name the definition gives it, as a number or
     a float argument of the kernel. A number is a value of the program,
