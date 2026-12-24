@@ -29,6 +29,9 @@ hands a controller backend a timed program to turn into what your
 sequencers execute. The same compiled program can also be simulated and
 emulated.
 
+Read the announcement: `Introducing CUDA-Q Pulse
+<https://nvidia.github.io/cuda-quantum/blogs/blog/2026/11/16/introducing-cudaq-pulse/>`__.
+
 If CUDA-Q Pulse is useful to you, a ⭐ on `GitHub
 <https://github.com/NVIDIA/cudaq-pulse>`__ helps others find it.
 
