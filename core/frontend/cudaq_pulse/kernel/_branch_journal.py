@@ -20,7 +20,6 @@ from typing import TYPE_CHECKING, Any
 from .._errors import _hide
 from .._native._cudaq_pulse_native import identity_keys
 from ._emitter import (
-    CHANGES,
     PulseIREmitter,
     StackVal,
     _Chan,
@@ -44,7 +43,7 @@ class _LoggedSlots(dict):  # type: ignore[type-arg]
     a list ``places`` follows, so that the next if makes only those records
     canonical (``_canonical_list``). Before that if the records are a dict.
     ``settled``: as the last if put its then arm's lists back, the record of
-    changed containers it was traced in and ``CHANGES[0]`` then
+    changed containers it was traced in and the trace's count of changes then
     (``SlotJournalLines.settle``)."""
 
     __slots__ = ("written", "places", "settled")
@@ -696,7 +695,7 @@ class SlotJournalLines(JournalLines):
         self.canon = canon
         self.dirty = False
         slots: Any = emitter._slots
-        slots.settled = (emitter._mutated, CHANGES[0])
+        slots.settled = (emitter._mutated, emitter._changes[0])
 
     def watch(self, emitter: PulseIREmitter, containers: list[tuple[Any, Any]]) -> bool:
         """At a measured if, before its arms: whether code changed one of
@@ -707,7 +706,7 @@ class SlotJournalLines(JournalLines):
         in its arm may clear it first). In a record other than ``between``
         (a rolled body's, an arm's), whose entries stay once noted, code
         changed none of the lists when the tracer noted no change at all
-        since the last if in that record put them back (``CHANGES``)."""
+        since the last if in that record put them back (``_changes``)."""
         top = self.between
         current = emitter._mutated
         if current is None:
@@ -726,7 +725,11 @@ class SlotJournalLines(JournalLines):
         if self.unwatched:
             if current is not top:
                 settled = getattr(emitter._slots, "settled", None)
-                if settled is not None and settled[0] is current and settled[1] == CHANGES[0]:
+                if (
+                    settled is not None
+                    and settled[0] is current
+                    and settled[1] == emitter._changes[0]
+                ):
                     return self.dirty
             self.dirty = True
             if current is top:
@@ -762,7 +765,7 @@ class SlotJournalLines(JournalLines):
         (*mutated* the ``_Between``): one that may change a list (not pure,
         or given it) has each such list copied as it was when the arm began
         (``_materialize``), or between ifs noted as changed."""
-        CHANGES[0] += 1
+        emitter._changes[0] += 1
         if mutated.__class__ is _Between:
             between = emitter._mutated is mutated
             if between:

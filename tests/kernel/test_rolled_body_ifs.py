@@ -12,8 +12,6 @@ slot only when code may have changed a container since the last one.
 
 from __future__ import annotations
 
-import operator
-
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse.compiler import DEFAULT_PASSES
@@ -26,7 +24,9 @@ SYSTEM = ladder_target(64)
 PASSES = [p for p in DEFAULT_PASSES if p is not pulse.Pass.FUSE_PULSES]
 
 
-def _swap(lines):
+@pulse.kernel
+def _swap(lines: list):
+    # A kernel helper is traced inline, so the loop around it stays kept.
     lines[4], lines[5] = lines[5], lines[4]
 
 
@@ -40,8 +40,8 @@ _BETWEEN = {
     "slice": ("drives[4:6] = [drives[5], drives[4]]",) * 2,
     "helper": ("swap(drives)",) * 2,
     "setitem": (
-        "operator.setitem(drives, 4, drives[5]); operator.setitem(drives, 5, first)",
-        "operator.setitem(drives, 5, drives[4]); operator.setitem(drives, 4, first)",
+        "drives.__setitem__(4, drives[5]); drives.__setitem__(5, first)",
+        "drives.__setitem__(5, drives[4]); drives.__setitem__(4, first)",
     ),
 }
 
@@ -64,15 +64,17 @@ def rounds_of(qs: list[pulse.Qudit], rounds: int):
             drive(drives[4], square(32, 0.2))
         sync(*drives, *reads)
 """
-    scope = {"pulse": pulse, "operator": operator, "swap": _swap}
+    scope = {"pulse": pulse, "swap": _swap}
     exec("from cudaq_pulse.ops import *\n" + source, scope)
     return pulse.kernel(scope["rounds_of"])
 
 
-def _events(kernel, unroll: int) -> list[tuple]:
+def _events(kernel, unroll: int) -> tuple[bool, list[tuple]]:
+    """Whether the rounds of *kernel* stay one loop, and the events."""
     compiled = pulse.compile(kernel, quantum_system=SYSTEM, unroll_threshold=unroll, passes=PASSES)
     lowered = compiled.lower([SYSTEM.qudits[i] for i in range(8)], 3)
-    return sorted((e.kind, e.qudit, e.start_cycles, e.duration_cycles) for e in lowered.schedule)
+    events = sorted((e.kind, e.qudit, e.start_cycles, e.duration_cycles) for e in lowered.schedule)
+    return "scf.for" in lowered.mlir(), events
 
 
 @pytest.mark.parametrize("name", sorted(_BETWEEN))
@@ -80,7 +82,9 @@ def test_a_kept_body_puts_its_lines_back_as_written_out(name):
     # The rounds kept as one body play what they play written out, where
     # code between the ifs moves the lines of the list and puts them back.
     kernel = _kernel(*_BETWEEN[name])
-    assert _events(kernel, 0) == _events(kernel, 10**6)
+    kept, events = _events(kernel, 0)
+    assert kept
+    assert events == _events(kernel, 10**6)[1]
 
 
 @pulse.kernel
