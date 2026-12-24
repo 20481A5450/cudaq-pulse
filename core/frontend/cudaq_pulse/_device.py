@@ -71,8 +71,8 @@ if TYPE_CHECKING:
     import numpy as np
     import numpy.typing as npt
 
-    from ._system import ControlSystem
     from ._stored_gate import StoredGate
+    from ._system import ControlSystem
     from .gates import Gate
     from .kernel._kernel import Kernel
     from .quantum_systems.base import (

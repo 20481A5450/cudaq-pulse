@@ -409,6 +409,16 @@ def call(name: str, /, *qudits: Any, **values: Numeric) -> Any:
         The measurements the definition returns: ``None``, one
         ``MeasurementResult``, or a tuple of them.
     """
+    import sys
+
+    gate = sys.modules.get("cudaq_pulse._stored_gate")
+    if gate is not None and sys._getframe(1).f_code is gate.CALL_CODE:
+        # A stored gate called outside a kernel: named as the program names it.
+        raise CompilationError(
+            f"the gate {name!r} (QuantumSystem.gate) must be called inside a "
+            "@cudaq_pulse.kernel function",
+            code="unsupported_construct",
+        )
     return _require_context("call")
 
 

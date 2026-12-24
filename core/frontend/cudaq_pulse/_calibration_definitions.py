@@ -20,6 +20,7 @@ of: a quantum system without one never loads this module."""
 from __future__ import annotations
 
 import re
+import weakref
 from collections.abc import Mapping
 from contextvars import ContextVar
 from types import MappingProxyType
@@ -250,12 +251,32 @@ def _is_int(annotation: Any) -> bool:
     return annotation is int or annotation == "int"
 
 
-def _apart(kernel: Any, lengths: tuple[str, ...] = ()) -> Any:
+# Per kernel kept as a definition, its copies by the lengths traced as
+# values (_apart): each keeps its specializations, so a replace() of the
+# same kernel again finds its definition compiled.
+_COPIES: weakref.WeakKeyDictionary[Any, dict[tuple[tuple[str, ...], bool], Any]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _apart(kernel: Any, lengths: tuple[str, ...] = (), unfused: bool = False) -> Any:
     """*kernel*'s function as a kernel of its own, its compiles kept apart
     from *kernel*'s (they skip a check a call makes); the parameters
-    *lengths* annotated ``float``, so that they trace as values."""
+    *lengths* annotated ``float``, so that they trace as values. With
+    *unfused*, compiled without ``fuse_pulses``: a kernel with lengths is
+    compiled at its lengths and with them as values, and the two must
+    place the same operations, which fusing back-to-back drives of
+    constant lengths would make differ. Made once per kernel and lengths."""
+    copies = _COPIES.get(kernel)
+    if copies is None:
+        copies = _COPIES[kernel] = {}
+    made = copies.get((lengths, unfused))
+    if made is not None:
+        return made
+    import dataclasses
     import types
 
+    from .compiler import Pass
     from .kernel._kernel import Kernel
 
     fn = kernel.__wrapped__
@@ -269,7 +290,14 @@ def _apart(kernel: Any, lengths: tuple[str, ...] = ()) -> Any:
     for length in lengths:
         annotations[length] = float
     copy.__annotations__ = annotations
-    return Kernel(copy)
+    made = Kernel(copy)
+    if unfused:
+        options = made._dispatch.options
+        made._dispatch.options = dataclasses.replace(
+            options, passes=tuple(p for p in options.passes if p is not Pass.FUSE_PULSES)
+        )
+    copies[(lengths, unfused)] = made
+    return made
 
 
 def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, str]:
@@ -296,19 +324,21 @@ def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, 
     if others:
         taken = ", ".join(map(repr, others))
         return f"takes {taken}; a definition takes qudits, float values and int lengths", annotate
-    unwritten = [
-        n
-        for n in lengths
-        if isinstance(parameters[n].default, bool)
-        or not isinstance(parameters[n].default, int)
-        or parameters[n].default < 1
-    ]
-    if unwritten:
+    for n in lengths:
+        default = parameters[n].default
+        if default is inspect.Parameter.empty:
+            said = "with no default"
+        elif default.__class__ is not int:
+            said = f"with the default {default!r}, which is not an int"
+        elif default < 1:
+            said = f"with the default {default}, below 1 cycle"
+        else:
+            continue
         return (
-            f"takes the length {unwritten[0]!r} with no default; a definition is written "
-            "and timed at the default of each length, and a call that gives other lengths "
-            "runs it timed for them",
-            f"give it the length it is written at, as {unwritten[0]}: int = 40",
+            f"takes the length {n!r} {said}; a definition is written and timed at the "
+            "default of each length, a whole number of cycles from 1, and a call that "
+            "gives other lengths runs it timed for them",
+            f"give it the length it is written at, as {n}: int = 40",
         )
     count = sum(kind == _QUDIT for kind in kinds.values())
     if not count:
@@ -336,8 +366,8 @@ def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, 
 
     # Compiled apart, with the lengths as values: a definition of them; and,
     # with lengths, again at their defaults, which times it.
-    made = _apart(kernel, lengths)
-    timed = _apart(kernel) if lengths else None
+    made = _apart(kernel, lengths, bool(lengths))
+    timed = _apart(kernel, (), True) if lengths else None
     failed = None
     entry = None
     timed_text = ""
@@ -356,6 +386,16 @@ def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, 
     finally:
         DEFINING.reset(defining)
     if traced_with(made):
+        needed = [n for n in names if n in lengths and repr(n) in traced_with(made).split(", ")]
+        if needed and len(needed) == len(traced_with(made).split(", ")):
+            # Only lengths: computed with what a length cannot be.
+            return (
+                f"needs the length {needed[0]!r} while it traces: a definition computes "
+                "a length from its int lengths with +, - and * (not //, % or /, and no "
+                "Python control flow on it)",
+                f"give the length it computes as an int length of its own, as "
+                f"half: int = {max(parameters[needed[0]].default // 2, 1)}",
+            )
         return f"needs {traced_with(made)} while it traces", as_numbers
     if failed is not None or entry is None:
         return f"does not compile: {failed}", ""
@@ -384,6 +424,7 @@ def _lowered(kernel: Any, name: str, system: QuantumSystem) -> str | tuple[str, 
                 returned,
                 timed_text,
                 [places.index(names.index(n)) for n in lengths],
+                {n: parameters[n].default for n in lengths},
             )
         else:
             text = native.definition_of_kernel(module, name, returned)

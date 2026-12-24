@@ -1780,7 +1780,10 @@ private:
       copy.getArgument(index).replaceAllUsesWith(number->getResult(0));
     }
     foldLengths(copy);
-    if (!retime(copy) && !copies.always) {
+    mlir::func::FuncOp caller = call->getParentOfType<mlir::func::FuncOp>();
+    if (!retime(copy,
+                caller ? caller.getSymName() : llvm::StringRef("a function")) &&
+        !copies.always) {
       // The lengths it is written with: the function runs as written.
       copy.erase();
       copies.made[key] = callee;
@@ -1855,8 +1858,9 @@ public:
   /// it takes ends later, a sync joins its lines at the latest of their
   /// ends, and the recorded length moves with the latest end. Whether any
   /// length changed; a function with a branch whose lengths change is
-  /// refused.
-  static bool retime(mlir::func::FuncOp function) {
+  /// refused, and so is one whose numbers make a wait shorter than 0
+  /// cycles or a waveform shorter than 1, as `caller` calls it.
+  static bool retime(mlir::func::FuncOp function, llvm::StringRef caller) {
     // A line, a coupling line's included, or a tone: what an op's end is
     // followed on.
     auto followed = [](mlir::Type type) {
@@ -1906,6 +1910,15 @@ public:
         } else if (auto baseband = mlir::dyn_cast<pulse::DriveBasebandOp>(op))
           cycles = lengthOf(baseband.getPulse());
         int64_t length = cycles ? *cycles : *duration;
+        bool waits = mlir::isa<pulse::WaitOp>(op);
+        if (cycles && *cycles < (waits ? 0 : 1)) [[unlikely]]
+          throw std::invalid_argument(
+              "load: " + caller.str() + " calls " +
+              function.getSymName().str() + " with lengths that make its " +
+              op.getName().stripDialect().str() + " " +
+              std::to_string(*cycles) + " cycles long; " +
+              (waits ? "a wait cannot be negative"
+                     : "a waveform lasts at least 1 cycle"));
         if (moved || length != *duration) {
           changed = true;
           pulse::calls::setTiming(&op, *start + moved, length,
