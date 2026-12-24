@@ -3,7 +3,8 @@
 """What a backend reads of a program that holds coupling lines:
 ``backends._coupling_pulses``, each pulse on a coupling line with no tone,
 sampled, with the call of a calibration definition it came from, read in
-one pass; and ``backends._drive_tones`` of such a program, read in one pass
+one pass, and each pulse at a coupling line's tone (a pump) with that
+tone's frequency and phase; and ``backends._drive_tones`` of such a program, read in one pass
 too, with no fall back to the whole tree.
 
 Every pulse the one-pass read gives is the tree's: its line, start,
@@ -28,6 +29,10 @@ from cudaq_pulse.ops import (
     drive,
     get_coupling_line,
     get_drive_line,
+    get_readout_line,
+    readout,
+    shift_frequency,
+    shift_phase,
     square,
     sync,
     wf_scale,
@@ -86,7 +91,7 @@ def same_as_tree(program) -> list:
     assert lines == program.lines
     walked = tree_pulses(program)
     assert [p[:2] + p[3:5] for p in pulses] == [w[:2] + w[3:] for w in walked]
-    for (*_, samples, _, _, _), (_, _, expected, _, _) in zip(pulses, walked, strict=True):
+    for (_, _, samples, *_), (_, _, expected, _, _) in zip(pulses, walked, strict=True):
         np.testing.assert_array_equal(samples, expected)
     found_lines, drives = backends._drive_tones(FluxBackend(), program)
     tree_lines, tree_drives = tree_drive_tones(program)
@@ -105,7 +110,7 @@ def test_a_backend_reads_the_pulses_of_a_called_flux_cz_with_its_call():
     lines, pulses = backends._coupling_pulses(FluxBackend(), program)
     assert [
         (line, start, len(s), float(s[0]), trips, arms, call)
-        for line, start, s, trips, arms, call in pulses
+        for line, start, s, trips, arms, call, _ in pulses
     ] == [
         (2, 19, 24, 0.3, (), (), ("cz", 0)),
         (3, 16, 24, -0.2, (), (), ("cz", 0)),
@@ -313,7 +318,7 @@ def test_a_loop_of_a_kernel_stays_rolled(policy):
     # Three rounds: one pulse of three rounds, or a first round the
     # schedule peeled off and one of two.
     assert sum(int(np.prod(p[3])) for p in pulses) == 3 and len(pulses) <= 2
-    for line, _, samples, _, arms, call in pulses:
+    for line, _, samples, _, arms, call, _ in pulses:
         assert (program.lines[line].qudits, arms, call) == ((0, 1), (), None)
         np.testing.assert_allclose(samples, [0.0, 0.2, 0.4, 0.4, 0.2, 0.0, 0.0, 0.0])
 
@@ -323,7 +328,7 @@ def test_nested_loops_of_a_kernel_give_each_pulse_its_rounds(policy):
     program = compiled(nested, policy, coupler_ns=1.5)
     pulses = same_as_tree(program)
     rounds: dict = {}
-    for line, _, _, trips, _, call in pulses:
+    for line, _, _, trips, _, call, _ in pulses:
         assert call is None
         qudits = program.lines[line].qudits
         rounds[qudits] = rounds.get(qudits, 0) + int(np.prod(trips))
@@ -409,3 +414,140 @@ def test_threads_read_one_program_alike():
     for thread in threads:
         thread.join()
     assert not failures, failures[0]
+
+
+# ── Pulses at a coupling line's tone (a pump) ───────────────────────────────
+
+CAT = pulse.quantum_system("cat_chain:2")
+
+
+@pulse.kernel
+def pumped(storage, buffer, amplitude: float):
+    pump = get_coupling_line(storage, buffer)
+    held = get_drive_line(buffer)
+    camera = get_readout_line(buffer)
+    drive(pump, square(40, 0.02))
+    drive(pump, square(60, amplitude), tone=pump.tone)
+    sync(pump, held, camera)
+    m = readout(camera, square(100, 0.05))
+    sync(pump, camera)
+    if m:
+        drive(pump, square(50, 0.04), tone=pump.tone)
+    else:
+        drive(pump, square(30, 0.01))
+    drive(held, square(200, 0.1))
+
+
+@pulse.kernel
+def pumped_in_rounds(storage, buffer, rounds: int):
+    pump = get_coupling_line(storage, buffer)
+    held = get_drive_line(buffer)
+    sync(pump, held)
+    shift_phase(pump.tone, 0.5)
+    for _ in range(rounds):
+        drive(pump, square(20, 0.05))
+        drive(pump, square(20, 0.06), tone=pump.tone)
+        shift_phase(pump.tone, 0.25)
+    drive(held, square(100, 0.1))
+
+
+@pulse.kernel
+def pumped_at_rising_frequencies(storage, buffer, rounds: int):
+    pump = get_coupling_line(storage, buffer)
+    for _ in range(rounds):
+        drive(pump, square(20, 0.06), tone=pump.tone)
+        shift_frequency(pump.tone, 1.0e6)
+
+
+def test_a_pump_is_listed_in_program_order_with_its_tone_and_phase():
+    program = pulse.compile(pumped).lower(CAT.qudit("C0"), CAT.qudit("B0"), 0.03)
+    lines, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert lines == program.lines and {lines[p[0]].role for p in pulses} == {"coupling"}
+    # Its pulses with no tone and at its tone, in the order of the program:
+    # (start, length, kind of samples, arms, call, tone).
+    assert [(p[1], len(p[2]), p[2].dtype.kind, p[4], p[5], p[6]) for p in pulses] == [
+        (0, 40, "f", (), None, None),
+        (40, 60, "c", (), None, (1.0e9, 0.0, [])),
+        (250, 50, "c", (True,), None, (1.0e9, 0.0, [])),
+        (270, 30, "f", (False,), None, None),
+    ]
+    # A pump's samples are its complex envelope, read-only.
+    np.testing.assert_array_equal(pulses[1][2], np.full(60, 0.03 + 0.0j))
+    assert not pulses[1][2].flags.writeable
+    # The rest of the program holds none of them: the readout and the
+    # buffer's drive.
+    rest = backends._without_coupling_lines(program).export_to_controller(version=2)
+    assert sorted({e["kind"] for e in rest["events"]} - {"sync"}) == ["play", "readout"]
+
+
+def _pump_events(program) -> list:
+    """(start, frequency, phase) of each pump the walk of every execution
+    gives, in time order."""
+    from cudaq_pulse.controller import _AMPLITUDES, _PARAMETERS
+
+    _, events = program._concrete().coupled_controller_events(_PARAMETERS, _AMPLITUDES)
+    return sorted(
+        (e["start_cycles"], e["frequency_hz"], e["phase_rad"])
+        for e in events
+        if e["kind"] == "drive" and e["line"] == 0 and e.get("frequency_hz") is not None
+    )
+
+
+def test_a_pump_in_a_rolled_loop_gives_how_a_round_changes_its_tone():
+    found = []
+    for rounds, unroll in ((3, {}), (1000, {"unroll_threshold": 0})):
+        program = pulse.compile(pumped_in_rounds, **unroll).lower(
+            CAT.qudit("C0"), CAT.qudit("B0"), rounds
+        )
+        _, pulses = backends._coupling_pulses(FluxBackend(), program)
+        (plain, pump) = pulses
+        assert plain[3] == pump[3] == (rounds,)
+        assert plain[6] is None and plain[2].dtype.kind == "f"
+        found.append(pump[6])
+    # Each round's pump as the walk of every execution of the program of
+    # three rounds gives it: its first round, and a round's change.
+    walked = _pump_events(
+        pulse.compile(pumped_in_rounds).lower(CAT.qudit("C0"), CAT.qudit("B0"), 3)
+    )
+    (_, f0, p0), (_, f1, p1), (_, f2, p2) = walked
+    assert (f0, p0) == (1.0e9, 0.5) and f0 == f1 == f2
+    assert (p1 - p0, p2 - p1) == pytest.approx((0.25, 0.25))
+    for frequency, phase, (step,) in found:
+        assert (frequency, phase) == (f0, p0)
+        assert step == pytest.approx((0.0, 0.25))
+
+
+def test_a_pump_whose_rounds_change_its_frequency_is_listed_round_by_round():
+    # A loop that changes a tone's frequency is written out round by round,
+    # each pump with the frequency and phase the walk of every execution
+    # gives it: its phase moves by more each round.
+    program = pulse.compile(pumped_at_rising_frequencies, unroll_threshold=0).lower(
+        CAT.qudit("C0"), CAT.qudit("B0"), 3
+    )
+    walked = _pump_events(program)
+    (_, _, p0), (_, _, p1), (_, _, p2) = walked
+    assert p2 - p1 != pytest.approx(p1 - p0)
+    _, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert [(p[1], p[6][0], p[6][1]) for p in pulses] == walked
+    assert all(p[3] == () and p[6][2] == [] for p in pulses)
+
+
+def test_a_program_without_a_pump_lists_no_tone():
+    program = cz.compiled(cz.control_system(coupler_ns=1.5), "asap")
+    _, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert pulses and all(len(p) == 7 and p[6] is None for p in pulses)
+
+
+def test_a_pump_that_follows_a_change_of_a_qudits_tone_is_refused_by_name():
+    @pulse.kernel
+    def turned(storage, buffer):
+        pump = get_coupling_line(storage, buffer)
+        held, stored = get_drive_line(buffer), get_drive_line(storage)
+        sync(pump, held, stored)
+        shift_phase(stored.tone, 0.1)
+        drive(pump, square(100, 0.05), tone=pump.tone)
+        drive(held, square(100, 0.1))
+
+    program = pulse.compile(turned).lower(CAT.qudit("C0"), CAT.qudit("B0"))
+    with pytest.raises(pulse.UnsupportedError, match=r"which the tone of a coupling line follows"):
+        backends._coupling_pulses(FluxBackend(), program)

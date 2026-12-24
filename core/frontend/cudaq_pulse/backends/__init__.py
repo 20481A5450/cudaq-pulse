@@ -63,6 +63,7 @@ from .._errors import (
     InvalidValueError,
     NotFoundError,
     PulseError,
+    UnsupportedError,
     _closest,
     _hide,
 )
@@ -532,22 +533,25 @@ def _drive_tones(backend: Any, scheduled: Any) -> Any:
 
 def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
     """``(lines, pulses)`` of *scheduled* (a ``ScheduledKernel``) for
-    *backend*: each pulse on a coupling line with no tone
-    (``drive_baseband``), sampled, read in one pass where the module is.
+    *backend*: each pulse on a coupling line, sampled: those with no tone
+    (``drive_baseband``), and those at the line's own tone (a pump,
+    ``drive(line, ..., tone=line.tone)``), read where the module is.
 
     ``lines`` is ``scheduled.lines``: ``lines[line]`` gives the controller,
     the delay and, for a coupling line, ``amplitude_per_volt`` and
     ``max_volts``. ``pulses`` lists each pulse in the order of the program
-    as ``(line, start, samples, trips, arms, call)``:
+    as ``(line, start, samples, trips, arms, call, tone)``:
 
     - ``line``, the index of its line in ``lines``;
     - ``start``, its start in program cycles at the first round of the
       loops around it (None where it is known only when the program runs);
-    - ``samples``, a read-only float array of one sample per program cycle,
-      in the unit of the line's tuning or control (volts are ``samples /
-      lines[line].amplitude_per_volt``), the waveform's amplitude in it;
-      None where the waveform takes a value known only when the program
-      runs. Equal waveforms share one array;
+    - ``samples``, a read-only array of one sample per program cycle, in
+      the unit of the line's tuning or control (volts are ``samples /
+      lines[line].amplitude_per_volt``), the waveform's amplitude in it:
+      real for a pulse with no tone, complex (the envelope the tone is
+      driven with) for a pulse at the line's tone; None where the waveform
+      takes a value known only when the program runs. Equal waveforms
+      share one array;
     - ``trips``, the rounds of the loops around it, outermost first (None
       for rounds known only when the program runs): a loop stays rolled,
       and its pulse is listed once;
@@ -557,7 +561,24 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
       pulse came from: the definition (a copy the schedule made of it
       gives its name) and the call's rank among the program's calls of it,
       from 0 in program order; a pulse of a definition another one calls
-      names the program's call. None for a pulse the program wrote.
+      names the program's call. None for a pulse the program wrote, which
+      every pulse at a line's tone is: a definition drives a coupling line
+      with no tone only;
+    - ``tone``, None for a pulse with no tone; for a pulse at the line's
+      tone, ``(frequency_hz, phase_rad, shifts)``: the tone's frequency in
+      Hz and its phase in radians at the pulse's start, at the first round
+      of the loops around it, and for each of those loops, outermost
+      first, ``(frequency_hz, phase_rad)`` by which one round of it changes
+      them, or None where the walk does not say. The phase's change is
+      None where a round also changes the frequency, which moves the phase
+      by more each round. A frequency or phase known only when the program
+      runs is None. A program that changes the phase or frequency of a
+      drive tone a coupling line's tone follows (``shift_phase`` or
+      ``shift_frequency`` on the drive tone of one of its qudits) is
+      refused with ``UnsupportedError``: these do not count it yet.
+
+    The rest of the program, ``_without_coupling_lines``, holds none of
+    these pulses, nor the tones of coupling lines and their changes.
 
     A program that holds a coupling line is given only to a backend that
     says it plays them (``coupling_lines = True``), as ``_program_tree``
@@ -587,8 +608,115 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
             if waveform is not None:
                 samples = _real(sample_waveform(waveform, duration))
                 sampled[key] = samples
-        pulses.append((line, start, samples, trips, arms, call))
+        pulses.append((line, start, samples, trips, arms, call, None))
+    if _pumped(scheduled, module):
+        pulses = _with_pumps(scheduled, module, pulses)
     return lines, pulses
+
+
+def _pumped(scheduled: Any, module: Any) -> bool:
+    """Whether *module* (of *scheduled*) drives a coupling line at its tone:
+    a pulse of the program, as a definition drives a coupling line with no
+    tone only. True where the module's own reading of its coupling lines
+    refuses it, so that the walk of every pulse reads it."""
+    try:
+        with scheduled._lock:
+            return any(toned for _, toned in module.coupling_lines())
+    except (UnsupportedError, ValueError):
+        return True
+
+
+def _with_pumps(scheduled: Any, module: Any, plain: list[Any]) -> list[Any]:
+    """*plain*, the pulses of *scheduled* on its coupling lines with no
+    tone, with its pulses at a coupling line's tone among them, in the
+    order of the program. The module's walk of the drives off their own
+    line's tone lists both, in the order *plain* lists the first: one that
+    is not the next of *plain* is at its line's tone. Its tone and its
+    waveform are read from the walk that checks the coupling lines' limits,
+    which lists a long rolled loop's first rounds and the rest once."""
+    from ..controller import _AMPLITUDES, _PARAMETERS, sample_waveform
+
+    if "pulse.followed" in scheduled.mlir():
+        # The tone of a pump turns with each change of the drive tones of the
+        # qudits its coupling moves, which no walk here gives.
+        raise UnsupportedError(
+            "_coupling_pulses(): this program changes the phase or frequency of a qudit's "
+            "drive tone (shift_phase or shift_frequency), which the tone of a coupling line "
+            "follows, and the tone this reading gives a pulse at a coupling line's tone does "
+            "not count such a change yet"
+        )
+    with scheduled._lock:
+        lines, drives = module.drive_tones()
+        _, events = module.coupled_controller_events(_PARAMETERS, _AMPLITUDES, None, [], [])
+    # By line, start and the round of each loop around it: the drives at
+    # a coupling line's tone, in the order of the program.
+    toned: dict[tuple[Any, ...], list[Any]] = {}
+    for event in events:
+        if event.get("kind") != "drive" or event.get("frequency_hz") is None:
+            continue
+        line = event["line"]
+        if not (0 <= line < len(lines)) or lines[line][0] != "coupling":
+            continue
+        key = (line, event["start_cycles"], tuple(event.get("iteration") or ()))
+        toned.setdefault(key, []).append(event)
+
+    def of(line: int, start: Any, rounds: tuple[int, ...]) -> Any:
+        waiting = toned.get((line, start, rounds))
+        return waiting.pop(0) if waiting else None
+
+    sampled: dict[Any, Any] = {}
+    out: list[Any] = []
+    k = 0
+    for node, trips, arms in drives:
+        line = node[2]
+        if not (0 <= line < len(lines)) or lines[line][0] != "coupling":
+            continue
+        start, duration, shifts = node[4], node[5], node[6]
+        if k < len(plain):
+            nxt = plain[k]
+            if nxt[0] == line and nxt[1] == start and nxt[3] == trips and nxt[4] == arms:
+                out.append(nxt)
+                k += 1
+                continue
+        first = of(line, start, (0,) * len(trips))
+        steps: list[Any] = []
+        for loop in range(len(trips)):
+            step = shifts[loop] if start is not None and loop < len(shifts) else None
+            rounds = tuple(int(j == loop) for j in range(len(trips)))
+            later = None if step is None else of(line, start + step, rounds)
+            if first is None or later is None:
+                steps.append(None)
+                continue
+            frequency = _difference(later.get("frequency_hz"), first.get("frequency_hz"))
+            # A round that changes the frequency changes the phase at the
+            # next start by more each round: no one step says it.
+            phase = (
+                _difference(later.get("phase_rad"), first.get("phase_rad"))
+                if frequency == 0.0
+                else None
+            )
+            steps.append((frequency, phase))
+        samples = None
+        waveform = None if first is None else first.get("waveform")
+        if waveform is not None and duration is not None and not node[7]:
+            shape = (repr(waveform), duration)
+            samples = sampled.get(shape)
+            if samples is None:
+                samples = _complex(sample_waveform(waveform, duration))
+                sampled[shape] = samples
+        tone = (
+            None if first is None else first.get("frequency_hz"),
+            None if first is None else first.get("phase_rad"),
+            steps,
+        )
+        out.append((line, start, samples, trips, arms, None, tone))
+    out.extend(plain[k:])
+    return out
+
+
+def _difference(later: Any, first: Any) -> Any:
+    """*later* less *first*, None where either is not known."""
+    return None if later is None or first is None else later - first
 
 
 def _without_coupling_lines(scheduled: Any) -> Any:
@@ -604,7 +732,9 @@ def _without_coupling_lines(scheduled: Any) -> Any:
     It is a copy of the program's module with its values in, in which the
     operations that fetch a coupling line, drive it, wait on it, or make or
     change its tone are erased, and each sync, loop, branch and call loses
-    the coupling lines and tones it carries. Nothing is scheduled again:
+    the coupling lines and tones it carries. Each pulse it erases, with no
+    tone or at its line's tone, is one ``_coupling_pulses`` lists, with the
+    tone's frequency and phase. Nothing is scheduled again:
     every other operation keeps the start, phase, frequency and amplitude
     the program's own walk (and ``_coupling_pulses``) reads, which a delay
     of a coupling line does not move. A loop stays
@@ -639,8 +769,6 @@ def _without_coupling_lines(scheduled: Any) -> Any:
     raises ``UnsupportedError``, naming the operation.
     """
     if scheduled.parameters and not scheduled.arguments:
-        from .._errors import UnsupportedError
-
         raise UnsupportedError(
             "_without_coupling_lines() takes a program with its values: this one has float "
             f"parameters {list(scheduled.parameters)} without them; bind them first "
@@ -698,6 +826,16 @@ def _real(values: Any) -> Any:
     return samples
 
 
+def _complex(values: Any) -> Any:
+    """The samples of a pulse at a coupling line's tone: its complex
+    envelope, read-only."""
+    import numpy as np
+
+    samples = np.array(values, dtype=complex)
+    samples.flags.writeable = False
+    return samples
+
+
 def _tree_pulses(backend: Any, scheduled: Any) -> list[Any]:
     """``_coupling_pulses``' pulses read from ``_program_tree``, for a
     program the one-pass read does not read (one that moves qudits)."""
@@ -714,7 +852,7 @@ def _tree_pulses(backend: Any, scheduled: Any) -> list[Any]:
                 samples = None
                 if waveform is not None and node[5] is not None and not node[7]:
                     samples = _real(sample_waveform(waveform, node[5]))
-                out.append((node[2], node[4], samples, trips, arms, None))
+                out.append((node[2], node[4], samples, trips, arms, None, None))
             elif kind == "for":
                 walk(node[2], (*trips, node[1]), arms)
             elif kind == "if":
