@@ -27,6 +27,7 @@ import cudaq_pulse as pulse
 import numpy as np
 import pytest
 from cudaq_pulse.controller import CouplingLine
+from cudaq_pulse.ops import expectation
 from cudaq_pulse.quantum_systems import PhysicalQudit
 from cudaq_pulse.runtime import simulate as simulate_module
 from cudaq_pulse.runtime._trajectories import _TrajectoryOscillatorModel, _TrajectoryResult
@@ -426,6 +427,67 @@ def test_the_process_readers_read_each_member():
     assert sweep.leakage().shape == (2,)
     pauli = sweep.pauli_error(pulse.gates.X)
     assert set(pauli) == {"X", "Y", "Z"} and pauli["X"].shape == (2,)
+
+
+def _number(a):
+    return a.conj().T @ a
+
+
+@pulse.kernel
+def drive_then_expect(qudit, amplitude: float):
+    drive(get_drive_line(qudit), gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+    return expectation(qudit, _number)
+
+
+@pulse.classical(max_latency_ns=100)
+def _first_bit(outcome: pulse.Bits) -> bool:
+    return bool(outcome[0])
+
+
+@pulse.kernel
+def flip_on_a_call(qudit, amplitude: float):
+    drive_line = get_drive_line(qudit)
+    readout_line = get_readout_line(qudit)
+    drive(drive_line, gaussian(32 * pulse.ns, amplitude, 8 * pulse.ns))
+    sync(drive_line, readout_line)
+    answer = _first_bit.submit([readout(readout_line, square(200 * pulse.ns, 0.05))])
+    if answer.result():
+        drive(drive_line, gaussian(32 * pulse.ns, 0.16, 8 * pulse.ns))
+
+
+def test_members_that_take_an_expectation_simulate_one_by_one(monkeypatch):
+    q = _qubit()
+    amplitudes = np.linspace(0, 0.32, 5)
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(drive_then_expect, q, amplitudes)
+    assert counts == []
+    alone = [pulse.simulate(drive_then_expect, q, float(a)) for a in amplitudes]
+    _assert_members(sweep, alone)
+    returned = np.asarray(sweep.returned, dtype=float)
+    assert returned.shape == (5,)
+    assert returned == pytest.approx([r.returned for r in alone], abs=_ROUNDING)
+
+
+def test_members_that_call_a_classical_function_simulate_one_by_one(monkeypatch):
+    q = _qubit()
+    amplitudes = np.linspace(0, 0.32, 5)
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(flip_on_a_call, q, amplitudes)
+    assert counts == []
+    _assert_members(sweep, [pulse.simulate(flip_on_a_call, q, float(a)) for a in amplitudes])
+
+
+def test_members_stopped_by_t_end_during_a_called_readout_simulate_one_by_one(monkeypatch):
+    # The readout runs from 32 ns to 232 ns: t_end stops every member in it,
+    # before the classical function has its outcome.
+    q = _qubit()
+    amplitudes = np.linspace(0, 0.32, 5)
+    counts = _together(monkeypatch)
+    sweep = pulse.simulate(flip_on_a_call, q, amplitudes, t_end=100.0)
+    assert counts == []
+    alone = [pulse.simulate(flip_on_a_call, q, float(a), t_end=100.0) for a in amplitudes]
+    _assert_members(sweep, alone)
+    assert all(member.times_ns == (0.0, 100.0) for member in sweep)
 
 
 @pulse.kernel
