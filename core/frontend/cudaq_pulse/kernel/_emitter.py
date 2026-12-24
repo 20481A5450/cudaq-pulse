@@ -1481,6 +1481,16 @@ class _Tones(Mapping[tuple[int, int], IRValue]):
         if tone is not None:
             lines.share(tone)
             return tone.cells[0].value
+        if getattr(self._emitter.b, "_arm_lines", None) is not None:
+            # Taken first in an arm, or again after one, as a line is fetched.
+            from ._arm_lines import first_take
+
+            made = first_take(self._emitter, held.key, key, "line.tones")
+            if made is not None:
+                # The tone the other arm took first, made before the if.
+                self._emitter._acquired[0] += 1
+                lines.add(key, (made,))
+                return made
         value: IRValue
         # A qudit with a carrier per transition (quantum_systems._carriers.
         # Carriers): the tone says which it is of.
@@ -1494,7 +1504,12 @@ class _Tones(Mapping[tuple[int, int], IRValue]):
         # Made once for the whole program, like a line: a rolled loop body
         # that makes one is unrolled.
         self._emitter._acquired[0] += 1
+        made = value.vid
         lines.add(key, (value,))
+        if getattr(self._emitter.b, "_arm_lines", None) is not None:
+            from ._arm_lines import adopted
+
+            return adopted(self._emitter, lines.held[key], made)
         return value
 
     def _missing(self, transition: Any) -> str:
@@ -2766,6 +2781,11 @@ class PulseIREmitter:
                             lines.join_name(
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
+                    elif a.vid == b.vid and a.vtype == "tone" == b.vtype:
+                        # One tone, first taken in an arm and taken in the
+                        # other as the value made before the if
+                        # (_arm_lines.first_take).
+                        merged[name] = a
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         results.append((name, a, b))
@@ -2875,6 +2895,9 @@ class PulseIREmitter:
                         records.pop(id(a), None)
                         records.pop(id(b), None)
                         listed.append((obj, key[1], a, b, None))
+                    elif a.vid == b.vid and a.vtype == "tone" == b.vtype:
+                        # One tone, as for a name above.
+                        continue
                     elif a.chan is None or a.chan is not b.chan:
                         slot_results.append((obj, key[1], a, b))
                         lines.differ = True
@@ -4300,6 +4323,11 @@ class PulseIREmitter:
                 from ._round_period import traced_round_period
 
                 return traced_round_period(self, call_args)
+            if fname in ("line.tone", "line.tones"):
+                # A tone first taken in an arm, taken before a kept loop.
+                from ._arm_lines import taken_before
+
+                return taken_before(self, fname, call_args[0])
             if fname in ("get_move_line", "move"):
                 # kernel/_moves.py traces them.
                 from ._moves import traced
