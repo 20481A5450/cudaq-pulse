@@ -49,7 +49,9 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   list of numbers for a `float` is a `SweepResult` (an array of no dimensions
   for a `float`, and a tuple or a 1-D array for a `list[float]`, are one value
   that types as a sweep). A new section of the simulation guide, "Sweeps", and
-  a transmon tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the
+  a tutorial, "A Rabi Chevron: Sweeping Two Values", show both; the tutorial
+  has a tab for each type of QPU, with a pulse that draws a full chevron on
+  each: a transmon, a cat chain's transmon ancilla and a neutral atom. The
   tutorials and examples that looped over a value now sweep it.
   `benchmarks/simulation/sweep_batching.py` times a sweep against a loop of
   single calls on registers of dimension 3 to 27.
@@ -2307,6 +2309,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Rabi oscillation of each photon number. The simulation page says what is
   checked, and what the library does not do for such oscillators. The
   simulator is unchanged.
+- **`simulate(..., accuracy=1e-8)` chooses longer steps on the CPU to a
+  stated accuracy.** Left out, nothing changes: the step is the default
+  one, as before. Given, on a register of at most 4 levels in all, each
+  shaped stretch takes the longest step, a whole multiple of the default
+  step and a whole fraction of a clock cycle, that keeps its error on the
+  state it is given within its share of `accuracy` (its length over the
+  time simulated), so the whole result stays within `accuracy` of a
+  converged step. The error is estimated from runs of the stretch at two
+  longer steps; those runs are kept by the stretch, not the state, so a
+  recurring stretch reuses them. No step is longer than 20 per period of
+  the fastest frequency the simulation holds, nor of the rate at which a
+  stretch's coefficients turn (a tone moved off its qudit). A stretch the
+  runs would not pay for (on one two-level qudit, one of under about
+  150 ns) keeps the default step, and no program takes more steps than
+  with it. A 24 ns gaussian on each of two two-level qubits takes a fifth
+  to a quarter less time; a train of 32 gentle 24 ns pulses on one qubit,
+  about 40% less. `accuracy` is refused with `dt_ns`, and must be a
+  positive finite number. The members of a sweep, the process readers
+  (`gate_error`), the GPU backend and a model that simulates trajectories
+  keep the default step, and so does a `simulate` a classical handler
+  calls unless it is given one itself (#969).
 
 ### Changed
 
@@ -2317,6 +2340,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `program.generic.mlir()`, whose function takes them as arguments. A
   count that does not match reads "takes 2 qudits, and 1 was given"
   (#1174).
+- **A refused `Link(slots=...)` says what `slots` is, not that it is
+  "at least 1".** The one sentence for every refused value was false for
+  1.5 and 2.0. It now reads "Link.slots is how many requests the link holds
+  at once, an int of 1 or more; got 1.5". A bool, a str or a float raises
+  `InvalidTypeError`, and an int below 1 raises `InvalidValueError`; `2.0`
+  stays refused, now as a type error.
 - **A measured if is no longer refused for values its arms leave apart;
   a read of the name is.** Arms that leave a name values the if cannot
   choose between (a tuple or a list built anew in one arm, a tuple and a
