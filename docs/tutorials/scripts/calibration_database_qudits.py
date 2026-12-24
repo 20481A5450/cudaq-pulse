@@ -11,7 +11,7 @@ the page, not this file.
 # %% Two X gates
 import cudaq_pulse as pulse
 from cudaq_pulse import CompilationError, Qudit
-from cudaq_pulse.ops import drive, get_drive_line, square
+from cudaq_pulse.ops import call, drive, get_drive_line, square
 
 
 @pulse.kernel
@@ -34,30 +34,15 @@ print(list(device.mlir_definitions))
 
 
 # %% One gate, a number for each qudit
-DRIVE = "!pulse.drive_line, !pulse.tone"
-NAMES = '["q0.x_amplitude", "q1.x_amplitude"]'
-SHOT = f"""module attributes {{pulse.param_names = {NAMES}}} {{
-  func.func @shot(%a0: f64, %a1: f64, %q0: !pulse.qudit,
-                  %q1: !pulse.qudit) {{
-    %d0, %t0 = pulse.get_drive_line %q0 : (!pulse.qudit) -> ({DRIVE})
-    %d1, %t1 = pulse.get_drive_line %q1 : (!pulse.qudit) -> ({DRIVE})
-    %e0, %f0 = pulse.call @x(%a0, %d0, %t0)
-        : (f64, {DRIVE}) -> ({DRIVE})
-    %e1, %f1 = pulse.call @x(%a1, %d1, %t1)
-        : (f64, {DRIVE}) -> ({DRIVE})
-    return
-  }}
-}}"""
+@pulse.kernel
+def shot(q0, q1, amplitude_0: float, amplitude_1: float):
+    call("x", q0, amplitude=amplitude_0)
+    call("x", q1, amplitude=amplitude_1)
 
 
-def load(text):
-    return pulse.load(
-        text,
-        entry="shot",
-        qudits=device.qudits[:2],
-        schedule="asap",
-        values={"q0.x_amplitude": 0.25, "q1.x_amplitude": 0.2},
-    )
+def run(kernel):
+    compiled = pulse.compile(kernel, schedule="asap")
+    return compiled.lower(device.qudits[0], device.qudits[1], 0.25, 0.2)
 
 
 def show(program):
@@ -68,7 +53,7 @@ def show(program):
               event.duration_cycles)
 
 
-program = load(SHOT)
+program = run(shot)
 show(program)
 print(program.generic.parameters)
 print(program.arguments)
@@ -76,29 +61,40 @@ print(program.arguments)
 # Prints:
 #   drive 0 0 40
 #   drive 1 0 40
-#   ('q0.x_amplitude', 'q1.x_amplitude')
+#   ('amplitude_0', 'amplitude_1')
 #   (0.25, 0.2)
 
 
-print(program.rebind({"q1.x_amplitude": 0.15}).arguments)
+print(program.rebind({"amplitude_1": 0.15}).arguments)
 
 # Prints:
 #   (0.25, 0.15)
 
 
 # %% A gate of its own name
-OWN = SHOT.replace("pulse.call @x(%a1", "pulse.call @x_q1(%a1")
-show(load(OWN))
+@pulse.kernel
+def own(q0, q1, amplitude_0: float, amplitude_1: float):
+    call("x", q0, amplitude=amplitude_0)
+    call("x_q1", q1, amplitude=amplitude_1)
+
+
+show(run(own))
 
 # Prints:
 #   drive 0 0 40
 #   drive 1 0 56
 
 
+@pulse.kernel
+def unknown(q0, q1, amplitude_0: float, amplitude_1: float):
+    call("x", q0, amplitude=amplitude_0)
+    call("x_q2", q1, amplitude=amplitude_1)
+
+
 try:
-    load(SHOT.replace("pulse.call @x(%a1", "pulse.call @x_q2(%a1"))
+    run(unknown)
 except CompilationError as error:
-    print("its definitions: x, x_q1" in str(error))
+    print(error)
 
 # Prints:
-#   True
+#   call(): quantum system 'transmon_surface17' has no definition 'x_q2' (its definitions: x, x_q1)
