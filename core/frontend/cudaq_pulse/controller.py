@@ -4739,10 +4739,17 @@ def _compile_check(
 
         clocks = _clocks.plan(limits, lowered.quantum_system.clock_ghz, machine.reference_clock_ghz)
     slots = lowered._role is not None and lowered._role.slots > 0
-    if system is not None and slots and not system._plays_everything:
+    if (
+        system is not None
+        and slots
+        and not system._plays_everything
+        and not any(c.coupling_lines for c in system.controllers)
+    ):
         # Which controller plays a line depends on the qudits a call binds:
         # each call is checked when it binds them (``_call_violations``). A
         # walk here would play every iteration of every loop for nothing.
+        # With coupling lines the walk still runs: it refuses a program that
+        # holds one, which its own check then refuses by name.
         return [], False
     if system is None and not slots:
         assert limits is not None
@@ -4770,6 +4777,8 @@ def _compile_check(
         if (
             repeats is None
             or not system._lines_up
+            or slots
+            and not system._plays_everything
             or any(c.update_buses for c in system.controllers)
         ):
             repeats = None
@@ -4812,6 +4821,9 @@ def _compile_check(
         every = max(every, walked_copies(events, repeats, periods or ()))
         walked = walked_copies(events, repeats, periods or (), unsynced=True) if again else every
         repeats = [] if again else None
+    if system is not None and slots and not system._plays_everything:
+        # Which controller plays a line depends on the qudits a call binds.
+        return [], False
     unresolved: list[str] | None = [] if lowered.parameters or slots else None
     natives = None
     if slots and limits is not None and limits.max_frequencies_per_line is not None:
