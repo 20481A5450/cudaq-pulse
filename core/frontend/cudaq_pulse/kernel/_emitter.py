@@ -1590,6 +1590,14 @@ def _iterate(value: Any) -> Any:
     raise not_iterable(value) from None
 
 
+# kernel/_arm_lines.Rejoin for an if whose arms took a line or a tone
+# first, made where the if's names or list places first need it.
+def _rejoin(lines: Any, kept: Any, rejoin: Any) -> Any:
+    from ._arm_lines import Rejoin
+
+    return rejoin or Rejoin(lines, kept)
+
+
 # The current value of *value*'s channel, or *value* if it has none.
 def _current(value: IRValue) -> IRValue:
     chan = value.chan
@@ -2715,10 +2723,7 @@ class PulseIREmitter:
             twins: list[tuple[str, str]] = []
             # Names and list places on a tone first taken in an arm.
             rejoin: Any = None
-            if builder._arm_lines:
-                from ._arm_lines import Rejoin
-
-                rejoin = Rejoin(lines, builder._arm_lines)
+            arm = builder._arm_lines
             for name in sorted({*then_locals, *else_locals}):
                 a = then_locals.get(name, _MISSING)
                 b = else_locals.get(name, _MISSING)
@@ -2726,8 +2731,6 @@ class PulseIREmitter:
                     merged[name] = a
                 elif isinstance(a, IRValue) and isinstance(b, IRValue):
                     chan = a.chan
-                    if rejoin is not None and rejoin.name(name, a, b, merged, twins, results):
-                        continue
                     if chan is b.chan and chan is not None:
                         if (
                             chan.value is b
@@ -2747,6 +2750,10 @@ class PulseIREmitter:
                             lines.join_name(
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
+                    elif arm and (rejoin := _rejoin(lines, arm, rejoin)).name(
+                        name, a, b, merged, twins, results
+                    ):
+                        continue
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         if a.vtype in LINEAR_TYPES:
@@ -2850,8 +2857,10 @@ class PulseIREmitter:
                         old = obj[key[1]] if entry is None else entry[2]
                     a = then_new.get(key, old)
                     b = else_new.get(key, old)
-                    if rejoin is not None:
-                        a, b = rejoin.place(obj, key[1], a, b, listed)
+                    if arm:
+                        a, b = (rejoin := _rejoin(lines, arm, rejoin)).place(
+                            obj, key[1], a, b, listed
+                        )
                     if a is b:
                         continue
                     if (id(a), id(b)) in carrying:
@@ -2959,8 +2968,8 @@ class PulseIREmitter:
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
                 lines.drop_acquired(held_count, builder)
-                if rejoin is not None:
-                    rejoin.held_again(merged, results)
+                if arm and (results or rejoin):
+                    _rejoin(lines, arm, rejoin).held_again(merged, results)
         finally:
             value.name = ""
             lines.journal = outer
