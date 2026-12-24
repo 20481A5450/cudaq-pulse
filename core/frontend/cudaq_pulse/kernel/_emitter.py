@@ -1619,6 +1619,13 @@ _identity_keys = None
 _journal_lines = None
 
 
+# How many times code may have changed a container: each change the tracer
+# notes (``_note_mutation``) and each call it does not follow in an arm
+# (``_branch_journal.SlotJournalLines.untraced``). Only compared for equality,
+# so one count serves every trace.
+CHANGES = [0]
+
+
 # The channels of a trace from its first measurement-conditioned if on,
 # imported then.
 def _load_journal_lines() -> type[_Lines]:
@@ -2676,8 +2683,7 @@ class PulseIREmitter:
                     else:
                         lines.restore_container(self, obj, copy)
                 if started:
-                    lines.canon = canon
-                    lines.dirty = False
+                    lines.settle(self, canon)
                     logged: Any = self._slots
                     logged.written.clear()
                     # What the then arm wrote into list slots counts, for an
@@ -3514,6 +3520,7 @@ class PulseIREmitter:
     # A rolled body's trace stops instead before it changes another object in
     # place, which cannot be put back.
     def _note_mutation(self, obj: Any) -> None:
+        CHANGES[0] += 1
         mutated = self._mutated
         if mutated is not None and id(obj) not in mutated:
             lines: Any = self._lines
