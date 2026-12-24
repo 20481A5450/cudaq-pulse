@@ -2318,6 +2318,18 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   before tracing and suggests sweeping a `float` parameter in nanoseconds or
   calling `simulate` once per value. A single `int` continues to work, as
   does an array passed to an unannotated parameter (#1160).
+- **A measured if is no longer refused for values its arms leave apart;
+  a read of the name is.** Arms that leave a name values the if cannot
+  choose between (a tuple or a list built anew in one arm, a tuple and a
+  number, a drive line and a readout line) used to be refused at the if.
+  The name now has no value after the if, as one only one arm binds: a
+  read of it raises the same `CompilationError`, naming the name and the
+  if's line, and a program that rebinds it or never reads it compiles.
+  Values the arms return are still refused, as the function returns them.
+  A loop whose body binds a name in one arm only, with no value before the
+  loop, and binds it again (`if m: tp = (d, d)`, then `tp = 0.2`) now
+  compiles written out as it did kept, where written out its second round's
+  if was refused.
 - **`qs.qudit()` suggests a label that differs only in case.** `qs.qudit("d1")`
   now says "did you mean 'D1'?". Labels stay case-sensitive: the call still
   raises.
@@ -3670,6 +3682,91 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A kept loop no longer uses a value a round took away.** A name
+  deleted in a loop body (`if m: del z`), then read in the next round,
+  was read kept and at the default `unroll_threshold` with the value it
+  had before the loop, while written out the program was refused. Such a
+  read is now refused in every form, at the read.
+- **A loop around a measured if whose arms leave a name on different
+  lines compiles kept as it compiles written out.** After such an if the
+  name (or a place of a list) holds one line when the measurement is set
+  and another when it is not, and only a use of its line is an error.
+  Kept, a loop refused such a name whenever the name was bound before the
+  loop, even when no round used it (`d = e` after `if ...: e = p`, a tuple
+  holding `d` in the next round), while written out it compiled. Kept now
+  compiles it to the same schedule when the body binds the name before any
+  round reads it. When the next round would use its line first, or an arm
+  binds it alone, or for a place of a list, a loop of at most 1,024 rounds
+  is now written out round by round, and compiles or is refused as written
+  out; a longer loop is refused as before. The refusal of a use of such a name in a kept loop
+  now names it, where it said "a name or a place of a list" when the
+  library ran in a virtual environment.
+- **A kept loop that changes a tone it does not play gives a later drive
+  the phase of the loop written out in more programs.** A frequency
+  change or a phase set in a kept loop whose rounds play nothing on its
+  tone or line was made at the start of each round, later in every round
+  past the first than in the same loop written out. A tone the loop
+  detuned then gained another phase by its next drive or readout: 17
+  rounds of `shift_frequency(d.tone, -2e6)` and a readout, then a drive,
+  gave the drive 1.66 rad kept and 0 written out under `asap` (−2.51 and
+  2.11 rad under `alap`). Such a change now has the place it has in the
+  loop written out, at one time in every round (`period_cycles` 0 for
+  that loop), and the drives and readouts after it get the start,
+  frequency and phase they get written out. The export lists these
+  changes at that place: a `frame_update` event, or an entry of a
+  drive's `frame_updates`, can now name another `start_cycles` than
+  before, the same in every round. A phase shift in a program that
+  changes no frequency and sets no phase stays at the start of each
+  round, where it does the same, and so do a change whose line the loop
+  moves without playing its tone (a sync, or a branch that waits on it),
+  one in a loop whose rounds each open a segment, and one spacing for an
+  update bus holds back. Kept and written out still differ, as before,
+  for a frequency set after a `sync` of the tone's line in the loop, for
+  a change before a `wait` on its line under `alap` and `alap_rcp`, for
+  a change in a loop whose rounds each open a segment and wait a time
+  computed at run time, for a change a branch carries out of the loop,
+  and for some first rounds of a loop under `alap`.
+
+- **`compile` refuses a followed change made inside a pump.** A phase or frequency
+  change of a drive tone that a coupling line's tone follows, made while its pump
+  plays, was placed by `compile` and then refused by `simulate`. `compile` now refuses
+  it with the same message (in cycles), so no compiled program is one `simulate`
+  refuses for it. A change at the pump's start or end is still accepted. (#698)
+
+- **A kept loop whose drives meet closer than the controller allows
+  fuses them, as written out.** The default `fuse_pulses` pass merged
+  back-to-back square drives of one amplitude only within straight-line
+  code, so a kept loop kept them apart where its rounds written out fused
+  them. With `Controller(instruction_cycles=24, min_idle_cycles=8)`,
+  `for _ in range(4): drive(d, square(8, 0.1))` compiled written out to one
+  drive of 32 cycles and was refused kept, its drives 8 cycles apart; so
+  was a drive before `for _ in range(3): drive(d, square(8, 0.1));
+  wait(d, 40)`. A program that keeps a loop and that the controller
+  refuses for two operations of a line too close together, also as `rcp`
+  or `alap_rcp` place it, is now compiled again, and each kept loop whose
+  drives meet closer than a controller allows fuses them as written out:
+  the round whose first drive meets the drive before the loop is written
+  out before it, the round whose last drive meets the drive after the loop
+  is written out after it, and a loop whose rounds meet each other is
+  turned, so that each round in it runs from after its first drive to the
+  next round's first drive, which it fuses with. The drive before a loop
+  also meets the first drive of a loop nested at the start of its round. A
+  round that drives a line once and does nothing else on it fuses, over all
+  rounds, into one drive before the loop, where that drive lasts at most
+  2**20 cycles. Each keeps the order of the operations written out, and
+  each level of loops adds at most two rounds to the program, so a loop of
+  10**9 rounds takes no more time or memory. A loop whose counter sets an
+  amplitude is not turned, though its first or last round is still written
+  out. A loop that states its period, or whose round holds a readout, an
+  acquisition, a request, a wait for an answer, an `if` or a wait whose
+  length a parameter sets, is left as it was. Programs the controller takes
+  compile as before, so where both compile a kept loop may still give more
+  drives than its rounds written out. Still refused kept where written out
+  they compile: a loop of one round; rounds whose drives meet only through
+  a loop nested in them, at the end of one round and the start of the next;
+  a drive after a loop that meets the last drive of a loop nested at the
+  end of its round; and a round of one drive whose rounds together would
+  last more than 2**20 cycles.
 - **A line a kept loop fetches and never drives no longer breaks the
   loops around it.** Nested loops whose inner body fetched a line it did
   not use (`d, o = get_drive_line(q), get_drive_line(other)`, then only
@@ -3932,6 +4029,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   first rounds out, so a loop with a run-time wait in each round, still
   walked, costs what it did.
 
+- **An unknown `transmon_lattice` topology is refused in the registry's
+  words.** `pulse.quantum_system("transmon_lattice:4:loop")` and
+  `python -m cudaq_pulse --quantum-system transmon_lattice:4:loop` now name
+  the quantum system and the names to write, as `atom_array` does, and
+  suggest a close topology (`'Ring'`: did you mean `'ring'`?) (#1164).
 - **A kept loop schedules as its rounds walked one by one after a run-time
   wait and before a request on its link.** A loop kept as a loop places a
   few rounds one by one and moves the rest. Two things the rounds it moved
@@ -4441,6 +4543,15 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   readout model read the acquisition's offset as its pulse and refused the
   call; it now takes the probe's pulse and the acquisition's window and
   weights. A readout of `custom_samples` gives IQ points too.
+
+- **`simulate` refuses an initial density matrix that is not a state.** An
+  `initial_state` matrix that is not Hermitian, or has an eigenvalue below
+  -1e-3, raises `InvalidValueError`, as one whose trace is not 1 already
+  did. A simulation's own result, whose eigenvalues can be slightly
+  negative at a coarse `dt_ns`, is still taken back as a start. The error
+  for an ideal gate of the wrong size given to `gate_error` or
+  `pauli_error` counts the qudits in words ("1 qudit", "2 qudits").
+
 - **The docstrings of `drive`, `readout`, `shift_phase` and `set_phase`, and
   the error for a `drive` or `readout` with the wrong number of positional
   arguments, use the API's words.** They said "play" for the drive and
