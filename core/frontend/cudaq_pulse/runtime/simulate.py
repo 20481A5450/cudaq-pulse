@@ -2062,6 +2062,10 @@ def _runs_a_move(module: Any) -> bool:
             if kind == "move":
                 return True
             if kind == "for":
+                # site_tree() gives a loop whose count is not a constant 0
+                # rounds, as it does a loop of none. A lowered program's
+                # loops have constant counts (its arguments are bound), so
+                # 0 here means the loop runs no round.
                 if node[1] is None or node[1] > 0:
                     stack.append(node[2])
             elif kind == "if":

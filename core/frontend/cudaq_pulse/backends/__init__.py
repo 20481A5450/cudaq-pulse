@@ -573,10 +573,9 @@ def _coupling_pulses(backend: Any, scheduled: Any) -> Any:
       them, or None where the walk does not say. The phase's change is
       None where a round also changes the frequency, which moves the phase
       by more each round. A frequency or phase known only when the program
-      runs is None, as is the tone of every pump of a program that changes
-      a tone in an arm of a branch: the change stays made after the
-      branch, so a later pump's tone depends on the outcomes. A program
-      that changes the phase or frequency of a
+      runs is None. A change of the line's tone in an arm of a measured
+      ``if`` holds in that arm only, as the compiled program runs it. A
+      program that changes the phase or frequency of a
       drive tone a coupling line's tone follows (``shift_phase`` or
       ``shift_frequency`` on the drive tone of one of its qudits) is
       refused with ``UnsupportedError``: these do not count it yet.
@@ -644,6 +643,8 @@ def _pumps_of(scheduled: Any, module: Any) -> tuple[bool, frozenset[int] | None]
         with scheduled._lock:
             held = module.coupling_lines()
     except (UnsupportedError, ValueError):
+        # No qudits: every change of any drive tone counts as one a pump
+        # follows (_turns_a_followed_tone), which refuses more, never less.
         found: tuple[bool, frozenset[int] | None] = (True, None)
     else:
         qudits = frozenset(q for line, toned in held if toned for q in line)
@@ -701,10 +702,10 @@ def _with_pumps(
     limits, which lists a long rolled loop's first rounds and the rest
     once.
 
-    That walk reads each arm of a branch as if no earlier branch changed a
-    tone: a change made in an arm stays made after the branch, so where a
-    program changes a tone in an arm, the tone of every pump is known only
-    when the program runs and is given as None."""
+    A change of a coupling line's tone made in an arm of a branch holds in
+    that arm only: the compiled program makes the tone afresh in each arm
+    and yields none from the branch, so a later pump starts from the tone
+    as it was before the branch, which is what the walk gives."""
     from ..controller import _AMPLITUDES, _PARAMETERS, sample_waveform
 
     if _turns_a_followed_tone(module, pumps[1]):
@@ -718,7 +719,6 @@ def _with_pumps(
         )
     with scheduled._lock:
         lines, drives = module.drive_tones()
-        branched = module.tones_on_branches()
         _, events = module.coupled_controller_events(_PARAMETERS, _AMPLITUDES, None, [], [])
     # By line, start and the round of each loop around it: the drives at
     # a coupling line's tone, in the order of the program.
@@ -778,7 +778,7 @@ def _with_pumps(
             step = shifts[loop] if start is not None and loop < len(shifts) else None
             rounds = tuple(int(j == loop) for j in range(len(trips)))
             later = None if step is None else of(line, start + step, rounds)
-            if branched or first is None or later is None:
+            if first is None or later is None:
                 steps.append(None)
                 continue
             frequency = _difference(later.get("frequency_hz"), first.get("frequency_hz"))
@@ -798,10 +798,9 @@ def _with_pumps(
             if samples is None:
                 samples = _complex(sample_waveform(waveform, duration))
                 sampled[shape] = samples
-        known = first is not None and not branched
         tone = (
-            first.get("frequency_hz") if known else None,
-            first.get("phase_rad") if known else None,
+            None if first is None else first.get("frequency_hz"),
+            None if first is None else first.get("phase_rad"),
             steps,
         )
         out.append((line, start, samples, trips, arms, None, tone))

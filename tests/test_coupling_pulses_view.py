@@ -582,14 +582,86 @@ def pumped_after_outcomes(storage, buffer, rounds: int):
             drive(pump, square(50, 0.09), tone=pump.tone)
 
 
-def test_a_pump_after_a_tone_change_in_an_arm_has_a_tone_known_only_at_run_time():
-    # The change an arm makes stays made after its branch: the round after
-    # one that took the arm starts 0.7 further on. The walk of every
-    # execution reads each arm as if no earlier arm changed the tone (0.7
-    # every round), so no pump's tone is given.
+def test_a_pump_tone_changed_in_an_arm_of_a_written_out_loop_is_as_compiled():
+    # Each round's arm makes the pump's tone afresh (the program as compiled
+    # yields none from the branch), so the True arm's pump starts 0.7 on
+    # every round: the entries give the tone the walk of every execution
+    # gives each pump.
     program = pulse.compile(pumped_after_outcomes).lower(CAT.qudit("C0"), CAT.qudit("B0"), 3)
-    assert program._concrete().tones_on_branches()
-    assert {phase for _, _, phase in _pump_events(program)} == {0.0, 0.7}
     _, pulses = backends._coupling_pulses(FluxBackend(), program)
     assert [p[4] for p in pulses] == [(True,), (False,)] * 3
-    assert all(p[2].dtype.kind == "c" and p[6] == (None, None, []) for p in pulses)
+    assert [p[6] for p in pulses] == [(1.0e9, 0.7, []), (1.0e9, 0.0, [])] * 3
+    walked = sorted(_pump_events(program))
+    assert sorted((p[1], p[6][0], p[6][1]) for p in pulses) == walked
+
+
+@pulse.kernel
+def pumped_around_a_change(storage, buffer):
+    pump = get_coupling_line(storage, buffer)
+    camera = get_readout_line(buffer)
+    drive(pump, square(20, 0.05), tone=pump.tone)
+    sync(pump, camera)
+    m = readout(camera, square(100, 0.05))
+    sync(pump, camera)
+    if m:
+        shift_frequency(pump.tone, 1.0e5)
+        shift_phase(pump.tone, 0.3)
+        drive(pump, square(20, 0.04), tone=pump.tone)
+    drive(pump, square(20, 0.03), tone=pump.tone)
+
+
+def test_a_pump_before_in_and_after_an_arm_that_changes_its_tone():
+    # Before the branch and in the arm that changes it, its tone is known;
+    # after the branch it depends on the outcome.
+    program = pulse.compile(pumped_around_a_change).lower(CAT.qudit("C0"), CAT.qudit("B0"))
+    _, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert [(p[1], p[4], p[6]) for p in pulses] == [
+        (0, (), (1.0e9, 0.0, [])),
+        (120, (True,), (1.0e9 + 1.0e5, 0.3, [])),
+        (140, (), (None, None, [])),
+    ]
+
+
+def test_a_pump_keeps_its_tone_when_another_qudit_shifts_its_own_in_an_arm():
+    system = pulse.quantum_system("cat_chain:3")
+
+    @pulse.kernel
+    def elsewhere(storage, buffer, other):
+        pump = get_coupling_line(storage, buffer)
+        line, camera = get_drive_line(other), get_readout_line(other)
+        drive(pump, square(20, 0.05), tone=pump.tone)
+        sync(pump, line, camera)
+        m = readout(camera, square(100, 0.05))
+        sync(line, camera)
+        if m:
+            shift_phase(line.tone, 0.3)
+            drive(line, square(16, 0.1))
+
+    program = pulse.compile(elsewhere).lower(
+        system.qudit("C0"), system.qudit("B0"), system.qudit("B1")
+    )
+    assert program._concrete().tones_on_branches()
+    _, pulses = backends._coupling_pulses(FluxBackend(), program)
+    assert [(p[1], p[6]) for p in pulses] == [(0, (1.0e9, 0.0, []))]
+
+
+@pytest.mark.parametrize("policy", POLICIES)
+def test_the_pumps_of_a_measured_if_compiled_and_loaded(policy):
+    from tests import test_load_coupling_lines as loads
+
+    control, _ = loads.machines("undelayed")
+    compiled = loads.compiled_on(loads.measured_if, control, policy)
+    text, qudits = loads.as_written(compiled)
+    loaded = pulse.load(
+        loads.unscheduled(text),
+        entry="main",
+        qudits=qudits,
+        control_system=control,
+        schedule=policy,
+    )
+    for program in (compiled, loaded):
+        _, pulses = backends._coupling_pulses(FluxBackend(), program)
+        assert [(p[4], p[6]) for p in pulses] == [
+            ((), (2.0e9, 0.0, [])),
+            ((True,), (2.0e9 + 1.0e5, 0.0, [])),
+        ]
