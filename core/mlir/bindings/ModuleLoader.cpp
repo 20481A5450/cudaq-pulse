@@ -401,10 +401,18 @@ private:
     size_ = 0;
   }
 
-  // The band is stack the sanitizers mark as frames come and go: it is
-  // written and read as plain memory, and not through the C library.
+  // The band is compared with the C library's memcmp, which reads it many
+  // words at a time, where nothing watches the stack; under a sanitizer, which
+  // marks the stack as frames come and go and checks what the C library
+  // reads, it is read word by word as plain memory.
   static constexpr uint64_t kPaint = 0x5ca1ab1e0ddba115ULL;
   static constexpr size_t kBandWords = kBand / sizeof(uint64_t);
+  static constexpr std::array<uint64_t, kBandWords> kPainted = [] {
+    std::array<uint64_t, kBandWords> words{};
+    for (uint64_t &word : words)
+      word = kPaint;
+    return words;
+  }();
   uint64_t *band() const {
     return reinterpret_cast<uint64_t *>(base_ + size_ - kShallowStack - kBand);
   }
@@ -414,6 +422,8 @@ private:
       words[i] = kPaint;
   }
   CUDAQ_PULSE_UNSANITIZED bool bandAsPainted() const {
+    if constexpr (!kSanitized)
+      return std::memcmp(band(), kPainted.data(), kBand) == 0;
     const uint64_t *words = band();
     uint64_t changed = 0;
     for (size_t i = 0; i < kBandWords; ++i)
