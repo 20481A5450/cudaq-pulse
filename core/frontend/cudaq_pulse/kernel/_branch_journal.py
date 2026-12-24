@@ -695,7 +695,7 @@ class SlotJournalLines(JournalLines):
         self.canon = canon
         self.dirty = False
         slots: Any = emitter._slots
-        slots.settled = (emitter._mutated, emitter._changes[0])
+        slots.settled = (emitter._mutated, emitter._acquired[1])
 
     def watch(self, emitter: PulseIREmitter, containers: list[tuple[Any, Any]]) -> bool:
         """At a measured if, before its arms: whether code changed one of
@@ -706,7 +706,7 @@ class SlotJournalLines(JournalLines):
         in its arm may clear it first). In a record other than ``between``
         (a rolled body's, an arm's), whose entries stay once noted, code
         changed none of the lists when the tracer noted no change at all
-        since the last if in that record put them back (``_changes``)."""
+        since the last if in that record put them back (``_acquired[1]``)."""
         top = self.between
         current = emitter._mutated
         if current is None:
@@ -728,7 +728,7 @@ class SlotJournalLines(JournalLines):
                 if (
                     settled is not None
                     and settled[0] is current
-                    and settled[1] == emitter._changes[0]
+                    and settled[1] == emitter._acquired[1]
                 ):
                     return self.dirty
             self.dirty = True
@@ -765,7 +765,7 @@ class SlotJournalLines(JournalLines):
         (*mutated* the ``_Between``): one that may change a list (not pure,
         or given it) has each such list copied as it was when the arm began
         (``_materialize``), or between ifs noted as changed."""
-        emitter._changes[0] += 1
+        emitter._acquired[1] += 1
         if mutated.__class__ is _Between:
             between = emitter._mutated is mutated
             if between:

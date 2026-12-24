@@ -1745,7 +1745,6 @@ class PulseIREmitter:
         "_round_joins",
         "_dict_items",
         "_owned",
-        "_changes",
     )
 
     # The slots' types, for type checkers: annotations in the class body
@@ -1762,7 +1761,6 @@ class PulseIREmitter:
         _acquired: list[int]
         _lines: _Lines
         _unroll: int
-        _changes: list[int]
         # Each function's instructions with the ends of the measured ifs
         # being traced written in (_bytecode_normalize.region).
         _owned: dict[int, list[Any]]
@@ -1793,7 +1791,6 @@ class PulseIREmitter:
             self._acquired = caller._acquired
             self._lines = caller._lines
             self._unroll = caller._unroll
-            self._changes = caller._changes
             return
         # The guard's log of item and attribute reads and resolved helpers;
         # None for a builder that does not keep it.
@@ -1808,15 +1805,14 @@ class PulseIREmitter:
         # While a rolled loop body or a branch arm is traced: id -> (container,
         # contents before) for each list, dict or set a Python call changed.
         self._mutated = None
-        # How many times code may have changed a container in this trace:
-        # each change the tracer notes (``_note_mutation``) and each call it
-        # does not follow in an arm (``SlotJournalLines.untraced``). Only
-        # compared for equality, within the trace (``SlotJournalLines.settle``).
-        self._changes = [0]
         # Number of enclosing inlined kernel and helper calls.
         self._depth = 0
-        # Lines acquired so far, counted across inlined calls.
-        self._acquired = [0]
+        # Lines acquired so far, counted across inlined calls; and how many
+        # times code may have changed a container in this trace: each change
+        # the tracer notes (``_note_mutation``) and each call it does not
+        # follow in an arm (``SlotJournalLines.untraced``), only compared for
+        # equality within the trace (``SlotJournalLines.settle``).
+        self._acquired = [0, 0]
         self._lines = _Lines()
         if not _PULSE_FUNCTIONS:
             _load_pulse_functions()
@@ -3521,7 +3517,7 @@ class PulseIREmitter:
     # A rolled body's trace stops instead before it changes another object in
     # place, which cannot be put back.
     def _note_mutation(self, obj: Any) -> None:
-        self._changes[0] += 1
+        self._acquired[1] += 1
         mutated = self._mutated
         if mutated is not None and id(obj) not in mutated:
             lines: Any = self._lines
