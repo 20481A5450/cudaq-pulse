@@ -109,6 +109,22 @@ html_theme_options = {
     "show_nav_level": 1,
     "navigation_depth": 4,
     "show_toc_level": 2,
+    # The repository in the header: its icon, and its live star count, an
+    # image whose alternative text names the link it is.
+    "icon_links": [
+        {
+            "name": "CUDA-Q Pulse on GitHub",
+            "url": "https://github.com/NVIDIA/cudaq-pulse",
+            "icon": "fa-brands fa-github",
+            "type": "fontawesome",
+        },
+        {
+            "name": "Star CUDA-Q Pulse on GitHub",
+            "url": "https://github.com/NVIDIA/cudaq-pulse",
+            "icon": "https://img.shields.io/github/stars/NVIDIA/cudaq-pulse?style=social",
+            "type": "url",
+        },
+    ],
 }
 
 autodoc_member_order = "bysource"
