@@ -105,7 +105,7 @@ def _per_line(m: re.Match[str], limit: str, unit: str) -> Record:
     """A limit of one line: a control line ``line <n>``, or a shared line's
     label, which names its controller."""
     on = m["on"]
-    number = re.fullmatch(r"line (\d+)", on)
+    number = re.fullmatch(r"line (\d+)(?: \(coupling of [^)]*\))?", on)
     if number is not None:
         return (None, limit, int(m["value"]), int(m["bound"]), unit, int(number[1]), None)
     return (_owner(on), limit, int(m["value"]), int(m["bound"]), unit, None, None)
@@ -146,7 +146,8 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
     (
         _Form(
             (" cycles after the ",),
-            r"line (\d+): .+? at (\d+) starts (-?\d+) cycles after the .+? at -?\d+"
+            r"line (\d+)(?: \(coupling of [^)]*\))?: .+? at (\d+) starts (-?\d+) cycles after "
+            r"the .+? at -?\d+"
             r"(?: with the waits of run-time length at their lowest lengths, and (\d+)\b.+?)?; "
             r"the controller needs exactly \d+ or at least (\d+)",
         ),
@@ -172,16 +173,16 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
     (
         _Form(
             (" lasts ",),
-            r"line (\d+) \(.+? of qudit .+?\): the .+? at (\d+) lasts (\d+) cycles; the "
-            r"controller plays none (?:shorter|longer) than (\d+) \(Controller\.(\w+)\)",
+            r"line (\d+) \(.+? of qudits? .+?\): the .+? at (\d+) lasts (\d+) cycles; the "
+            r"(?:controller|line) plays none (?:shorter|longer) than (\d+) \(.+?\.(\w+)\)",
         ),
         lambda m: (None, m[5], int(m[3]), int(m[4]), "cycles", int(m[1]), int(m[2])),
     ),
     (
         _Form(
             (": its waveforms take ",),
-            r"(?P<on>.+?): its waveforms take (?P<value>\d+) samples; the controller's waveform "
-            r"memory holds (?P<bound>\d+)",
+            r"(?P<on>.+?): its waveforms take (?P<value>\d+) samples; the (?:controller|line)'s "
+            r"waveform memory holds (?P<bound>\d+)",
         ),
         lambda m: _per_line(m, "waveform_memory_samples", "samples"),
     ),
@@ -213,7 +214,8 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
     (
         _Form(
             (" depends on the readout ending at ", " depends on the window ending at "),
-            r"line (\d+): the .+? at (\d+) depends on the (?:readout|window) ending at "
+            r"line (\d+)(?: \(coupling of [^)]*\))?: the .+? at (\d+) depends on the "
+            r"(?:readout|window) ending at "
             r"(-?\d+); the "
             r"controller needs (\d+) cycles of feedback latency",
         ),
@@ -279,6 +281,32 @@ _FORMS: list[tuple[_Form, Callable[[re.Match[str]], Record]]] = [
             None if m[3] is None else float(m[3]),
             float(m[4]),
             "per ns",
+            int(m[1]),
+            int(m[2]),
+        ),
+    ),
+    (
+        # A coupling line's output, in volts: its amplitude over the line's
+        # amplitude_per_volt.
+        _Form(
+            (".max_volts; ",),
+            r"line (\d+) \(coupling of [^)]*\): the drive at (-?\d+) reaches (\S+) V; the line "
+            r"plays at most (\S+) V \(.+?\.max_volts; ",
+        ),
+        lambda m: (None, "max_volts", float(m[3]), float(m[4]), "V", int(m[1]), int(m[2])),
+    ),
+    (
+        _Form(
+            (".max_volts_per_ns)",),
+            r"line (\d+) \(coupling of [^)]*\): the drive at (-?\d+) changes by (\S+) V per ns "
+            r".*?; the line plays at most (\S+) V per ns \(.+?\.max_volts_per_ns\)",
+        ),
+        lambda m: (
+            None,
+            "max_volts_per_ns",
+            float(m[3]),
+            float(m[4]),
+            "V per ns",
             int(m[1]),
             int(m[2]),
         ),
