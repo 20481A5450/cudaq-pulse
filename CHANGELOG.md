@@ -2343,6 +2343,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **The docs and examples write every program as a kernel.** The four
+  calibration-database tutorials, the calibrations guide and the flux CZ
+  examples call the device's gates from a `@pulse.kernel` with `call`, and
+  recalibrate a gate by giving the system a new gate kernel; no page has a
+  reader type Pulse MLIR into a Python string. `pulse.load` is shown in one
+  place, "Loading a scheduled function" of the compilation guide, for a
+  program another compiler hands you, read from its file; that section now
+  also documents `rebind_definitions`. The scheduling guide prints a stated
+  period from `program.mlir()`, and `examples/12_error_detection.py` shows
+  the errors the compiler gives for kernels with mistakes.
 - **`pulse.load` of the module of one call says why it takes no qudits.**
   That module allocates its own qudits with `pulse.qudit_alloc`, and
   loading it with `qudits=` said only "takes 0 qudit(s), and 2 were
