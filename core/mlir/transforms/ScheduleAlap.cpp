@@ -1417,26 +1417,52 @@ struct LoopGroups {
   }
 };
 
-/// The waits of calls whose answers `value` is computed from.
-static void conditionWaits(mlir::Value value,
-                           llvm::SmallVectorImpl<mlir::Operation *> &found,
-                           llvm::DenseSet<mlir::Value> &seen) {
-  // As conditionMeasurements follows: the next value last.
-  llvm::SmallVector<mlir::Value, 16> todo{value};
+/// The waits of calls whose answers a value is computed from, in the order
+/// a walk of what it is computed from (operands in order, each to its end
+/// before the next) first meets them.
+using WaitsOf =
+    llvm::DenseMap<mlir::Value, llvm::SmallVector<mlir::Operation *, 1>>;
+
+/// The waits of calls whose answers `value` is computed from. `memo` keeps
+/// every value's waits once found, so that the branches of a body, whose
+/// conditions share most of what they are computed from (every line a sync
+/// joins), walk each value once between them rather than once each.
+static llvm::ArrayRef<mlir::Operation *> conditionWaits(mlir::Value value,
+                                                        WaitsOf &memo) {
+  // Each value with whether its operands' waits are found: a value is
+  // finished after them, its waits theirs in operand order, each once.
+  llvm::SmallVector<std::pair<mlir::Value, bool>, 16> todo{{value, false}};
   while (!todo.empty()) {
-    mlir::Value next = todo.pop_back_val();
-    if (!seen.insert(next).second)
-      continue;
-    mlir::Operation *def = next.getDefiningOp();
-    if (!def)
-      continue;
-    if (mlir::isa<classical::WaitOp>(def)) {
-      found.push_back(def);
+    auto [next, ready] = todo.pop_back_val();
+    if (ready) {
+      llvm::SmallVector<mlir::Operation *, 1> waits;
+      for (mlir::Value operand : next.getDefiningOp()->getOperands())
+        for (mlir::Operation *wait : memo.find(operand)->second)
+          if (!llvm::is_contained(waits, wait))
+            waits.push_back(wait);
+      memo[next] = std::move(waits);
       continue;
     }
+    if (memo.contains(next))
+      continue;
+    mlir::Operation *def = next.getDefiningOp();
+    if (!def) {
+      memo[next];
+      continue;
+    }
+    if (mlir::isa<classical::WaitOp>(def)) {
+      memo[next] = {def};
+      continue;
+    }
+    // Marked as found (with no waits yet) until its operands are: what it
+    // is computed from is defined before it, so none of them reaches it.
+    memo[next];
+    todo.push_back({next, true});
     for (mlir::Value operand : llvm::reverse(def->getOperands()))
-      todo.push_back(operand);
+      if (!memo.contains(operand))
+        todo.push_back({operand, false});
   }
+  return memo.find(value)->second;
 }
 
 /// Whether `value` is computed from a measurement other than through the
@@ -1716,6 +1742,8 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
         bits |= callOf.lookup(wait);
     return bits;
   };
+  // The waits each branch condition is computed from (conditionWaits).
+  WaitsOf waitsOf;
   bool ok = true;
   std::function<void(mlir::Block &, const llvm::SmallBitVector &)> visit =
       [&](mlir::Block &block, const llvm::SmallBitVector &ambient) {
@@ -1787,9 +1815,8 @@ loopGroups(mlir::scf::ForOp loop, const llvm::SmallBitVector &carriesOutcome,
             }
             for (size_t i = mark; i < related.size(); ++i)
               decided |= related[i].second;
-            llvm::SmallVector<mlir::Operation *> waits;
-            llvm::DenseSet<mlir::Value> seen;
-            conditionWaits(branch.getCondition(), waits, seen);
+            llvm::SmallVector<mlir::Operation *> waits(
+                conditionWaits(branch.getCondition(), waitsOf));
             for (mlir::Operation *wait : waits) {
               auto [it, inserted] = waitDecides.try_emplace(wait, n);
               it->second |= decided;
