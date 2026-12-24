@@ -995,7 +995,6 @@ def test_simulate_refuses_a_program_that_moves_qudits():
         pulse.simulate(low)
 
 
-@pytest.mark.level0
 @pytest.mark.parametrize(
     "options",
     [

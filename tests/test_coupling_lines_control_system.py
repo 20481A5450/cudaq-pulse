@@ -156,7 +156,6 @@ def _exceeded(kernel, *controllers):
     return [tuple(entry[k] for k in fields) for entry in raised.value.exceeded]
 
 
-@pytest.mark.level0
 def test_exceeded_reads_a_coupling_lines_volts_and_how_fast_they_change():
     line = CouplingLine(0, amplitude_per_volt=0.52, max_volts=0.5)
     assert _exceeded(flux, _box(line)) == [
