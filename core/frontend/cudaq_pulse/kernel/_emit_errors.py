@@ -20,6 +20,7 @@ from ._emitter import (
     _TYPE_WORDS,
     _WAVEFORM,
     _WAVEFORMS,
+    _Choice,
     _describe,
     _find_choice,
     _Loop,
@@ -28,7 +29,14 @@ from ._emitter import (
     _unrolled_loops,
     _widest,
 )
-from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
+from .ir_builder import (
+    KERNEL_OPS,
+    OP_TABLE,
+    CompilationError,
+    IRValue,
+    SymbolicValueError,
+    is_symbolic,
+)
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -723,3 +731,74 @@ def _area_call() -> Any:
     from ._area import AreaCall
 
     return AreaCall
+
+
+def not_iterable(value: Any) -> CompilationError:
+    """The error for ``for ... in value`` over a value a kernel's for loop
+    cannot run over (_emitter._iterate)."""
+    if isinstance(value, IRValue):
+        message = (
+            f"cannot iterate over a pulse {value.vtype} value; for loops "
+            "in pulse kernels run over Python values known at compile time"
+        )
+        if value.vtype in _LINE_TYPES:
+            message += "; a line is one value, and its tone is line.tone"
+        return CompilationError(message, code="unsupported_construct")
+    if is_symbolic(value):
+        if value.__class__ is _Choice:
+            return CompilationError(f"cannot iterate over {value.origin}", code="runtime_value")
+        names = _parameter_names(value)
+        return SymbolicValueError(
+            f"cannot iterate over kernel parameter {', '.join(map(repr, names))}",
+            tuple(names),
+            "a for loop over it",
+        )
+    return CompilationError(
+        f"cannot iterate over {type(value).__name__} in a pulse kernel",
+        code="wrong_argument",
+    )
+
+
+def unassigned(e: Any) -> CompilationError:
+    """The plain error for a name read before it is bound, from the
+    tracer's private one (_emitter.PulseIREmitter.trace)."""
+    if e.message:
+        error = CompilationError(e.message, code="unassigned_name")
+    else:
+        error = CompilationError(
+            f"{e.name!r} is used before it is assigned",
+            code="unassigned_name",
+            fix="assign it on every path that reaches this line (an if on a value "
+            "known while tracing takes only one arm)",
+        )
+    # The private error's attributes, but the fix just given.
+    fix = error.fix
+    error.__dict__.update(e.__dict__)
+    error.fix = fix
+    return error
+
+
+def sync_error(fname: str, value: Any, where: str = "") -> CompilationError:
+    """The error for the lines given to *fname* (``sync``, ``barrier``):
+    an argument *where* that is not a line, or no lines, or one line twice
+    in the list *value* (_emitter._sync_lines)."""
+    if where:
+        message = f"{fname}(): {where} must be a line, got {_describe(value)}"
+        if value.__class__ is IRValue and value.vtype == "tone":
+            message += f"; pass the lines, not their tones, as in {fname}(d, r)"
+        return CompilationError(message, code="wrong_argument")
+    if not value:
+        return CompilationError(
+            f"{fname}() got no lines; it aligns one or more lines, as in {fname}(d, r)",
+            code="wrong_argument",
+        )
+    places: dict[int, int] = {}
+    for place, line in enumerate(value, 1):
+        first = places.setdefault(id(line), place)
+        if first != place:
+            break
+    return CompilationError(
+        f"{fname}(): lines {first} and {place} are the same line; a line is in "
+        "step with itself, so pass it once",
+        code="wrong_argument",
+    )

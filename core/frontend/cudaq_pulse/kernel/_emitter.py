@@ -76,7 +76,6 @@ from .ir_builder import (
     ParameterExpression,
     PythonIRBuilder,
     Selection,
-    SymbolicValueError,
     UndecidableComparison,
     _UndecidableComparisons,
     contains_answer,
@@ -1085,28 +1084,16 @@ def _sync_lines(fname: str, call_args: list[Any]) -> list[IRValue]:
             for i, item in enumerate(value):
                 add(item, f"{where}[{i}]")
         else:
-            message = f"{fname}(): {where} must be a line, got {_describe(value)}"
-            if value.__class__ is IRValue and value.vtype == "tone":
-                message += f"; pass the lines, not their tones, as in {fname}(d, r)"
-            raise CompilationError(message, code="wrong_argument")
+            from ._emit_errors import sync_error
+
+            raise sync_error(fname, value, where)
 
     for i, value in enumerate(call_args):
         add(value, f"argument {i + 1}")
-    if not lines:
-        raise CompilationError(
-            f"{fname}() got no lines; it aligns one or more lines, as in {fname}(d, r)",
-            code="wrong_argument",
-        )
-    if len({id(v) for v in lines}) != len(lines):
-        places: dict[int, int] = {}
-        for place, line in enumerate(lines, 1):
-            first = places.setdefault(id(line), place)
-            if first != place:
-                raise CompilationError(
-                    f"{fname}(): lines {first} and {place} are the same line; a line is in "
-                    "step with itself, so pass it once",
-                    code="wrong_argument",
-                )
+    if not lines or len({id(v) for v in lines}) != len(lines):
+        from ._emit_errors import sync_error
+
+        raise sync_error(fname, lines)
     return lines
 
 
@@ -1593,30 +1580,14 @@ def _parameter_names(value: Any) -> list[str]:
 
 # ``iter(value)`` for a ``for`` loop, with a kernel-specific error.
 def _iterate(value: Any) -> Any:
-    if isinstance(value, IRValue):
-        message = (
-            f"cannot iterate over a pulse {value.vtype} value; for loops "
-            "in pulse kernels run over Python values known at compile time"
-        )
-        if value.vtype in _LINE_TYPES:
-            message += "; a line is one value, and its tone is line.tone"
-        raise CompilationError(message, code="unsupported_construct")
-    if is_symbolic(value):
-        if value.__class__ is _Choice:
-            raise CompilationError(f"cannot iterate over {value.origin}", code="runtime_value")
-        names = _parameter_names(value)
-        raise SymbolicValueError(
-            f"cannot iterate over kernel parameter {', '.join(map(repr, names))}",
-            tuple(names),
-            "a for loop over it",
-        )
-    try:
-        return iter(value)
-    except TypeError:
-        raise CompilationError(
-            f"cannot iterate over {type(value).__name__} in a pulse kernel",
-            code="wrong_argument",
-        ) from None
+    if not isinstance(value, IRValue) and not is_symbolic(value):
+        try:
+            return iter(value)
+        except TypeError:
+            pass
+    from ._emit_errors import not_iterable
+
+    raise not_iterable(value) from None
 
 
 # The current value of *value*'s channel, or *value* if it has none.
@@ -1843,20 +1814,9 @@ class PulseIREmitter:
         try:
             return self._loop(prog, 0, -1, len(prog.instrs), -1)
         except _UndefinedLocalError as e:
-            if e.message:
-                error = CompilationError(e.message, code="unassigned_name")
-            else:
-                error = CompilationError(
-                    f"{e.name!r} is used before it is assigned",
-                    code="unassigned_name",
-                    fix="assign it on every path that reaches this line (an if on a value "
-                    "known while tracing takes only one arm)",
-                )
-            # The private error's attributes, but the fix just given.
-            fix = error.fix
-            error.__dict__.update(e.__dict__)
-            error.fix = fix
-            raise error from None
+            from ._emit_errors import unassigned
+
+            raise unassigned(e) from None
 
     # ── Interpreter loop ─────────────────────────────────────────────
 
@@ -2750,12 +2710,12 @@ class PulseIREmitter:
             # and each other name that holds the same pair, with that name.
             named: dict[_Chan, str] = {}
             twins: list[tuple[str, str]] = []
-            # Names on one tone the arms took, first in an arm (_arm_lines).
-            rejoined: list[tuple[str, IRValue, IRValue]] = []
-            # The name that carries each pair of values of no one channel.
-            carriers: dict[tuple[int, int], str] = {}
-            # List places on such a tone (_arm_lines).
-            rejoined_places: list[tuple[Any, Any, IRValue, IRValue]] = []
+            # Names and list places on a tone first taken in an arm.
+            rejoin: Any = None
+            if builder._arm_lines:
+                from ._arm_lines import Rejoin
+
+                rejoin = Rejoin(lines, builder._arm_lines)
             for name in sorted({*then_locals, *else_locals}):
                 a = then_locals.get(name, _MISSING)
                 b = else_locals.get(name, _MISSING)
@@ -2763,6 +2723,8 @@ class PulseIREmitter:
                     merged[name] = a
                 elif isinstance(a, IRValue) and isinstance(b, IRValue):
                     chan = a.chan
+                    if rejoin is not None and rejoin.name(name, a, b, merged, twins, results):
+                        continue
                     if chan is b.chan and chan is not None:
                         if (
                             chan.value is b
@@ -2782,39 +2744,9 @@ class PulseIREmitter:
                             lines.join_name(
                                 name, a, b, then_held, journal, named, twins, merged, results
                             )
-                    elif (
-                        a.vtype == "tone" == b.vtype
-                        and chan is not None
-                        and b.chan is not None
-                        and builder._arm_lines
-                        and chan.held.key == b.chan.held.key
-                        and chan.held.key in builder._arm_lines
-                    ):
-                        # One tone, first taken in an arm, on each arm's own
-                        # channel (_arm_lines.first_take): an old value
-                        # stands for its channel's value at that arm's end.
-                        a, b = chan.value, b.chan.value
-                        if a.vid == b.vid:
-                            merged[name] = a
-                            rejoined.append((name, a, b))
-                            continue
-                        carrier = carriers.get((id(a), id(b)))
-                        if carrier is not None:
-                            twins.append((name, carrier))
-                            continue
-                        carriers[(id(a), id(b))] = name
-                        lines.differ = True
-                        results.append((name, a, b))
                     elif a.vtype == b.vtype and a.vtype not in ("qref", "waveform"):
                         # Two lines, or values of no channel.
                         if a.vtype in LINEAR_TYPES:
-                            # A second name on the same pair takes the first
-                            # one's result: a linear value is yielded once.
-                            carrier = carriers.get((id(a), id(b)))
-                            if carrier is not None:
-                                twins.append((name, carrier))
-                                continue
-                            carriers[(id(a), id(b))] = name
                             # Rolled loops look at their rounds (_round_joins).
                             lines.differ = True
                         results.append((name, a, b))
@@ -2915,35 +2847,14 @@ class PulseIREmitter:
                         old = obj[key[1]] if entry is None else entry[2]
                     a = then_new.get(key, old)
                     b = else_new.get(key, old)
+                    if rejoin is not None:
+                        a, b = rejoin.place(obj, key[1], a, b, listed)
                     if a is b:
                         continue
                     if (id(a), id(b)) in carrying:
                         records.pop(id(a), None)
                         records.pop(id(b), None)
                         listed.append((obj, key[1], a, b, None))
-                    elif (
-                        a.vtype == "tone" == b.vtype
-                        and a.chan is not None
-                        and b.chan is not None
-                        and builder._arm_lines
-                        and a.chan.held.key == b.chan.held.key
-                        and a.chan.held.key in builder._arm_lines
-                    ):
-                        # One tone, first taken in an arm, as for a name.
-                        a, b = a.chan.value, b.chan.value
-                        if a.vid == b.vid:
-                            obj[key[1]] = a
-                            rejoined_places.append((obj, key[1], a, b))
-                            continue
-                        rejoined_places.append((obj, key[1], a, b))
-                        if (id(a), id(b)) in carrying:
-                            # A name carries the pair: the place takes its result.
-                            records.pop(id(a), None)
-                            records.pop(id(b), None)
-                            listed.append((obj, key[1], a, b, None))
-                            continue
-                        slot_results.append((obj, key[1], a, b))
-                        lines.differ = True
                     elif a.chan is None or a.chan is not b.chan:
                         slot_results.append((obj, key[1], a, b))
                         lines.differ = True
@@ -3001,6 +2912,8 @@ class PulseIREmitter:
                     carried[(id(a), id(b))] = out
                     obj[i] = out
                 else:
+                    # Another place on the pair takes this result (Rejoin.place).
+                    carried.setdefault((id(a), id(b)), out)
                     listed.append((obj, i, a, b, out))
             if twins:
                 # Names that hold one line on both paths take its one result.
@@ -3043,12 +2956,8 @@ class PulseIREmitter:
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
                 lines.drop_acquired(held_count, builder)
-                if builder._arm_lines and (results or rejoined or rejoined_places):
-                    from ._arm_lines import held_again
-
-                    joined = [(a, b, merged.get(name)) for name, a, b in (*results, *rejoined)]
-                    joined += [(a, b, obj[i]) for obj, i, a, b in rejoined_places]
-                    held_again(lines, builder._arm_lines, joined)
+                if rejoin is not None:
+                    rejoin.held_again(merged, results)
         finally:
             value.name = ""
             lines.journal = outer

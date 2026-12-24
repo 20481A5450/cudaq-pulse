@@ -75,7 +75,7 @@ from array import array
 from typing import Any
 
 from .._errors import CompilationError
-from .ir_builder import IRValue
+from .ir_builder import LINEAR_TYPES, IRValue
 
 _KINDS = {
     "get_drive_line": "drive line",
@@ -317,26 +317,112 @@ def adopted(emitter: Any, held: Any, made: int) -> IRValue:
     return value
 
 
-def held_again(
-    lines: Any, kept: dict[Any, Any], joined: list[tuple[IRValue, IRValue, Any]]
-) -> None:
-    """After an if, a name or a list place that holds on both paths the tone
-    the arms first took (each arm's channel of it dropped as the if ended)
-    holds the tone's channel again, shared: an operation through it and a
-    later take of the tone then act on one value, as on a tone taken before
-    the if. *joined*: the values at the arms' ends and the value after the
-    if."""
-    held = lines.held
-    for a, b, value in joined:
-        if a.vtype != "tone" or a.chan is None or b.chan is None:
-            continue
-        key = a.chan.held.key
-        if key != b.chan.held.key or key not in kept or key in held:
-            continue
-        if value.__class__ is not IRValue:
-            continue
-        lines.add(key, (value,))
-        lines.share(held[key])
+class Rejoin:
+    """The names and list places that hold, after an if, a tone the arms
+    first took (``first_take``), each arm's value on that arm's own
+    channel: an old value stands for its channel's value at that arm's
+    end, and names on one pair of values share one result. After the if
+    the tone's channel is held again (``held_again``)."""
+
+    def __init__(self, lines: Any, kept: dict[Any, Any]) -> None:
+        self.lines = lines
+        self.kept = kept
+        # The name that carries each pair of values of no one channel.
+        self.carriers: dict[tuple[int, int], str] = {}
+        # (a, b, name) for a name, (a, b, (list, index)) for a list place.
+        self.joined: list[tuple[IRValue, IRValue, Any]] = []
+        # The pairs of values a list place joins: a second place on one
+        # takes the first one's result.
+        self.placed: set[tuple[int, int]] = set()
+
+    def _pair(self, a: IRValue, b: IRValue) -> tuple[IRValue, IRValue] | None:
+        ca, cb = a.chan, b.chan
+        if a.vtype != "tone" or b.vtype != "tone" or ca is None or cb is None:
+            return None
+        key = ca.held.key
+        if key != cb.held.key or key not in self.kept:
+            return None
+        return ca.value, cb.value
+
+    def _twin(self, name: str, a: IRValue, b: IRValue, twins: list[Any]) -> bool:
+        """Whether *name* takes the result of an earlier name on the pair
+        (*a*, *b*): a linear value is yielded once."""
+        carrier = self.carriers.get((id(a), id(b)))
+        if carrier is not None:
+            twins.append((name, carrier))
+            return True
+        self.carriers[(id(a), id(b))] = name
+        return False
+
+    def name(
+        self,
+        name: str,
+        a: IRValue,
+        b: IRValue,
+        merged: dict[str, Any],
+        twins: list[Any],
+        results: list[Any],
+    ) -> bool:
+        """Whether the name *name* is joined here: it holds such a tone, or
+        it holds the pair of linear values of no one channel an earlier
+        name holds."""
+        pair = self._pair(a, b)
+        if pair is None:
+            if a.vtype != b.vtype or a.vtype not in LINEAR_TYPES:
+                return False
+            if a.chan is b.chan and a.chan is not None:
+                return False
+            return self._twin(name, a, b, twins)
+        a, b = pair
+        self.joined.append((a, b, name))
+        if a.vid == b.vid:
+            merged[name] = a
+        elif not self._twin(name, a, b, twins):
+            self.lines.differ = True
+            results.append((name, a, b))
+        return True
+
+    def place(self, obj: Any, i: int, a: Any, b: Any, listed: list[Any]) -> tuple[Any, Any]:
+        """The pair the list place *obj*[*i*] joins: for such a tone, its
+        channels' values, one value twice when the arms left one (set
+        here) or when an earlier place joins the pair (*listed* to take its
+        result); else *a* and *b*."""
+        if a is b or a.__class__ is not IRValue or b.__class__ is not IRValue:
+            return a, b
+        pair = self._pair(a, b)
+        if pair is None:
+            return a, b
+        a, b = pair
+        self.joined.append((a, b, (obj, i)))
+        if a.vid == b.vid:
+            obj[i] = a
+            return a, a
+        if (id(a), id(b)) in self.placed:
+            listed.append((obj, i, a, b, None))
+            return a, a
+        self.placed.add((id(a), id(b)))
+        return pair
+
+    def held_again(self, merged: dict[str, Any], results: list[Any]) -> None:
+        """A name or a list place that holds on both paths the tone the arms
+        first took (each arm's channel of it dropped as the if ended) holds
+        the tone's channel again, shared: an operation through it and a
+        later take of the tone then act on one value, as on a tone taken
+        before the if."""
+        lines = self.lines
+        held = lines.held
+        joined = [(a, b, name) for name, a, b in results] + self.joined
+        for a, b, where in joined:
+            if a.vtype != "tone" or a.chan is None or b.chan is None:
+                continue
+            key = a.chan.held.key
+            if key != b.chan.held.key or key not in self.kept or key in held:
+                continue
+            value = merged.get(where) if where.__class__ is str else where[0][where[1]]
+            if value.__class__ is not IRValue:
+                continue
+            lines.add(key, (value,))
+            lines.share(held[key])
 
 
 def taken_before(emitter: Any, take: str, taken: _ToneTaken) -> tuple[Any, ...]:
