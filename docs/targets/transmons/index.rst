@@ -138,6 +138,13 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Build an active reset: read a qubit out and flip it back only if it read 1
 
+   .. grid-item-card:: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+      :link: ../../tutorials/many_rounds.html?target=transmons
+      :link-type: url
+      :link-alt: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+
+      Run a round a thousand times as one loop, hold it to a period and leave it on a readout
+
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: tutorials/classical_calls
       :link-type: doc

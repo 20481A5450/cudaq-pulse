@@ -221,6 +221,17 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 
          Transmons · Cat Qubits · Neutral Atoms
 
+   .. grid-item-card:: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+      :link: many_rounds
+      :link-type: doc
+      :link-alt: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+
+      Run a round a thousand times as one loop, hold it to a period and leave it on a readout
+
+      .. card-footer::
+
+         Transmons · Cat Qubits · Neutral Atoms
+
    .. grid-item-card:: Calling Classical Code During Quantum Runtime
       :link: ../targets/transmons/tutorials/classical_calls
       :link-type: doc
