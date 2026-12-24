@@ -4712,6 +4712,21 @@ def _flattened(
             weights.append((times, first and not any(item.get("iteration", ())), outer))
 
 
+def _holds_coupling_line(lowered: ScheduledKernel, system: ControlSystem) -> bool:
+    """Whether *lowered* may hold a coupling line, which the walk of its
+    check refuses and its own check then refuses by name: its module holds
+    one, whatever the controllers declare, or a controller of *system*
+    declares one (``coupling_pulses`` reads None of a module with a move
+    line)."""
+    if any(c.coupling_lines for c in system.controllers):
+        return True
+    try:
+        return lowered._module.coupling_pulses() is not None
+    except Exception:
+        # Its own walk raises what this one does.
+        return True
+
+
 def _compile_check(
     lowered: ScheduledKernel, limits: Controller | None, system: ControlSystem | None = None
 ) -> tuple[Sequence[str], bool]:
@@ -4743,13 +4758,11 @@ def _compile_check(
         system is not None
         and slots
         and not system._plays_everything
-        and not any(c.coupling_lines for c in system.controllers)
+        and not _holds_coupling_line(lowered, system)
     ):
         # Which controller plays a line depends on the qudits a call binds:
         # each call is checked when it binds them (``_call_violations``). A
         # walk here would play every iteration of every loop for nothing.
-        # With coupling lines the walk still runs: it refuses a program that
-        # holds one, which its own check then refuses by name.
         return [], False
     if system is None and not slots:
         assert limits is not None
