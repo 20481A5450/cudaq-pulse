@@ -2754,6 +2754,8 @@ class PulseIREmitter:
             rejoined: list[tuple[str, IRValue, IRValue]] = []
             # The name that carries each pair of values of no one channel.
             carriers: dict[tuple[int, int], str] = {}
+            # List places on such a tone (_arm_lines).
+            rejoined_places: list[tuple[Any, Any, IRValue, IRValue]] = []
             for name in sorted({*then_locals, *else_locals}):
                 a = then_locals.get(name, _MISSING)
                 b = else_locals.get(name, _MISSING)
@@ -2919,9 +2921,29 @@ class PulseIREmitter:
                         records.pop(id(a), None)
                         records.pop(id(b), None)
                         listed.append((obj, key[1], a, b, None))
-                    elif a.vid == b.vid and a.vtype == "tone" == b.vtype:
-                        # One tone, as for a name above.
-                        continue
+                    elif (
+                        a.vtype == "tone" == b.vtype
+                        and a.chan is not None
+                        and b.chan is not None
+                        and builder._arm_lines
+                        and a.chan.held.key == b.chan.held.key
+                        and a.chan.held.key in builder._arm_lines
+                    ):
+                        # One tone, first taken in an arm, as for a name.
+                        a, b = a.chan.value, b.chan.value
+                        if a.vid == b.vid:
+                            obj[key[1]] = a
+                            rejoined_places.append((obj, key[1], a, b))
+                            continue
+                        rejoined_places.append((obj, key[1], a, b))
+                        if (id(a), id(b)) in carrying:
+                            # A name carries the pair: the place takes its result.
+                            records.pop(id(a), None)
+                            records.pop(id(b), None)
+                            listed.append((obj, key[1], a, b, None))
+                            continue
+                        slot_results.append((obj, key[1], a, b))
+                        lines.differ = True
                     elif a.chan is None or a.chan is not b.chan:
                         slot_results.append((obj, key[1], a, b))
                         lines.differ = True
@@ -3021,10 +3043,12 @@ class PulseIREmitter:
             # A channel first acquired in one arm is not held after the if.
             if len(held) != held_count:
                 lines.drop_acquired(held_count, builder)
-                if builder._arm_lines and (results or rejoined):
+                if builder._arm_lines and (results or rejoined or rejoined_places):
                     from ._arm_lines import held_again
 
-                    held_again(lines, builder._arm_lines, [*results, *rejoined], merged)
+                    joined = [(a, b, merged.get(name)) for name, a, b in (*results, *rejoined)]
+                    joined += [(a, b, obj[i]) for obj, i, a, b in rejoined_places]
+                    held_again(lines, builder._arm_lines, joined)
         finally:
             value.name = ""
             lines.journal = outer

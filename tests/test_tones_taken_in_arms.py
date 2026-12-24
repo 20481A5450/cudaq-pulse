@@ -430,6 +430,41 @@ def old_name_in_one_arm_taken_before(a, b):
     drive(d, square(16, 0.3), tone=x)
 
 
+@pulse.kernel
+def list_place_in_both_arms(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    ts = [d.tone]
+    sync(d, r)
+    if readout(r, square(100, 0.05)):
+        ts[0] = d.tones[(1, 2)]
+    else:
+        x = d.tones[(1, 2)]
+        ts[0] = x
+        shift_phase(x, 0.4)
+    shift_phase(ts[0], 0.1)
+    sync(d, r)
+    drive(d, square(16, 0.3), tone=d.tones[(1, 2)])
+
+
+@pulse.kernel
+def list_place_in_both_arms_taken_before(a, b):
+    d = get_drive_line(a)
+    r = get_readout_line(a)
+    ts = [d.tone]
+    t = d.tones[(1, 2)]
+    sync(d, r)
+    if readout(r, square(100, 0.05)):
+        ts[0] = t
+    else:
+        x = t
+        ts[0] = x
+        shift_phase(x, 0.4)
+    shift_phase(ts[0], 0.1)
+    sync(d, r)
+    drive(d, square(16, 0.3), tone=t)
+
+
 PAIRS = [
     (pump_after, pump_after_taken_before),
     (both_arms, both_arms_taken_before),
@@ -454,6 +489,7 @@ ALIKE = [
     (two_names_and_a_helper, two_names_and_a_helper_taken_before),
     # A name that holds the tone's older value in the arm that changed it.
     (old_name_in_one_arm, old_name_in_one_arm_taken_before),
+    (list_place_in_both_arms, list_place_in_both_arms_taken_before),
 ]
 
 

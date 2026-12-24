@@ -318,25 +318,21 @@ def adopted(emitter: Any, held: Any, made: int) -> IRValue:
 
 
 def held_again(
-    lines: Any,
-    kept: dict[Any, Any],
-    joined: list[tuple[str, IRValue, IRValue]],
-    merged: dict[str, Any],
+    lines: Any, kept: dict[Any, Any], joined: list[tuple[IRValue, IRValue, Any]]
 ) -> None:
-    """After an if, a name that holds on both paths the tone the arms first
-    took (each arm's channel of it dropped as the if ended) holds the
-    tone's channel again, shared: an operation through the name and a
-    later take of the tone then act on one value, as on a tone taken
-    before the if. *joined*: the names and their values at the arms'
-    ends; *merged*: each name's value after the if."""
+    """After an if, a name or a list place that holds on both paths the tone
+    the arms first took (each arm's channel of it dropped as the if ended)
+    holds the tone's channel again, shared: an operation through it and a
+    later take of the tone then act on one value, as on a tone taken before
+    the if. *joined*: the values at the arms' ends and the value after the
+    if."""
     held = lines.held
-    for name, a, b in joined:
+    for a, b, value in joined:
         if a.vtype != "tone" or a.chan is None or b.chan is None:
             continue
         key = a.chan.held.key
         if key != b.chan.held.key or key not in kept or key in held:
             continue
-        value = merged.get(name)
         if value.__class__ is not IRValue:
             continue
         lines.add(key, (value,))
