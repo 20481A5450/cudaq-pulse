@@ -1587,6 +1587,10 @@ def simulate(
     ``list[float]``, are one value, a ``SimulationResult``, that types as a
     ``SweepResult``; give a ``float`` or a list there for the two to agree.
 
+    A program that moves qudits (``move()`` on a move line) is refused with
+    ``UnsupportedError``, whatever the backend: the simulator keeps each
+    atom at the site it starts at.
+
     Example::
 
         @pulse.kernel
@@ -1966,6 +1970,14 @@ def _simulate_lowered(
     branches: BranchCoverage | str = BranchCoverage.ALL,
     iq: bool = False,
 ) -> SimulationResult:
+    if lowered._module.moves:
+        # Every simulation, of any model, backend, shots or expectations,
+        # comes here: none carries qudits between sites.
+        raise UnsupportedError(
+            "simulate() does not simulate move(): this program moves qudits on a move line, "
+            "and the simulator keeps each atom at the site it starts at, so its results would "
+            "be those of the program without its moves; simulate a program without move()"
+        )
     if readout.__class__ is not str or readout not in ("ideal", "model", "model_with_decay"):
         readout = _readout_matrices(readout, lowered)
     if t_end is not None:

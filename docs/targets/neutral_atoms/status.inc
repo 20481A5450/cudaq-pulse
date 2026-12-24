@@ -56,7 +56,8 @@
      - Built
      - A broadcast ``DriveLine``, named ``DriveLine(k, name=...)`` lines, a
        ``MoveLine`` subclass carrying atoms between the system's sites
-       (compiled and scheduled; no export) and one ``ReadoutLine``;
+       (compiled and scheduled; no export, and not simulated) and one
+       ``ReadoutLine``;
        :example:`neutral_atom/control_electronics.py`.
 
 Coming next, with no date given:

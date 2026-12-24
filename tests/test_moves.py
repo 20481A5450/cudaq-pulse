@@ -954,14 +954,89 @@ def ends_with_a_move(a, b, c, d):
     move(mover, a, to=(16,))
 
 
+def _number_operator(a):
+    return a.conj().T @ a
+
+
+@pulse.kernel
+def moves_and_takes_an_expectation(a, b, c, d):
+    mover = get_move_line()
+    raman = get_drive_line(a)
+    drive(raman, square(200, 0.1))
+    sync(raman, mover)
+    move(mover, a, to=(16,))
+    pulse.ops.expectation(a, _number_operator)
+
+
+@pulse.kernel
+def moves_then_reads(a, b, c, d, amplitude: float):
+    mover = get_move_line()
+    raman, camera = get_drive_line(a), get_readout_line(a)
+    drive(raman, square(200, amplitude))
+    sync(raman, mover)
+    move(mover, a, to=(16,))
+    sync(mover, camera)
+    return readout(camera, square(100, 0.05))
+
+
+# What the refusal says, whatever the path to the simulator.
+REFUSED = (
+    r"^simulate\(\) does not simulate move\(\): this program moves qudits on a move line, and "
+    r"the simulator keeps each atom at the site it starts at, so its results would be those of "
+    r"the program without its moves; simulate a program without move\(\)"
+)
+
+
 @pytest.mark.level0
-def test_simulate_runs_to_the_end_of_the_last_move():
+def test_simulate_refuses_a_program_that_moves_qudits():
     low = lowered(ends_with_a_move)
     assert low.duration == 40_200 * pulse.ns
-    result = pulse.simulate(low)
-    # A move is ideal: the qudit's state does not change, and time passes
-    # until the move ends.
-    assert "to 40200.0 ns" in repr(result)
+    with pytest.raises(UnsupportedError, match=REFUSED):
+        pulse.simulate(low)
+
+
+@pytest.mark.level0
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"shots_count": 10, "seed": 1},
+        {"shots_count": 10, "seed": 1, "readout": "model"},
+        {"backend": "gpu"},
+        {"backend": "gpu", "shots_count": 10},
+        {"t_end": 100.0},
+    ],
+    ids=["shots", "readout-model", "gpu", "gpu-shots", "t_end"],
+)
+def test_simulate_refuses_moves_on_every_backend_and_with_shots(options):
+    q = QS.qudits
+    compiled = pulse.compile(moves_then_reads, quantum_system=QS, control_system=BOX)
+    with pytest.raises(UnsupportedError, match=REFUSED):
+        pulse.simulate(compiled, q[0], q[1], q[2], q[3], 0.1, **options)
+
+
+def test_simulate_refuses_moves_in_a_sweep_a_bound_module_and_an_expectation():
+    q = QS.qudits
+    compiled = pulse.compile(moves_then_reads, quantum_system=QS, control_system=BOX)
+    # A sweep of the amplitude: each member is refused before any is run.
+    with pytest.raises(UnsupportedError, match=REFUSED):
+        pulse.simulate(compiled, q[0], q[1], q[2], q[3], [0.05, 0.1], shots_count=10)
+    # The module with a run-time parameter, bound by simulate().
+    generic = compiled.lower(q[0], q[1], q[2], q[3], 0.1).generic
+    with pytest.raises(UnsupportedError, match=REFUSED):
+        pulse.simulate(generic, 0.1)
+    # A program that takes an expectation.
+    with pytest.raises(UnsupportedError, match=REFUSED):
+        pulse.simulate(lowered(moves_and_takes_an_expectation), levels=2)
+
+
+def test_simulate_still_runs_the_same_program_without_its_move():
+    @pulse.kernel
+    def stays(a, b, c, d):
+        raman = get_drive_line(a)
+        drive(raman, square(200, 0.1))
+
+    result = pulse.simulate(lowered(stays), levels=2)
+    assert result.level_population(1) > 0.0
 
 
 # ── A drive line that reaches qudits in transit ───────────────────────────

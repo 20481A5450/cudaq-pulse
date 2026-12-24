@@ -254,7 +254,9 @@ program on atoms compiles and exports the same with or without the model.
 It simulates on the CPU, two levels per atom, and refuses by name more
 levels, the GPU, two or more atoms without sites, and a
 ``residual_zz`` entry of the system with ``levels=(1, 1)`` on a pair it
-covers itself. A system file holds the model as
+covers itself. ``pulse.simulate`` refuses a program that moves atoms
+(``move()``), with ``UnsupportedError``: the simulator keeps each atom at
+the site it starts at. A system file holds the model as
 ``{"kind": "neutral_atom", "c6_hz_um6": ...}``, and a qudit's
 ``FluorescenceReadout`` as ``{"kind": "fluorescence", "error_1to0": ...,
 "error_0to1": ...}``. The pair terms add: the state with every atom in its
