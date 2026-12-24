@@ -3662,6 +3662,27 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **`pulse.simulate` refuses a program that moves qudits.** The simulator
+  keeps each atom at the site it starts at, so a program with `move()` was
+  simulated as if nothing moved, with no word of it. Every simulation of
+  such a program, with or without shots, expectations or a sweep, on the
+  CPU or the GPU, now raises `UnsupportedError`, naming `move()`. A program
+  that moves nothing simulates as before.
+- **A backend reads a pump on a coupling line.** `backends._coupling_pulses`
+  listed only the pulses on a coupling line with no tone, while
+  `backends._without_coupling_lines` erased every pulse on one, so a pulse at
+  the line's own tone, such as a cat qubit's pump, reached no backend. It
+  is now listed in program order among the others, with its complex
+  envelope and its tone: the frequency and phase at its start, and how one
+  round of each loop around it changes them. Each entry gains a seventh
+  field, `tone`, None for a pulse with no tone. A program that shifts the
+  phase or frequency of a drive tone the pump's tone follows is refused
+  with `UnsupportedError`, as that change is not counted in the tone yet.
+- **`ControllerLimitError.exceeded` reads a coupling line's limits.** A
+  coupling line's violation came back as one entry with every field None
+  but `count`. Its volts (`max_volts`), how fast they change
+  (`max_volts_per_ns`), its own pulse lengths, idle time and waveform
+  memory are now entries with their line, value, bound, unit and cycle.
 - **A kept loop that changes a tone it does not play gives a later drive
   the phase of the loop written out in more programs.** A frequency
   change or a phase set in a kept loop whose rounds play nothing on its
