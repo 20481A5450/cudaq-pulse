@@ -5,6 +5,9 @@
 Keeping a Device's Gates in Its System File
 ===========================================
 
+.. meta::
+   :description: Keep a device's calibrated gates in a calibration database: write gates as pulse kernels, store them in the system file, call them by name and recalibrate.
+
 A device's gates can be kept once, with the device: each gate a short
 program in the system file, called by name. A program then names the
 gates it applies and the numbers they take, and the same program runs

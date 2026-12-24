@@ -13,6 +13,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **The docs site has a sitemap, a description on every page and link
+  previews.** `sitemap.xml` lists every page a reader can search; each page
+  states in one sentence what it does, as its `<meta name="description">`
+  and its `og:description`, with a preview image and canonical link; the
+  landing page describes the software as schema.org JSON-LD; `llms.txt`
+  indexes the docs for language models; and `docs/_extra/` is where a
+  search engine's site-verification file goes. Pages kept only at an old
+  address are marked `noindex`. "Measure and React" is now "Measure and
+  React: Active Qubit Reset" and "Idle Replacement: Echoing a Readout's
+  Crosstalk" is now "Idle Replacement: Dynamical Decoupling of a Readout's
+  Crosstalk"; links to their old headings still arrive.
 - **Three tutorials: composed control hardware, loops of many rounds, and
   coupling lines on a controller.** "Compose Your Control Hardware from
   Parts" derives a control system from `pulse.electronics` parts and compiles

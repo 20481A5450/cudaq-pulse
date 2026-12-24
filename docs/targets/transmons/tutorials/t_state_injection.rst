@@ -5,6 +5,9 @@
 T-State Injection and a Heralded Repeat-Until-Success Loop
 ==========================================================
 
+.. meta::
+   :description: Prepare and inject a magic T state on transmons: a heralded repeat-until-success loop on the controller, then injection into a three-qubit repetition code.
+
 This tutorial prepares the magic state ``|T>`` on one transmon, measures how
 good it is, and makes it better with a herald: a readout, a decision on the
 controller and a correcting pulse, repeated until the readout says the

@@ -5,6 +5,9 @@
 Tutorials
 =========
 
+.. meta::
+   :description: CUDA-Q Pulse tutorials in reading order: first pulse program, Rabi chevron, coherence, active reset, real-time decoding, control electronics and more.
+
 Each tutorial builds one idea from a few short snippets you can run on a
 laptop, and ends by pointing to the example files that take it further.
 Each page's code is also one Python script you can download from the page.
@@ -177,10 +180,10 @@ protects a qubit while a neighbour is read out.
 
          Transmons
 
-   .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
+   .. grid-item-card:: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
       :link: ../targets/transmons/tutorials/idle_replacement
       :link-type: doc
-      :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
+      :link-alt: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
 
       Protect a qubit during a neighbour's readout with echo pulses
 
@@ -221,10 +224,10 @@ decoders and estimators. Read first: :doc:`measure_and_react`.
 .. grid:: 1 1 2 3
    :gutter: 3
 
-   .. grid-item-card:: Measure and React
+   .. grid-item-card:: Measure and React: Active Qubit Reset
       :link: measure_and_react
       :link-type: doc
-      :link-alt: Measure and React
+      :link-alt: Measure and React: Active Qubit Reset
 
       Branch on a readout during a shot: read a qudit out and flip it back only if it read 1
 

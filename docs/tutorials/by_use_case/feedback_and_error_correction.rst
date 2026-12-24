@@ -5,16 +5,19 @@
 Run feedback and error correction
 =================================
 
+.. meta::
+   :description: Quantum feedback and error correction tutorials: active reset, branches on readouts, real-time decoding with a deadline, kept loops and T-state injection.
+
 For people who close the loop during a shot: branches on readouts, calls to
 decoders and estimators. Read first: :doc:`../measure_and_react`.
 
 .. grid:: 1 1 2 3
    :gutter: 3
 
-   .. grid-item-card:: Measure and React
+   .. grid-item-card:: Measure and React: Active Qubit Reset
       :link: ../measure_and_react
       :link-type: doc
-      :link-alt: Measure and React
+      :link-alt: Measure and React: Active Qubit Reset
 
       Branch on a readout during a shot: read a qudit out and flip it back only if it read 1
 

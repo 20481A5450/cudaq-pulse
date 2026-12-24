@@ -5,6 +5,9 @@
 Transmons
 =========
 
+.. meta::
+   :description: Pulse-level control of superconducting transmon qubits: the transmon target, the shipped 17-qubit surface-code system, and transmon tutorials.
+
 Superconducting transmon qudits, each driven through its drive line and
 read out through a resonator, coupled to its neighbours. It is the target
 the library is built and tested on first: the shipped system
@@ -109,10 +112,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
 
       Measure T1, Ramsey fringes and an echo on a simulated qubit
 
-   .. grid-item-card:: Idle Replacement: Echoing a Readout's Crosstalk
+   .. grid-item-card:: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
       :link: tutorials/idle_replacement
       :link-type: doc
-      :link-alt: Idle Replacement: Echoing a Readout's Crosstalk
+      :link-alt: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
 
       Protect a qubit during a neighbour's readout with echo pulses
 
@@ -138,10 +141,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 .. grid:: 1 1 2 3
    :gutter: 3
 
-   .. grid-item-card:: Measure and React
+   .. grid-item-card:: Measure and React: Active Qubit Reset
       :link: ../../tutorials/measure_and_react.html?target=transmons
       :link-type: url
-      :link-alt: Measure and React
+      :link-alt: Measure and React: Active Qubit Reset
 
       Build an active reset: read a qubit out and flip it back only if it read 1
 

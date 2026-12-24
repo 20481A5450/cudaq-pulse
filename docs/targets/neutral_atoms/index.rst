@@ -5,6 +5,9 @@
 Neutral Atoms
 =============
 
+.. meta::
+   :description: Pulse-level control of neutral atoms in optical tweezers: ground-level qubits, Rydberg interaction and blockade; what runs today and what comes next.
+
 Atoms held one by one in focused laser beams, a qubit in two of each
 atom's ground levels and a Rydberg level above them through which two atoms
 interact. The target is in development: an atom's levels and their
@@ -69,10 +72,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 .. grid:: 1 1 2 3
    :gutter: 3
 
-   .. grid-item-card:: Measure and React
+   .. grid-item-card:: Measure and React: Active Qubit Reset
       :link: ../../tutorials/measure_and_react.html?target=neutral-atoms
       :link-type: url
-      :link-alt: Measure and React
+      :link-alt: Measure and React: Active Qubit Reset
 
       Image an atom, and drive it back to its ground level only if it was found in its Rydberg level
 

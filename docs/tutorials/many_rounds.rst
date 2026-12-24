@@ -5,6 +5,9 @@
 Many Rounds: Kept Loops, a Stated Period and an Early Exit
 ==========================================================
 
+.. meta::
+   :description: Run many rounds of error correction or calibration as one kept loop: read its cost, hold each round to a fixed period, and exit early on a readout.
+
 Error correction, repeated calibration and repeat-until-success all run a
 round many times: a gate, a readout and a correction that depends on it. A
 round written as a ``for`` loop over ``range(n)`` stays one loop in the
