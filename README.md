@@ -65,6 +65,9 @@ Next: [Getting Started](https://nvidia.github.io/cudaq-pulse/getting_started.htm
 and the [documentation](https://nvidia.github.io/cudaq-pulse/), with
 tutorials by use case, the user guide and the API reference.
 
+If CUDA-Q Pulse is useful to you, a ⭐ on
+[GitHub](https://github.com/NVIDIA/cudaq-pulse) helps others find it.
+
 ## Highlights and Key Features
 
 `cudaq-pulse` lets developers write pulses, measurements and the real-time
