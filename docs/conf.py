@@ -61,6 +61,9 @@ exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
 
 html_theme = "nvidia_sphinx_theme"
 html_static_path = ["_static"]
+# Files copied to the site root as they are, such as search-engine
+# site-verification files.
+html_extra_path = ["_extra"]
 html_css_files = ["tutorial-output.css", "header.css"]
 html_favicon = "_static/favicon.svg"
 # Sphinx opens this path as given, and the build runs from another directory.
