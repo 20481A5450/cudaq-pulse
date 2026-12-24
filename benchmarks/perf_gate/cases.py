@@ -921,6 +921,28 @@ def _constant_tone_chains() -> Op:
     return _compile(chains, (Q[0],), schedule="asap")()
 
 
+def _replace_definition_kernels() -> Op:
+    # QuantumSystem.replace(mlir_definitions=...) of three kernels, as a
+    # recalibration that keeps its gates as kernels does each time: an x
+    # and a readout of float values, and an x of an int length the call
+    # gives. Made here, as _kept_requests is.
+    @pulse.kernel
+    def square_x(amplitude: float, q: pulse.Qudit):
+        drive(get_drive_line(q), square(40, amplitude))
+
+    @pulse.kernel
+    def square_mz(amplitude: float, q: pulse.Qudit):
+        return readout(get_readout_line(q), square(64, amplitude))
+
+    @pulse.kernel
+    def square_wide(amplitude: float, q: pulse.Qudit, width: int = 40):
+        drive(get_drive_line(q), square(width, amplitude))
+
+    kernels = {"x": square_x, "mz": square_mz, "x_wide": square_wide}
+    system = pulse.quantum_system("transmon_surface17")
+    return lambda i: system.replace(mlir_definitions=kernels)
+
+
 def _first_idle_replacement() -> Op:
     # A small job as a script runs it once, in the process's first idle
     # replacement: a two-qudit system with a calibrated X, a kernel that
@@ -1214,6 +1236,12 @@ CASES: tuple[Case, ...] = (
         _constant_tone_chains,
         5,
         sizes=_op_count,
+    ),
+    Case(
+        "replace_definition_kernels",
+        "QuantumSystem.replace(mlir_definitions=...) of three kernels, one with an int length",
+        _replace_definition_kernels,
+        10,
     ),
 )
 
