@@ -60,6 +60,21 @@ All of this use case: :doc:`../../tutorials/by_use_case/start`.
 
       Drive a register of storage modes, line pulses up with sync, compare two schedules, see an ancilla's dispersive shift
 
+Bring up control electronics
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+All of this use case: :doc:`../../tutorials/by_use_case/control_electronics`.
+
+.. grid:: 1 1 2 3
+   :gutter: 3
+
+   .. grid-item-card:: Compose Your Control Hardware from Parts
+      :link: ../../tutorials/compose_control_hardware.html?target=cat-qubits
+      :link-type: url
+      :link-alt: Compose Your Control Hardware from Parts
+
+      Declare the rack that drives a storage mode and its ancilla from parts, derive its control system and compile a parity round against it
+
 Run feedback and error correction
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
