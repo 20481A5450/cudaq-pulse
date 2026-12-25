@@ -6808,8 +6808,14 @@ public:
   void resolvePending() {
     auto pending = std::move(kernel_->pendingDefinitions);
     if (cudaq_pulse::resolveDefinitionsIn(*module_, pending->first, "main",
-                                          pending->second))
-      cudaq_pulse::loader::retimeCalls(*module_);
+                                          pending->second)) {
+      try {
+        cudaq_pulse::loader::retimeCalls(*module_);
+      } catch (const std::invalid_argument &refused) {
+        // Said of the kernel's calls, as writing them out says it.
+        throw std::invalid_argument(kernelWording(refused.what()));
+      }
+    }
     noteCalls();
     if (auto main = module_->lookupSymbol<mlir::func::FuncOp>("main"))
       main->setAttr("pulse.loaded_entry",
