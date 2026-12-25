@@ -13906,7 +13906,10 @@ public:
   /// acquire() for a module load() reads: a context that runs its work on
   /// the thread that asks for it (CompileThreads::Pool::Load), retired at
   /// the same limits, with the ops of coupling lines for a module that holds
-  /// one (as acquireCoupled gives them).
+  /// one (as acquireCoupled gives them). An error in it does not print the
+  /// operation it is on: that would print what another compiler wrote and a
+  /// load drops unmeasured (a function's attributes), with recursion as deep
+  /// as an affine expression in it.
   static std::shared_ptr<mlir::MLIRContext> acquireForLoad(bool coupled) {
     const Budget limits = budget();
     std::lock_guard<std::mutex> guard(lock());
@@ -13917,6 +13920,7 @@ public:
         ++pool.uses > limits.modules || pool.words >= limits.words) {
       pool.current = makeContext(cudaq_pulse::sharedContextDialects(),
                                  CompileThreads::Pool::Load);
+      pool.current->printOpOnDiagnostic(false);
       pool.current->loadAllAvailableDialects();
       if (pool.coupled)
         pulse::registerCouplingLines(*pool.current);

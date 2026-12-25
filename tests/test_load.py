@@ -11,6 +11,8 @@ import sys
 import cudaq_pulse as pulse
 import pytest
 
+from tests import _tools
+
 MODULE = """
 module {
   func.func private @other(%q: !pulse.qudit) attributes {pulse.schedule_state =
@@ -2527,6 +2529,45 @@ if kind == "affine_set":
 poison = []
 if kind == "affine_memref":
     poison = [f"    %p = ub.poison : memref<4xf32, affine_map<(d0) -> ({expression})>>"]
+# shallow_attr, shallow_result, shallow_argument: an affine map whose
+# expression, d0 mod s0 mod s0 ... `depth` operations deep, MLIR parses
+# without recursion, so only what the loaded program keeps is measured: in an
+# attribute of the constant, in the type of a value, in the type of the
+# function's argument. callee_error: such a map in an attribute of a function
+# a call runs, which a load drops unmeasured, of a function whose recorded
+# length is not where its operations end, which the load refuses.
+functions = []
+if kind.startswith(("shallow", "callee")):
+    expression = "d0" + " mod s0" * depth
+    shallow = f"affine_map<(d0)[s0] -> ({expression})>"
+if kind == "shallow_attr":
+    note = f" {{note = {shallow}}}"
+if kind == "shallow_result":
+    poison = [f"    %p = ub.poison : tensor<4xf32, {shallow}>"]
+if kind == "shallow_argument":
+    argument = f", %x: tensor<4xf32, {shallow}>"
+if kind == "plain_memref":
+    poison = ["    %p = ub.poison : memref<4xf32>"]
+if kind == "callee_error":
+    lines = "!pulse.drive_line, !pulse.tone"
+    functions = [
+        f"  func.func private @x(%d: !pulse.drive_line, %t: !pulse.tone) -> ({lines}) attributes "
+        "{pulse.length_cycles = 9 : i64, pulse.schedule_state = #pulse.schedule_state<timed>, "
+        f"note = {shallow}}} {{",
+        "    %n = arith.constant 8 : i64",
+        "    %amp = arith.constant 0.5 : f64",
+        "    %zero = arith.constant 0.0 : f64",
+        "    %w = pulse.square %n, %amp, %zero : i64, f64, f64 -> !pulse.waveform",
+        "    %d1, %t1 = pulse.drive %d, %w, %t"
+        " <{duration_cycles = 8 : i64, start_cycles = 0 : i64}>"
+        f" : !pulse.drive_line, !pulse.waveform, !pulse.tone -> {lines}",
+        f"    return %d1, %t1 : {lines}",
+        "  }"]
+    poison = [
+        f"    %a, %at = pulse.get_drive_line %q : (!pulse.qudit) -> ({lines})",
+        "    %a1, %at1 = pulse.call @x(%a, %at)"
+        " <{duration_cycles = 9 : i64, start_cycles = 0 : i64}>"
+        f" : ({lines}) -> ({lines})"]
 # bytecode_asm: a quantum system, which bytecode holds as its text, nested
 # [[...1]] deep in its own text.
 if kind == "bytecode_asm":
@@ -2534,7 +2575,7 @@ if kind == "bytecode_asm":
     note = " {note = #pulse.quantum_system<qudit_frequency_hz = [" + hertz + "]>}"
 depth = depth if kind in ("text", "bytecode") else 0
 text = "\n".join(
-    before + ["module {",
+    before + ["module {"] + functions + [
      "  func.func @deep(%q: !pulse.qudit" + argument + ") attributes "
      "{pulse.schedule_state = #pulse.schedule_state<timed>} {",
      "    %c = arith.constant" + note + " true" + loc] + poison
@@ -2563,7 +2604,9 @@ try:
     pickle.loads(pickle.dumps(program))
     print(f"{time.monotonic() - start:.3f} loaded")
 except pulse.CompilationError as refused:
-    print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0])
+    # What the error prints beside its first line, by its size.
+    size = f" ({len(str(refused))} characters)" if kind == "callee_error" else ""
+    print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0] + size)
 sys.stdout.flush()
 os._exit(0)
 """
@@ -2625,12 +2668,15 @@ def test_text_nested_a_byte_a_level_is_refused_without_a_crash():
 @pytest.mark.parametrize("depth", [5_000, pytest.param(20_000, marks=pytest.mark.level2)])
 def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
     # Bytecode is read without recursion; the verifier, whose dominance check
-    # costs the square of the depth, took 12 seconds at 20,000 levels.
-    # The bound only catches a return to the verifier's cost: refused before
-    # it, the load takes well under a second, on any runner.
+    # costs the square of the depth, took 12 seconds at 20,000 levels (about
+    # 0.75 at 5,000). Refused before it, the load takes about 0.01 seconds at
+    # either depth: the bound, a third of the verifier's cost, fails on a
+    # return to it. A sanitizer runtime multiplies the time, so it is not
+    # checked there.
     took, message = _load_deep("bytecode", depth)
     assert message == _TOO_DEEP_REGIONS
-    assert took < 30
+    if not _tools.under_sanitizers():
+        assert took < 0.25 * (depth / 5_000) ** 2
 
 
 @pytest.mark.parametrize("kind", ["array_alias", "loc_alias", "loc_after", "bytecode_loc"])
@@ -2658,8 +2704,8 @@ _AFFINE = {
     "type or location of 'arith.constant'",
     "affine_set": "load: the module holds an integer set (affine_set), in an attribute, "
     "type or location of 'arith.constant'",
-    "affine_memref": "load: the module holds an affine map (affine_map), in an attribute, "
-    "type or location of 'ub.poison'",
+    "affine_memref": "load: the module holds a memref, in an attribute, type or location of "
+    "'ub.poison'",
 }
 
 
@@ -2673,6 +2719,44 @@ def test_an_affine_map_or_integer_set_is_refused(kind, depth):
     # the square of its length: about a minute at 100,000.
     _, message = _load_deep(kind, depth)
     assert message.startswith(_AFFINE[kind] + "; a pulse program has no use for one")
+
+
+@pytest.mark.parametrize(
+    ("kind", "op"),
+    [
+        ("shallow_attr", "arith.constant"),
+        ("shallow_result", "ub.poison"),
+        ("shallow_argument", "func.func"),
+    ],
+)
+def test_an_affine_map_a_text_parses_shallow_is_refused(kind, op):
+    # d0 mod s0 mod s0 ... parses without recursion, so the parse stays
+    # shallow and only what a loaded program keeps is measured; MLIR prints
+    # it with recursion as deep as it is.
+    _, message = _load_deep(kind, 20_000)
+    assert message.startswith(
+        "load: the module holds an affine map (affine_map), in an attribute, type or location "
+        f"of '{op}'; a pulse program has no use for one"
+    )
+
+
+def test_a_plain_memref_is_refused_as_a_memref():
+    # Its layout is an affine map, though its text writes none.
+    _, message = _load_deep("plain_memref", 0)
+    assert message.startswith(
+        "load: the module holds a memref, in an attribute, type or location of 'ub.poison'"
+    )
+
+
+def test_a_refused_load_does_not_print_what_it_drops():
+    # A function's attributes, which a load drops, are not measured in a text
+    # that parsed shallow: an error does not print the function either, so
+    # the affine map 100,000 operations deep in one does not end the process
+    # (the error printed it, and the stack ran out) nor fill the message.
+    _, message = _load_deep("callee_error", 100_000)
+    first, size = message.rsplit(" (", 1)
+    assert first == "load: the calls of deep cannot be written in its place"
+    assert int(size.split()[0]) < 1_000
 
 
 def test_a_loaded_program_pickles_and_unpickles(system):

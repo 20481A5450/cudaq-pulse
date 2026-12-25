@@ -1061,9 +1061,11 @@ verified or walked: one whose regions nest deeper than 256, or whose
 attributes, types or locations nest deeper than 1,024 levels, is refused with
 ``CompilationError``, and the process does not crash. That holds for nesting
 built of aliases too (``#a1 = [#a0]``), each of which is parsed on its own. An
-affine map or integer set (``affine_map``, ``affine_set``, a memref's layout)
-in what the loaded program keeps is refused as well: a pulse program uses none,
-and MLIR prints one with recursion as deep as its expression. Only the
+affine map or integer set (``affine_map``, ``affine_set``), or a memref, whose
+layout is an affine map, in what the loaded program keeps is refused as well:
+a pulse program uses none, and MLIR prints an affine map with recursion as deep
+as its expression. An error in a load names the operation it is on without
+printing it. Only the
 stack a parse reaches is used, but nothing else bounds what parsing costs, so
 do not load a module from a source you would not run code from. The same holds
 for unpickling a compiled program, whose parse is not bounded this way.

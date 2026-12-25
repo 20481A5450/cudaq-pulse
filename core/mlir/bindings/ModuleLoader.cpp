@@ -571,7 +571,8 @@ public:
   /// once and without recursion: one deeper than kMostAttributeNesting is
   /// refused, and so is an affine map or integer set anywhere, which a pulse
   /// program has no use for and which MLIR prints with recursion as deep as
-  /// its expression, however shallow the attribute around it.
+  /// its expression, however shallow the attribute around it; and so is a
+  /// memref, whose layout is such a map even where its text writes none.
   class Nesting {
   public:
     /// Measures every attribute, type and location of `module`, whose regions
@@ -626,8 +627,7 @@ public:
             continue;
           }
           open_.back().held = true;
-          if (!node.type)
-            refuseAffine(mlir::Attribute::getFromOpaquePointer(node.at));
+          refuseUnused(node);
           eachHeld(node, [&](const Open &held) {
             if (!leaf(held) && !nesting_.count(held.at))
               open_.push_back(held);
@@ -654,12 +654,22 @@ public:
       const void *at;
       bool type, held; // whether what it holds is on the stack
     };
-    void refuseAffine(mlir::Attribute attribute) const {
-      const char *what = mlir::isa<mlir::AffineMapAttr>(attribute)
-                             ? "an affine map (affine_map)"
-                         : mlir::isa<mlir::IntegerSetAttr>(attribute)
-                             ? "an integer set (affine_set)"
-                             : nullptr;
+    /// Refuses `node` if it is an affine map, an integer set or a memref.
+    void refuseUnused(const Open &node) const {
+      const char *what = nullptr;
+      if (node.type) {
+        if (mlir::isa<mlir::MemRefType>(
+                mlir::Type::getFromOpaquePointer(node.at)))
+          what = "a memref";
+      } else {
+        mlir::Attribute attribute =
+            mlir::Attribute::getFromOpaquePointer(node.at);
+        what = mlir::isa<mlir::AffineMapAttr>(attribute)
+                   ? "an affine map (affine_map)"
+               : mlir::isa<mlir::IntegerSetAttr>(attribute)
+                   ? "an integer set (affine_set)"
+                   : nullptr;
+      }
       if (!what)
         return;
       throw std::invalid_argument(
@@ -764,8 +774,10 @@ public:
   /// keeps it: its locations other than a file's line and column, the
   /// attributes an operation holds beside its properties, and its builtin
   /// types (the Pulse and Classical types hold nothing). The module's and its
-  /// functions' attributes, which a load drops, are not measured, nor the
-  /// properties of other operations, which hold only typed values.
+  /// functions' attributes, which a load drops and an error in a load's
+  /// context does not print (SharedContextPool::acquireForLoad), are not
+  /// measured, nor the properties of other operations, which hold only typed
+  /// values.
   static void refuseDeep(mlir::ModuleOp module, bool attributes) {
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
