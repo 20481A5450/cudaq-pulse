@@ -5,6 +5,9 @@
 Choose a Schedule
 =================
 
+.. meta::
+   :description: Choose a scheduling policy for a pulse program: ASAP, ALAP and the others, what each does to the same kernel, and how to read the start cycles.
+
 Scheduling gives every pulse, readout and wait of a kernel its start time.
 This page shows the scheduling policies, what each does to the same
 kernel, and how to read the result. It is for anyone who needs to know

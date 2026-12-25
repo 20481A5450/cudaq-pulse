@@ -5,6 +5,9 @@
 One Gate for Each Qudit
 =======================
 
+.. meta::
+   :description: One calibrated gate definition for every qudit, with per-qudit amplitudes, and a gate of another pulse shape for one qudit under a name of its own.
+
 A definition is found by its name alone, and it is a function of the
 qudits it plays on: one ``x`` serves every qudit, and what differs from
 qudit to qudit comes in as its numbers. This tutorial gives two qudits

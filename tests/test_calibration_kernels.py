@@ -257,6 +257,20 @@ def test_a_kernel_that_drives_a_coupling_line_is_a_definition_of_the_system():
     with pytest.raises(pulse.CompilationError, match="no coupling line of the control system"):
         pulse.compile(one).lower(kept.qudits[0])
 
+    # A controller that declares its lines and no coupling line keeps the
+    # definition too: a call of it is checked with the qudits it binds.
+    bare = quantum_system(
+        pulse.ControlSystem(
+            controllers=[
+                pulse.Controller(
+                    drive_lines=[0, 1], readout_lines=[0, 1], feedback_latency_cycles=30
+                )
+            ]
+        )
+    ).replace(mlir_definitions={"p": pumped, "x16": x16})
+    with pytest.raises(pulse.CompilationError, match="the control system has no coupling line"):
+        pulse.compile(shot, quantum_system=bare, schedule="asap").lower(*bare.qudits[:2])
+
 
 @pulse.kernel
 def takes_str(amp: float, n: str, q: Qudit):
