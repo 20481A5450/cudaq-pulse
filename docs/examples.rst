@@ -257,7 +257,7 @@ For people who tune up and characterize qubits. Run first:
 
    .. grid-item-card:: ``transmon/transmon_surface17_flux_cz_call.py``
 
-      A flux CZ kept as Pulse MLIR in the calibrations of ``transmon_surface17``, run from a kernel with ``call``: the same schedule and state as the shot that calls it by hand, a kernel argument and a number the call names rebound by name, and a length rebound
+      A flux CZ written as a kernel, kept in the calibrations of ``transmon_surface17`` and called by a name of its own, ``cz = system.gate("cz")``, beside a pulse written in place: the same schedule as the library's CZ, a kernel argument and a number the call names rebound by name, and a length rebound
 
       Source: :example:`transmon/transmon_surface17_flux_cz_call.py <transmon/transmon_surface17_flux_cz_call.py>`
 
@@ -494,7 +494,7 @@ first: ``09_compilation_pipeline.py``.
 
    .. grid-item-card:: ``12_error_detection.py``
 
-      ``pulse-verify`` diagnostics for intentionally malformed Pulse MLIR
+      Kernels with mistakes and the compiler's errors: a waveform of no cycle, a negative wait, an amplitude that is not finite, a period shorter than its round, a program longer than its controller runs
 
       Source: :example:`12_error_detection.py <12_error_detection.py>`
 

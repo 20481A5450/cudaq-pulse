@@ -217,7 +217,7 @@ Calibration database tutorials
       .. themed-thumbnail:: tutorials/figures/calibration_path-step04.svg
 
       An X gate written as a kernel, the definition the system file keeps,
-      the shot's call of it, and where ``pulse.load`` places the call.
+      the shot's call of it, and where ``pulse.compile`` places the call.
 
 Architecture
 ------------
