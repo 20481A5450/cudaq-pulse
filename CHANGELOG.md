@@ -3817,6 +3817,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A classical function's `submit()` takes `pulse.Bits` as the list it is.**
+  `decode.submit(pulse.Bits([m]))` was refused with "pass a list" where the
+  parameter is `pulse.Bits` or another list of no stated length, though one
+  of a stated length took it. A list or tuple of any subclass now compiles
+  as the plain list does, and the error for a value that is no list names a
+  measurement as "measurement", not by the tracer's name (#1267).
 - **A coupling line both arms of a measured `if` fetch compiles.** Where each
   arm fetched one coupling line as its own and bound one name to it, the
   name, or a fetch of the line again, after the `if` stopped the trace with
