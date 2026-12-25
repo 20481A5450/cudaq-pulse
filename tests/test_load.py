@@ -2548,7 +2548,7 @@ if kind == "shallow_argument":
     argument = f", %x: tensor<4xf32, {shallow}>"
 if kind == "plain_memref":
     poison = ["    %p = ub.poison : memref<4xf32>"]
-if kind == "callee_error":
+if kind.startswith("callee_error"):
     lines = "!pulse.drive_line, !pulse.tone"
     functions = [
         f"  func.func private @x(%d: !pulse.drive_line, %t: !pulse.tone) -> ({lines}) attributes "
@@ -2568,6 +2568,12 @@ if kind == "callee_error":
         "    %a1, %at1 = pulse.call @x(%a, %at)"
         " <{duration_cycles = 9 : i64, start_cycles = 0 : i64}>"
         f" : ({lines}) -> ({lines})"]
+# callee_error_expectation: the same, in a function that takes an expectation,
+# which is read into a context that registers the simulation dialect.
+if kind == "callee_error_expectation":
+    poison.append(
+        "    %a2 = simulation.expectation %a1 <{duration_cycles = 0 : i64, start_cycles = 9 : i64}>"
+        ' {number = 0 : i64, operator_name = "number__0"} : !pulse.drive_line -> !pulse.drive_line')
 # bytecode_asm: a quantum system, which bytecode holds as its text, nested
 # [[...1]] deep in its own text.
 if kind == "bytecode_asm":
@@ -2605,7 +2611,7 @@ try:
     print(f"{time.monotonic() - start:.3f} loaded")
 except pulse.CompilationError as refused:
     # What the error prints beside its first line, by its size.
-    size = f" ({len(str(refused))} characters)" if kind == "callee_error" else ""
+    size = f" ({len(str(refused))} characters)" if kind.startswith("callee_error") else ""
     print(f"{time.monotonic() - start:.3f}", str(refused).splitlines()[0] + size)
 sys.stdout.flush()
 os._exit(0)
@@ -2748,12 +2754,13 @@ def test_a_plain_memref_is_refused_as_a_memref():
     )
 
 
-def test_a_refused_load_does_not_print_what_it_drops():
+@pytest.mark.parametrize("kind", ["callee_error", "callee_error_expectation"])
+def test_a_refused_load_does_not_print_what_it_drops(kind):
     # A function's attributes, which a load drops, are not measured in a text
     # that parsed shallow: an error does not print the function either, so
     # the affine map 100,000 operations deep in one does not end the process
     # (the error printed it, and the stack ran out) nor fill the message.
-    _, message = _load_deep("callee_error", 100_000)
+    _, message = _load_deep(kind, 100_000)
     first, size = message.rsplit(" (", 1)
     assert first == "load: the calls of deep cannot be written in its place"
     assert int(size.split()[0]) < 1_000

@@ -14034,7 +14034,9 @@ private:
 /// builds or reads turns out to hold an expectation; no other program
 /// reaches one, so the contexts every other program is built in never load
 /// the dialect. Made on first use, as is its handling of forks (that of
-/// SharedContextPool::handleForks).
+/// SharedContextPool::handleForks). A module load() reads may be read into
+/// one, so, as in a load's context (SharedContextPool::acquireForLoad), an
+/// error in it does not print the operation it is on.
 class SimulationContextPool {
 public:
   /// A context with the simulation dialect, charged `words` packed words.
@@ -14058,6 +14060,7 @@ public:
     if (!pool.current || ++pool.uses > limits.modules ||
         pool.words >= limits.words) {
       pool.current = makeContext(cudaq_pulse::simulationContextDialects());
+      pool.current->printOpOnDiagnostic(false);
       pool.current->loadAllAvailableDialects();
       // A program may hold a coupling line beside its statements.
       pulse::registerCouplingLines(*pool.current);

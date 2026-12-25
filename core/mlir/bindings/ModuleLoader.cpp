@@ -775,7 +775,8 @@ public:
   /// attributes an operation holds beside its properties, and its builtin
   /// types (the Pulse and Classical types hold nothing). The module's and its
   /// functions' attributes, which a load drops and an error in a load's
-  /// context does not print (SharedContextPool::acquireForLoad), are not
+  /// context does not print (SharedContextPool::acquireForLoad, and
+  /// SimulationContextPool for a module with an expectation), are not
   /// measured, nor the properties of other operations, which hold only typed
   /// values.
   static void refuseDeep(mlir::ModuleOp module, bool attributes) {
