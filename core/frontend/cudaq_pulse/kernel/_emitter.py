@@ -3379,6 +3379,11 @@ class PulseIREmitter:
                 originals.setdefault(id(h), [None, None])[cell.index] = before
             else:
                 aliases.append((cell, alias))
+                old = saved_locals.get(alias)
+                if old is not before and old.__class__ is IRValue and old.chan is cell:
+                    # The name entered on an old value of the channel: it
+                    # enters with the channel's.
+                    saved_locals[alias] = before
         if delta or slot_changes:
             names = sorted(delta)
             order: list[Any] = (
@@ -3410,17 +3415,12 @@ class PulseIREmitter:
                     label = n[1]
                 else:
                     new = delta[n]
-                    before = saved_locals.get(n, _UNBOUND)
-                    if (
-                        before is _UNBOUND
-                        or before.__class__ is IRValue
-                        and before.chan is new.chan
-                    ):
-                        # So is a name that entered on an old value of its
-                        # channel: it enters with the channel's value.
+                    if n in saved_locals:
+                        before = saved_locals[n]
+                    else:
                         if before_of is None:
                             before_of = {id(cell): before for cell, before in entering}
-                        before = self._entering(new, before_of, before)
+                        before = self._entering(new, before_of)
                     if owner is not None:
                         owner.setdefault((id(new), id(before)), len(kept))
                     label = n
@@ -3492,14 +3492,12 @@ class PulseIREmitter:
         self.locals[var] = rng[-1]
         return True
 
-    # The value entering a rolled loop of a name the body binds to *value*:
-    # its channel's value entering the loop, or *held*, what the name held
-    # then (``_UNBOUND`` where it was first bound in the body).
+    # The value entering a rolled loop of a name the body first binds to *value*.
     @staticmethod
-    def _entering(value: IRValue, before_of: dict[int, IRValue], held: Any) -> IRValue:
+    def _entering(value: IRValue, before_of: dict[int, IRValue]) -> IRValue:
         chan = value.chan
-        before = held if chan is None else before_of.get(id(chan), held)
-        return IRValue(UNDEFINED_VID, value.vtype) if before is _UNBOUND else before
+        before = None if chan is None else before_of.get(id(chan))
+        return IRValue(UNDEFINED_VID, value.vtype) if before is None else before
 
     # Whether *loop* is small enough to unroll: its trip count times the
     # calls in its body (at least one) is at most the unroll threshold.
