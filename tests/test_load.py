@@ -2511,11 +2511,14 @@ if kind == "array_alias":
     before = ["#a0 = [1]"] + [f"#a{i} = [#a{i - 1}]" for i in range(1, depth + 1)]
 # loc_alias, loc_after, bytecode_loc: the constant's location a call site in
 # a call site, an alias a level, defined before the module or after it.
-if kind in ("loc_alias", "loc_after", "bytecode_loc"):
-    chain = ['#loc0 = loc("x":1:1)'] + [
-        f"#loc{i} = loc(callsite(#loc{i - 1} at #loc0))" for i in range(1, depth + 1)]
-    before, after = ([], chain) if kind == "loc_after" else (chain, [])
-    loc = f" loc(#loc{depth})"
+# loc_after_digits: the same after the module, each alias named by digits
+# alone (#0, #1, ...), as a result's number is (%r#1).
+if kind in ("loc_alias", "loc_after", "bytecode_loc", "loc_after_digits"):
+    stem = "" if kind == "loc_after_digits" else "loc"
+    chain = [f'#{stem}0 = loc("x":1:1)'] + [
+        f"#{stem}{i} = loc(callsite(#{stem}{i - 1} at #{stem}0))" for i in range(1, depth + 1)]
+    before, after = ([], chain) if kind.startswith("loc_after") else (chain, [])
+    loc = f" loc(#{stem}{depth})"
 # affine_loc, affine_set: a location fused with an affine map or integer set
 # whose expression is d0 mod 5 mod 3 ... `depth` operations deep;
 # affine_memref: a value of a memref type whose layout is such a map.
@@ -2691,7 +2694,9 @@ def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
         assert took < 0.25 * (depth / 5_000) ** 2
 
 
-@pytest.mark.parametrize("kind", ["array_alias", "loc_alias", "loc_after", "bytecode_loc"])
+@pytest.mark.parametrize(
+    "kind", ["array_alias", "loc_alias", "loc_after", "loc_after_digits", "bytecode_loc"]
+)
 def test_nesting_built_of_aliases_is_refused(kind):
     # Each alias is parsed on its own, so their chain nests deeper than any
     # parse recursed: 100,000 of them loaded, and printing or pickling the

@@ -575,12 +575,13 @@ public:
 
   /// Whether `text`, which starts with `module`, names what its parse may
   /// leave nested deeper than it recursed, or an affine map, wherever it
-  /// stands (a string or a comment too): an alias (`#` and a name without a
-  /// dot, which a dialect's attribute has; `#` and a digit is a result of a
-  /// value's group, `%r#1`), or a memref, an affine map or an integer set
-  /// (their keyword before a `<`, past blank space on its line). Two scans
-  /// for a byte cost a fraction of walking every operation's locations,
-  /// attributes and result types.
+  /// stands (a string or a comment too): an alias, `#` and a name without a
+  /// dot (a dialect's attribute has one), digits too (`#0 = loc(...)`) but
+  /// for those right after a value's name, which are the number of one of
+  /// its results (`%r#1`, `%r #1`); or a memref, an affine map or an integer
+  /// set, their keyword before a `<` past blank space and lines without a
+  /// comment. Two scans for a byte cost a fraction of walking every
+  /// operation's locations, attributes and result types.
   static bool namesUnmeasured(llvm::StringRef text) {
     const char *begin = text.data(), *end = begin + text.size();
     auto named = [](char c) {
@@ -590,22 +591,38 @@ public:
          (at = static_cast<const char *>(std::memchr(at, '#', end - at)));
          ++at) {
       const char *name = at + 1, *stop = name;
-      if (name != end && llvm::isDigit(*name))
-        continue;
-      while (stop != end && named(*stop))
-        ++stop;
-      if (!llvm::StringRef(name, stop - name).contains('.'))
+      if (stop == end || !llvm::isDigit(*stop)) {
+        while (stop != end && named(*stop))
+          ++stop;
+        if (llvm::StringRef(name, stop - name).contains('.'))
+          continue;
+        return true;
+      }
+      const char *value = at;
+      while (value != begin && (value[-1] == ' ' || value[-1] == '\t'))
+        --value;
+      const char *last = value;
+      while (value != begin && named(value[-1]))
+        --value;
+      if (value == last || value == begin || value[-1] != '%')
         return true;
     }
     for (const char *at = begin;
          (at = static_cast<const char *>(std::memchr(at, '<', end - at)));
          ++at) {
       const char *stop = at;
-      while (stop != begin && (stop[-1] == ' ' || stop[-1] == '\t'))
+      while (stop != begin && llvm::isSpace(stop[-1])) {
+        // A line it passes may end with a comment, which hides what is
+        // before its `//`.
+        if (stop[-1] == '\n') {
+          llvm::StringRef above(begin, stop - 1 - begin);
+          if (above.drop_front(above.rfind('\n') + 1).contains("//"))
+            return true;
+        }
         --stop;
+      }
       llvm::StringRef before(begin, stop - begin);
-      if (before.ends_with("\n") || before.ends_with("\r") ||
-          before.ends_with("memref") || before.ends_with("affine_map") ||
+      if (before.ends_with("memref") || before.ends_with("affine_map") ||
           before.ends_with("affine_set"))
         return true;
     }
