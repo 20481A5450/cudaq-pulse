@@ -2770,9 +2770,9 @@ def test_a_plain_memref_is_refused_as_a_memref():
     [("spaced_memref", "a memref"), ("spaced_affine", "an affine map (affine_map)")],
 )
 def test_a_memref_or_affine_map_written_apart_from_its_bracket_is_refused(kind, what):
-    # A text that parses shallow is measured only where it names an alias, a
-    # memref, an affine map or an integer set: a blank between the keyword
-    # and its `<` still names one.
+    # A text that parses shallow has its attributes and types measured only
+    # where it names a memref, an affine map or an integer set: a blank
+    # between the keyword and its `<` still names one.
     _, message = _load_deep(kind, 0)
     assert message.startswith(f"load: the module holds {what}, in an attribute, type or location")
 

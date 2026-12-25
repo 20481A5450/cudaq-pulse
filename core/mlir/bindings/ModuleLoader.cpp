@@ -515,11 +515,11 @@ public:
   /// alias before its module, the one place an attribute or type alias its
   /// module uses can be (a text that starts with anything but `module`); a
   /// location alias may also be defined after its use, so every location
-  /// other than a file's line and column is measured, in every module whose
-  /// text names an alias. Any other text is measured in full only where its
-  /// parse went deep, and where it did not, only if it names an alias, a
-  /// memref, an affine map or an integer set (namesUnmeasured): nothing else
-  /// in it nests deeper than its parse recursed or holds an affine map.
+  /// other than a file's line and column is measured, in every module. Any
+  /// other text is measured in full only where its parse went deep; where it
+  /// did not, the attributes and types it keeps are measured only if it names
+  /// a memref, an affine map or an integer set (namesMap): nothing else in
+  /// them nests deeper than its parse recursed or holds an affine map.
   static constexpr int kMostNesting = 256;
   static constexpr int kMostAttributeNesting = DeepStack::kMostAttributeNesting;
   /// Where no deep stack can be had, the deepest the brackets of a module's
@@ -531,9 +531,9 @@ public:
                                                         bool verify = true) {
     const bool bytecode = mlir::isBytecode(llvm::MemoryBufferRef(text, ""));
     const bool measureAll = bytecode || !startsWithModule(text);
-    const Measure measure = measureAll              ? Measure::All
-                            : namesUnmeasured(text) ? Measure::Kept
-                                                    : Measure::Regions;
+    const Measure measure = measureAll       ? Measure::All
+                            : namesMap(text) ? Measure::Kept
+                                             : Measure::Locations;
     auto parse = [&] {
       return parseModule(
           text, ctx, "load: cannot read the module", verify,
@@ -573,40 +573,13 @@ public:
                              llvm::is_contained("_$.-", text.front()));
   }
 
-  /// Whether `text`, which starts with `module`, names what its parse may
-  /// leave nested deeper than it recursed, or an affine map, wherever it
-  /// stands (a string or a comment too): an alias, `#` and a name without a
-  /// dot (a dialect's attribute has one), digits too (`#0 = loc(...)`) but
-  /// for those right after a value's name, which are the number of one of
-  /// its results (`%r#1`, `%r #1`); or a memref, an affine map or an integer
-  /// set, their keyword before a `<` past blank space and lines without a
-  /// comment. Two scans for a byte cost a fraction of walking every
-  /// operation's locations, attributes and result types.
-  static bool namesUnmeasured(llvm::StringRef text) {
+  /// Whether `text` names a memref, an affine map or an integer set, which
+  /// a text may hold however shallow its parse: their keyword before a `<`,
+  /// past blank space and lines without a comment, wherever it stands (a
+  /// string or a comment too). One scan for a byte costs a fraction of
+  /// walking every operation's attributes and result types.
+  static bool namesMap(llvm::StringRef text) {
     const char *begin = text.data(), *end = begin + text.size();
-    auto named = [](char c) {
-      return llvm::isAlnum(c) || c == '$' || c == '.' || c == '_' || c == '-';
-    };
-    for (const char *at = begin;
-         (at = static_cast<const char *>(std::memchr(at, '#', end - at)));
-         ++at) {
-      const char *name = at + 1, *stop = name;
-      if (stop == end || !llvm::isDigit(*stop)) {
-        while (stop != end && named(*stop))
-          ++stop;
-        if (llvm::StringRef(name, stop - name).contains('.'))
-          continue;
-        return true;
-      }
-      const char *value = at;
-      while (value != begin && (value[-1] == ' ' || value[-1] == '\t'))
-        --value;
-      const char *last = value;
-      while (value != begin && named(value[-1]))
-        --value;
-      if (value == last || value == begin || value[-1] != '%')
-        return true;
-    }
     for (const char *at = begin;
          (at = static_cast<const char *>(std::memchr(at, '<', end - at)));
          ++at) {
@@ -630,9 +603,9 @@ public:
   }
 
   /// What refuseDeep measures besides the regions: every attribute, type
-  /// and location (All); those a loaded program keeps (Kept); or none
-  /// (Regions).
-  enum class Measure { All, Kept, Regions };
+  /// and location (All); those a loaded program keeps (Kept); or its
+  /// locations alone (Locations).
+  enum class Measure { All, Kept, Locations };
 
   /// How deep the attributes, types and locations met nest, each measured
   /// once and without recursion: one deeper than kMostAttributeNesting is
@@ -836,18 +809,20 @@ public:
   /// Refuses `module` if its regions nest deeper than kMostNesting or an
   /// operation below it has a symbol table of its own; then, with
   /// Measure::All, measures all of its attributes, types and locations
-  /// (Nesting), and with Measure::Kept what a text that starts with `module`
-  /// can hold nested deeper than its parse recursed, or an affine map in,
-  /// where a loaded program keeps it: its locations other than a file's line
-  /// and column, the attributes an operation holds beside its properties, and
-  /// its builtin types (the Pulse and Classical types hold nothing). The
-  /// module's and its functions' attributes, which a load drops and an error in
-  /// a load's context does not print (SharedContextPool::acquireForLoad, and
+  /// (Nesting), with Measure::Locations its locations other than a file's
+  /// line and column, and with Measure::Kept what a text that starts with
+  /// `module` can hold nested deeper than its parse recursed, or an affine
+  /// map in, where a loaded program keeps it: those locations, the
+  /// attributes an operation holds beside its properties, and its builtin
+  /// types (the Pulse and Classical types hold nothing). The module's and its
+  /// functions' attributes, which a load drops and an error in a load's
+  /// context does not print (SharedContextPool::acquireForLoad, and
   /// SimulationContextPool for a module with an expectation), are not
   /// measured, nor the properties of other operations, which hold only typed
   /// values.
   static void refuseDeep(mlir::ModuleOp module, Measure measure) {
     const bool kept = measure == Measure::Kept;
+    const bool located = measure != Measure::All;
     // Depth first with an explicit stack: (operation, depth of its regions).
     llvm::SmallVector<std::pair<mlir::Operation *, int>> open;
     // What is measured after the walk, with the operation it is met on.
@@ -891,8 +866,9 @@ public:
             "load: the module nests regions deeper than " +
             std::to_string(kMostNesting) + "; write it with less nesting");
       }
-      if (kept) {
+      if (located)
         seeLocation(op, op->getLoc());
+      if (kept) {
         if (!mlir::isa<mlir::func::FuncOp>(op) &&
             !op->getRawDictionaryAttrs().empty())
           met.push_back(
@@ -902,10 +878,11 @@ public:
       }
       for (mlir::Region &region : op->getRegions())
         for (mlir::Block &block : region) {
-          if (kept)
+          if (located)
             for (mlir::BlockArgument argument : block.getArguments()) {
               seeLocation(op, argument.getLoc());
-              seeType(op, argument.getType());
+              if (kept)
+                seeType(op, argument.getType());
             }
           for (mlir::Operation &inner : block)
             open.emplace_back(&inner, depth + 1);
