@@ -2557,6 +2557,24 @@ if kind == "spaced_memref":
     poison = ["    %p = ub.poison : memref \t <4xf32>"]
 if kind == "spaced_affine":
     note = " {note = affine_map  <(d0) -> (d0)>}"
+# cr_memref, nul_memref, cr_affine, nul_affine: the same, a comment that a
+# carriage return ends, or a NUL byte, between the keyword and its `<`: MLIR
+# reads the one as the end of a line and the other as a blank.
+if kind == "cr_memref":
+    poison = ["    %p = ub.poison : memref //x\r<4xf32>"]
+if kind == "nul_memref":
+    poison = ["    %p = ub.poison : memref\0<4xf32>"]
+if kind == "cr_affine":
+    note = " {note = affine_map //y\r<(d0) -> (d0)>}"
+if kind == "nul_affine":
+    note = " {note = affine_map\0<(d0) -> (d0)>}"
+# cr_type_alias: a chain of type aliases, tuple<tuple<...i1>> a level each,
+# before the module, after a comment a carriage return ends: the text starts
+# with `module` only to a reader that ends the comment at a line feed.
+if kind == "cr_type_alias":
+    before = ["// c\r" + "\r".join(
+        ["!t0 = tuple<i1>"] + [f"!t{i} = tuple<!t{i - 1}>" for i in range(1, depth + 1)])]
+    poison = [f"    %p = ub.poison : !t{depth}"]
 if kind.startswith("callee_error"):
     lines = "!pulse.drive_line, !pulse.tone"
     functions = [
@@ -2695,13 +2713,15 @@ def test_bytecode_nested_deep_is_refused_before_it_is_verified(depth):
 
 
 @pytest.mark.parametrize(
-    "kind", ["array_alias", "loc_alias", "loc_after", "loc_after_digits", "bytecode_loc"]
+    "kind",
+    ["array_alias", "loc_alias", "loc_after", "loc_after_digits", "cr_type_alias", "bytecode_loc"],
 )
 def test_nesting_built_of_aliases_is_refused(kind):
     # Each alias is parsed on its own, so their chain nests deeper than any
     # parse recursed: 100,000 of them loaded, and printing or pickling the
     # program then ended the process. A location alias may be defined after
-    # the module that uses it.
+    # the module that uses it; a chain of type aliases may stand after a
+    # comment that a carriage return ends.
     _, message = _load_deep(kind, 2_000)
     assert message == _TOO_DEEP_ATTRIBUTES
 
@@ -2767,12 +2787,20 @@ def test_a_plain_memref_is_refused_as_a_memref():
 
 @pytest.mark.parametrize(
     ("kind", "what"),
-    [("spaced_memref", "a memref"), ("spaced_affine", "an affine map (affine_map)")],
+    [
+        ("spaced_memref", "a memref"),
+        ("spaced_affine", "an affine map (affine_map)"),
+        ("cr_memref", "a memref"),
+        ("nul_memref", "a memref"),
+        ("cr_affine", "an affine map (affine_map)"),
+        ("nul_affine", "an affine map (affine_map)"),
+    ],
 )
 def test_a_memref_or_affine_map_written_apart_from_its_bracket_is_refused(kind, what):
     # A text that parses shallow has its attributes and types measured only
-    # where it names a memref, an affine map or an integer set: a blank
-    # between the keyword and its `<` still names one.
+    # where it names a memref, an affine map or an integer set: a blank, a
+    # comment a carriage return ends, or a NUL byte between the keyword and
+    # its `<` still names one.
     _, message = _load_deep(kind, 0)
     assert message.startswith(f"load: the module holds {what}, in an attribute, type or location")
 

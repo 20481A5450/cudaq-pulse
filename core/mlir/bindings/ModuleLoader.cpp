@@ -531,9 +531,10 @@ public:
                                                         bool verify = true) {
     const bool bytecode = mlir::isBytecode(llvm::MemoryBufferRef(text, ""));
     const bool measureAll = bytecode || !startsWithModule(text);
-    const Measure measure = measureAll       ? Measure::All
-                            : namesMap(text) ? Measure::Kept
-                                             : Measure::Locations;
+    const Measure measure = measureAll ? Measure::All
+                            : endsLinesOddly(text) || namesMap(text)
+                                ? Measure::Kept
+                                : Measure::Locations;
     auto parse = [&] {
       return parseModule(
           text, ctx, "load: cannot read the module", verify,
@@ -559,11 +560,13 @@ public:
   /// refuses one wrapped with others), and nothing before it defines an
   /// alias.
   static bool startsWithModule(llvm::StringRef text) {
+    // As MLIR's lexer reads it: a NUL byte is blank, and a comment ends
+    // at a carriage return as at a line feed.
     for (;;) {
-      text = text.ltrim(" \t\r\n");
+      text = text.ltrim(llvm::StringRef(" \t\r\n\0", 5));
       if (!text.starts_with("//"))
         break;
-      size_t end = text.find('\n');
+      size_t end = text.find_first_of("\r\n");
       text = end == llvm::StringRef::npos ? llvm::StringRef()
                                           : text.drop_front(end);
     }
@@ -573,11 +576,27 @@ public:
                              llvm::is_contained("_$.-", text.front()));
   }
 
+  /// Whether `text` holds a carriage return or a NUL byte: MLIR's lexer ends
+  /// a comment at the one and reads the other as a blank, which namesMap
+  /// does not follow, so such a text has what it keeps measured in full. A
+  /// scan for each costs a fraction of that measure.
+  static bool endsLinesOddly(llvm::StringRef text) {
+    return std::memchr(text.data(), '\r', text.size()) ||
+           std::memchr(text.data(), '\0', text.size());
+  }
+
   /// Whether `text` names a memref, an affine map or an integer set, which
   /// a text may hold however shallow its parse: their keyword before a `<`,
   /// past blank space and lines without a comment, wherever it stands (a
   /// string or a comment too). One scan for a byte costs a fraction of
   /// walking every operation's attributes and result types.
+  ///
+  /// Skipping that measure where the parse stayed shallow rests on the stack
+  /// band of DeepStack: an attribute or type the parse recursed for nests no
+  /// deeper than kMostAttributeNesting because every level of it the parser
+  /// reads takes more than kShallowStack / kMostAttributeNesting (128) bytes
+  /// of stack. A parser whose levels took less would let one deeper than
+  /// that load unmeasured.
   static bool namesMap(llvm::StringRef text) {
     const char *begin = text.data(), *end = begin + text.size();
     for (const char *at = begin;
