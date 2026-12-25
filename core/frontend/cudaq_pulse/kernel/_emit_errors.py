@@ -25,9 +25,8 @@ from ._emitter import (
     _Loop,
     _NotMeasurement,
     _parameter_names,
-    _unrolled_loops,
-    _widest,
 )
+from ._unrolled_loops import unrolled_loops, widest
 from .ir_builder import KERNEL_OPS, OP_TABLE, CompilationError, IRValue, SymbolicValueError
 
 # pytest leaves this module's lines out of a PulseError's traceback.
@@ -652,16 +651,16 @@ def trace_limit_error(
     were counted (kernel/_watched.py)."""
     past = f"traces more than {limit:,} operations"
     raise_it = "raise compile(max_traced_operations=...)"
-    loops = _unrolled_loops()
+    loops = unrolled_loops()
     if not loops:
         return CompilationError(f"the kernel {past}; {raise_it}", code="limit_exceeded")
     if estimated is not None:
         watched, per_round, projected = estimated
         found = [entry for entry in loops if entry[0] is watched]
-        loop, trips, started, frames = found[0] if found else _widest(loops)
+        loop, trips, started, frames = found[0] if found else widest(loops)
         per: float = per_round
     else:
-        loop, trips, started, frames = _widest(loops)
+        loop, trips, started, frames = widest(loops)
         seen = checks.get(id(loop))
         if seen is not None and started > seen[0]:
             per = (op_count - seen[1]) / (started - seen[0])

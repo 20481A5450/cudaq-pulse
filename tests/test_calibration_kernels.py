@@ -223,7 +223,8 @@ def test_a_kernels_gate_loads_beside_a_coupling_line_as_its_text_does(policy):
     assert shot(calling, by_kernel) == shot(calling, by_text) == shot(holding, without)
 
 
-def test_a_kernel_that_drives_a_coupling_line_is_a_problem_at_its_path():
+@pytest.mark.parametrize("declared", (True, False))
+def test_a_kernel_that_drives_a_coupling_line_is_a_problem_at_its_path(declared):
     from cudaq_pulse.ops import get_coupling_line
 
     from tests.test_load_coupling_lines import machines, quantum_system
@@ -232,12 +233,27 @@ def test_a_kernel_that_drives_a_coupling_line_is_a_problem_at_its_path():
     def pumped(a: Qudit, b: Qudit):
         drive(get_coupling_line(a, b), square(16, 0.1))
 
-    system = quantum_system(machines("undelayed")[0])
+    # Without a coupling line on its controller, the coupling the pump
+    # controls is still the quantum system's: the kernel is refused by name
+    # as where the controller declares the line.
+    machine = (
+        machines("undelayed")[0]
+        if declared
+        else pulse.ControlSystem(
+            controllers=[
+                pulse.Controller(
+                    drive_lines=[0, 1], readout_lines=[0, 1], feedback_latency_cycles=30
+                )
+            ]
+        )
+    )
+    system = quantum_system(machine)
     with pytest.raises(QuantumSystemDefinitionError) as raised:
         system.replace(mlir_definitions={"p": pumped, "x16": x16})
     [problem] = raised.value.problems
     assert problem.path == "calibrations.definitions.p"
     assert "is the kernel pumped(), which does not compile" in problem.message
+    assert "binds qudits when it is called" in problem.message
 
 
 @pulse.kernel
