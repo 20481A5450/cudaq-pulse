@@ -40,10 +40,10 @@ from __future__ import annotations
 import enum
 from typing import TYPE_CHECKING, Final
 
-from ._errors import _hide
+from .._errors import _hide
 
 if TYPE_CHECKING:
-    from ._stored_gate import StoredGate as StoredGate
+    from .._stored_gate import StoredGate as StoredGate
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
@@ -94,7 +94,7 @@ READOUT: Final = Gate.READOUT
 def __getattr__(name: str) -> object:
     # StoredGate, from the module only a stored gate loads.
     if name == "StoredGate":
-        from ._stored_gate import StoredGate
+        from .._stored_gate import StoredGate
 
         return StoredGate
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
