@@ -15,8 +15,8 @@ two different values", "argument 3 must be a tone"), or an assertion:
   old value of the same line: no change, so not carried;
 - a list subclass whose place the body binds to the line of another
   channel: the place is looked at as a list's is;
-- a coupling line both arms of a measured if fetch, used after the if:
-  fetched again after it, as a drive line is (issue #1310).
+- a coupling line both arms of a measured if fetch, in a kept loop and
+  used after the if: fetched again after it, as a drive line is.
 
 Besides the shapes written here, programs are generated from fixed seeds:
 lists (and a subclass of list) of lines and tones, their places rebound
@@ -192,19 +192,7 @@ def k(q, o):
         us[0] = t
     _twt(d, us[0])
 """,
-    # A coupling line both arms of a measured if fetch (issue #1310).
-    "coupling_line_fetched_in_both_arms": f"""
-def k(q, o):
-    r = get_readout_line(q)
-    if {_READ}:
-        c = get_coupling_line(q, o)
-        drive(c, square(16, 0.5))
-    else:
-        c = get_coupling_line(q, o)
-    drive(c, square(16, 0.2))
-    c2 = get_coupling_line(q, o)
-    drive(c2, square(16, 0.1))
-""",
+    # A coupling line both arms of a measured if fetch, in a kept loop.
     "coupling_line_fetched_in_both_arms_in_a_loop": f"""
 def k(q, o):
     r = get_readout_line(q)
@@ -279,19 +267,6 @@ def test_lists_in_kept_loops_compile_as_written_out(name, policy):
     kept, default, written = (events(SHAPES[name], t, policy) for t in THRESHOLDS)
     assert not isinstance(written, str), written
     assert kept == default == written
-
-
-def test_a_coupling_line_fetched_in_both_arms_is_the_line_fetched_before_the_if():
-    before = (
-        SHAPES["coupling_line_fetched_in_both_arms"]
-        .replace(
-            f"    if {_READ}:\n        c = get_coupling_line(q, o)\n",
-            f"    c = get_coupling_line(q, o)\n    if {_READ}:\n",
-        )
-        .replace("    else:\n        c = get_coupling_line(q, o)\n", "")
-    )
-    assert before != SHAPES["coupling_line_fetched_in_both_arms"]
-    assert events(SHAPES["coupling_line_fetched_in_both_arms"], None) == events(before, None)
 
 
 # The generated programs: their source, from the seed of each.

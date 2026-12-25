@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import builtins
 import linecache
+import sys
 import types
 from typing import Any
 
@@ -724,6 +725,10 @@ def add_source_note(e: BaseException, heading: str | None = None) -> None:
     if source is None or getattr(e, "pulse_noted", False):
         return
     frames = [source, *getattr(e, "pulse_callers", ())]
+    gate = sys.modules.get("cudaq_pulse._stored_gate")
+    if gate is not None and len(frames) > 1:
+        # A stored gate's call is the line that calls the gate.
+        frames = [f for f in frames if f[0].code is not gate.CALL_CODE] or frames
     lines = [heading or "while tracing the kernel:"]
     for prog, index in reversed(frames):
         filename, lineno, *_ = prog.location(index)

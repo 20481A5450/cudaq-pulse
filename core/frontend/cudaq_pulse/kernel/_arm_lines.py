@@ -246,15 +246,13 @@ class FetchedInBoth:
 
     def again(self, emitter: Any) -> Any:
         qudit, fetch = self.chan.held.key
-        if fetch == "get_coupling_line":
-            # A coupling line is listed in the log of acquisitions only in
-            # some places (``_coupling``): its key names its qudits' values.
-            from .ir_builder import IRValue
-
-            qudits = [IRValue(int(vid), "qref") for vid in qudit.split("_")]
-            return emitter._emit_pulse_call(fetch, qudits)[self.chan.index]
         for name, q in reversed(emitter._lines.log):
-            if name == fetch and q.vid == qudit:
+            if name != fetch:
+                continue
+            # A coupling line's entry holds its qudits, which its key names
+            # together (``_coupling._Acquired``); another line's, its qudit.
+            found = "_".join(str(v.vid) for v in q) if isinstance(q, tuple) else q.vid
+            if found == qudit:
                 break
         else:
             raise AssertionError(f"no fetch of {self.chan.held.key} in the log")
