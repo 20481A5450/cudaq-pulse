@@ -1331,6 +1331,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   docstring shows a program with a `Processor` and the report it prints, and
   says that `scheduled.controller_usage` is the same report; `UsageReport`'s
   reads `within_limits` and one processor's row (#894).
+- **Examples for `classical.wire`.** `schema`, `encode_request`,
+  `decode_request`, `encode_answer` and `decode_answer` each show a
+  classical function of a float and an int: its payload type ids, the
+  length and magic of its request and answer, and what decoding them gives
+  back (#1305).
 - **A program without its coupling lines, for a backend's export.**
   `backends._without_coupling_lines(program)`, private and supported beside
   `backends._coupling_pulses`, gives a program that holds coupling lines
