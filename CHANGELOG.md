@@ -2343,6 +2343,16 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Changed
 
+- **A kernel over runtime qudits lowers a kept loop in the time and memory
+  of a few rounds on a control system of several controllers.** Which
+  controller plays a line depends on the qudits a call binds, so each call is
+  checked when it binds them; the compile also walked the module first,
+  every round of every kept loop, and dropped what it found. That walk is
+  gone. A surface-code round on 241 qudits (`qs: list[pulse.Qudit]`, a
+  measured reset per ancilla) on controllers of 16 lines each took 1.06 s
+  and 1.5 GB to lower for 1,000 rounds, and passed 2 GB at 10,000; it now
+  takes 0.08 s and 14 MB at either, as at 10 rounds.
+  `benchmarks/compiler/kept_loop_scaling.py` measures it.
 - **A kept loop of measured ifs over many lines schedules in time close to
   linear in the lines.** The scheduler asked, for every branch of a kept
   loop's body, which waits of classical calls its condition is computed
@@ -3771,6 +3781,54 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   Two arms that each bind a name to the tone now hold one tone, so a
   change in one arm is carried after the if rather than refused.
 
+- **Names a loop body rebinds compile kept as they compile written out.**
+  Four shapes failed kept, or at the default `unroll_threshold`, while
+  the same program written out compiled:
+  - a line both arms of a measured if fetch, then driven by name after the
+    if, failed with `drive(): argument 3 must be a tone, got NoneType`
+    (with or without a loop); the line is now fetched again after the if;
+  - a list place that enters a kept loop on one line and leaves it on
+    another, or a list made in one kept loop whose place a later kept loop
+    rebinds, failed with `linear pulse value is consumed more than once`
+    or lost the place's tone; the place now holds the line its last round
+    left. A place that held a line from before an operation on it (a list
+    place picked by an outer loop's variable, or one place read while an
+    inner loop rebinds another) no longer fails with that error, or with
+    `drive(): argument 3 must be a tone`;
+  - `x = 0.1; for ...: if readout(...): x = 0.2`, then
+    `shift_phase(d.tone, x)`, was refused, saying `x` had no value before
+    the if; the rounds of such a loop differ, so the loop is now written
+    out, and where `x` is read after 64 rounds it is refused, kept, at the
+    default threshold and written out alike, as `x` would hold more values
+    than a measured if may choose between;
+  - `w = square(16, 0.1); for ...: drive(d, w); w = square(8, 0.3)` failed
+    with a bare `pulse scheduling failed`; a waveform is no longer carried
+    from round to round: a loop whose next round drives the waveform the
+    round before bound is written out up to 1,024 rounds and refused past
+    them, and a body that binds the waveform before driving it (from a
+    waveform function, `+`, `-` or a scale) stays one loop, the name
+    holding the body's waveform after it.
+
+  A loop of at most 1,024 rounds whose measured if binds a number in one
+  arm is now written out round by round, as such a loop of lines already
+  was. No refusal of a longer loop writes it out: the cost does not grow
+  with the rounds. The rounds written out because a waveform, a list place
+  or such a number differs from round to round count toward one limit per
+  compile, whatever loops are around them: the first round past 1,024 is
+  refused, naming the outermost such loop written out around it (a number
+  past it is kept as one body, as in a longer loop). A loop the default
+  threshold writes out counts none of its own rounds, so kept and at the
+  default threshold a program compiles or is refused alike; a loop traced
+  as one body again counts the rounds inside it once. A loop past the
+  limit whose first round alone differs from the next (a list place or a
+  name that enters on one line and stays on another) has its first round
+  written out and the rest kept as one body. A loop of one round, or a
+  rest of one round, is written out and counts nothing: its trace costs
+  as much. Where a round after the first raises, its error is raised, not
+  that refusal. A list place a round sets
+  before the body binds the list's name to a new list no longer sets the
+  rounds apart: such a loop stays one body. The refusal names the
+  `unroll_threshold` that writes the loop out, its rounds times its calls.
 - **`pulse.simulate` refuses a program that moves qudits.** The simulator
   keeps each atom at the site it starts at, so a program with `move()` was
   simulated as if nothing moved, with no word of it. Every simulation of
