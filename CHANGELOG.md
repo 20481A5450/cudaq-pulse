@@ -3765,6 +3765,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A coupling line both arms of a measured `if` fetch compiles.** Where each
+  arm fetched one coupling line as its own and bound one name to it, the
+  name, or a fetch of the line again, after the `if` stopped the trace with
+  `AssertionError: no fetch of ('0_1', 'get_coupling_line') in the log`: the
+  line is now fetched again after the `if` as a qudit's line is, and the
+  program schedules as one that fetches the line before the `if` (#1310).
 - **Names a loop body rebinds compile kept as they compile written out.**
   Four shapes failed kept, or at the default `unroll_threshold`, while
   the same program written out compiled:

@@ -180,7 +180,10 @@ class FetchedInBoth:
     def again(self, emitter: Any) -> Any:
         qudit, fetch = self.chan.held.key
         for name, q in reversed(emitter._lines.log):
-            if name == fetch and q.vid == qudit:
+            # A coupling line's entry holds its qudits, which its key names
+            # together (``_coupling._Acquired``); another line's, its qudit.
+            found = "_".join(str(v.vid) for v in q) if isinstance(q, tuple) else q.vid
+            if name == fetch and found == qudit:
                 break
         else:
             raise AssertionError(f"no fetch of {self.chan.held.key} in the log")
