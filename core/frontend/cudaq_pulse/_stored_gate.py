@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""``pulse.gates.StoredGate``, which ``QuantumSystem.gate`` gives.
+"""The handle ``QuantumSystem.gate`` gives for a stored gate.
 
 Kept apart from ``cudaq_pulse.gates``, which a kernel that reads a
 calibration (``line.get_calibration(pulse.gates.X)``) loads: only a

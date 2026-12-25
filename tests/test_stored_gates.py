@@ -19,7 +19,7 @@ import pickle
 import cudaq_pulse as pulse
 import pytest
 from cudaq_pulse import CompilationError, InvalidTypeError, NotFoundError, Qudit
-from cudaq_pulse.gates import StoredGate
+from cudaq_pulse._stored_gate import StoredGate
 from cudaq_pulse.ops import call, drive, get_drive_line, get_readout_line, readout, square
 
 

@@ -30,25 +30,19 @@ and its virtual Zs are derived as on (0, 1).
 There are no inverse gates, as there is no -90 degree pulse: a
 calibration's ``replace`` gives one, ``t.replace(phase_rad=-t.phase_rad)``
 for the inverse of ``T``.
-
-A gate kept in a quantum system's ``mlir_definitions`` is bound to a
-Python name by ``qs.gate(name)``, a ``StoredGate``.
 """
 
 from __future__ import annotations
 
 import enum
-from typing import TYPE_CHECKING, Final
+from typing import Final
 
-from .._errors import _hide
-
-if TYPE_CHECKING:
-    from .._stored_gate import StoredGate as StoredGate
+from ._errors import _hide
 
 # pytest leaves this module's lines out of a PulseError's traceback.
 __tracebackhide__ = _hide
 
-__all__ = ["CZ", "READOUT", "S", "T", "X", "X90", "Y", "Y90", "Z", "Gate", "StoredGate"]
+__all__ = ["CZ", "READOUT", "S", "T", "X", "X90", "Y", "Y90", "Z", "Gate"]
 
 
 class Gate(enum.StrEnum):
@@ -89,12 +83,3 @@ S: Final = Gate.S
 T: Final = Gate.T
 CZ: Final = Gate.CZ
 READOUT: Final = Gate.READOUT
-
-
-def __getattr__(name: str) -> object:
-    # StoredGate, from the module only a stored gate loads.
-    if name == "StoredGate":
-        from .._stored_gate import StoredGate
-
-        return StoredGate
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

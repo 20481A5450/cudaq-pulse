@@ -247,7 +247,7 @@ beside it.
    ('D1.x.amplitude', 'D1.mz.amplitude')
    (0.3, 0.1)
 
-A gate is its name (``pulse.gates.StoredGate``): the definition it runs is
+A gate is its name: the definition it runs is
 read when the kernel compiles, from the quantum system of its qudits, so a
 recalibrated system runs its own (below), and a system without the name is
 refused then, naming its definitions. A gate is read from a global, a

@@ -828,7 +828,7 @@ class QuantumSystem:
             def shot(q, amplitude: float):
                 x(q, amplitude=amplitude)   # as call("x", q, amplitude=amplitude)
 
-        The gate is its name (``pulse.gates.StoredGate``): the definition it
+        The gate is its name: the definition it
         runs is read when the kernel compiles, from the quantum system that
         compile binds. A ``NotFoundError`` names the definitions there are
         when this system has none of the name."""

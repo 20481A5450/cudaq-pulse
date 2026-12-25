@@ -14,7 +14,7 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 ### Added
 
 - **`QuantumSystem.gate(name)`: a stored gate bound to a Python name.**
-  `x = device.gate("x")` returns a `pulse.gates.StoredGate`, and a kernel
+  `x = device.gate("x")` returns a handle for the gate, and a kernel
   that calls `x(q, amplitude=a)` runs the definition `x` as
   `call("x", q, amplitude=a)` does. The handle keeps only the name: a compile
   checks it against the system the kernel compiles for, so one handle serves

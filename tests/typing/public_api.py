@@ -101,7 +101,6 @@ def calls_x(q: pulse.Qudit, amplitude: float) -> None:
 # A definition bound to a Python name: the kernel calls it as a function, its
 # qudits, then its values (floats, int lengths, or times) by keyword.
 x_stored = dev.replace(mlir_definitions={"x": x_gate}).gate("x")
-assert_type(x_stored, pulse.gates.StoredGate)
 assert_type(x_stored.name, str)
 dev.gate(3)  # type: ignore[arg-type]
 
