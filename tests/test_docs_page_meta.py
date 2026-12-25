@@ -183,6 +183,17 @@ def test_the_landing_page_says_what_the_software_is(site):
     assert record["description"] == _meta(head, "name", "description")
 
 
+def test_each_page_title_is_its_heading_and_the_landing_page_has_no_suffix(site):
+    sources = _sources()
+    for name in ("index", "tutorials/index"):
+        title = re.search(r"<title>(.*?)</title>", _head(site / f"{name}.html"), re.S)
+        assert title, name
+        expected = _heading(sources[name]) + (
+            "" if name == "index" else " \N{EM DASH} CUDA-Q Pulse"
+        )
+        assert html.unescape(title.group(1)).strip() == expected, name
+
+
 def test_llms_txt_and_the_preview_image_are_published(site):
     assert (site / "llms.txt").read_text() == (_DOCS / "_extra" / "llms.txt").read_text()
     image = (site / "_static" / "cudaq-pulse-card.png").read_bytes()
