@@ -7,6 +7,9 @@
 Compile and Inspect a Program
 =============================
 
+.. meta::
+   :description: Compile and inspect a pulse program: when a kernel call compiles and when it reuses the compilation, the passes it runs, and how to read the output.
+
 A ``@pulse.kernel`` is called like a Python function. The first call with
 new arguments compiles the kernel; later calls reuse the compilation and
 only run it.
@@ -867,11 +870,13 @@ idle for 200 while the ancilla is read out.
 Loading a scheduled function
 ----------------------------
 
-A program does not have to start as a kernel. ``pulse.load`` takes a module of
-the Pulse dialect that another compiler wrote, as assembly or bytecode, and
-returns what ``kernel.lower(...)`` returns: a ``ScheduledKernel``, with its
-``schedule``, ``timeline()`` and ``export_to_controller()``, that the
-backends take.
+A program does not have to start as a kernel: another compiler may hand you
+one. ``pulse.load`` takes a module of the Pulse dialect that another compiler
+wrote, as assembly or bytecode: read from the file it wrote, or the text of a
+compiled program (``program.mlir()``). It returns what ``kernel.lower(...)``
+returns: a ``ScheduledKernel``, with its ``schedule``, ``timeline()`` and
+``export_to_controller()``, that the backends take. This is the one place a
+program comes as Pulse MLIR; every other program of these pages is a kernel.
 
 .. code-block:: python
 
@@ -1474,6 +1479,52 @@ with it. Its number as loaded is taken, so
 .. code-block:: text
 
    [(0, 40), (40, 8), (48, 40)]
+
+.. _loaded-definitions:
+
+Definitions of a loaded function
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+A module may call the gates of the quantum system's calibration database
+by name (:doc:`calibrations`): a ``pulse.call`` of a function the module
+does not hold runs the system's definition of that name. A recalibration
+gives a gate a new definition, and ``rebind_definitions`` gives the loaded
+program with it, by the name the module calls, as a new program, with its
+values as they are and its policy: what a fresh ``pulse.load`` on a system
+with the new definition gives. The new definition is a gate kernel's text,
+as the system that keeps it gives it:
+
+.. code-block:: python
+   :class: fragment
+
+   recalibrated = system.replace(mlir_definitions={**system.mlir_definitions, "x": x64})
+   swapped = program.rebind_definitions({"x": recalibrated.mlir_definitions["x"]})
+
+The module is not read again. The first swap of a program reads it once,
+as ``load`` reads it, and the program and the programs its swaps and
+rebinds give keep that read: a swap makes the functions of the changed
+definitions alone. A new definition with the timing of the one it replaces
+(the same operations on the same lines, at the same starts and lengths,
+whatever they drive and at whatever phase or frequency) leaves every call
+where it is, and nothing is scheduled again once a swap of the program has
+kept its schedule; one that changes a length schedules the program again,
+as ``rebind`` does for a value that sets a length.
+
+The program it is called on keeps its definitions. A swap is taken by a
+program loaded with ``schedule=``, for a name its calls run as a
+definition: a function the module holds itself is not swapped, as ``load``
+runs a module function of a definition's name only where it is the
+function the definition makes. The result is exactly a fresh ``load``:
+a loop that states its period (:ref:`scheduling-stated-period`) keeps it,
+a shorter round padded to it and a longer one refused, naming the loop.
+Every other loop's rounds, and what follows them on every line, take the
+time the new definitions need, as a fresh ``load`` places them, and a swap
+back to the old definitions gives the program again. A name the
+module does not call, and a definition that is not one or that takes other
+values than its calls pass, are refused too. A swap replaces every call of
+the name; a compiled kernel does not take it, as its calls are written out
+when it compiles: compile the kernel for the system with the new
+definitions instead.
 
 Threads
 -------

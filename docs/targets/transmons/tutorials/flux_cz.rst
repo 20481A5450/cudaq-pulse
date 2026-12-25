@@ -5,6 +5,9 @@
 A Flux CZ in the Calibration Database
 =====================================
 
+.. meta::
+   :description: Calibrate a flux-tuned CZ gate on transmons: one calibration-database definition with coupling-line pulses, its phase corrections, and its leakage.
+
 On a chip of flux-tunable transmons, a CZ is not a microwave pulse. Each
 transmon has a flux line, a current that threads its SQUID and moves its
 frequency. A CZ moves two coupled qubits for a short time to where two of
@@ -80,8 +83,9 @@ The pair and its interaction point
    :start-after: # [start constants]
    :end-before: # [end constants]
 
-The pair's values are named after it, ``X2__D4.cz.<name>``, as the
-calibration values of other devices are named after their gates' loci.
+The numbers a call of the gate gives are named after the pair,
+``X2__D4.cz.<name>``, as the calibration values of other devices are named
+after their gates' loci.
 
 The gate as one definition
 --------------------------
@@ -110,7 +114,7 @@ The lengths are ``i64`` values: ``%plateau``, ``%step`` (a transition
 section), ``%ramp`` and ``%buffer``, summed in the definition for the waits
 that span them. The definition is written at plateaus of 51 cycles of the
 program clock, transition sections of 2, ramps of 32 and buffers of 8, and
-a load times it for the lengths a call passes.
+a call that passes other lengths runs it timed for them.
 ``transmon_surface17_flux_cz()`` gives its text; a quantum system has it
 only when it is given it, so a system without it reads and checks nothing
 more:
@@ -259,10 +263,12 @@ gate picked (below):
 A shot that calls the gate by name
 ----------------------------------
 
-The shot holds no pulse of its own. It fetches the lines of its two qudits
-and calls ``@cz``, which it does not define, so ``pulse.load`` runs the
-system's definition there. The shot names each of the gate's numbers after
-the pair in ``pulse.param_names``, and ``values=`` gives them:
+The shot is a kernel that holds no pulse of its own. ``call("cz", aux,
+data, ...)`` runs the system's definition on the two qudits: the call
+fetches the drive line and the coupling line of each and hands them to the
+gate. The amplitudes and the phase corrections are the shot's ``float``
+arguments, which keep their names; the lengths are numbers the call gives,
+which it names after the pair, ``X2__D4.cz.plateau`` and the others:
 
 .. literalinclude:: ../../../../examples/transmon/transmon_surface17_flux_cz.py
    :language: python
@@ -364,8 +370,8 @@ over the gate sets the rest of its error.
 Sweeping the named values
 -------------------------
 
-Each number of the gate is a value of the loaded program, so ``rebind``
-gives a program with another one, without loading or scheduling it again.
+Each amplitude of the gate is a value of the program, so ``rebind``
+gives a program with another one, without compiling or scheduling it again.
 The transition amplitude moves the conditional phase and leaves the
 leakage small:
 
@@ -401,10 +407,11 @@ These two sweeps are the two knobs a calibration of the chip's CZ turns.
 A new length
 ------------
 
-A value that sets a length is put into the program when it is loaded.
-``rebind`` of a plateau's length loads the shot again with it and
-schedules it, and the gate gets longer by twice the change, one for each
-plateau. A new amplitude keeps every operation where it was:
+A value that sets a length is put into the program when it is compiled.
+``rebind`` of a plateau's length, by the name the call gives it, compiles
+the shot again with it and schedules it, and the gate gets longer by twice
+the change, one for each plateau. A new amplitude keeps every operation
+where it was:
 
 .. literalinclude:: ../../../../examples/transmon/transmon_surface17_flux_cz.py
    :language: python
