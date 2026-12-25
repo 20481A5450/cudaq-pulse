@@ -2,7 +2,7 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-T-State Injection and a Heralded Repeat-Until-Success Loop
+T-State Injection with Repeat-Until-Success
 ==========================================================
 
 .. meta::

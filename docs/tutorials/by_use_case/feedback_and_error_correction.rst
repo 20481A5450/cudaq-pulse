@@ -25,10 +25,10 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
          Transmons · Cat Qubits · Neutral Atoms
 
-   .. grid-item-card:: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+   .. grid-item-card:: Many Rounds: Kept Loops, Periods and Early Exits
       :link: ../many_rounds
       :link-type: doc
-      :link-alt: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+      :link-alt: Many Rounds: Kept Loops, Periods and Early Exits
 
       Run a round a thousand times as one loop, hold it to a period and leave it on a readout
 
@@ -58,10 +58,10 @@ decoders and estimators. Read first: :doc:`../measure_and_react`.
 
          Transmons
 
-   .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
+   .. grid-item-card:: T-State Injection with Repeat-Until-Success
       :link: ../../targets/transmons/tutorials/t_state_injection
       :link-type: doc
-      :link-alt: T-State Injection and a Heralded Repeat-Until-Success Loop
+      :link-alt: T-State Injection with Repeat-Until-Success
 
       Prepare a T state, measure it by tomography and improve it with a herald
 

@@ -151,8 +151,12 @@ def _page_context(
         # sphinxext.opengraph runs after this, at the default priority, and
         # takes the page's og: fields from here over its own.
         context["meta"] = {**(context.get("meta") or {}), "og:description": description}
-    if pagename == app.config.root_doc and description is not None:
-        metatags += software_record(app, description)
+    if pagename == app.config.root_doc:
+        # The landing page's title already names the project, so it goes
+        # without the " - CUDA-Q Pulse" every other title ends with.
+        context["titlesuffix"] = ""
+        if description is not None:
+            metatags += software_record(app, description)
     context["metatags"] = metatags
 
 

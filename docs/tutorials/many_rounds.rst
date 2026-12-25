@@ -2,7 +2,7 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
-Many Rounds: Kept Loops, a Stated Period and an Early Exit
+Many Rounds: Kept Loops, Periods and Early Exits
 ==========================================================
 
 .. meta::

@@ -100,10 +100,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Read a storage mode's parity through its ancilla, and reset the ancilla only if it read 1
 
-   .. grid-item-card:: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+   .. grid-item-card:: Many Rounds: Kept Loops, Periods and Early Exits
       :link: ../../tutorials/many_rounds.html?target=cat-qubits
       :link-type: url
-      :link-alt: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+      :link-alt: Many Rounds: Kept Loops, Periods and Early Exits
 
       Run a round a thousand times as one loop, hold it to a period and leave it on a readout
 

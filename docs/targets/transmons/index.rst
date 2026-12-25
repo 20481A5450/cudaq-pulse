@@ -112,10 +112,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/calibration`.
 
       Measure T1, Ramsey fringes and an echo on a simulated qubit
 
-   .. grid-item-card:: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
+   .. grid-item-card:: Idle Replacement: Decoupling a Readout's Crosstalk
       :link: tutorials/idle_replacement
       :link-type: doc
-      :link-alt: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
+      :link-alt: Idle Replacement: Decoupling a Readout's Crosstalk
 
       Protect a qubit during a neighbour's readout with echo pulses
 
@@ -148,10 +148,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Build an active reset: read a qubit out and flip it back only if it read 1
 
-   .. grid-item-card:: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+   .. grid-item-card:: Many Rounds: Kept Loops, Periods and Early Exits
       :link: ../../tutorials/many_rounds.html?target=transmons
       :link-type: url
-      :link-alt: Many Rounds: Kept Loops, a Stated Period and an Early Exit
+      :link-alt: Many Rounds: Kept Loops, Periods and Early Exits
 
       Run a round a thousand times as one loop, hold it to a period and leave it on a readout
 
@@ -169,10 +169,10 @@ All of this use case: :doc:`../../tutorials/by_use_case/feedback_and_error_corre
 
       Decode a repetition code's syndrome with a deadline, and fall back to a table when the decoder is late
 
-   .. grid-item-card:: T-State Injection and a Heralded Repeat-Until-Success Loop
+   .. grid-item-card:: T-State Injection with Repeat-Until-Success
       :link: tutorials/t_state_injection
       :link-type: doc
-      :link-alt: T-State Injection and a Heralded Repeat-Until-Success Loop
+      :link-alt: T-State Injection with Repeat-Until-Success
 
       Prepare a T state, measure it by tomography and improve it with a herald
 

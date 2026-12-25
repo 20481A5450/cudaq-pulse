@@ -32,10 +32,10 @@ protects a qubit while a neighbour is read out.
 
          Transmons
 
-   .. grid-item-card:: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
+   .. grid-item-card:: Idle Replacement: Decoupling a Readout's Crosstalk
       :link: ../../targets/transmons/tutorials/idle_replacement
       :link-type: doc
-      :link-alt: Idle Replacement: Dynamical Decoupling of a Readout's Crosstalk
+      :link-alt: Idle Replacement: Decoupling a Readout's Crosstalk
 
       Protect a qubit during a neighbour's readout with echo pulses
 

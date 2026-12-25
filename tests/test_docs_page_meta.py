@@ -76,6 +76,32 @@ def test_every_searchable_page_states_its_description_under_its_title():
         assert page_meta.SHORTEST <= len(found.group(1)) <= page_meta.LONGEST, name
 
 
+# Search engines cut a title longer than this from their results; each
+# page's title is its heading and " - CUDA-Q Pulse", the landing page's its
+# heading alone.
+_LONGEST_TITLE = 70
+_SUFFIX = len(" \N{EM DASH} CUDA-Q Pulse")
+
+
+def _heading(text: str) -> str:
+    lines = text.splitlines()
+    for above, line in zip(lines, lines[1:], strict=False):
+        if (
+            above.strip()
+            and not above.startswith((" ", "..", ":"))
+            and re.fullmatch(r"([=#*-])\1{2,}", line)
+        ):
+            return above.strip()
+    raise AssertionError("the page has no title")
+
+
+def test_every_searchable_page_has_a_title_short_enough_for_search_results():
+    sources = _sources()
+    for name in sorted(_searchable()):
+        length = len(_heading(sources[name])) + (0 if name == "index" else _SUFFIX)
+        assert length <= _LONGEST_TITLE, (name, length)
+
+
 def test_every_link_of_llms_txt_is_a_page_of_the_site_or_the_repository():
     text = (_DOCS / "_extra" / "llms.txt").read_text()
     links = _LINK.findall(text)
