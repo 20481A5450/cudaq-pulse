@@ -2498,6 +2498,11 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   once, and the buffer for the changes to each link's request order is
   reused from round to round instead of made anew. Schedules are
   unchanged.
+- **Example 30 asserts the differences between its control systems.** A
+  reset with 400 ns of feedback is 300 ns longer than one with 100 ns and
+  leaves less population in 0, a controller per feedline gives the row of
+  one controller, the idle error grows with the round, and the refusal
+  without a reference clock names `reference_clock_ghz` (#1297).
 - **A line first fetched in an arm of an if and fetched again after the
   if is fetched before the if.** `get_drive_line`, `get_readout_line`,
   `get_coupling_line`, `get_move_line`, a named line, or a `call` that
