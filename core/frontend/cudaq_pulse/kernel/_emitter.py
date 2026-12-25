@@ -2580,7 +2580,7 @@ class PulseIREmitter:
                             continue
                     # lines.restore_container, inline for lists, dicts and sets.
                     if isinstance(obj, list):
-                        obj[:] = copy
+                        list.__setitem__(obj, slice(None), copy)
                         n = len(copy)
                         if (
                             n > 8
@@ -3172,7 +3172,7 @@ class PulseIREmitter:
                 del self.locals[n]
         saved_locals = dict(self.locals)
         containers = [
-            (v, list(v) if isinstance(v, list) else dict(v))
+            (v, list.copy(v) if isinstance(v, list) else dict(v))
             for v in saved_locals.values()
             if isinstance(v, (list, dict))
         ]
@@ -4534,7 +4534,7 @@ class PulseIREmitter:
             for i, value in enumerate(copy):
                 obj[i] = value
         elif isinstance(obj, list):
-            obj[:] = copy
+            list.__setitem__(obj, slice(None), copy)
             self._track_slots(obj, 0)
         elif isinstance(obj, (dict, set)):
             obj.clear()
@@ -4622,6 +4622,8 @@ def _slot_changes(
                 return None
             continue
         if obj.__class__ is not list:
+            from ._kept_slots import _subclass_slot_changes
+
             if not _subclass_slot_changes(obj, copy, changes):
                 return None
             continue
@@ -4638,23 +4640,6 @@ def _slot_changes(
                 return None
             changes.append((obj, i, new))
     return changes
-
-
-# ``_slot_changes`` of a list subclass, read as it iterates, once: False
-# for any change but a linear value replaced.
-def _subclass_slot_changes(obj: list[Any], copy: list[Any], changes: list[Any]) -> bool:
-    for i, (new, old) in enumerate(zip(obj, copy, strict=False)):
-        if new is old:
-            continue
-        if not (
-            isinstance(new, IRValue)
-            and isinstance(old, IRValue)
-            and new.vtype == old.vtype
-            and new.vtype in LINEAR_TYPES
-        ):
-            return False
-        changes.append((obj, i, new))
-    return True
 
 
 # The names a rolled loop body left on an old value of a channel, and
@@ -4766,7 +4751,8 @@ def _contents(obj: Any) -> Any:
         return dict(obj)
     if isinstance(obj, set):
         return set(obj)
-    return list(obj)
+    # (A list subclass's places, as list's own methods read them.)
+    return list.copy(obj) if isinstance(obj, list) else list(obj)
 
 
 # Whether the container *obj* holds what its *copy* does: the same

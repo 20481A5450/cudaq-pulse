@@ -69,6 +69,24 @@ class Lines(list):
     """A list subclass, as a user may hold lines in."""
 
 
+class Rev(list):
+    """A list subclass that iterates its places in reverse."""
+
+    def __iter__(self):
+        return reversed(list(list.__iter__(self)))
+
+
+class Ring(list):
+    """A list subclass whose places are read and bound by an index taken
+    modulo its length, and which takes no slice."""
+
+    def __getitem__(self, i):
+        return list.__getitem__(self, i % len(self))
+
+    def __setitem__(self, i, v):
+        list.__setitem__(self, i % len(self), v)
+
+
 # Two pulses of different amplitudes per call: written out, the pulse that
 # ends one round and the one that starts the next do not fuse into one.
 @pulse.kernel
@@ -192,6 +210,65 @@ def k(q, o):
         us[0] = t
     _twt(d, us[0])
 """,
+    # A list subclass that iterates in reverse: its places are its own
+    # in the kept loop, not the ones its iteration gives.
+    "reversed_subclass_place_to_another_line": """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = Rev([d, e])
+    for _ in range(3):
+        _two(ls[0])
+        ls[0] = ls[1]
+    _two(ls[0])
+    _two(ls[1])
+""",
+    "reversed_subclass_place_to_another_tone": """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ts = Rev([d.tone, e.tone])
+    for _ in range(3):
+        shift_phase(ts[0], 0.3)
+        _twt(d, ts[0])
+        ts[0] = ts[1]
+    _twt(e, ts[0])
+""",
+    "reversed_subclass_place_rebound_on_its_tone": """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ts = Rev([d.tone, e.tone])
+    for _ in range(3):
+        ts[0] = shift_phase(ts[0], 0.3)
+        _twt(d, ts[0])
+    _twt(d, ts[0])
+    _twt(e, ts[1])
+""",
+    "reversed_subclass_places_rebound_on_two_tones": """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ts = Rev([d.tone, e.tone, d.tones[(1, 2)]])
+    for _ in range(3):
+        ts[0] = shift_phase(ts[0], 0.3)
+        ts[2] = shift_phase(ts[2], 0.1)
+        _twt(d, ts[0])
+    _twt(d, ts[0])
+    _twt(e, ts[1])
+    _twt(d, ts[2])
+""",
+    # A list subclass that takes no slice, put back after a trace.
+    "subclass_without_slices_put_back": """
+def k(q, o):
+    d = get_drive_line(q)
+    e = get_drive_line(o)
+    ls = Ring([d, e])
+    for _ in range(3):
+        _two(ls[2])
+        ls[2] = ls[3]
+    _two(ls[0])
+""",
     # A coupling line both arms of a measured if fetch, in a kept loop.
     "coupling_line_fetched_in_both_arms_in_a_loop": f"""
 def k(q, o):
@@ -209,6 +286,8 @@ def k(q, o):
 
 _NAMESPACE = {
     "Lines": Lines,
+    "Rev": Rev,
+    "Ring": Ring,
     "_two": _two,
     "_twt": _twt,
     "_read": _read,
