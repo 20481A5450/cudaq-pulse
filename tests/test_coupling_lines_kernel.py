@@ -640,6 +640,35 @@ def test_a_coupling_line_both_arms_fetch_schedules_as_one_fetched_before_the_if(
     assert _events(compiled) == _events(before.lower(A, D))
 
 
+def test_a_coupling_line_both_arms_fetch_next_to_a_tone_they_take_compiles():
+    # Each arm also takes a tone of another transition as its own, which the
+    # log of acquisitions holds next to the line's fetch.
+    @pulse.kernel
+    def in_arms(a, d):
+        e = get_drive_line(a)
+        if _measured(a):
+            c = get_coupling_line(a, d)
+            shift_phase(e.tones[(1, 2)], 0.4)
+        else:
+            c = get_coupling_line(a, d)
+            shift_phase(e.tones[(1, 2)], 0.4)
+        drive(c, square(16, 0.2))
+
+    @pulse.kernel
+    def before(a, d):
+        e = get_drive_line(a)
+        r = get_readout_line(a)
+        c = get_coupling_line(a, d)
+        if readout(r, square(100, 0.05)):
+            shift_phase(e.tones[(1, 2)], 0.4)
+        else:
+            shift_phase(e.tones[(1, 2)], 0.4)
+        drive(c, square(16, 0.2))
+
+    compiled = pulse.compile(in_arms, quantum_system=QS).lower(A, D)
+    assert _events(compiled) == _events(pulse.compile(before, quantum_system=QS).lower(A, D))
+
+
 def test_two_coupling_lines_swapped_in_one_arm_are_refused():
     @pulse.kernel
     def swapped(a, d, e):
