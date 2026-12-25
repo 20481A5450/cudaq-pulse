@@ -5,9 +5,6 @@
 :orphan:
 :nosearch:
 
-.. The address this page's title had before it was shortened.
-.. _t-state-injection-and-a-heralded-repeat-until-success-loop:
-
 T-State Injection with Repeat-Until-Success
 ==========================================================
 
