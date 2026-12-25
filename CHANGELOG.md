@@ -394,6 +394,10 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `SimulationResult.level_populations`, `SimulationResult.level_population`,
   `SimulationResult.postselect`, and `Branch.answers` now include runnable
   `Example::` blocks on the Simulation API page.
+- **Examples for `classical.loop`.** `Update`, `ParameterStore`, `Estimate`
+  and `EstimateLog` each show what they print: a store's values, versions
+  and history after `set` and `update`, one estimate against its truth, and
+  a log's tracking error and its round trip through JSON (#1304).
 - **An idle fill may drive the coupling line of its qudit.** The fill of
   `pulse.IdleReplacement` may drive a coupling line that reaches its own
   qudit, at the line's tone (`tone=line.tone`), on the terms of a fill
