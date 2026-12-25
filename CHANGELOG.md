@@ -322,6 +322,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   branches, each with probability 1/2, and the value each drew; with
   `shots_count=`, each shot draws one value instead. A test runs the Example
   as written (#896).
+- **Examples for the T1 estimators of `classical.calibration`.**
+  `t1_update`, `t1_wait`, `adaptive_t1_update`, `adaptive_t1_wait`,
+  `decay_time`, `three_point_decay` and `survival_probability` each show a
+  call with plain numbers and what it prints: a prior T1 of 20 us updated
+  after a shot that read 1 and one that read 0, the next wait, and a decay
+  time of 20 us recovered from three points (#1300).
 - **Waveform values: `load(values=)` and `rebind` take a list of floats for
   a `!pulse.waveform` value argument.** One sample per cycle, put in as
   `pulse.custom_samples`; a definition and a call take waveforms beside
