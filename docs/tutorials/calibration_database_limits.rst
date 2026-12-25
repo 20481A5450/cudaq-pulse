@@ -5,6 +5,9 @@
 Gates on a Controller's Limits and Grids
 ========================================
 
+.. meta::
+   :description: How calibrated gates from a calibration database run on controllers with fewer parallel drives or a coarser timing grid, without changing the definition.
+
 A definition is written once, for every control system. A controller may
 run fewer drives at once than a gate has, or start operations only on
 every other cycle of the program clock. Where a gate's own schedule

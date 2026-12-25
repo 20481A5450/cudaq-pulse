@@ -5,6 +5,9 @@
 Calibrations as Pulse MLIR
 ==========================
 
+.. meta::
+   :description: Keep a device's calibrated gates as Pulse MLIR definitions in its system file, written as kernels, and call them by name from any pulse program.
+
 A device's gates can live in its system file as Pulse MLIR: one definition
 per gate, written as a kernel and kept by the system as the Pulse MLIR the
 kernel compiles to. A kernel then calls the gates by name: it states which

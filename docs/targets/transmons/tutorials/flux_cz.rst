@@ -5,6 +5,9 @@
 A Flux CZ in the Calibration Database
 =====================================
 
+.. meta::
+   :description: Calibrate a flux-tuned CZ gate on transmons: one calibration-database definition with coupling-line pulses, its phase corrections, and its leakage.
+
 On a chip of flux-tunable transmons, a CZ is not a microwave pulse. Each
 transmon has a flux line, a current that threads its SQUID and moves its
 frequency. A CZ moves two coupled qubits for a short time to where two of
