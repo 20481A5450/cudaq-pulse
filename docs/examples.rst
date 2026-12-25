@@ -5,6 +5,9 @@
 Examples
 ========
 
+.. meta::
+   :description: Runnable CUDA-Q Pulse examples: Rabi, T1 and T2, Hahn echo, DRAG, dynamical decoupling, randomized benchmarking, readout, QEC cycles and backends.
+
 The examples in the ``examples/`` directory cover pulse-level programming
 from single-qubit Rabi oscillations to multi-qubit error-correction cycles,
 and from a kernel to the instructions a controller executes.
