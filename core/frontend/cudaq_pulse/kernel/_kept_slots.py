@@ -71,8 +71,13 @@ def left_places(
                 return None
             continue
         if obj.__class__ is not list:
+            # A list subclass's places cross as a list's do.
+            first = len(changes)
             if not _subclass_slot_changes(obj, copy, changes):
                 return None
+            for _, i, new in changes[first:]:
+                if new.chan is not copy[i].chan:
+                    crossed(tracer, obj, new, copy[i])
             continue
         for i in compress(count(), map(_IS_NOT, obj, copy)):
             new = obj[i]
@@ -124,7 +129,13 @@ def old_entering(
     for obj, i, new in changes:
         chan = new.chan
         old = originals[id(obj)][i]
-        if chan is not None and old.chan is chan and before.get(id(chan), old) is not old:
+        if (
+            chan is not None
+            and old.chan is chan
+            and (new is old or before.get(id(chan), old) is not old)
+        ):
+            # (A place left on an old value of the channel it entered on,
+            # which names the value it entered with, is no change.)
             return same_channel(changes, originals, entering)
     return True
 
@@ -173,7 +184,7 @@ def _seen(
     before = {id(cell): value for cell, value in entering}
     places = []
     for obj, copy in containers:
-        if obj.__class__ is not list or len(obj) != len(copy):
+        if not isinstance(obj, list) or len(obj) != len(copy):
             continue
         for i, (new, old) in enumerate(zip(obj, copy, strict=True)):
             if (

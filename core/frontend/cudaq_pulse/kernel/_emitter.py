@@ -1099,17 +1099,10 @@ def _sample_envelope(
             from ._emit_errors import envelope_number
 
             number = envelope_number(value, t * scale)
-        if number.imag != 0.0:
-            raise CompilationError(
-                f"custom(): the envelope returned {number} at t={t * scale}; complex envelopes "
-                "are not supported yet, so return real values",
-                code="invalid_waveform",
-            )
-        if not math.isfinite(number.real):
-            raise CompilationError(
-                f"custom(): the envelope returned {number.real} at t={t * scale}",
-                code="invalid_waveform",
-            )
+        if number.imag != 0.0 or not math.isfinite(number.real):
+            from ._emit_errors import envelope_value
+
+            raise envelope_value(number, t * scale)
         samples.append(number.real)
     return samples
 
@@ -3118,21 +3111,9 @@ class PulseIREmitter:
                     slots = None
                     break
         if slots is None:
-            from ._conditions import filtered
+            from ._emit_errors import arm_changed_a_container
 
-            if header >= 0 and filtered(self, containers):
-                raise CompilationError(
-                    "a comprehension or generator expression cannot filter on a condition "
-                    "known only when the program runs: which items it has would be decided "
-                    "as the program runs; loop with a for statement and branch with an if "
-                    "statement in its body instead",
-                    code="runtime_value",
-                )
-            raise CompilationError(
-                "a measurement-conditioned branch may only change list entries that "
-                "hold lines or tones",
-                code="runtime_value",
-            )
+            raise arm_changed_a_container(self, header, containers)
         return dict(self.locals), slots, copies
 
     # Return the jump target, or -1 when a rolled iteration completes.
@@ -3429,12 +3410,17 @@ class PulseIREmitter:
                     label = n[1]
                 else:
                     new = delta[n]
-                    if n in saved_locals:
-                        before = saved_locals[n]
-                    else:
+                    before = saved_locals.get(n, _UNBOUND)
+                    if (
+                        before is _UNBOUND
+                        or before.__class__ is IRValue
+                        and before.chan is new.chan
+                    ):
+                        # So is a name that entered on an old value of its
+                        # channel: it enters with the channel's value.
                         if before_of is None:
                             before_of = {id(cell): before for cell, before in entering}
-                        before = self._entering(new, before_of)
+                        before = self._entering(new, before_of, before)
                     if owner is not None:
                         owner.setdefault((id(new), id(before)), len(kept))
                     label = n
@@ -3506,12 +3492,14 @@ class PulseIREmitter:
         self.locals[var] = rng[-1]
         return True
 
-    # The value entering a rolled loop of a name the body first binds to *value*.
+    # The value entering a rolled loop of a name the body binds to *value*:
+    # its channel's value entering the loop, or *held*, what the name held
+    # then (``_UNBOUND`` where it was first bound in the body).
     @staticmethod
-    def _entering(value: IRValue, before_of: dict[int, IRValue]) -> IRValue:
+    def _entering(value: IRValue, before_of: dict[int, IRValue], held: Any) -> IRValue:
         chan = value.chan
-        before = None if chan is None else before_of.get(id(chan))
-        return IRValue(UNDEFINED_VID, value.vtype) if before is None else before
+        before = held if chan is None else before_of.get(id(chan), held)
+        return IRValue(UNDEFINED_VID, value.vtype) if before is _UNBOUND else before
 
     # Whether *loop* is small enough to unroll: its trip count times the
     # calls in its body (at least one) is at most the unroll threshold.
