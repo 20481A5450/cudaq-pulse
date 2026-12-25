@@ -2,6 +2,9 @@
    SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
    SPDX-License-Identifier: Apache-2.0
 
+.. The address this page's title had before it was shortened.
+.. _idle-replacement-dynamical-decoupling-of-a-readout-s-crosstalk:
+
 Idle Replacement: Decoupling a Readout's Crosstalk
 ===============================================================
 
