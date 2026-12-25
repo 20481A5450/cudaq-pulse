@@ -7,6 +7,9 @@
 Compile and Inspect a Program
 =============================
 
+.. meta::
+   :description: Compile and inspect a pulse program: when a kernel call compiles and when it reuses the compilation, the passes it runs, and how to read the output.
+
 A ``@pulse.kernel`` is called like a Python function. The first call with
 new arguments compiles the kernel; later calls reuse the compilation and
 only run it.

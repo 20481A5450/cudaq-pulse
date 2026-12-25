@@ -13,6 +13,17 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Added
 
+- **The docs site has a sitemap, a description on every page and link
+  previews.** `sitemap.xml` lists every page a reader can search; each page
+  states in one sentence what it does, as its `<meta name="description">`
+  and its `og:description`, with a preview image and canonical link; the
+  landing page describes the software as schema.org JSON-LD; `llms.txt`
+  indexes the docs for language models; and `docs/_extra/` is where a
+  search engine's site-verification file goes. Pages kept only at an old
+  address are marked `noindex`. "Measure and React" is now "Measure and
+  React: Active Qubit Reset" and "Idle Replacement: Echoing a Readout's
+  Crosstalk" is now "Idle Replacement: Dynamical Decoupling of a Readout's
+  Crosstalk"; links to their old headings still arrive.
 - **Three tutorials: composed control hardware, loops of many rounds, and
   coupling lines on a controller.** "Compose Your Control Hardware from
   Parts" derives a control system from `pulse.electronics` parts and compiles
@@ -3771,6 +3782,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
   `AssertionError: no fetch of ('0_1', 'get_coupling_line') in the log`: the
   line is now fetched again after the `if` as a qudit's line is, and the
   program schedules as one that fetches the line before the `if` (#1310).
+- **A tone first taken in an arm of a measured if keeps its changes after
+  the if.** A coupling line's tone (`c.tone`) or a drive line's tone of
+  another transition (`d.tones[(1, 2)]`) that a kernel first took inside
+  an arm was made there and dropped when the if ended: a later
+  `c.tone` made a second tone at phase 0, so a pulse after the if, or in
+  a later round of a loop, lost the arm's phase or frequency change,
+  while the same kernel with `t = c.tone` before the if kept it.
+  `pulse.load` also refused the compiled program, whose coupling line had
+  two tones. The tone is now made once, before the outermost if around
+  that take, and each if yields it, as when the kernel takes it before
+  the if: the two forms give the same program, schedule and simulation,
+  in both arms, under `not`, in nested ifs, and in kept and written-out
+  loops, where a loop whose arm first takes the tone stays kept.
+  Two arms that each bind a name to the tone now hold one tone, so a
+  change in one arm is carried after the if rather than refused.
+
 - **Names a loop body rebinds compile kept as they compile written out.**
   Four shapes failed kept, or at the default `unroll_threshold`, while
   the same program written out compiled:

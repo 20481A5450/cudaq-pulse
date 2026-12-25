@@ -5,6 +5,9 @@
 The Calibration Database
 ========================
 
+.. meta::
+   :description: Inside the calibration database: how a gate definition in the system file becomes a function call, is scheduled and copied, and relates to pulse.load.
+
 A device's gates are kept once, as definitions in its system file, and a
 program calls them by name. This page follows a definition from the file
 to the operations a controller runs: where it is kept, how a call of it

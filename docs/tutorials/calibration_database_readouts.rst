@@ -5,6 +5,9 @@
 Reading Out and Branching on Gate Calls
 =======================================
 
+.. meta::
+   :description: Readout as a calibrated gate: measure with a call of mz, apply an X gate only when the qudit reads 1, and see the wait for the feedback latency.
+
 A readout is a gate of the calibration database, as a drive is: its
 definition returns the measurement its readout makes, and the call hands
 it to the shot. This tutorial reads a qudit out with a call of ``mz``,
