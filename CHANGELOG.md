@@ -3817,6 +3817,12 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A coupling line both arms of a measured `if` fetch compiles.** Where each
+  arm fetched one coupling line as its own and bound one name to it, the
+  name, or a fetch of the line again, after the `if` stopped the trace with
+  `AssertionError: no fetch of ('0_1', 'get_coupling_line') in the log`: the
+  line is now fetched again after the `if` as a qudit's line is, and the
+  program schedules as one that fetches the line before the `if` (#1310).
 - **`pulse.load` refuses a module nested too deep instead of crashing.**
   Text nested 5,000 levels deep ended the process with a segmentation
   fault, since MLIR's parser recurses once per level, and so did a type
