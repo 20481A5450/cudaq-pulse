@@ -3776,6 +3776,22 @@ release's `## [X.Y.Z] - Unreleased`, in the pull request that makes it.
 
 ### Fixed
 
+- **A tone first taken in an arm of a measured if keeps its changes after
+  the if.** A coupling line's tone (`c.tone`) or a drive line's tone of
+  another transition (`d.tones[(1, 2)]`) that a kernel first took inside
+  an arm was made there and dropped when the if ended: a later
+  `c.tone` made a second tone at phase 0, so a pulse after the if, or in
+  a later round of a loop, lost the arm's phase or frequency change,
+  while the same kernel with `t = c.tone` before the if kept it.
+  `pulse.load` also refused the compiled program, whose coupling line had
+  two tones. The tone is now made once, before the outermost if around
+  that take, and each if yields it, as when the kernel takes it before
+  the if: the two forms give the same program, schedule and simulation,
+  in both arms, under `not`, in nested ifs, and in kept and written-out
+  loops, where a loop whose arm first takes the tone stays kept.
+  Two arms that each bind a name to the tone now hold one tone, so a
+  change in one arm is carried after the if rather than refused.
+
 - **Names a loop body rebinds compile kept as they compile written out.**
   Four shapes failed kept, or at the default `unroll_threshold`, while
   the same program written out compiled:

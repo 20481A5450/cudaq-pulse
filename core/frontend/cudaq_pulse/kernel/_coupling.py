@@ -444,6 +444,11 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
         return tone.cells[0].value  # type: ignore[no-any-return]
     pump = _pump(emitter, line)
     b = emitter.b
+    if getattr(b, "_arm_lines", None) is not None:
+        # Taken first in an arm, or again after one, as a line is fetched.
+        from ._arm_lines import first_take
+
+        first_take(emitter, held.key, key, "line.tone")
     (a, sa), (c, sc) = zip(pump.qudits, pump.scales, strict=True)
     if isinstance(b, PackedIRBuilder):
         from .packed_ir_builder import _f2i
@@ -468,7 +473,12 @@ def line_tone(emitter: Any, line: IRValue) -> IRValue:
     # Made once for the whole program, like a line: a rolled loop body that
     # makes one is unrolled.
     emitter._acquired[0] += 1
+    made = value.vid
     lines.add(key, (value,))
+    if getattr(b, "_arm_lines", None) is not None:
+        from ._arm_lines import adopted
+
+        value = adopted(emitter, lines.held[key], made)
     _made(emitter, key)
     return value
 
