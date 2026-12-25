@@ -2548,6 +2548,12 @@ if kind == "shallow_argument":
     argument = f", %x: tensor<4xf32, {shallow}>"
 if kind == "plain_memref":
     poison = ["    %p = ub.poison : memref<4xf32>"]
+# spaced_memref, spaced_affine: the same, a blank between the keyword and
+# its `<`.
+if kind == "spaced_memref":
+    poison = ["    %p = ub.poison : memref \t <4xf32>"]
+if kind == "spaced_affine":
+    note = " {note = affine_map  <(d0) -> (d0)>}"
 if kind.startswith("callee_error"):
     lines = "!pulse.drive_line, !pulse.tone"
     functions = [
@@ -2752,6 +2758,18 @@ def test_a_plain_memref_is_refused_as_a_memref():
     assert message.startswith(
         "load: the module holds a memref, in an attribute, type or location of 'ub.poison'"
     )
+
+
+@pytest.mark.parametrize(
+    ("kind", "what"),
+    [("spaced_memref", "a memref"), ("spaced_affine", "an affine map (affine_map)")],
+)
+def test_a_memref_or_affine_map_written_apart_from_its_bracket_is_refused(kind, what):
+    # A text that parses shallow is measured only where it names an alias, a
+    # memref, an affine map or an integer set: a blank between the keyword
+    # and its `<` still names one.
+    _, message = _load_deep(kind, 0)
+    assert message.startswith(f"load: the module holds {what}, in an attribute, type or location")
 
 
 @pytest.mark.parametrize("kind", ["callee_error", "callee_error_expectation"])
