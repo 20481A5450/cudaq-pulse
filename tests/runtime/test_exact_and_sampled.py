@@ -151,6 +151,32 @@ def test_a_detuned_system_is_propagated_like_stepping(monkeypatch):
     np.testing.assert_allclose(rho, stepped, atol=1e-7)
 
 
+def test_rk4_in_the_eigenbasis_gives_what_stepping_gives(monkeypatch):
+    # Without jumps, a constant stretch that exact propagation does not take
+    # is stepped in its Hamiltonian's eigenbasis: the same RK4 steps, to
+    # rounding, with their error. Here the wait and the first square pulse
+    # (the second turns with its shifted tone and steps).
+    lowered = on(_target(t1_us=0.0, t2_us=0.0, thermal=0.0), _mixed_pulses, Q[0])
+    taken = []
+    real = simulate_module._Stepper._rk4_eigen
+
+    def counted(self, rho, hamiltonian, n):
+        taken.append((n, bool(np.abs(hamiltonian - self.static).max() > 0)))
+        return real(self, rho, hamiltonian, n)
+
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module._Stepper, "_rk4_eigen", counted)
+        eigen = _simulated(lowered, monkeypatch, maps=False, exact=False, levels=10, dt_ns=0.05)
+    assert [n for n, driven in taken if driven] == [400]
+    with monkeypatch.context() as m:
+        m.setattr(simulate_module, "_EIGEN_FROM", 1 << 62)
+        stepped = _simulated(lowered, monkeypatch, maps=False, exact=False, levels=10, dt_ns=0.05)
+    exact = _simulated(lowered, monkeypatch, levels=10, dt_ns=0.05)
+    np.testing.assert_allclose(eigen, stepped, atol=1e-13)
+    # RK4's own error, about 4e-8 here, is kept.
+    assert np.abs(stepped - exact).max() > 1e-8
+
+
 @pulse.kernel
 def _long_gaussian(q0):
     d = get_drive_line(q0)
