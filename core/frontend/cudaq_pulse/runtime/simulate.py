@@ -4907,6 +4907,10 @@ _ADAPTIVE_FROM = 4
 # The steps of RK4 on the state whose Lindbladian sides (_Stepper._rk4) are
 # formed at once.
 _RK4_BLOCK = 256
+# The fewest RK4 steps under one Hamiltonian without jumps taken in its
+# eigenbasis (_Stepper._rk4_eigen): its eigendecomposition and four products
+# cost about as much as 5 to 7 steps (64 to 512 levels, one core).
+_EIGEN_FROM = 8
 
 # The drive coefficients of the members of a sweep that step together take
 # at most about this many bytes, and as many again while they are stacked.
@@ -5091,6 +5095,12 @@ class _Stepper:
                 return rho
         self.done += n
         if not self._exact_pays(n, hamiltonian):
+            if (
+                not self.jumps
+                and n >= _EIGEN_FROM
+                and np.array_equal(hamiltonian, hamiltonian.conj().T)
+            ):
+                return self._rk4_eigen(rho, hamiltonian, n)
             hs = np.broadcast_to(hamiltonian, (n * 3, self.dim, self.dim))
             return self._rk4(rho, (hs,))
         key = (self.key, "exact", values.tobytes(), n)
@@ -5222,6 +5232,24 @@ class _Stepper:
         hs: npt.NDArray[np.complex128] = np.tensordot(coefficients, self.operators, axes=1)
         hs += self.static
         return hs
+
+    def _rk4_eigen(self, rho: Any, hamiltonian: npt.NDArray[np.complex128], n: int) -> Any:
+        """*n* RK4 steps under one Hamiltonian H and no jumps, the steps
+        ``_rk4`` takes, in the eigenbasis of H. There the Lindbladian
+        multiplies r_ij by z_ij / h = -i (E_i - E_j), and so a step by
+        P(z_ij), P(z) = 1 + z + z^2/2 + z^3/6 + z^4/24, the polynomial of
+        RK4 on a constant linear equation: n steps multiply r_ij by
+        P(z_ij)^n. The same map as stepping, with its truncation error, at
+        the cost of one eigendecomposition and four products."""
+        energies, vectors = np.linalg.eigh(hamiltonian)
+        adjoint = vectors.conj().T
+        z = -1j * self.h * (energies[:, None] - energies[None, :])
+        with np.errstate(over="ignore", invalid="ignore"):
+            factor = (1.0 + z * (1.0 + z / 2.0 * (1.0 + z / 3.0 * (1.0 + z / 4.0)))) ** n
+            out = vectors @ ((adjoint @ rho @ vectors) * factor) @ adjoint
+        if not _bounded(out, rho):
+            raise _DivergedError(self.h)
+        return out
 
     def _rk4(self, rho: Any, parts: Iterable[npt.NDArray[np.complex128]]) -> Any:
         """RK4 steps on *rho*, each under three Hamiltonians (its start,
