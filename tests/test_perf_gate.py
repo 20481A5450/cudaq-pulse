@@ -1090,9 +1090,13 @@ def test_ci_gates_strictly_in_every_run_but_the_one_that_takes_a_baseline():
         "baseline=benchmarks/baselines/perf_gate.json",
         "if [ -f perf-gate/main/perf_gate.json ]; then baseline=perf-gate/main/perf_gate.json; fi",
     ]
-    # The step fails the job.
+    # The step fails the job. The one step that may fail is the first
+    # checkout, stopped after 3 minutes; a second checkout follows it.
     gate_job = job[job.index("\n  perf-gate:\n") :]
-    assert "continue-on-error" not in gate_job[: gate_job.index("\n\n  # ")]
+    gate_job = gate_job[: gate_job.index("\n\n  # ")]
+    assert gate_job.count("continue-on-error") == 1
+    assert "        timeout-minutes: 3\n        continue-on-error: true\n" in gate_job
+    assert "      - if: steps.checkout.outcome != 'success'\n" in gate_job
 
 
 def test_in_bootstrap_mode_a_case_without_a_count_is_reported_and_passes():
