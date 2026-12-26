@@ -1436,8 +1436,8 @@ def _ties_of(
             by: dict[int, list[int]] = {}
             for qudit, detector in detectors.items():
                 by.setdefault(detector, []).extend(by_handle.get(("readout", qudit), ()))
-            for numbers in by.values():
-                tie(numbers)
+            for handles in by.values():
+                tie(handles)
         for processor in controller.processors:
             ids = sorted(
                 {

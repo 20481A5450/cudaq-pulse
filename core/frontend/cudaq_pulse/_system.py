@@ -3389,8 +3389,8 @@ class ControlSystem:
                     # A tone's frequency, its phase or both known only while
                     # the QPU runs. Without a call's values, it may be a
                     # parameter's.
-                    for field, capability in _RUNTIME_TONE:
-                        if event[field] is not None:
+                    for tone_field, capability in _RUNTIME_TONE:
+                        if event[tone_field] is not None:
                             continue
                         if unresolved is None:
                             need(index, capability, event)
