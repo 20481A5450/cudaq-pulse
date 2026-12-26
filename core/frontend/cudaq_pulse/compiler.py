@@ -965,9 +965,11 @@ _VALUES_TYPES: set[type] = {list, tuple}
 def _values_type(module: ScheduledKernel, values: Any) -> None:
     if isinstance(values, (Mapping, str, bytes)):
         # A call has no parameters left: the module it was made from names them.
+        # rebind() does not take a program with list or qudit parameters yet,
+        # so only a module without them is pointed to it.
         while module._generic is not None:
             module = module._generic
-        raise _not_values_error(module.parameters, values)
+        raise _not_values_error(module.parameters if module._role is None else (), values)
     _VALUES_TYPES.add(values.__class__)
 
 

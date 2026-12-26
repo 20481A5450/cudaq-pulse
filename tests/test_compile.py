@@ -315,13 +315,31 @@ def test_bind_refuses_a_str_and_a_bytes(values, kind):
                 generic.bind(values)
 
 
+@pulse.kernel
+def _floats_only(amplitude: float, detuning: float):
+    d0 = get_drive_line(Q[0])
+    drive(d0, square(40, amplitude))
+    shift_frequency(d0.tone, detuning)
+
+
 def test_bind_given_a_mapping_points_to_rebind():
+    program = _floats_only.lower(0.1, 1e6)
+    values = {"amplitude": 0.2, "detuning": 2e6}
+    for target in (program.generic, program):
+        with pytest.raises(pulse.InvalidTypeError) as refused:
+            target.bind(values)
+        message = str(refused.value)
+        assert "('amplitude', 'detuning'), got dict" in message
+        assert "call rebind({'amplitude': ..., 'detuning': ...})" in message
+    # The call the hint names compiles.
+    assert program.rebind(values).arguments == program.generic.bind([0.2, 2e6]).arguments
+
+
+def test_bind_given_a_mapping_with_a_qudit_parameter_names_no_rebind():
+    # rebind() does not take a program with qudit parameters yet.
     generic = _placed_amplitudes.lower(Q[0], 0.1, 1e6).generic
-    with pytest.raises(pulse.InvalidTypeError) as refused:
+    with pytest.raises(pulse.InvalidTypeError, match="one per float parameter, got dict$"):
         generic.bind({"amplitude": 0.2, "detuning": 2e6})
-    message = str(refused.value)
-    assert "('amplitude', 'detuning'), got dict" in message
-    assert "call rebind({'amplitude': ..., 'detuning': ...})" in message
 
 
 def test_bind_given_a_mapping_without_float_parameters_names_no_rebind():
