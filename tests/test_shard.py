@@ -81,6 +81,33 @@ def test_an_unrecorded_test_weighs_its_files_time_else_the_median_of_the_files()
     assert _shard.weights(["tests/a.py::new"], {}) == [1.0]
 
 
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 9, 50])
+@pytest.mark.parametrize("workers", [1, 2, 4])
+def test_the_runs_are_the_shares_the_scheduler_sends(count, workers):
+    # pytest-xdist's work stealing: each idle worker in turn takes
+    # len(pending) // (idle workers left).
+    sizes, pending = [], count
+    for left in range(workers, 0, -1):
+        sizes.append(pending // left)
+        pending -= sizes[-1]
+    assert _shard.runs(count, workers) == sizes
+    assert sum(sizes) == count
+
+
+def test_the_slow_tests_head_the_runs_and_the_rest_keep_their_order():
+    ids = [f"tests/t.py::test[{n}]" for n in range(20)]
+    times = {test: 0.5 for test in ids}
+    times |= {ids[7]: 300.0, ids[8]: 200.0, ids[9]: 150.0, ids[15]: 60.0, ids[16]: 12.0}
+    order = _shard.order(ids, 3, times)
+    assert sorted(order) == list(range(20))
+    runs = [order[0:6], order[6:13], order[13:20]]
+    assert [len(run) for run in runs] == _shard.runs(20, 3)
+    # Longest first, each to the run with the least time so far.
+    assert runs[0][:2] == [7, 0] and runs[1][:2] == [8, 16] and runs[2][:2] == [9, 15]
+    rest = [i for run in runs for i in run if times[ids[i]] < _shard.SLOW]
+    assert rest == sorted(rest)
+
+
 @pytest.mark.parametrize("text", ["0/2", "3/2", "1", "a/b", "1/0", ""])
 def test_a_shard_outside_one_to_n_is_a_usage_error(text):
     with pytest.raises(pytest.UsageError, match="--shard takes I/N"):
