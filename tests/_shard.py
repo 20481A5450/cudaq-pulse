@@ -17,6 +17,15 @@ the mean of its other tests. A test it does not name weighs its file's
 time, else the median of the files', else 1; with nothing recorded the parts
 are equal in count, the cases of each file spread over all of them.
 
+Under pytest-xdist (``-n``) a job's part runs on several workers. The
+work-stealing scheduler hands each worker one run of the collected order,
+in turns of equal count, and an idle worker takes the end of a busy one's
+run; so a long test in the middle of a run starts only after the tests
+before it. ``order`` puts the tests of ``SLOW`` seconds or more at the
+heads of the runs, longest first, each to the run with the least time so
+far, and fills the runs with the other tests in their collected order, so
+the long tests start at once and the short ones are the ones taken.
+
 ``--durations-log PATH`` appends one line per test as it ends, ``<node
 id><TAB><outcome><TAB><seconds><TAB><reason>``, the reason the phase and the
 first error line of a failure, and prints a failed test's name and reason as it
@@ -37,6 +46,9 @@ from pathlib import Path
 import pytest
 
 DURATIONS = Path(__file__).with_name("durations.json")
+# A test of this many recorded seconds or more goes to the head of a
+# worker's run (``order``).
+SLOW = 10.0
 
 
 def parse(text: str) -> tuple[int, int]:
@@ -89,6 +101,43 @@ def split(ids: Sequence[str], count: int, recorded: dict[str, float]) -> list[in
     return parts
 
 
+def runs(count: int, workers: int) -> list[int]:
+    """The number of tests pytest-xdist's work-stealing scheduler first sends
+    each of *workers* idle workers, of *count*: each in turn its equal share
+    of what is left."""
+    sizes = []
+    for worker in range(workers):
+        sizes.append((count - sum(sizes)) // (workers - worker))
+    return sizes
+
+
+def order(ids: Sequence[str], workers: int, recorded: dict[str, float]) -> list[int]:
+    """The indices of *ids* in the order to hand *workers* workers: the
+    tests of ``SLOW`` seconds or more at the heads of the scheduler's first
+    runs, longest first, each to the run with the least time so far; then
+    the other tests in their order, filling the runs."""
+    weight = weights(ids, recorded)
+    sizes = runs(len(ids), workers)
+    slow = sorted(
+        (i for i in range(len(ids)) if weight[i] >= SLOW), key=lambda i: (-weight[i], ids[i])
+    )
+    heads: list[list[int]] = [[] for _ in range(workers)]
+    load = [0.0] * workers
+    for i in slow:
+        run = min(
+            (run for run in range(workers) if len(heads[run]) < sizes[run]),
+            key=lambda run: (load[run], run),
+        )
+        heads[run].append(i)
+        load[run] += weight[i]
+    rest = iter(i for i in range(len(ids)) if weight[i] < SLOW)
+    out: list[int] = []
+    for run in range(workers):
+        out += heads[run]
+        out += [next(rest) for _ in range(sizes[run] - len(heads[run]))]
+    return out
+
+
 def _reason(report: pytest.TestReport) -> str:
     """The first error line of a failure's report, else its last line, cut short."""
     lines = [line.strip() for line in report.longreprtext.splitlines() if line.strip()]
@@ -121,12 +170,17 @@ class ShardPlugin:
         if not self.shard or config.getoption("lf", False):
             return
         index, count = self.shard
-        parts = split([item.nodeid for item in items], count, load())
+        recorded = load()
+        parts = split([item.nodeid for item in items], count, recorded)
         kept = [item for item, part in zip(items, parts, strict=True) if part == index - 1]
         dropped = [item for item, part in zip(items, parts, strict=True) if part != index - 1]
         if dropped:
             config.hook.pytest_deselected(items=dropped)
-            items[:] = kept
+        # Each worker orders the same tests alike, so their collections agree.
+        workers = getattr(config, "workerinput", {}).get("workercount", 1)
+        if workers > 1:
+            kept = [kept[i] for i in order([item.nodeid for item in kept], workers, recorded)]
+        items[:] = kept
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
         if self.log is None:

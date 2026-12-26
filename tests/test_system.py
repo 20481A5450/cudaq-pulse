@@ -2108,9 +2108,9 @@ def _plays(events, out):
 
 def test_a_change_after_the_arms_leaves_its_tone_known():
     # After the if, the arms leave ta at different reaches. The kept loop
-    # changes ta at 0 + 160 i + 40 j: its last set_phase and shift_frequency,
-    # at 600, start after the reach of either arm, so the drive at 665 is
-    # known: set at -1.229, then 65 cycles at 720 kHz.
+    # changes ta where the rounds written out do: its last set_phase and
+    # shift_frequency, at 584, start after the reach of either arm, so the
+    # drive at 665 is known: set at -1.229, then 81 cycles at 720 kHz.
     def k(a, b, f: float):
         da = get_drive_line(a)
         db = get_drive_line(b)
@@ -2146,7 +2146,7 @@ def test_a_change_after_the_arms_leaves_its_tone_known():
     (last,) = [e for e in events if e["kind"] == "drive" and e["line"] == 0][-1:]
     assert last["start_cycles"] == 665
     assert last["frequency_hz"] == pytest.approx(5.00072e9)
-    turned = -1.229 + 2 * math.pi * 720e3 * 65 * 0.5e-9
+    turned = -1.229 + 2 * math.pi * 720e3 * 81 * 0.5e-9
     assert last["phase_rad"] == pytest.approx(turned, abs=1e-9)
 
 
@@ -2734,7 +2734,7 @@ def test_the_export_walks_alike_whether_or_not_a_check_walked_first(write_out_li
     # alone. At 5000 rounds the walk again writes the outer loop out.
     default = write_out_limit()
     turned_away = 0
-    for seed in (1775, 5769):
+    for seed in (1775, 3756, 5769):
         write_out_limit(default)
         lowered = _kept_program(_with_outer_rounds(seed, 5000))
         walked_again = lowered._concrete().rolled_again(False)

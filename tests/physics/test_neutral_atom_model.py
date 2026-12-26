@@ -281,7 +281,10 @@ def test_a_driven_3x3_register_matches_the_reference(monkeypatch):
     # Nine atoms 3 um apart at a 200 MHz Rabi rate, strong enough to excite
     # several atoms at once: the pair terms add to 15.6 GHz, so the default
     # step is 1/312 ns, and the state matches the numpy propagation within
-    # 1e-8. Level 2: about a minute on one core.
+    # 1e-8 (RK4's error at that step is about 1.3e-9). The square pulse's
+    # fixed steps are taken in the Hamiltonian's eigenbasis
+    # (simulate.py _Stepper._rk4_eigen): about a second, where stepping
+    # 512 levels took 2 to 10 minutes on CI.
     taken = _steps_taken(monkeypatch)
     positions = [(3.0 * x, 3.0 * y) for y in range(3) for x in range(3)]
     w = 2 * math.pi * 200e6 * 1e-9
