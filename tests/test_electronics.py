@@ -147,6 +147,15 @@ def test_the_selector_replaces_a_deep_part_in_a_copy():
     assert bigger.cores[0].sequencer.reference is LAB_CLOCK
 
 
+def test_a_replacement_of_the_wrong_type_names_where_the_part_sits():
+    awg = FourCoreAWG()
+    with pytest.raises(pulse.InvalidTypeError, match=r"^cores\[1\]\.tones is a Tones; .*got 5$"):
+        replace(awg, lambda h: h.cores[1].tones, 5)
+    # The object given is itself the part replaced: it has no address.
+    with pytest.raises(pulse.InvalidTypeError, match="^Tones is a Tones; a swap must"):
+        replace(Tones(4), lambda t: t, 5)
+
+
 def test_a_selector_that_returns_a_list_replaces_each_part():
     awg = FourCoreAWG()
     each = replace(awg, lambda h: [c.tones for c in h.cores[:2]], Tones(8))
