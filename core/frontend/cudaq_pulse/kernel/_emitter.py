@@ -936,6 +936,11 @@ def take_timed_line(kind: str, word: str) -> None:
     _TIMED_LINES = timed
 
 
+# The codes of the errors of a kernel mistake tracing may go on past
+# (_emit_errors._RECOVERABLE_OPERATIONS names the ops).
+_RECOVERABLE_CODES = ("invalid_duration", "wrong_argument")
+
+
 # Record where tracing failed: ``pulse_source`` is the innermost
 # instruction, ``pulse_callers`` the calls that led to it, innermost
 # first.
@@ -994,22 +999,12 @@ def _kept_attribute(obj: Any, attr: str, kept: dict[Any, Any] | None) -> Any:
     return value
 
 
-# How an operand error names what the kernel passed.
+# How an operand error names what the kernel passed: worded in
+# kernel/_emit_errors.py, loaded there.
 def _describe(value: Any) -> str:
-    if value.__class__ is IRValue:
-        word = _TYPE_WORDS.get(value.vtype, value.vtype)
-        return f"an {word}" if word[0] in "aeiou" else f"a {word}"
-    if isinstance(value, (list, tuple)):
-        return f"a {type(value).__name__} of {len(value)}"
-    if value.__class__ is _Choice:
-        return str(value.origin)
-    if value.__class__ is _NotMeasurement:
-        return f"`not` of {_describe(value.value)}"
-    if value.__class__ is UndecidableComparison:
-        from ._conditions import quoted
+    from ._emit_errors import describe
 
-        return f"the comparison {quoted(value)}"
-    return f"{type(value).__name__} {value!r}"
+    return describe(value)
 
 
 # The current values of the lines passed to *fname*, with lists and
@@ -1239,7 +1234,9 @@ class _Lines:
     # its rounds (``_round_joins``). ``written``: None until a loop the
     # default threshold writes out is written out as its rounds differ; then
     # (code, index, rounds) of each such loop, which is not traced as one
-    # body again with those rounds.
+    # body again with those rounds. ``errors``: from the first kernel
+    # mistake the trace goes on past (``_emit_errors.resume``) on, each such
+    # mistake, raised together where the trace ends; read with getattr.
     __slots__ = (
         "held",
         "shared",
@@ -1257,6 +1254,7 @@ class _Lines:
         "sites",
         "differ",
         "written",
+        "errors",
     )
 
     if TYPE_CHECKING:
@@ -1276,6 +1274,7 @@ class _Lines:
         sites: Any
         differ: bool
         written: set[tuple[Any, int, int]] | None
+        errors: list[CompilationError]
 
     def __init__(self) -> None:
         self.held: dict[tuple[Any, ...], _Held] = {}
@@ -1770,18 +1769,42 @@ class PulseIREmitter:
         resolves it to a source span.
         """
         prog = decode(code)
-        return self._loop(prog, 0, -1, len(prog.instrs), -1)
+        try:
+            return self._loop(prog, 0, -1, len(prog.instrs), -1)
+        except CompilationError as e:
+            return self._traced(e)
 
     def trace(self, prog: bc.DecodedCode) -> StackVal:
         """Trace a whole kernel, as ``run`` traces a helper. A name read
         before it is bound raises a plain ``CompilationError``: the private
-        error is how a loop being rolled learns that, and stops here."""
+        error is how a loop being rolled learns that, and stops here. The
+        kernel mistakes the trace went on past are raised here, together."""
         try:
-            return self._loop(prog, 0, -1, len(prog.instrs), -1)
+            try:
+                result = self._loop(prog, 0, -1, len(prog.instrs), -1)
+            except CompilationError as e:
+                result = self._traced(e)
         except _UndefinedLocalError as e:
             from ._emit_errors import unassigned
 
             raise unassigned(e) from None
+        if getattr(self._lines, "errors", None):
+            from ._emit_errors import raise_recorded
+
+            raise_recorded(self, prog)
+        return result
+
+    # _loop on from where *error* stopped it, past the kernel mistakes
+    # tracing can go on past; called in the handler of the _loop call that
+    # raised. An error with one of their codes, or any error once one is
+    # recorded, goes to _emit_errors.resume (loaded there), which records
+    # each such mistake and runs _loop on, or raises.
+    def _traced(self, error: CompilationError) -> Any:
+        if error._code in _RECOVERABLE_CODES or getattr(self._lines, "errors", None):
+            from ._emit_errors import resume
+
+            return resume(self, error)
+        raise error
 
     # ── Interpreter loop ─────────────────────────────────────────────
 
@@ -3046,7 +3069,10 @@ class PulseIREmitter:
                 # (_branch_journal.Logged).
                 lazy.begin(lines, mutated, around)
         try:
-            outcome = self._loop(view, start, branch, end, header)
+            try:
+                outcome = self._loop(view, start, branch, end, header)
+            except CompilationError as e:
+                outcome = self._traced(e)
         except _NotRollableError as e:
             if e.__class__ is not _NotRollableError:
                 # A rolled body's trace stopped before a change of state
@@ -3212,7 +3238,10 @@ class PulseIREmitter:
         # ``delta`` is.
         crossing: list[str] = []
         try:
-            self._loop(prog, for_idx + 1, for_idx, exit_idx, for_idx)
+            try:
+                self._loop(prog, for_idx + 1, for_idx, exit_idx, for_idx)
+            except CompilationError as e:
+                self._traced(e)
             if mutated or entered:
                 # A list place left on another channel? (_kept_slots)
                 from ._kept_slots import left_places
