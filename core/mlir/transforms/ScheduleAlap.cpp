@@ -17504,9 +17504,10 @@ static mlir::Attribute propertiesBesideTiming(mlir::Operation *op) {
 
 /// Take the round written out just before `loop` into it, where that round
 /// is the loop's body with the loop's arguments, each op one period of the
-/// loop earlier (any period, for a loop of one round), and nothing else
-/// reads what it makes. Only a body of ops without regions or readouts,
-/// that does not read the loop's index, is looked at. Whether it was.
+/// loop earlier (one period a line, any, for a loop of one round), and
+/// nothing else reads what it makes. Only a body of ops without regions or
+/// readouts, that does not read the loop's index, is looked at. Whether it
+/// was.
 static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
   if (!loop->getDiscardableAttrDictionary().empty() ||
       !loop.getInductionVar().use_empty())
@@ -17621,6 +17622,21 @@ static bool takeRoundBack(mlir::scf::ForOp loop, size_t level) {
     if (*trips > 1 ? apart != pb[level] : apart <= 0)
       return false;
     moved[k] = {*sc, apart};
+  }
+  // A loop of one round takes each op's own period: the ops on one line
+  // must have moved by one (pulse-verify).
+  if (*trips == 1) {
+    pulse::AllocationTracer trace;
+    llvm::DenseMap<mlir::Operation *, int64_t> ofLine;
+    for (auto [k, b] : llvm::enumerate(body)) {
+      if (!pulse::startCycles(b) || b->getNumOperands() == 0 ||
+          !isLineType(b->getOperand(0).getType()))
+        continue;
+      auto [it, inserted] =
+          ofLine.try_emplace(trace(b->getOperand(0)), moved[k].second);
+      if (!inserted && it->second != moved[k].second)
+        return false;
+    }
   }
   for (auto [k, b] : llvm::enumerate(body)) {
     if (!pulse::startCycles(b))
