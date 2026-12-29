@@ -10,6 +10,7 @@ const nodeId = (id: HardwareId) => JSON.stringify(id);
 const label = (id: HardwareId) => typeof id === "number" ? `q${id}` : id;
 const fitOptions = { maxZoom: 1.15, padding: 0.2 };
 const button = "pl-button pl-button--sm min-w-[1.625rem]";
+const proOptions = { hideAttribution: true };
 
 function surfaceLayout(carriers: HardwareCarrier[], pairs: HardwareCoupling[]) {
   if (carriers.length !== 17) return;
@@ -191,7 +192,7 @@ export default function CarrierGraph({
     </div>
     <div ref={container} className="h-56 overflow-hidden rounded-[var(--pl-radius-md)] border border-[var(--pl-line)] bg-[var(--pl-surface-0)]"
       role="region" aria-label={regionLabel}>
-      <ReactFlow nodes={nodes} edges={edges} minZoom={0.15} fitView fitViewOptions={fitOptions}
+      <ReactFlow nodes={nodes} edges={edges} minZoom={0.15} fitView fitViewOptions={fitOptions} proOptions={proOptions}
         onInit={instance => { flow.current = instance; }}
         onEdgeClick={(_event, edge) => { if (edge.data) onSelect?.(edge.data); }}
         onNodeDragStop={(_event, node) => setMoved(current => ({ ...current, [node.id]: node.position }))}
@@ -200,6 +201,10 @@ export default function CarrierGraph({
         <Background color="var(--pl-line-strong)" gap={16} />
       </ReactFlow>
     </div>
-    {positions.physical && <p className="text-xs text-[var(--pl-fg-muted)]">Positions come from the device sites.</p>}
+    <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--pl-fg-muted)]">
+      {positions.physical && <p>Positions come from the device sites.</p>}
+      <a href="https://reactflow.dev" target="_blank" rel="noopener noreferrer" aria-label="React Flow attribution"
+        className="pl-graph-attribution ml-auto hover:underline">React Flow</a>
+    </div>
   </div>;
 }

@@ -32,7 +32,7 @@ function fileTree(paths: string[], starter?: string) {
   return root;
 }
 
-export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNew, onClose, onImport, starter, tools }: {
+export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNew, onClose, onImport, starter, tools, hidden, compact }: {
   paths: string[];
   activePath: string;
   drafts: string[];
@@ -42,6 +42,8 @@ export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNe
   onImport?: (file: File, folder: string) => void;
   starter?: string;
   tools?: ReactNode;
+  hidden?: boolean;
+  compact?: boolean;
 }) {
   const [filter, setFilter] = useState("");
   const [folders, setFolders] = useState<Record<string, boolean>>({});
@@ -82,31 +84,31 @@ export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNe
         return <li key={node.path} data-import-folder={children ? node.path : undefined} className="min-w-0">
           {children ? <>
             <button type="button" aria-expanded={Boolean(expanded)} disabled={Boolean(query)} title={node.path}
-              className={`flex w-full min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left font-medium hover:bg-[var(--border)]/30 ${drop === node.path ? "bg-[var(--active)] text-[var(--accent)]" : ""}`}
+              className={`flex w-full min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left font-medium hover:bg-[var(--border)]/30 ${drop === node.path ? "bg-[var(--active)] text-[var(--pl-accent-fg)]" : ""}`}
               onClick={() => setFolders(previous => ({ ...previous, [node.path]: !expanded }))}>
               <span aria-hidden="true" className="w-2 shrink-0 text-[var(--muted)]">{expanded ? "▾" : "▸"}</span><span className="truncate">{node.name}</span>
             </button>
             {expanded && <div className="ml-2 border-l border-[var(--border)] pl-1">
               {entries(children, examples || node.examples)}
               {node.examples && !query &&
-                <StarterIqRecordingButton className="block rounded px-2 py-1.5 text-left text-[var(--pl-accent)] hover:bg-[var(--border)]/30">
+                <StarterIqRecordingButton className="block rounded px-2 py-1.5 text-left text-[var(--pl-accent-fg)] hover:bg-[var(--border)]/30">
                   Simulated I/Q recording
                 </StarterIqRecordingButton>}
             </div>}
           </> : <button type="button" title={node.path} aria-current={selected ? "true" : undefined}
-            className={`flex w-full min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[var(--border)]/30 ${selected ? "bg-[var(--accent)]/10 text-[var(--accent)]" : "text-[var(--muted)]"}`}
+            className={`flex w-full min-w-0 items-center gap-2 rounded px-2 py-1.5 text-left hover:bg-[var(--border)]/30 ${selected ? "bg-[var(--accent)]/10 text-[var(--pl-accent-fg)]" : "text-[var(--muted)]"}`}
             onClick={() => onOpen(node.path)}>
             <span aria-hidden="true" className="w-2 shrink-0">·</span>
             <span className="min-w-0 flex-1 truncate">{humanTitle ?? node.name}</span>
             {suffix && <span className="shrink-0 font-mono text-[10px] text-[var(--pl-fg-muted)]">{suffix}</span>}
-            {draftPaths.has(node.path) && <span className="ml-auto shrink-0" aria-label="Unsaved changes">●</span>}
+            {draftPaths.has(node.path) && <span className="ml-auto shrink-0" role="img" aria-label="Unsaved changes">●</span>}
           </button>}
         </li>;
       })}
     </ul>;
   }
 
-  return <aside id="compiler-workspace-files" aria-label="Workspace files"
+  return <aside id="compiler-workspace-files" aria-label="Workspace files" hidden={hidden}
     className={`compiler-files flex min-w-0 flex-col overflow-hidden rounded-lg border bg-[var(--panel)] text-xs ${drop ? "border-[var(--accent)]" : "border-[var(--border)]"}`}
     onDragOver={event => {
       if (!onImport || !event.dataTransfer.types.includes("Files")) return;
@@ -134,17 +136,17 @@ export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNe
       <span className="font-semibold">Workspace files</span>
       <div className="flex items-center gap-2">
         <button type="button" className="rounded px-2 py-1 hover:bg-[var(--border)]/30" onClick={onNew}>New file</button>
-        <button type="button" className="min-w-[24px] rounded px-2 py-1 hover:bg-[var(--border)]/30" aria-label="Hide workspace files" onClick={onClose}>×</button>
+        {!compact && <button type="button" className="min-w-[24px] rounded px-2 py-1 hover:bg-[var(--border)]/30" aria-label="Hide workspace files" onClick={onClose}>×</button>}
       </div>
     </div>
     <div className="mx-2 flex min-h-5 min-w-0 shrink-0 items-center gap-2">
       {importError ? <p role="alert" className="min-w-0 truncate" title={importError}>{importError}</p> :
         <p role="status" title={dropHint || undefined}
-          className={`min-w-0 truncate ${dropHint ? "text-[var(--accent)]" : "text-[var(--muted)]"}`}>
-          {dropHint || "Drop a source file onto a folder."}
+          className={`min-w-0 truncate ${dropHint ? "text-[var(--pl-accent-fg)]" : "text-[var(--muted)]"}`}>
+          {dropHint || (compact ? "" : "Drop a source file onto a folder.")}
         </p>}
       {onImport && <>
-        <button className="ml-auto shrink-0 text-[var(--pl-accent)] hover:underline" type="button"
+        <button className="ml-auto shrink-0 text-[var(--pl-accent-fg)] hover:underline" type="button"
           onClick={() => picker.current?.click()}>Import file</button>
         <input ref={picker} hidden type="file" onChange={event => {
           const file = event.currentTarget.files?.[0];
@@ -157,7 +159,7 @@ export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNe
       className="mx-2 my-2 min-w-0 shrink-0 rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1.5" />
     <div className="min-h-0 flex-1 space-y-2 overflow-auto px-1 pb-2">
       {tree.size > 0 && entries(tree)}
-      {dataTree.size > 0 && <details key={Boolean(query) ? "filtered" : "all"} open={query ? true : undefined} className="border-t border-[var(--border)] pt-1">
+      {dataTree.size > 0 && <details key={query ? "filtered" : "all"} open={query ? true : undefined} className="border-t border-[var(--border)] pt-1">
         <summary className="cursor-pointer rounded px-2 py-1.5 font-medium text-[var(--muted)] hover:text-[var(--text)]">Profiles, graphs and project files</summary>
         {entries(dataTree)}
       </details>}
@@ -165,6 +167,8 @@ export default function WorkspaceFiles({ paths, activePath, drafts, onOpen, onNe
         <p className="px-2 text-[var(--muted)]">{query ? "No matching files." : "No project files found."}</p>
       )}
     </div>
-    {tools && <div className="max-h-[45%] shrink-0 overflow-auto border-t border-[var(--pl-line)] px-2 py-2">{tools}</div>}
+    {tools && <div className="compiler-file-tools max-h-[45%] shrink-0 overflow-auto border-t border-[var(--pl-line)] px-2 py-2">
+      {compact ? <details><summary className="flex cursor-pointer items-center font-medium">Source settings</summary>{tools}</details> : tools}
+    </div>}
   </aside>;
 }

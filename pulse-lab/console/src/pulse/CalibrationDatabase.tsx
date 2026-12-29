@@ -16,9 +16,10 @@ import QubitValueChart from "./calibration/QubitValueChart";
 import ShaBadge from "./calibration/ShaBadge";
 import { readExperimentFile, readExperimentVisual, type ExperimentFile } from "./experimentInputs";
 import { rpc } from "./rpc";
+import { browserRuntime } from "./runtimeMode";
 import type { Workspace } from "./Workspace";
 
-type FileRow = { path: string; size: number };
+type FileRow = { path: string };
 type Catalog = { root: string; recipes: RecipeSummary[]; files: FileRow[]; errors: string[] };
 type RecipeContext = { key: string; recipe?: RecipeFile; runId?: string; calls: DefinitionCall[]; drives?: number[]; error?: string };
 type Document = { key: string; file?: ExperimentFile; data?: CalibrationProfile; error?: string };
@@ -138,7 +139,10 @@ export default function CalibrationDatabase({ workspace, recipeRevision, onRecip
 
   useEffect(() => {
     let current = true;
-    void Promise.allSettled([rpc<RecipeSummary[]>("list_recipes"), rpc<FileRow[]>("list_files")]).then(([recipes, files]) => {
+    void Promise.allSettled([
+      rpc<RecipeSummary[]>("list_recipes"),
+      rpc<FileRow[]>("list_files", browserRuntime ? { paths_only: true } : undefined),
+    ]).then(([recipes, files]) => {
       if (!current) return;
       const listed = files.status === "fulfilled" ? files.value : [];
       setCatalog({ root: workspace.root, recipes: recipes.status === "fulfilled" ? recipes.value : [],

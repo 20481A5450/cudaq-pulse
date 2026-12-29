@@ -210,7 +210,7 @@ export async function smokeCompilerLayout({ url, openWorkspace, navigate, rpc, e
       .dispatchEvent(new Event("cancel", { cancelable: true }))`);
     await until(() => evaluate(`!document.querySelector('dialog[aria-label="Command palette"][open]')`),
       "the workspace search closed");
-    await searchPalette("routines chevron mlir", "Transmon Rabi chevron · .mlir");
+    await searchPalette("routines chevron mlir", "Rabi chevron · .mlir");
     await until(() => evaluate(`${selectedSource} === "routines/chevron.mlir"`), "open a source file by path from workspace search");
     const visualRecipe = "experiments/browser-visual-rabi.lab.json";
     const { recipe: visual } = await rpc("read_recipe", { path: visualRecipe });

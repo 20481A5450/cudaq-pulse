@@ -7,6 +7,7 @@ import { history, recordChange } from "../../design/history";
 import { rpc } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
 import type { Workspace } from "../../pulse/Workspace";
+import LearnButton from "../common/LearnButton";
 import Panel from "../common/Panel";
 import { formatValue, record, requestedControllerPartition, scalar, sharedOutput } from "../controller/recordedTypes";
 import type { RecipeFile } from "../sweeps/sweepData";
@@ -185,7 +186,10 @@ function DerivedSystem({ preview, document, experiment }: {
   return <div className="min-w-0 space-y-3 rounded-md border border-[var(--pl-line)] bg-[var(--pl-surface-2)] p-3">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
       <h3 className="text-xs font-semibold">Derived control system</h3>
-      {device && <p className={controlMuted}>{device.name} · {device.clock_ghz} GHz</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {device && <p className={controlMuted}>{device.name} · {device.clock_ghz} GHz</p>}
+        <LearnButton topic="pulse_lab_control_clock_grid" compact />
+      </div>
     </div>
     <dl className="control-summary" aria-label="Derived system summary">
       {summaryCards(preview, document).map(card => <div key={card.label} className="control-summary__card">
@@ -524,7 +528,7 @@ export default function ControlComposer({ workspace, experiment, experimentPendi
   }
 
   const listed = [...new Set([...(files ?? []), ...(attached ? [attached] : [])])].sort();
-  return <Panel title="Control electronics">
+  return <Panel title="Control electronics" actions={<LearnButton topic="pulse_lab_wire_ports" compact />}>
     <fieldset className="min-w-0 space-y-4" disabled={Boolean(pending)}>
       {canPreload && !filesError && (starterError
         ? <p role="alert" className={controlMuted}>Could not load starter wiring. {starterError}</p>

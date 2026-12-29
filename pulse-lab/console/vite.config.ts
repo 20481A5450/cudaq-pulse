@@ -3,6 +3,15 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react(), {
+    name: "katex-woff2-only",
+    enforce: "pre",
+    transform(source, id) {
+      if (!id.endsWith("/katex/dist/katex.min.css")) return;
+      // ES2020 targets have universal WOFF2 support; strip legacy .woff/.ttf fallbacks (~700 KB dead assets).
+      const code = source.replace(/src:([^;{}]*url\([^)]+\.woff2\)\s*format\("woff2"\))[^;{}]*/g, "src:$1");
+      return code === source ? null : { code, map: null };
+    },
+  }, {
     name: "monaco-highlight-cancellation",
     enforce: "pre",
     transform(source, id) {
@@ -14,6 +23,48 @@ export default defineConfig({
         "$1.catch(onUnexpectedError);",
       );
       return code === source ? null : { code, map: null };
+    },
+  }, {
+    name: "browser-compiler-preload",
+    apply: "build",
+    transformIndexHtml: {
+      order: "post",
+      handler(_html, { bundle }) {
+        if (process.env.VITE_PULSE_RUNTIME !== "browser" || !bundle) return;
+        const chunks = Object.values(bundle);
+        const preloadJs = chunks
+          .filter(item => item.type === "chunk" && (item.name === "vendor-monaco" || item.name === "CompilerTab" || item.name === "workspace"))
+          .map(item => `./${item.fileName}`);
+        const preloadCss = chunks
+          .filter(item => item.type === "asset" && /(?:vendor-monaco|CompilerTab).*\.css$/.test(item.fileName))
+          .map(item => `./${item.fileName}`);
+        if (!preloadJs.length) return;
+        // Start fetching the editor and default workspace in parallel while the shell boots.
+        // Limited to the browser artifact so local Lab keeps its strict script policy.
+        return [{ tag: "script", injectTo: "head-prepend", children: `
+(() => {
+  const route = location.hash.slice(1).split(/[?#]/)[0];
+  if ((route && route !== "/" && route !== "/compiler") || new URLSearchParams(location.search).get("workspace") === "") return;
+  for (const href of ${JSON.stringify(preloadJs)}) {
+    const link = document.createElement("link");
+    link.rel = "modulepreload";
+    link.href = href;
+    link.crossOrigin = "";
+    link.fetchPriority = "low";
+    document.head.append(link);
+  }
+  for (const href of ${JSON.stringify(preloadCss)}) {
+    const link = document.createElement("link");
+    link.rel = "preload";
+    link.as = "style";
+    link.href = href;
+    link.crossOrigin = "";
+    link.fetchPriority = "low";
+    document.head.append(link);
+  }
+})();
+` }];
+      },
     },
   }],
   base: "/console/",
@@ -29,8 +80,9 @@ export default defineConfig({
           // Monaco uses dynamic imports, so without this the preload helper lands in vendor-monaco and drags it onto every page.
           if (id.includes("vite/preload-helper")) return "vendor-react";
           if (!id.includes("node_modules")) return undefined;
-          if (/node_modules\/(react|react-dom|react-router|react-router-dom|scheduler|@remix-run\/router)\//.test(id)) return "vendor-react";
-          if (/node_modules\/(recharts|recharts-scale|victory-vendor|d3-[a-z-]+)\//.test(id)) return "vendor-charts";
+          if (/node_modules\/(react|react-dom|react-router|react-router-dom|scheduler|@remix-run\/router|clsx|zustand|use-sync-external-store)\//.test(id)) return "vendor-react";
+          if (/node_modules\/(recharts|recharts-scale|victory-vendor)\//.test(id)) return "vendor-charts";
+          if (/node_modules\/(d3-[a-z-]+|internmap)\//.test(id)) return "vendor-d3";
           if (/node_modules\/(reactflow|@reactflow)\//.test(id)) return "vendor-flow";
           if (/node_modules\/(katex)\//.test(id)) return "vendor-math";
           if (/node_modules\/(monaco-editor|@monaco-editor)\//.test(id)) return "vendor-monaco";

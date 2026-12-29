@@ -218,7 +218,7 @@ const SweepBuilder = ({
       ? <Link className={button} to={compilerLink}>{unsavedSource ? "Save in Compiler" : "Open in Compiler"}</Link>
       : <div className="flex flex-wrap items-center gap-2">
         {calibration && <Link className={button} to={compilerLink}>Open in Compiler</Link>}
-        <LearnButton topic="parameter_sweep" />
+        {calibration ? <LearnButton topic="pulse_lab_sweep_spacing" compact /> : <LearnButton topic="parameter_sweep" />}
       </div>}>
       <div className="sweep-form min-w-0 space-y-4 text-xs">
         {calibration && <p id="program" className="scroll-mt-24 text-[var(--muted)]">
@@ -328,7 +328,13 @@ const SweepBuilder = ({
         </div>}
         <div className="sweep-summary space-y-2">
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>Total points</span><span className="min-w-0 break-words font-mono text-[var(--text)]">{points?.toLocaleString() ?? "—"}</span></div>
-          <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>Backend</span><span className="min-w-0 break-words text-[var(--text)]">{recipe.backend ?? "simulator"}</span></div>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+            <span>Backend</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <span className="min-w-0 break-words text-[var(--text)]">{recipe.backend ?? "simulator"}</span>
+              {executionOnly && <LearnButton topic="pulse_lab_run_backend" compact />}
+            </div>
+          </div>
           <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1"><span>Shots per point</span><span className="min-w-0 break-words font-mono text-[var(--text)]">{recipe.shots ?? 1}</span></div>
           {run && (
             <div className="mt-2 space-y-2 border-t border-[var(--border)] pt-2">

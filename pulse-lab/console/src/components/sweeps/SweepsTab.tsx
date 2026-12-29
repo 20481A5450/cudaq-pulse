@@ -3,6 +3,8 @@ import { Link, useLocation, useNavigate, useSearchParams } from "react-router-do
 import Panel from "../common/Panel";
 import SectionHeader from "../common/SectionHeader";
 import { PulseRpcError, rpc } from "../../pulse/rpc";
+import { waitForRunUpdate } from "../../pulse/runUpdates";
+import { browserRuntime } from "../../pulse/runtimeMode";
 import ToolchainReadiness, { type ToolchainAccess } from "../../pulse/ToolchainReadiness";
 import { useExperimentStore } from "../../stores/experimentStore";
 import SweepBuilder from "./SweepBuilder";
@@ -159,31 +161,29 @@ const SweepsTab = ({ mode = "sweeps", calibration = false, embedded = false, onC
   const runningId = activeRun(run) ? run?.id : undefined;
   const workingRunId = activeRun(executionRun) ? executionRun?.id : undefined;
   useEffect(() => {
-    let current = true;
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
-    function resume(id: string, delay: number) {
-      timers.set(id, setTimeout(() => void poll(id), delay));
-    }
+    const controller = new AbortController();
+    const { signal } = controller;
     async function poll(id: string) {
-      try {
-        const next = await rpc<SweepRun>("get_run", { id });
-        if (!current) return;
-        setRun(previous => previous?.id === next.id ? next : previous);
-        setRuns(previous => previous.map(item => item.id === next.id ? next : item));
-        if (activeRun(next)) resume(id, 650);
-      } catch (exception) {
-        if (current) {
+      if (!browserRuntime) await waitForRunUpdate(id, 300, signal);
+      while (!signal.aborted) {
+        let delay = 650;
+        try {
+          const next = await rpc<SweepRun>("get_run", { id });
+          if (signal.aborted) return;
+          setRun(previous => previous?.id === next.id ? next : previous);
+          setRuns(previous => previous.map(item => item.id === next.id ? next : item));
+          if (!activeRun(next)) return;
+        } catch (exception) {
+          if (signal.aborted) return;
           setError(messageOf(exception));
-          resume(id, 1800);
+          delay = 1800;
         }
+        await waitForRunUpdate(id, delay, signal);
       }
     }
-    if (runningId) resume(runningId, 300);
-    if (workingRunId && workingRunId !== runningId) resume(workingRunId, 300);
-    return () => {
-      current = false;
-      timers.forEach(timer => clearTimeout(timer));
-    };
+    if (runningId) void poll(runningId);
+    if (workingRunId && workingRunId !== runningId) void poll(workingRunId);
+    return () => controller.abort();
   }, [runningId, workingRunId]);
 
   async function work(action: () => Promise<void>) {

@@ -3,6 +3,7 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
+import LearnButton from "../components/common/LearnButton";
 import Panel from "../components/common/Panel";
 import { rpc } from "./rpc";
 import { type WorkspaceEntry, workspaceUrl } from "./Workspace";
@@ -94,7 +95,10 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
   return (
     <div className="grid gap-4">
       <section aria-labelledby={starterHeading}>
-        <h2 id={starterHeading} className="mb-3 text-sm font-semibold text-[var(--muted)]">Simulated workspaces</h2>
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <h2 id={starterHeading} className="text-sm font-semibold text-[var(--muted)]">Simulated workspaces</h2>
+          <LearnButton topic="pulse_lab_workspaces" compact />
+        </div>
         {loadError ? (
           <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--border)] bg-[var(--panel)] p-4">
             <p className="break-words text-xs text-rose-400" role="alert">{loadError}</p>
@@ -139,7 +143,7 @@ export default function WorkspacePicker({ entries, currentRoot, onChanged }: Wor
         <details className="min-w-0 rounded-lg border border-[var(--border)] bg-[var(--panel)] px-4">
           <summary className="cursor-pointer py-4 text-sm font-semibold">Open a local project folder</summary>
           <form onSubmit={openProject} className="grid gap-3">
-            <div className="flex flex-wrap gap-2" aria-label="Workspace action">
+            <div className="flex flex-wrap gap-2" role="group" aria-label="Workspace action">
               {([false, true] as const).map(option => (
                 <button
                   key={String(option)}
@@ -226,13 +230,18 @@ interface WorkspaceDialogProps extends WorkspacePickerProps {
 export function WorkspaceDialog({ entries, currentRoot, onChanged, onClose }: WorkspaceDialogProps) {
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
-    const element = dialog.current;
-    element?.showModal();
-    return () => { element?.close(); };
+    const panel = dialog.current;
+    if (!panel) return;
+    const opener = document.activeElement;
+    panel.showModal();
+    return () => {
+      panel.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
 
   return (
-    <dialog ref={dialog} onCancel={onClose} aria-labelledby="workspace-dialog-title"
+    <dialog ref={dialog} onCancel={event => { event.preventDefault(); onClose(); }} aria-labelledby="workspace-dialog-title"
       className="fixed m-auto max-h-[90vh] w-[calc(100%_-_2rem)] max-w-5xl overflow-y-auto rounded-lg border border-[var(--border)] bg-[var(--bg)] p-4 text-[var(--text)] shadow-2xl backdrop:bg-black/60 sm:p-6">
       <header className="mb-4 flex items-center justify-between gap-2">
         <h2 id="workspace-dialog-title" className="text-lg font-semibold">Switch workspace</h2>

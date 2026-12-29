@@ -96,13 +96,13 @@ export default function RecordedSimulationRun({ run, point, disabled, refresh }:
     </p>}
     <div className="flex flex-wrap gap-2">
       {(canReproduce || canCancel) && <button type="button" disabled={disabled || Boolean(pending)} aria-describedby={canReproduce ? note : undefined}
-        className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-40"
+        className="pl-button"
         onClick={() => void updateRun(canReproduce ? "reproduce" : "cancel")}>
         {canReproduce ? pending === "reproduce" ? "Starting simulation…" : "Reproduce simulation"
           : pending === "cancel" ? "Cancelling simulation…" : "Cancel reproduced simulation"}
       </button>}
       {canExport && <button type="button" disabled={disabled || Boolean(pending)} aria-describedby={motionPoint === undefined ? undefined : note}
-        className="rounded border border-[var(--border)] bg-[var(--bg)] px-2 py-1 hover:border-[var(--accent)] disabled:opacity-40"
+        className="pl-button"
         onClick={() => void updateRun("download")}>{pending === "download" ? "Preparing download…"
           : motionPoint !== undefined ? "Download browser motion capture"
             : portablePoint === undefined ? "Download browser experiment" : `Download browser point ${portablePoint + 1}`}</button>}

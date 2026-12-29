@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { rpc, scopedUrl } from "../../pulse/rpc";
 import { browserRuntime } from "../../pulse/runtimeMode";
+import LearnButton from "../common/LearnButton";
 import RecordedAcquisitionWindows from "./RecordedAcquisitionWindows";
 import RecordedDensityMatrix from "./RecordedDensityMatrix";
 import RecordedIqScatter from "./RecordedIqScatter";
@@ -211,7 +212,10 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
     </div>
 
     {run && !pointMissing && <section id="measurements" aria-labelledby="recorded-readout-title" className="scroll-mt-24 space-y-2">
-      <h3 id="recorded-readout-title" className="pl-section-title">Readout</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="recorded-readout-title" className="pl-section-title">Readout</h3>
+        {hasReadout && <LearnButton topic="pulse_lab_readout_counts" compact />}
+      </div>
       <div className={panelStyle}>
         {iqName && <div id="iq" className="scroll-mt-24">
           <RecordedIqScatter key={`${run.id}:${point?.index}`} artifact={iq.value}
@@ -254,7 +258,10 @@ export default function RecordedController({ run, runs, loading, selectRun, refr
     </section>}
 
     {run && hasDownloads && <section id="core" aria-labelledby="recorded-downloads-title" className="scroll-mt-24 space-y-2">
-      <h3 id="recorded-downloads-title" className="pl-section-title">Output downloads</h3>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id="recorded-downloads-title" className="pl-section-title">Output downloads</h3>
+        <LearnButton topic="pulse_lab_download_results" compact />
+      </div>
       <ul className={panelStyle}>
         {outputDownloads.map(name => <li key={name}>
           <a className={linkStyle} href={artifactHref(run, name, point?.index)} download={browserRuntime ? undefined : true}>

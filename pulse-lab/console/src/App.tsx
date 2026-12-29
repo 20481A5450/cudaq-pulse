@@ -9,7 +9,7 @@ import { restoreSweepDrafts } from "./components/sweeps/sweepDrafts";
 import ProjectEnvironment from "./pulse/ProjectEnvironment";
 import StarterIqRecording, { StarterIqRecordingProvider } from "./pulse/StarterIqRecording";
 import WorkspacePicker, { WorkspaceDialog } from "./pulse/WorkspacePicker";
-import { rpc, scopedUrl } from "./pulse/rpc";
+import { rpc, scopedUrl, workspaceId } from "./pulse/rpc";
 import { usePulseWorkspace, workspaceUrl } from "./pulse/Workspace";
 import { browserRuntime } from "./pulse/runtimeMode";
 import { starterExampleTitle } from "./pulse/starterExampleTitles";
@@ -22,23 +22,41 @@ import Toaster from "./design/Toaster";
 import { Icon } from "./design/icons";
 import { history, useHistory } from "./design/history";
 import { useMotionPreference, type MotionPreference } from "./design/motion";
+import type { TourContext } from "./design/WorkspaceTour";
 
 type SearchRecipe = { path: string; name: string; kind?: string; source?: string; target?: string };
 
-const RunWorkspace = lazy(() => import("./pulse/RunWorkspace"));
-const DeviceWorkspace = lazy(() => import("./pulse/DeviceWorkspace"));
-const CalibrationWorkspace = lazy(() => import("./pulse/CalibrationWorkspace"));
-const CompilerTab = lazy(() => import("./components/compiler/CompilerTab"));
+const viewLoaders = {
+  "/": () => import("./components/compiler/CompilerTab"),
+  "/run": () => import("./pulse/RunWorkspace"),
+  "/device": () => import("./pulse/DeviceWorkspace"),
+  "/calibration": () => import("./pulse/CalibrationWorkspace"),
+};
+const RunWorkspace = lazy(viewLoaders["/run"]);
+const DeviceWorkspace = lazy(viewLoaders["/device"]);
+const CalibrationWorkspace = lazy(viewLoaders["/calibration"]);
+const CompilerTab = lazy(viewLoaders["/"]);
 const PulseAssistant = lazy(() => import("./pulse/PulseAssistant"));
 const LearnPanel = lazy(() => import("./components/common/LearnPanel"));
 const BrowserArtifact = lazy(() => import("./pulse/browser/Artifact"));
 const BrowserShare = lazy(() => import("./pulse/browser/ShareExperiment"));
+const WorkspaceTour = lazy(() => import("./design/WorkspaceTour"));
+const tourPreference = "cudaq-pulse:workspace-tour:v1";
+function shouldInviteToTour() {
+  try { return !localStorage.getItem(tourPreference); }
+  catch { return true; }
+}
 const deviceAnchors = new Set(["#device", "#target", "#topology", "#resources", "#control-composition", "#adapters"]);
 const legacyRunAnchors = new Set(["#program", "#pulse-timeline", "#board", "#registers", "#instructions", "#schedule", "#readout"]);
 const THEMES = [
   { id: "nvidia", label: "Dark" }, { id: "nvidia-light", label: "Light" }, { id: "nvidia-retro", label: "Retro" },
 ] as const;
 const SIZES: Array<[FontScale, string]> = [[0.875, "Compact"], [1, "Standard"], [1.125, "Large"]];
+
+function preloadView(route: string) {
+  const load = viewLoaders[route as keyof typeof viewLoaders];
+  if (load) void load().catch(() => undefined);
+}
 
 function LegacyRoute({ to, anchor }: { to: string; anchor?: string }) {
   const { search, hash } = useLocation();
@@ -101,11 +119,12 @@ function isBackdropClick(event: MouseEvent<HTMLDialogElement>) {
 }
 
 const AppShell = () => {
-  const { pathname, search, hash } = useLocation();
+  const location = useLocation();
+  const { pathname, search, hash } = location;
   const navigate = useNavigate();
   const compilerActive = pathname === "/";
   const [compilerOpened, setCompilerOpened] = useState(compilerActive);
-  const routeParams = new URLSearchParams(search);
+  const routeParams = useMemo(() => new URLSearchParams(search), [search]);
   const sharedLink = browserRuntime ? routeParams.get("share") ?? undefined : undefined;
   const { workspace, entries, loading, error, refresh } = usePulseWorkspace(sharedLink);
   const theme = useExperimentStore((state) => state.theme);
@@ -135,19 +154,61 @@ const AppShell = () => {
   const [paletteLoading, setPaletteLoading] = useState(false);
   const [learnTerms, setLearnTerms] = useState<Array<[string, string]>>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [tourInvitation, setTourInvitation] = useState(shouldInviteToTour);
+  const [tour, setTour] = useState<TourContext>();
   const [recipes, setRecipes] = useState<SearchRecipe[]>([]);
   const [motion, setMotion] = useMotionPreference();
   const undoState = useHistory();
   const starter = entries.find(entry => entry.root === workspace?.root)?.starter;
   const hasStarterIq = browserRuntime && starter === "transmons";
-  const proposalId = new URLSearchParams(search).get("proposal") ?? undefined;
+  const proposalId = routeParams.get("proposal") ?? undefined;
   const workspaceReady = Boolean(workspace);
   const connectionLabel = error ? "Workspace unavailable" : workspace ? (browserRuntime ? "Browser CPU" : "Connected") : loading ? "Connecting" : "No workspace open";
   const statusTone = error ? "danger" : workspace ? "success" : "warning";
   const currentRecipe = workspaceRecipe || workspace?.default_recipe || "";
 
+  const dismissTourInvitation = useCallback(() => {
+    setTourInvitation(false);
+    try { localStorage.setItem(tourPreference, "seen"); }
+    catch { /* Keep the preference for this page if browser storage is unavailable. */ }
+  }, []);
+
+  const startTour = useCallback((opener?: HTMLElement | null) => {
+    if (!workspaceReady) return;
+    dismissTourInvitation();
+    setSettingsOpen(false);
+    setCopilotOpen(false);
+    setPaletteOpen(false);
+    setLearnTopic(null);
+    setTour({ location, recipe: currentRecipe, compilerRecipe, scrollTop: window.scrollY,
+      opener: opener ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null) });
+  }, [compilerRecipe, currentRecipe, dismissTourInvitation, location, setCopilotOpen, setLearnTopic, workspaceReady]);
+
+  function finishTour(topic?: string) {
+    if (!tour) return;
+    setTour(undefined);
+    if (topic) {
+      requestAnimationFrame(() => {
+        const button = [...document.querySelectorAll<HTMLElement>("[data-learn-topic]")]
+          .find(node => node.dataset.learnTopic === topic && node.getClientRects().length);
+        (button ?? settingsToggle.current)?.focus({ preventScroll: true });
+        setLearnTopic(topic);
+      });
+      return;
+    }
+    navigate(tour.location, { replace: true, state: tour.location.state });
+    requestAnimationFrame(() => {
+      window.scrollTo({ top: tour.scrollTop, behavior: "instant" });
+      const opener = tour.opener?.isConnected ? tour.opener : settingsToggle.current;
+      opener?.focus({ preventScroll: true });
+    });
+  }
+
   useKeyboardShortcuts();
   useEffect(restoreSweepDrafts, []);
+  useEffect(() => {
+    if (browserRuntime && workspaceId !== "") preloadView(pathname);
+  }, [pathname]);
   useLayoutEffect(() => {
     document.documentElement.style.setProperty("--pulse-font-scale", String(fontScale));
   }, [fontScale]);
@@ -161,7 +222,7 @@ const AppShell = () => {
     setCopilotOpen(true);
   }, [workspaceReady, proposalId, setCopilotOpen]);
   useEffect(() => {
-    if (!workspaceReady) return;
+    if (!workspaceReady || !paletteOpen) return;
     let current = true;
     rpc<SearchRecipe[]>("list_recipes").then(list => { if (current) setRecipes(list); }).catch(() => {});
     return () => { current = false; };
@@ -201,6 +262,7 @@ const AppShell = () => {
   useEffect(() => {
     function paletteShortcut(event: KeyboardEvent) {
       if (!(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey || event.key.toLowerCase() !== "k") return;
+      if (event.target instanceof Element && event.target.closest('dialog:modal:not([aria-label="Command palette"])')) return;
       event.preventDefault();
       event.stopPropagation();
       setPaletteOpen(open => !open);
@@ -212,7 +274,8 @@ const AppShell = () => {
   useEffect(() => {
     function global(event: KeyboardEvent) {
       const mod = event.metaKey || event.ctrlKey;
-      if (event.defaultPrevented || isTextTarget(event.target)) return;
+      if (event.defaultPrevented || isTextTarget(event.target) ||
+          event.target instanceof Element && event.target.closest("dialog:modal")) return;
       if (mod && !event.altKey && event.key.toLowerCase() === "z") {
         event.preventDefault();
         if (event.shiftKey) history.redo();
@@ -240,7 +303,7 @@ const AppShell = () => {
     let current = true;
     if (workspace) {
       setPaletteLoading(true);
-      void rpc<Array<{ path: string }>>("list_files").then(files => {
+      void rpc<Array<{ path: string }>>("list_files", browserRuntime ? { paths_only: true } : undefined).then(files => {
         if (current) setPaletteFiles(files.map(file => file.path).filter(path => !/\.(?:lab|pulsemap)\.json$/i.test(path)));
       }, () => undefined).finally(() => { if (current) setPaletteLoading(false); });
     } else setPaletteLoading(false);
@@ -250,6 +313,7 @@ const AppShell = () => {
   }, [paletteOpen, workspace]);
 
   const paletteItems = useMemo<PaletteItem[]>(() => {
+    if (!paletteOpen) return [];
     const items: PaletteItem[] = [];
     if (workspace) {
       NAV_TABS.forEach((tab, index) => items.push({
@@ -290,6 +354,8 @@ const AppShell = () => {
       });
       items.push({ id: "assistant", group: "Workspace", label: "Open experiment assistant", icon: "assistant", run: openAssistant });
       items.push({ id: "switch", group: "Workspace", label: "Switch workspace", icon: "folder", run: () => setWorkspaceDialogOpen(true) });
+      items.push({ id: "guided-tour", group: "Help", label: "Start guided tour", icon: "chevronRight",
+        keywords: "onboarding getting started help", run: () => startTour() });
       if (!browserRuntime) items.push({ id: "environment", group: "Workspace", label: "Edit project environment", icon: "settings", run: () => openSettings("") });
       for (const path of paletteFiles) {
         const example = starterExampleTitle(path, starter);
@@ -324,8 +390,8 @@ const AppShell = () => {
     items.push({ id: "settings", group: "Help", label: "Open settings", icon: "settings", run: () => openSettings() });
     items.push({ id: "shortcuts", group: "Help", label: "Keyboard shortcuts", icon: "keyboard", shortcut: ["?"], run: () => setShortcutsOpen(true) });
     return items;
-  }, [workspace, recipes, entries, pathname, search, hash, navigate, workspaceRecipe, currentRecipe, openAssistant, openSettings, openStarterIq, hasStarterIq, undoState, theme, setTheme, fontScale, setFontScale, motion, setMotion,
-    paletteFiles, learnTerms, setLearnTopic, starter, compilerRecipe]);
+  }, [paletteOpen, workspace, recipes, entries, pathname, search, hash, navigate, workspaceRecipe, currentRecipe, openAssistant, openSettings, openStarterIq, hasStarterIq, undoState, theme, setTheme, fontScale, setFontScale, motion, setMotion,
+    paletteFiles, learnTerms, setLearnTopic, starter, compilerRecipe, startTour]);
 
   const assistantControl = <button ref={assistantToggle} type="button" className="pl-topbar__button"
     aria-label="Assistant" aria-haspopup="dialog" aria-controls="pulse-assistant" aria-expanded={copilotOpen}
@@ -356,9 +422,9 @@ const AppShell = () => {
   );
 
   const brand = <div className="pl-brand">
-    <img src={import.meta.env.BASE_URL + (theme === "nvidia-retro" ? "nvidia-retro-logo.jpg" : "nvidia-modern-logo.jpg")} alt="" aria-hidden="true"
+    <img src={import.meta.env.BASE_URL + (theme === "nvidia-retro" ? "nvidia-retro-logo.jpg" : "nvidia-modern-logo.jpg")} alt="NVIDIA"
       className="pl-brand__logo" />
-    <h1 className="pl-brand__name"><span className="pl-brand__accent">Pulse</span> Lab</h1>
+    <span className="pl-brand__name"><span className="pl-brand__accent">Pulse</span> Lab</span>
   </div>;
 
   const settingsButton = <button ref={settingsToggle}
@@ -379,7 +445,10 @@ const AppShell = () => {
     <Icon name={theme === "nvidia" ? "sun" : "moon"} size={17} />
   </button>;
 
-  const searchButton = <button type="button" className="pl-search" onClick={() => setPaletteOpen(true)} aria-haspopup="dialog"
+  const searchButton = <button type="button" className="pl-search" onClick={event => {
+    event.currentTarget.focus({ preventScroll: true });
+    setPaletteOpen(true);
+  }} aria-haspopup="dialog"
     aria-label="Search or run a command" aria-keyshortcuts="Meta+K Control+K">
     <Icon name="search" size={15} />
     <span className="pl-search__text">Search workspace</span>
@@ -389,18 +458,20 @@ const AppShell = () => {
   const topbar = <header className="pl-topbar">
     {brand}
     {workspace && <button type="button" aria-haspopup="dialog" onClick={() => setWorkspaceDialogOpen(true)} className="pl-context"
-      aria-label={`Switch workspace (current: ${workspace.name})`}>
+      aria-label={`Switch workspace (current: ${workspace.name})`}
+      aria-description={starter ? "Simulated workspace" : undefined}>
       <Icon name="folder" size={15} />
       <span className="pl-context__text"><span className="pl-context__name">{workspace.name}</span>
         {starter && <span className="pl-badge">Simulated</span>}</span>
       <Icon name="chevronDown" size={14} />
     </button>}
-    <div className="pl-topbar__spacer" />
-    {searchButton}
-    {browserRuntime && workspace && <Suspense><BrowserShare path={currentRecipe || undefined} /></Suspense>}
-    {workspace && assistantControl}
-    {themeToggle}
-    {settingsButton}
+    <div className="pl-topbar__actions">
+      {searchButton}
+      {browserRuntime && workspace && <Suspense><BrowserShare path={currentRecipe || undefined} /></Suspense>}
+      {workspace && assistantControl}
+      {themeToggle}
+      {settingsButton}
+    </div>
   </header>;
 
   const railUtilities = <>
@@ -424,6 +495,13 @@ const AppShell = () => {
         document.getElementById("main-content")?.focus();
       }}>Skip to main content</a>
       {workspace ? <LayoutFrame topbar={topbar} railUtilities={railUtilities} inspector={assistantPanel}>
+        {tourInvitation && <aside className="pl-tour-invitation" aria-label="Welcome to Pulse Lab">
+          <p>New to Pulse Lab?</p>
+          <button type="button" className="pl-button pl-button--primary" onClick={() => startTour(settingsToggle.current)}>Take the tour</button>
+          <button type="button" className="pl-icon-button" aria-label="Dismiss guided tour invitation" onClick={dismissTourInvitation}>
+            <Icon name="close" size={16} />
+          </button>
+        </aside>}
         {routeParams.has("share") && workspace.share_error && <p role="alert"
           className="mx-3 my-2 break-words rounded border border-[var(--border)] p-2 text-xs text-[var(--danger)]">
           Could not open the shared experiment. {workspace.share_error}
@@ -475,7 +553,7 @@ const AppShell = () => {
           <div className="pl-shell__head pl-hub__head">{topbar}</div>
           <main id="main-content" tabIndex={-1} className="pl-hub__main">
             <div className="pl-hub__intro">
-              <h2 className="pl-hub__title">Choose a workspace</h2>
+              <h1 className="pl-hub__title">Choose a workspace</h1>
               {loading ? <p role="status" className="text-sm text-[var(--muted)]">Connecting to Pulse Lab…</p> : (
                 <p className="pl-hub__lede">Start with a simulated QPU and a ready-to-run experiment, or open a project folder you already have.</p>
               )}
@@ -499,6 +577,7 @@ const AppShell = () => {
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} items={paletteItems} loading={paletteLoading} />
       {hasStarterIq && starterIqOpen && <StarterIqRecording onClose={() => setStarterIqOpen(false)} />}
       <ShortcutSheet open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+      {tour && <Suspense fallback={null}><WorkspaceTour context={tour} onFinish={finishTour} /></Suspense>}
 
       {/* Learn Panel Slide-over: its glossary and KaTeX chunks load on first use. */}
       {learnTopic && <Suspense fallback={null}>
@@ -537,6 +616,8 @@ const AppShell = () => {
           </section>
           <section className="pl-setting text-xs">
             <h2 className="pl-setting__title">Pulse Lab workspace</h2>
+            <p className="text-[var(--muted)]">Use a laptop or desktop for more room to edit code, wire controllers, and compare plots.</p>
+            {workspace && <button type="button" className="pl-button" onClick={() => startTour(settingsToggle.current)}>Start guided tour</button>}
             <p style={{ color: `var(--pl-${statusTone}-fg)` }}>{connectionLabel}</p>
             {workspace && <><strong className="text-sm">{workspace.name}</strong><p className="break-all font-mono text-[var(--muted)]">{workspace.root}</p></>}
             {error && <p role="alert" className="text-rose-400">{error}</p>}

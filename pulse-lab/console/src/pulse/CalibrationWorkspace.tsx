@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { useState } from "react";
+import LearnButton from "../components/common/LearnButton";
 import SweepsTab from "../components/sweeps/SweepsTab";
 import CalibrationDatabase from "./CalibrationDatabase";
 import PulseCalibration from "./PulseCalibration";
@@ -19,6 +20,7 @@ export default function CalibrationWorkspace({ workspace, toolchain, recipeRevis
         <div className="min-w-0">
           <h1 className="pl-page-head__title">Calibration</h1>
         </div>
+        <LearnButton topic="pulse_lab_calibration" compact />
       </header>
       <SweepsTab calibration embedded defaultCalibrationRecipe={workspace.default_calibration_recipe} toolchain={toolchain} recipeRevision={recipeRevision}
         onCalibrationChange={() => setArchiveVersion(version => version + 1)}

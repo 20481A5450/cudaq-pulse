@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import LearnButton from "../components/common/LearnButton";
 import RecordedController from "../components/controller/ControllerTab";
 import SweepsTab from "../components/sweeps/SweepsTab";
 import type { ToolchainAccess } from "./ToolchainReadiness";
@@ -56,6 +57,7 @@ export default function RunWorkspace({ toolchain, recipeRevision, starter }: {
           <h1 className="pl-page-head__title">Run</h1>
           <p className="pl-page-head__lede">Run the experiment set up in Compiler and inspect its recorded outputs.</p>
         </div>
+        <LearnButton topic="pulse_lab_run" compact />
       </div>
       {openSample ? <section className="pl-card" aria-label="Simulated I/Q recording">
         <p role={recordingError ? "alert" : "status"}>{recordingError || "Opening simulated I/Q recording…"}</p>

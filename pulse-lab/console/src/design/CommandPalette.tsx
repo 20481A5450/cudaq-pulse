@@ -77,7 +77,7 @@ export default function CommandPalette({ open, onClose, items, loading }: {
     <div className="pl-palette__panel">
       <div className="pl-palette__search">
         <Icon name="search" size={18} />
-        <input ref={input} role="combobox" aria-expanded="true" aria-controls={listId} aria-autocomplete="list"
+        <input ref={input} role="combobox" aria-expanded={results.length > 0} aria-controls={listId} aria-autocomplete="list"
           aria-activedescendant={results[activeIndex] ? `${listId}-${activeIndex}` : undefined} aria-label="Search workspaces, experiments, files and commands"
           placeholder="Find an experiment, file, or command…" value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => {
@@ -88,12 +88,14 @@ export default function CommandPalette({ open, onClose, items, loading }: {
             else if (event.key === "End") { event.preventDefault(); setActive(results.length - 1); }
             else if (event.key === "Enter") { event.preventDefault(); choose(results[activeIndex]); }
           }} />
-        <kbd>Esc</kbd>
+        <button type="button" className="pl-icon-button" aria-label="Close command palette" onClick={onClose}>
+          <Icon name="close" size={16} />
+        </button>
       </div>
-      <ul ref={list} id={listId} role="listbox" aria-label="Search results" className="pl-palette__list" aria-busy={Boolean(loading)}>
-        {results.length === 0 && <li className="pl-palette__empty" role="presentation">
-          {loading ? "Searching workspace files…" : "No matches. Try a name, file path, or action."}
-        </li>}
+      {results.length === 0 && <p role="status" className="pl-palette__empty">
+        {loading ? "Searching workspace files…" : "No matches. Try a name, file path, or action."}
+      </p>}
+      <ul ref={list} id={listId} role="listbox" aria-label="Search results" className="pl-palette__list" hidden={results.length === 0} aria-busy={Boolean(loading)}>
         {results.map((item, index) => {
           const heading = item.group !== lastGroup && !query ? item.group : "";
           lastGroup = item.group;

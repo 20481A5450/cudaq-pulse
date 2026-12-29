@@ -286,6 +286,8 @@ it("passes the displayed sweep slice to both analysis and proposal without requi
 it("selects one-dimensional sweep points in plot order and opens the exact execution", async () => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 640, 240));
+  // Keep the interaction check independent of the lazy chart chunk's load time.
+  await import("./SweepLineCharts");
   const run: SweepRun = {
     ...slicedRun, id: "line", recipe: { ...recipe.recipe, axes: [{ name: "amplitude" }] },
     results: [
@@ -301,7 +303,7 @@ it("selects one-dimensional sweep points in plot order and opens the exact execu
   });
   open("/calibration", <SweepResults run={run} runs={[]} experimentMode={false} />);
 
-  const plot = screen.getByRole("group", { name: "Sweep plot" });
+  const plot = await screen.findByRole("group", { name: "Sweep plot" });
   await act(async () => { fireEvent.keyDown(plot, { key: "Home" }); });
   expect(screen.getByRole("combobox", { name: "Point" })).toHaveValue("1");
   expect(screen.getByRole("button", { name: "Previous sweep point" })).toBeDisabled();

@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
+import LearnButton from "../components/common/LearnButton";
 import DeviceCategoryNavigation from "../components/topology/DeviceCategoryNavigation";
 import WorkspaceHardwareTab from "../components/topology/WorkspaceHardwareTab";
 import type { RecipeFile, RecipeSummary, SweepRun } from "../components/sweeps/sweepData";
@@ -107,6 +108,7 @@ export default function DeviceWorkspace({ workspace, recipeRevision, refreshWork
         {pinned && <p className="pl-page-head__lede">Inspect the device configuration captured by this run.</p>}
       </div>
       <div className="flex flex-wrap gap-2">
+        <LearnButton topic={view === "control-system" ? "pulse_lab_control" : "pulse_lab_device"} compact />
         {pinned && <Link className="pl-button" to={{ pathname: "/device",
           search: deviceCategorySearch(runPath ? new URLSearchParams({ recipe: runPath }).toString() : "", view) }}>Open working device</Link>}
         {(path || pinned) && <Link className="pl-button" to={runLink}>{pinned ? "Return to recorded run" : "Open in Run"}</Link>}
