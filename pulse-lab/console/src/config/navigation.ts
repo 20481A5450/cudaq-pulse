@@ -8,8 +8,13 @@ export const NAV_TABS: Array<{ label: string; to: string; icon: IconName; hint: 
   { label: "Run", to: "/run", icon: "run", hint: "Run an experiment and inspect its output", keywords: "execute simulator hardware readout measurements results" },
 ];
 
-export function workspaceRecipeSearch(to: string, recipe: string, compilerRecipe?: string) {
-  const path = to === "/run" ? compilerRecipe ?? recipe : recipe;
+export function workspaceRecipeSearch(to: string, recipe: string, compilerRecipe?: string,
+  from?: { pathname: string; search: string }) {
+  // A live Device page can change the working recipe when opening a compatible wiring example.
+  const device = to === "/run" && from?.pathname === "/device" && compilerRecipe !== ""
+    ? new URLSearchParams(from.search) : undefined;
+  const useDeviceRecipe = device?.get("recipe") === recipe && !device?.get("run");
+  const path = to === "/run" && !useDeviceRecipe ? compilerRecipe ?? recipe : recipe;
   const params = new URLSearchParams();
   if (path && to !== "/") params.set("recipe", path);
   if (to === "/calibration" && browserRuntime) params.set("setup", "starter");
@@ -71,14 +76,14 @@ export const SECTION_NAV: Record<string, NavigationSection[]> = {
   "/device": DEVICE_CATEGORIES.flatMap(category => category.sections),
   "/calibration": [
     { id: "calibration-database", label: "Calibration database", keywords: "qudit qubit database profile MLIR" },
-    { id: "builder", label: "Run calibration", keywords: "builder scan axes parameter sweep" },
+    { id: "builder", label: "Run calibration", keywords: "builder scan axes parameter sweep change pulse duration amplitude detuning" },
     { id: "heatmap", label: "Calibration results", keywords: "heatmap plot" },
     { id: "optimizer", label: "Fits" },
     { id: "archive", label: "Saved calibrations", keywords: "revisions approvals archive" },
     { id: "queue", label: "Calibration history" },
   ],
   "/run": [
-    { id: "run", label: "Run experiment", keywords: "execute experiment" },
+    { id: "run", label: "Run experiment", keywords: "execute experiment current code source program" },
     { id: "results", label: "Results", keywords: "recorded outputs heatmap plot population IQ I/Q waveform density matrix readout" },
   ],
 };
