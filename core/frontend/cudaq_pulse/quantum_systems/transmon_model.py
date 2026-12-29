@@ -153,6 +153,23 @@ class ChargeCoupledPair:
     g_c_hz: float
     level_count: int = 5
 
+    def __post_init__(self) -> None:
+        # |11> needs two levels per transmon; a level_count that is not an
+        # int, or is below 2, would otherwise fail later, deep in NumPy.
+        from .._errors import InvalidTypeError
+        from .._named_values import _integer
+
+        if not _integer(self.level_count):
+            raise InvalidTypeError(
+                "ChargeCoupledPair: level_count is the number of levels per transmon, an int, "
+                f"got {type(self.level_count).__name__} {self.level_count!r}"
+            )
+        if self.level_count < 2:
+            raise InvalidValueError(
+                "ChargeCoupledPair: level_count is the number of levels per transmon, "
+                f"at least 2 for |11>, got {self.level_count!r}"
+            )
+
     def hamiltonian(self, flux_a: float, flux_b: float) -> npt.NDArray[np.float64]:
         """The pair's Hamiltonian in Hz, in the product basis ``|i_a i_b>`` (row
         i_a * level_count + i_b): each transmon's levels above its ground state
