@@ -533,15 +533,14 @@ one parsed from text is lowered to qop and cudm; a pass, a parse and the
 verification of a loaded module fail with their errors; and a child interpreter imports the package,
 compiles, lowers and exits.
 
-The Python suite runs under address and undefined behavior in a job of its
-own, `sanitizers (python sweep, advisory)`, on a push to `main` and on a
-manual run of the workflow (`gh workflow run sanitizers.yml --ref <branch>`),
-not on a pull request. It and the thread build are informational until the
-MLIR toolchain is built with the sanitizers too: a failure there fails
-neither the workflow's run nor a required check. The sweep leaves out the
-tests marked `slow` and stops after 40 minutes, as a failure. A test of a
-raw time or memory limit skips itself under a sanitizer runtime, which
-multiplies both (`skip_raw_limit` and `under_sanitizers` in
+The Python sweep under address and undefined behavior shares one instrumented
+build across eight advisory shards on a push to `main` or a manual run
+(`gh workflow run sanitizers.yml --ref <branch>`). The sweep and the thread
+build are informational until the MLIR toolchain is built with the sanitizers
+too. Each shard uses `--shard` to select its share of the tests outside the
+`gpu` and `slow` markers, runs them with two workers and fails after 90
+minutes. A test of a raw time or memory limit skips itself under a sanitizer
+runtime, which multiplies both (`skip_raw_limit` and `under_sanitizers` in
 `tests/_tools.py`; the child limits of `tests/_child.py` and the timings of
 `tests/_work.py` call it); the unsanitized jobs check those limits. For the
 Python suite, preload the runtimes into the uninstrumented interpreter;
