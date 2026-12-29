@@ -255,7 +255,8 @@ def make_quantum_system(spec: str) -> _Description:
     if factory is None:
         names = available_quantum_systems()
         close = _closest(name, names)
-        hint = f"did you mean {close!r}? " if close else ""
+        suggestion = f"{close}{spec[len(name) :]}" if close else ""
+        hint = f"did you mean {suggestion!r}? " if close else ""
         raise UnknownQuantumSystemError(
             f"no registered quantum system {spec!r}; {hint}the registered names are "
             f"{', '.join(names)}"
