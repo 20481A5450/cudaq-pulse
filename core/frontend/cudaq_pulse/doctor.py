@@ -705,6 +705,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO | None = None) -> int:
         parser.error("--yes and --project apply to --setup-editor")
     if args.json and args.setup_editor:
         parser.error("--json does not apply to --setup-editor")
+    if args.project is not None and not args.project.is_dir():
+        parser.error(f"--project {args.project} is not a directory")
     if args.system is not None:
         return _check_system(args.system, args.json, lambda line: print(line, file=stream))
     if args.setup_editor:
