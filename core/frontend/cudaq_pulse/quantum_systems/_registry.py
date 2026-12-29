@@ -109,9 +109,11 @@ def _atom_array(arg: str | None) -> Any:
             "e.g. atom_array:16 or atom_array:16:grid" + ("" if arg is None else f"; got {arg!r}")
         )
     if colon and topology != "grid":
+        close = _closest(topology.lower(), ("grid",))
+        hint = f"; did you mean {close!r}?" if close else ""
         raise InvalidValueError(
             f"quantum system 'atom_array' is a row or a grid ('atom_array:{count}' or "
-            f"'atom_array:{count}:grid'); got {topology!r}"
+            f"'atom_array:{count}:grid'); got {topology!r}{hint}"
         )
     from .neutral_atom import _described_atom_array
 

@@ -95,6 +95,23 @@ def test_an_unknown_lattice_topology_names_the_forms_and_a_close_name(topology, 
     )
 
 
+@pytest.mark.parametrize(
+    ("topology", "hint"),
+    [
+        ("Grid", "; did you mean 'grid'?"),
+        ("gird", "; did you mean 'grid'?"),  # codespell:ignore gird
+        ("ring", ""),
+    ],
+)
+def test_an_unknown_atom_array_topology_names_the_forms_and_a_close_name(topology, hint):
+    with pytest.raises(pulse.InvalidValueError) as caught:
+        pulse.quantum_system(f"atom_array:16:{topology}")
+    assert str(caught.value) == (
+        "quantum system 'atom_array' is a row or a grid ('atom_array:16' or "
+        f"'atom_array:16:grid'); got {topology!r}{hint}"
+    )
+
+
 def test_systems_loads_on_first_use_and_cats_and_atoms_on_first_call():
     code = (
         "import sys, cudaq_pulse as pulse\n"
