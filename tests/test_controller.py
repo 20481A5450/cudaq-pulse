@@ -833,6 +833,22 @@ def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
     assert check(lowered, Controller()) == []
 
 
+def test_numpy_integers_are_accepted_for_controller_and_version():
+    program = pulse.compile(drive_and_branch, schedule="asap").lower(Q[0], Q[1])
+    assert (
+        program.detail(controller=np.int64(0)).clock_ghz == program.detail(controller=0).clock_ghz
+    )
+    assert program.export_to_controller(controller=np.int64(0)) == program.export_to_controller(
+        controller=0
+    )
+    assert program.export_to_controller(version=np.int64(2)) == program.export_to_controller(
+        version=2
+    )
+    assert program.export_to_emulator(controller=np.int64(0)) == program.export_to_emulator(
+        controller=0
+    )
+
+
 @pytest.mark.parametrize(
     ("call", "fragment"),
     [
@@ -853,6 +869,10 @@ def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
             "controller= is the index of a controller of the control system, got '0'",
         ),
         (
+            lambda program: program.export_to_controller(controller=True),
+            "controller= is the index of a controller of the control system, got True",
+        ),
+        (
             lambda program: controller_module.export(program.export_to_controller()),
             "export() takes a scheduled kernel, as kernel.lower(...) returns; "
             "got dict (already an exported program)",
@@ -867,6 +887,7 @@ def test_check_and_usage_refuse_what_is_not_a_scheduled_kernel():
         "float-version",
         "string-version",
         "string-controller",
+        "bool-controller",
         "exported-program",
         "none",
     ],
