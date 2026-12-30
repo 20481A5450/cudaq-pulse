@@ -907,9 +907,27 @@ class QuantumSystem:
         """
         for handle in (a, b):
             if handle.__class__ is not Qudit:
+                suggestion = ""
+                if isinstance(handle, str):
+                    arguments = []
+                    for argument in (a, b):
+                        if isinstance(argument, str):
+                            arguments.append(f"qs.qudit({argument!r})")
+                        elif argument.__class__ is Qudit:
+                            arguments.append(f"qs.qudits[{argument.index}]")
+                        elif isinstance(argument, int) and not isinstance(argument, bool):
+                            arguments.append(f"qs.qudits[{argument}]")
+                        else:
+                            arguments.append(None)
+                    if all(argument is not None for argument in arguments):
+                        suggestion = (
+                            f"; for a label, use qs.coupling({arguments[0]}, {arguments[1]})"
+                        )
+                elif isinstance(handle, int) and not isinstance(handle, bool):
+                    suggestion = f"; for an index, use qs.qudits[{handle}]"
                 raise InvalidTypeError(
                     f"QuantumSystem.coupling takes two qudit handles, as qs.qudits[i]; got "
-                    f"{handle!r}"
+                    f"{handle!r}{suggestion}"
                 )
             if handle.quantum_system is not self and handle.quantum_system != self:
                 if handle.quantum_system.name != self.name:
@@ -925,6 +943,22 @@ class QuantumSystem:
                     f"{'; '.join(differences)}; take the qudits from this quantum system "
                     "(its qudits[i])"
                 )
+        if a.index == b.index:
+            partners = sorted(
+                q
+                for coupling in self._description.couplings
+                if a.index in coupling.qudits
+                for q in coupling.qudits
+                if q != a.index
+            )
+            if partners:
+                which = f"qudit {a.index} couples to {', '.join(map(str, partners))}"
+            else:
+                which = f"qudit {a.index} has no couplings"
+            raise InvalidValueError(
+                f"QuantumSystem.coupling takes two different qudits, got qudit {a.index} "
+                f"twice; {which}"
+            )
         return self._description.coupling(a.index, b.index)
 
     if TYPE_CHECKING:
