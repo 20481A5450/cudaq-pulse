@@ -31,10 +31,11 @@ with each expectation its mean, ``errors`` and ``counts`` of the same shape,
 and each branch's ``values``, one per execution of a statement, ordered by
 the statement's number.
 
-Built so far: statements at the top level of the kernel, of one qudit or a
-tuple of qudits, on the CPU; measurements before and after them (density
-matrix); pulses on coupling lines, mapped with the quantum system as
-``runtime._coupled`` maps them. Everything else is refused by name.
+Built so far: statements at the top level of the kernel and in loops (each
+round's is a statement of its own), of one qudit or a tuple of qudits, on the
+CPU; measurements before and after them (density matrix); pulses on coupling
+lines, mapped with the quantum system as ``runtime._coupled`` maps them.
+Everything else is refused by name.
 """
 
 from __future__ import annotations
