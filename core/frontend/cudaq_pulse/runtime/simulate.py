@@ -5579,13 +5579,6 @@ class _GpuBackend(_Backend):
         lock: Any,
         integrator: str,
     ) -> None:
-        if "pulse.operator_terms = array<f64:" in base:
-            raise UnsupportedError(
-                "this system has a coupling that states its own operator (Coupling(..., "
-                "operator=...)), whose terms the GPU path has not been run with yet: it needs a "
-                "run of those products of two matrix leaves on a GPU against the CPU path; "
-                "simulate with backend='cpu'"
-            )
         super().__init__(module, dims, dt_ns, base, lock)
         from ._jit import JITCompiler
 
