@@ -610,7 +610,7 @@ const AppShell = () => {
             </div> : (
               <>
                 {error && <p className="mb-4 break-words text-sm text-rose-400" role="alert">{error}</p>}
-                <WorkspacePicker entries={entries} onChanged={refresh} />
+                <WorkspacePicker entries={entries} launcherError={error} onChanged={refresh} />
               </>
             )}
           </main>
