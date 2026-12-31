@@ -499,11 +499,11 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, se
           <Icon name="link" size={13} /> Code links
         </button>
         <div className="compiler-output-status ml-auto flex flex-wrap items-center gap-2">
-          {status && <span role="status" className={`text-[10px] ${notice && !differentPoint ? "text-rose-400" : busy || differentPoint ? "text-amber-400" : "text-[var(--pl-accent-fg)]"}`}>{status}</span>}
+          {status && <span role="status" className={`text-[10px] ${notice && !differentPoint ? "text-danger" : busy || differentPoint ? "text-warning" : "text-[var(--pl-accent-fg)]"}`}>{status}</span>}
           {!busy && compileTime(run) && <span className="text-[10px] text-[var(--muted)]">{compileTime(run)}</span>}
           {!!diagnostics.length && (
             <button type="button" aria-expanded={showDiagnostics} onClick={() => setShowDiagnostics(!showDiagnostics)}
-              className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-medium text-amber-400">
+              className="rounded bg-warning-soft px-1.5 py-0.5 text-[9px] font-medium text-warning">
               Diagnostics ({diagnostics.length})
             </button>
           )}
@@ -523,7 +523,7 @@ const OutputPanel = ({ result, busy, error, source, revision, recipeRevision, se
       {showDiagnostics && !!diagnostics.length && (
         <div className="max-h-40 overflow-y-auto border-b border-[var(--border)] bg-[var(--bg)] px-3 py-2">
           <LearnButton topic="pulse_lab_compile_diagnostics" compact />
-          {diagnostics.map((message, index) => <pre key={index} className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-amber-500">{describeError(message)}</pre>)}
+          {diagnostics.map((message, index) => <pre key={index} className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-warning">{describeError(message)}</pre>)}
         </div>
       )}
       {run && !blocksOutput && <ScheduleGantt events={events} linked={linked} onLink={hoverEvent} onPick={inspectEvent} compact={compact} />}
