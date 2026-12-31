@@ -32,6 +32,17 @@ export default defineConfig({
       return code === source ? null : { code, map: null };
     },
   }, {
+    name: "no-gallery-in-build",
+    apply: "build",
+    generateBundle(_options, bundle) {
+      // gallery.html is a development page; fail the build if the app starts to import it.
+      for (const item of Object.values(bundle)) {
+        if (item.type === "chunk" && item.moduleIds.some(id => id.includes("/src/gallery/"))) {
+          this.error(`${item.fileName} contains the component gallery, which is development only.`);
+        }
+      }
+    },
+  }, {
     name: "browser-compiler-preload",
     apply: "build",
     transformIndexHtml: {
