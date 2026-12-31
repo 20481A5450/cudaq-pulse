@@ -114,7 +114,7 @@ export default function ShareExperiment({ path }: { path?: string }) {
       </div>
       <p className="text-xs text-[var(--muted)]">Open an experiment bundle, a recorded simulation run, or a recorded I/Q point.</p>
       {pending && <p role="status" className="text-xs">Reading saved experiment…</p>}
-      {error && <p role="alert" className="text-xs text-rose-400">{error}</p>}
+      {error && <p role="alert" className="text-xs text-danger">{error}</p>}
     </dialog>
   </>;
 }

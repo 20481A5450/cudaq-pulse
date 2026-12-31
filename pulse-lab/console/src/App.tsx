@@ -620,7 +620,7 @@ const AppShell = () => {
               {[0, 1, 2].map(index => <div key={index} className="pl-skeleton h-44" />)}
             </div> : (
               <>
-                {error && <p className="mb-4 break-words text-sm text-rose-400" role="alert">{error}</p>}
+                {error && <p className="mb-4 break-words text-sm text-danger" role="alert">{error}</p>}
                 <WorkspacePicker entries={entries} launcherError={error} onChanged={refresh} />
               </>
             )}
@@ -681,7 +681,7 @@ const AppShell = () => {
             {workspace && <button type="button" className="pl-button" onClick={() => startTour(settingsToggle.current)}>Start guided tour</button>}
             <p style={{ color: `var(--pl-${statusTone}-fg)` }}>{connectionLabel}</p>
             {workspace && <><strong className="text-sm">{workspace.name}</strong><p className="break-all font-mono text-[var(--muted)]">{workspace.root}</p></>}
-            {error && <p role="alert" className="text-rose-400">{error}</p>}
+            {error && <p role="alert" className="text-danger">{error}</p>}
             {workspace && !browserRuntime && <a href={scopedUrl("/lab")} className="pl-link-row">Open advanced workbench <Icon name="chevronRight" size={14} /></a>}
           </section>
           {workspace && !browserRuntime && <ProjectEnvironment visible={settingsOpen} focusField={settingsField}

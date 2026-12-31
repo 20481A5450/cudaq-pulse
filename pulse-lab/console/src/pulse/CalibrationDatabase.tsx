@@ -310,8 +310,8 @@ export default function CalibrationDatabase({ workspace, recipeRevision, onRecip
           </label>}
         </div>
         {!library && <p role="status" className={quiet}>Loading workspace sources…</p>}
-        {library?.errors.map(error => <p key={error} role="alert" className="text-xs text-rose-400">{error}</p>)}
-        {boundRecipe?.error && <p role="alert" className="text-xs text-rose-400">{boundRecipe.error}</p>}
+        {library?.errors.map(error => <p key={error} role="alert" className="text-xs text-danger">{error}</p>)}
+        {boundRecipe?.error && <p role="alert" className="text-xs text-danger">{boundRecipe.error}</p>}
         {library && (requestedRun || recipePath) && !boundRecipe && <p role="status" className={quiet}>Reading experiment…</p>}
         {runId && <div className="flex flex-wrap items-center gap-2">
           <p className={quiet}>Recorded profile · {recipe?.recipe.name} · Run {runId.slice(0, 8)}</p>
@@ -324,13 +324,13 @@ export default function CalibrationDatabase({ workspace, recipeRevision, onRecip
           {recipePath && <Link className={button} to={{ pathname: "/", search: new URLSearchParams({ recipe: recipePath, edit: "experiment" }).toString() }}>Attach a device profile</Link>}
         </div>}
         {source && !loaded && <p role="status" className={quiet}>Reading calibration database…</p>}
-        {loaded?.error && <p role="alert" className="text-xs text-rose-400">{loaded.error}</p>}
+        {loaded?.error && <p role="alert" className="text-xs text-danger">{loaded.error}</p>}
         {loaded?.file && profile && <>
           <dl className={`grid min-w-0 gap-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] ${quiet}`}>
             <div><dt>Source</dt><dd className="break-all font-mono text-[var(--text)]">{loaded.file.path}</dd></div>
             <div><dt>File revision</dt><dd><ShaBadge value={loaded.file.revision} /></dd></div>
           </dl>
-          {profile.warnings.map(warning => <p key={warning} role="alert" className="text-xs text-amber-400">{warning}</p>)}
+          {profile.warnings.map(warning => <p key={warning} role="alert" className="text-xs text-warning">{warning}</p>)}
           <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">
             <div className="min-w-0 space-y-3">
               {ids.length > 0 ? <CarrierGraph key={loaded.file.revision} carriers={graphCarriers}
