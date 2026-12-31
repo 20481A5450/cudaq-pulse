@@ -129,7 +129,11 @@ export default function WorkspacePicker({ entries, currentRoot, launcherError, o
                 <div className="pl-starter__actions mt-auto flex flex-wrap items-center gap-2 pt-2">
                   {active ? <span className="pl-starter__current">Current workspace</span> :
                     <button type="button" disabled={busy} className={primary}
-                    aria-label={`${starter.opened ? "Resume" : "Open"} ${starter.name}`}
+                    aria-label={
+                      opening?.starter === starter.id
+                        ? `Opening…: ${starter.name}`
+                        : `${starter.opened ? "Resume" : "Open"} workspace: ${starter.name}`
+                    }
                     onClick={() => void open("open_starter", { id: starter.id }, starter.id)}>
                     {opening?.starter === starter.id ? "Opening…" : starter.opened ? "Resume workspace" : "Open workspace"}
                     </button>}
