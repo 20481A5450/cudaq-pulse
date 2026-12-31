@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 export default {
-  content: ["./index.html", "./src/**/*.{ts,tsx}"],
+  // The gallery is development only, so its class names must not add CSS to the app.
+  content: ["./index.html", "./src/**/*.{ts,tsx}", "!./src/gallery/**"],
   theme: {
     extend: {},
   },
